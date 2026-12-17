@@ -730,6 +730,9 @@ async def apply_approval_mode(
             audit_caller=audit_caller,
         )
 
+    # The slots whose held calls the sweep below approves; their held Kiro
+    # Workflows steps follow them (``recheck_step_approvals``).
+    swept: set[str] = set()
     # If any slot has a pending approval and mode is trust/yolo, auto-approve it
     if mode in ("trust", "yolo"):
         # A slot-scoped ``trust`` grants auto-approval to ONE session only (the
@@ -753,14 +756,49 @@ async def apply_approval_mode(
             ):
                 continue
             _sweep_pending_approvals(state, _slot, mode, audit_caller)
+            swept.add(_slot.key)
         # Background (cron/subagent/taskrunner) and channel approvals are NOT
         # slot-scoped, so a slot-scoped ``trust`` must leave them pending — it
         # asked for auto-approval on one session and cannot answer for unrelated
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
+            # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.child_deny_override import yolo_would_pass
+            from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+            from kiro_crew.dashboard.interaction_coordinator import (
+                ApprovalCoordinator,
+                is_override_record,
+            )
+
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
-                if (state._pending_approvals.get(aid) or {}).get("person_only"):
+                _record = state._pending_approvals.get(aid) or {}
+                if is_override_record(_record):
+                    # A sub-agent's deny-rule override card: a trust grant is not a
+                    # person's answer to it. Turning YOLO on answers it Allow once
+                    # when a live YOLO would have drawn no card for the call (the
+                    # decision on cards YOLO would not have drawn); the run judges it again.
+                    if (
+                        mode == "yolo"
+                        and not fut.done()
+                        and yolo_would_pass(state, _record)
+                        and ApprovalCoordinator.resolve_state_override(
+                            state, aid, DENY_OVERRIDE_ONCE, by="yolo"
+                        )
+                    ):
+                        try:
+                            sel().log_api_access(
+                                caller=audit_caller("dashboard:background"),
+                                operation="tool_approval:bulk_yolo_deny_override",
+                                outcome="approved",
+                                resources=aid,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "SEL audit failed for bulk approval %s", aid, exc_info=True
+                            )
+                    continue
+                if _record.get("person_only"):
                     # An organisation's ``ask`` on a web call (``web_ask_rule``):
                     # a trust grant is not a person's answer to it.
                     continue
@@ -808,6 +846,12 @@ async def apply_approval_mode(
     )
 
     await finish_approval_change(state)
+    # A Kiro Workflows step that asked under a chat's previous mode is judged
+    # again, and approved only in a chat whose own held calls the sweep above
+    # approved.
+    from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+    await recheck_step_approvals(swept)
     return web.json_response({"ok": True, "mode": mode})
 
 
@@ -876,10 +920,36 @@ def _sweep_pending_approvals(
         # reader awaits first), once per such slot on every all-slots grant.
         return
     from kiro_crew import web_ask_rule
+    from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_ONCE,
+        slot_is_owners,
+        turn_is_owners,
+    )
+    from kiro_crew.dashboard.grant_answers import YOLO_ANSWERS_META_KEY, note_yolo_swept
 
     _elicitations = _pending_elicitation_ids(slot)
+    # Read live: a YOLO turned off while this request awaited answers nothing.
+    _yolo = mode == "yolo" and state.is_yolo_active() and state.yolo_reaches(slot)
     for aid, fut in list(slot._approval_futures.items()):
+        answer = "approved"
+        _swept = False
         if (
+            _yolo
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, YOLO_ANSWERS_META_KEY)
+        ):
+            # A soft-confirm or override card YOLO would not have drawn: answered
+            # as YOLO would have, an override card by Allow once (re-judged), and
+            # only while the turn is still the owner's (``grant_answering``).
+            if _is_deny_override_card(slot, aid) and not (
+                slot_is_owners(slot)
+                and turn_is_owners(slot)
+                and getattr(slot, "_turn_run_from_channel", False) is not True
+            ):
+                continue
+            _swept = True
+            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+        elif (
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
@@ -892,7 +962,10 @@ def _sweep_pending_approvals(
         if not fut.done():
             # Read while still pending: names the row the frame settles.
             _mid = slot.approval_instance(aid) or ""
-            fut.set_result("approved")
+            fut.set_result(answer)
+            if _swept:
+                # No person clicked: the card's path pins nothing and audits YOLO.
+                note_yolo_swept(slot.messages, aid)
             # Persist resolved state into the permission message. The
             # periodic flush skips non-dirty slots, so the mark must
             # flag the slot or the write can be lost on restart.
@@ -1705,6 +1778,13 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     if resolution is not None and resolution.decision is not None:
         shared_decisions.broadcast_decision(state, resolution.decision)
     state.push_slots_update()
+    if original_action in ("trust", "yolo"):
+        # A Kiro Workflows step that asked under this chat's previous mode is
+        # judged again. The press answered one request and approves no other
+        # held call, the chat's own or a step's.
+        from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+        await recheck_step_approvals()
     # SEL audit (best-effort — must not block the UI-unblocking path above)
     try:
         sel().log_api_access(

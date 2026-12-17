@@ -140,6 +140,7 @@ _DECLARES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "unattended": ({"unattended": True}, {}),
     "slack": ({"slack": True}, {}),
     "pods": ({"pods": True}, {}),
+    "pullRequests": ({"pullRequests": True}, {}),
 }
 
 

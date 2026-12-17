@@ -12,6 +12,7 @@ import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
 import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
@@ -171,7 +172,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'connection.connect': {
     icon: Link2, label: () => i18nT('components.changeCards.kind_connection_connect'),
-    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: NoBody,
+    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: ConnectionConnectBody,
   },
   'secret.save': {
     icon: KeyRound, label: () => i18nT('components.changeCards.kind_secret_save'),
@@ -264,20 +265,8 @@ function listOp(card: Pick<Card, 'kind' | 'params'>): ListOp | null {
   return { op, item, wording }
 }
 
-/** The one card that lets a crewmate ask the user for its worker's tools
- *  (`kiro_crew/mate_tool_access.py`): a `crewmate.update` writing only its
- *  `dynamic_capabilities` flag on. It is a preview opt-in, so it carries the
- *  Preview badge the Profile card's switch shows. */
-export function isToolAccessCard(card: Pick<Card, 'kind' | 'params'>): boolean {
-  if (card.kind !== 'crewmate.update') return false
-  const fields = card.params.fields
-  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false
-  const entries = Object.entries(fields as Record<string, unknown>)
-  return entries.length === 1 && entries[0][0] === 'dynamic_capabilities' && entries[0][1] === true
-}
-
 /** The card's title in the reader's language where the dashboard owns the
- *  wording (a list setting's add/remove, the tool-access ask, the import); otherwise
+ *  wording (a list setting's add/remove, the import); otherwise
  *  the gateway's title. */
 /** An `mcp.server` card's title in the reader's language: "Add server: weather". */
 function mcpServerTitle(params: Card['params']): string | null {
@@ -290,10 +279,6 @@ function mcpServerTitle(params: Card['params']): string | null {
 }
 
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
-  if (isToolAccessCard(card)) {
-    const name = card.scope?.members?.[0] || String(card.params.name ?? '')
-    return i18nT('components.changeCards.tool_access_title', { name })
-  }
   // The gateway's title is English; the import's is rebuilt in the reader's language.
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
   if (typeof name === 'string' && name) return i18nT('components.changeCards.title_crewmate_import', { name })

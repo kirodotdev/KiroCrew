@@ -585,12 +585,28 @@ class Backend:
     _parse_ui_contents = _backend_mcp_apps._parse_ui_contents
 
 
-def _default_work_dir() -> Optional[Path]:
-    """The gateway's default work dir, ``workspace_root()/_default``, or ``None``.
+def _windows_work_dir() -> Path:
+    """The gateway's default work dir on Windows: ``<data home>/run/mcp-work``.
 
-    The one ``--work-dir`` the rewriter writes into every stub, and the one cwd the
-    daemon spawns a backend in (``daemon.launch.env_target_resolver``) and is willing
-    to recreate (``_restore_default_work_dir``).
+    Windows starts every backend without a sandbox, so it does not start in
+    ``_default``, the folder chats with no session key work in: a file an agent
+    writes into a backend's start folder must not become part of how that backend
+    starts. The agent's file tools can neither read nor write ``run``. Named
+    without creating anything; the rewrite pass creates it. Real-path spelled, as
+    ``workspace_root`` is, because the stub registers its ``--work-dir`` resolved.
+    """
+    from kiro_crew.config.paths import peek_data_home
+
+    return Path(os.path.realpath(peek_data_home() / "run" / "mcp-work"))
+
+
+def _default_work_dir() -> Optional[Path]:
+    """The gateway's default work dir, or ``None``.
+
+    ``workspace_root()/_default``, or :func:`_windows_work_dir` on Windows. The one
+    ``--work-dir`` the rewriter writes into every stub, and the one cwd the daemon
+    spawns a backend in (``daemon.launch.env_target_resolver``) and is willing to
+    recreate (``_restore_default_work_dir``).
 
     The gateway hands the daemon the exact directory its rewrite used
     (``manager.BACKEND_WORK_DIR_ENV``), and that wins: resolving it again here
@@ -609,6 +625,8 @@ def _default_work_dir() -> Optional[Path]:
         return Path(pinned)
 
     try:
+        if platform_compat.IS_WINDOWS:
+            return _windows_work_dir()
         return workspace_root(create=False) / "_default"
     except (OSError, ValueError):
         return None
@@ -617,8 +635,8 @@ def _default_work_dir() -> Optional[Path]:
 def _restore_default_work_dir(work_dir: str, server_name: str) -> None:
     """Recreate the gateway's default work dir when it is *work_dir* and has vanished.
 
-    Every stub the rewriter writes registers ``workspace_root()/_default`` as its
-    ``--work-dir``, and only the rewrite pass creates it, so once it is removed
+    Every stub the rewriter writes registers that default as its ``--work-dir``,
+    and only the rewrite pass creates it, so once it is removed
     every cold spawn would fail on its cwd until a restart re-runs the rewrite.
 
     The rule is deliberately narrow. *work_dir* arrives in a stub's register
@@ -740,6 +758,19 @@ async def spawn_backend(
     # runs before the temp allocation, so a spawn cancelled while it waits
     # holds no per-process temp dir that only the spawn-failure branch reclaims.
     await asyncio.to_thread(_restore_default_work_dir, work_dir, pool_key.server_name)
+    launch_command = command
+    if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.env import saved_command_casing
+        from kiro_crew.kas_env_shim import windows_child_command
+
+        # CreateProcess adds no extension to a path, so an extension-less
+        # launcher with its .exe beside it fails with WinError 193. Start the
+        # PATHEXT match, as cmd.exe and the per-chat fallback do. A managed
+        # control plane starts the very binary the daemon attested.
+        launch_command = await asyncio.to_thread(
+            lambda: saved_command_casing(windows_child_command(command, spawn_env) or command)
+        )
     # Per-process temp containment. Safe re: the pooled-backend
     # PoolKey invariant for the same reason as the marker above -- the value
     # is derived from the key's own digest plus a token generated AFTER
@@ -821,17 +852,19 @@ async def spawn_backend(
     sandbox_cleanup: Optional[str] = None
     try:
         argv, sandbox_cleanup, sandboxed = await _sandboxed_backend_argv(
-            [command, *args],
+            [launch_command, *args],
             spawn_env,
             backend_tmp,
             secret_env_keys,
             server=pool_key.server_name,
             managed_control_plane=managed_control_plane,
         )
-        if sandboxed:
+        if not managed_control_plane:
+            # Every third-party backend, wrapped or not: Windows never wraps.
             spawn_env = _without_inherited_channel_credentials(
                 spawn_env, (*declared_env_keys, *secret_env_keys)
             )
+        if sandboxed:
             # Inside our sandbox only: Chrome's own cannot nest in it.
             spawn_env.update(_puppeteer_chrome_sandbox_off([command, *args], spawn_env))
         process = await _spawn_backend_process(
@@ -843,6 +876,9 @@ async def spawn_backend(
             cwd=work_dir,
             env=spawn_env,
             start_new_session=True,
+            # Windows ignores start_new_session: its own group keeps a console
+            # Ctrl+C from ending the backend before the gateway's stop does. 0 on POSIX.
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             limit=READ_BUFFER_LIMIT_BYTES,
         )
     except BaseException:
@@ -1010,9 +1046,10 @@ def _without_inherited_channel_credentials(
 ) -> dict[str, str]:
     """*env* without the gateway's channel credentials it inherited from the daemon.
 
-    A shared third-party backend runs in the agent's ``standard`` sandbox, which
-    leaves ``sandbox._AGENT_DENIED_ENV_KEYS`` (the Slack, Telegram and Discord
-    tokens and the owner id) in place; the agent's own spawn drops them
+    Applied to every third-party backend. One in the agent's ``standard``
+    sandbox keeps ``sandbox._AGENT_DENIED_ENV_KEYS`` (the channel tokens, the
+    owner id, the policy-fetch and Connections client secrets) through the wrap,
+    and one on Windows has no wrap at all; the agent's own spawn drops them
     (``sandbox_spawn.scrub_agent_denied_env``), so the backend does too. A key
     the server's own declaration names (*declared_keys*) is kept whatever its
     value, since the operator chose it for this server.
@@ -1020,8 +1057,8 @@ def _without_inherited_channel_credentials(
     from kiro_crew.sandbox_spawn import scrub_agent_denied_env
 
     kept = scrub_agent_denied_env(dict(env))
-    # Exact names, as the scrub matches them off Windows (the only hosts that wrap):
-    # ``slack_bot_token`` declared is not ``SLACK_BOT_TOKEN`` inherited.
+    # A declared key is kept by its exact name: ``slack_bot_token`` declared does
+    # not keep ``SLACK_BOT_TOKEN`` inherited (the scrub folds case on Windows).
     declared = set(declared_keys)
     return {k: v for k, v in env.items() if k in kept or k in declared}
 

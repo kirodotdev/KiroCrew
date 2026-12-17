@@ -38,6 +38,7 @@ logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.transcript_binding import arm_project_reset
+    from kiro_crew.hooks import unc_root_refused
     from kiro_crew.sandbox import voice_runtime_workspace_conflict
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
@@ -72,6 +73,10 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         _push(state)
         return "Project cleared. The next message cold-starts with no project scope."
     expanded = os.path.expanduser(project)
+    # Lexical, before anything resolves the text: on Windows, resolving a
+    # share spelling (any two leading separators) contacts the named host.
+    if await asyncio.to_thread(unc_root_refused, expanded):
+        raise _DirectiveDenied("Error: the project must be a local directory, not a network share.")
 
     def _validate() -> tuple[str, str | None, bool]:
         """Resolve + classify the path on a worker thread.
@@ -870,8 +875,9 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
         # No turn in flight, so no positional tail to steal: write it now.
         slot.append(role=SECTION_MARKER_ROLE, content=content, cls="", broadcast=True, meta=meta)
         return (
-            f"Section end recorded{f' — {label}' if label else ''}. It is not shown "
-            "in the transcript yet. No model context was dropped."
+            f"Section end recorded{f' — {label}' if label else ''}. "
+            "It is shown only when the user turns on Show section markers. No model "
+            "context was dropped."
         )
 
     if len(slot._deferred_notes) >= _MAX_DEFERRED_NOTES:
@@ -915,8 +921,8 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
     )
     return (
         f"Section end queued{f' — {label}' if label else ''}; it is recorded when "
-        "this turn ends. It is not shown in the transcript yet. No model context "
-        "is dropped."
+        "this turn ends. It is shown only when the user turns on Show section "
+        "markers. No model context is dropped."
     )
 
 
@@ -983,6 +989,7 @@ def _nothing_to_do(
     producer_is_self_wake: bool,
     producer_is_channel: bool,
     producer_reply_optional: bool = False,
+    producer_reply_owed: bool = False,
 ) -> DirectiveOutcome:
     """Record the deliberate quiet end of this turn.
 
@@ -999,7 +1006,9 @@ def _nothing_to_do(
     before this directive existed. A channel turn is refused too, because the
     channel driver cannot yet tell a human's message from a loop's wake — the
     conservative answer until it carries that provenance; the patrol then gets
-    the pre-existing "ended without a closing reply" notice, not silence.
+    the pre-existing "ended without a closing reply" notice, not silence. A
+    Regenerate (``producer_reply_owed``) is refused whoever opened the row it
+    re-runs: someone pressed it to get a new answer.
 
     No slot or surface gate otherwise: the quiet end mutates nothing, so there
     is no effect a wrong identity could misdirect. The outcome text is what the
@@ -1009,7 +1018,9 @@ def _nothing_to_do(
     card and no continuation for a turn that ends here.
     """
     opened_by_person = producer_is_user_facing or producer_is_channel
-    if opened_by_person and not (producer_is_self_wake or producer_reply_optional):
+    if producer_reply_owed or (
+        opened_by_person and not (producer_is_self_wake or producer_reply_optional)
+    ):
         raise _DirectiveDenied(QUIET_END_REFUSED_USER_TURN)
     note = str(args.get("note") or "").strip()
     text = QUIET_END_OUTCOME_PREFIX if not note else f"{QUIET_END_OUTCOME_PREFIX} {note}"

@@ -66,10 +66,12 @@ from kiro_crew.history import (
     memory_mode_from_header_line,
 )
 from kiro_crew.home_path_rewrite import (
+    _project_paths,
     _read_path_file,
     archive_home,
     rewrite_staged_paths,
     this_home,
+    unmoved_folders,
 )
 from kiro_crew.mcp_cron import _log_cron_denial, _vet_shell_command
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME, is_host_local_store_state
@@ -159,6 +161,7 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    _windows_cannot_write,
     adopt_archive_crons_name,
     host_local_installable,
 )
@@ -213,23 +216,29 @@ def _read_archive_object(path: Path) -> dict:
     return doc
 
 
-def _move_home_paths(snap: Path, summary: dict) -> frozenset[str]:
+def _move_home_paths(snap: Path, summary: dict) -> tuple[frozenset[str], dict[str, str]]:
     """Move the staged archive's saved folder paths from its home to this one.
 
     Before either mode copies anything, so both install the moved paths. `project_dir` is
     only read here, to work out the archive's home; a restore never installs it. Returns the
     file names of the staged transcripts whose folder could not be moved: such a chat
     opens in the default workspace, and `_merge_sessions` counts the ones it installs.
+    Beside them, when this home is unknown (Windows) and nothing moves, it returns the
+    saved project folders (`_project_paths`), not yet looked up: once its trees are
+    restored, the import counts the ones it installs that are not on this computer
+    (`unmoved_folders`) as ``home_paths_unmoved``. Else an empty dict.
     """
-    # This home first: when it is unknown (Windows) no path the archive names is looked at.
+    # This home first: when it is unknown, the archive's home is never worked out.
     new_home = this_home()
-    old_home = archive_home(snap) if new_home is not None else None
-    if old_home is None or new_home is None:
-        return frozenset()
+    if new_home is None:
+        return frozenset(), _project_paths(snap)
+    old_home = archive_home(snap)
+    if old_home is None:
+        return frozenset(), {}
     rewrite = rewrite_staged_paths(snap, old_home, new_home)
     if rewrite.moved:
         summary["home_paths_moved"] = rewrite.moved
-    return rewrite.cleared_chats
+    return rewrite.cleared_chats, {}
 
 
 def _workspace_dir_verdict(staged: Path, mc: Path) -> tuple[Path | None, str | None]:
@@ -421,7 +430,7 @@ def _merge_settings(
     Returns whether this call installed ``config.json``.
     """
     kept: list[str] = []
-    installed: list[bool] = []
+    config_restored = False
 
     def _keep(name: str, label: str, note: str = _KEPT_NOTE) -> None:
         kept.append(name)
@@ -430,6 +439,7 @@ def _merge_settings(
     incoming = portability_bots.archive_config_to_install(vetted)
     if isinstance(incoming, dict):
         target = mc / "config.json"
+        installed: list[bool] = []
 
         def _install_if_absent(_current: dict) -> dict | None:
             # Inside the config lock: a writer that created the file first wins.
@@ -446,11 +456,11 @@ def _merge_settings(
             try:
                 update_config_locked(target, mutate=_install_if_absent)
             except (ConfigReadError, ConfigWriteRefused, OSError) as exc:
-                installed.clear()  # decided under the lock, but the write did not land
                 _skip_setting(summary, "config", str(exc))
             else:
                 if installed:
                     summary["items"].append("config (restored)")
+                    config_restored = True
                 else:
                     _keep("config.json", "config")
 
@@ -501,7 +511,7 @@ def _merge_settings(
 
     if kept:
         summary["settings_kept"] = kept
-    return bool(installed)
+    return config_restored
 
 
 def _listing(directory: Path) -> dict[str, os.DirEntry]:
@@ -643,13 +653,14 @@ def _merge_sessions(
     installed transcripts are in *cleared*, the ones whose folder `_move_home_paths`
     dropped (left out when none). Copy failures roll back only this call's
     files under the stem lock and use the existing items/refused_merges reporting.
-    An archive without a ``sessions/`` tree records nothing.
+    An archive without a ``sessions/`` tree records nothing. Returns the file names
+    of the transcripts it installed.
 
     With *member_stem_allowed*, a member's DM-thread transcript is installed only when
     the predicate accepts its stem (an imported Bot's slot; a stem whose slug is a reserved
     Bot's installs as any chat); any other is withheld, counted in
     ``sessions_member_withheld`` unless already here. ``None`` judges it like any other chat.
-    *sessions_listing* is the import's one ``sessions/`` listing. Returns the stems installed.
+    *sessions_listing* is the import's one ``sessions/`` listing.
     """
     if not _real_dir(_listing(snap).get(SESSIONS_DIR_NAME)):
         return frozenset()
@@ -735,7 +746,7 @@ def _merge_sessions(
                             )
                         continue
                 added += 1
-                installed.add(stem)
+                installed.add(name)
                 if name in cleared:
                     project_cleared += 1
     summary["sessions_added"] = added
@@ -986,10 +997,13 @@ def apply_import_zip(
             if unmoved:
                 raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
+        unmoved_saved: dict[str, str] = {}
+        # The folders in `unmoved_saved` that a config or chat this import installs names.
+        unmoved_installed: set[str] = set()
         if memory_only:
             summary["components"] = ["memory"]
         else:
-            cleared = _move_home_paths(snap, summary)
+            cleared, unmoved_saved = _move_home_paths(snap, summary)
 
         # Re-vet imported cron commands before ANY path below consumes
         # crons.json (merge, copy, or replace). An import archive is
@@ -1113,6 +1127,10 @@ def apply_import_zip(
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
+            # Replace installs each config document that passed the vetting.
+            unmoved_installed.update(
+                folder for name, folder in unmoved_saved.items() if name in vetted_settings
+            )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
         else:
@@ -1183,6 +1201,8 @@ def apply_import_zip(
                     summary["items"].append("hooks (skipped, already exists)")
 
             config_installed = _merge_settings(mc, vetted_settings, summary, channel_settings)
+            if config_installed and "config.json" in unmoved_saved:
+                unmoved_installed.add(unmoved_saved["config.json"])
 
             if (snap / "notifications.jsonl").is_file():
                 if (mc / "notifications.jsonl").is_file():
@@ -1271,7 +1291,7 @@ def apply_import_zip(
         bots = None if memory_only else portability_bots.prepare_bots(mc, roster, pre)
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
-        installed_stems = _merge_sessions(
+        chats = _merge_sessions(
             snap,
             mc,
             summary,
@@ -1286,9 +1306,14 @@ def apply_import_zip(
                 mc,
                 summary,
                 bots=bots,
-                installed_stems=installed_stems,
+                installed_stems={stem for name in chats if (stem := _chat_stem(name))},
                 allow_unpinned=not staging_pinned,
             )
+        unmoved_installed.update(folder for name, folder in unmoved_saved.items() if name in chats)
+        # Looked up only now that every tree this import restores is in place.
+        absent = unmoved_folders(unmoved_installed)
+        if absent:
+            summary["home_paths_unmoved"] = len(absent)
 
     if agent_templates and not memory_only:
         _install_agent_templates(zip_path, sorted(set(agent_templates)), summary)
@@ -1395,11 +1420,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.portability_templates import (  # noqa: F401
         _MANAGED_TEMPLATES,
+        _PREVIEW_DECLARED_KEYS,
+        _PREVIEW_DECLARES_MAX_CHARS,
         _SUBAGENT_REF_KEYS,
         _TEMPLATE_STEM_RE,
         _UNREADABLE_MEMBER,
         _archive_agent_templates,
         _clip,
+        _declared,
         _installed_specs,
         _installed_template_names,
         _template_refs_in_spec,

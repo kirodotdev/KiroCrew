@@ -162,6 +162,9 @@ def make_runtime(tmp_path: Path, setattr) -> lr.LocalModelRuntime:
     (servers / _model().requirements).write_text("", encoding="utf-8")
     setattr(lr, "SERVERS_DIR", servers)
     setattr(lr, "STOP_GRACE_SECS", 5)
+    # The suite host's glibc is not the subject: one older than the presets' torch
+    # needs would end every activation before the weights step.
+    setattr(lr, "host_glibc_too_old", lambda: None)
     # The OS sandbox wrapper is shared infrastructure with its own per-platform suite;
     # everything after it -- the Popen flags, the stdin pipe, the log -- is this module's.
     setattr(lr, "sandboxed_spawn_argv", lambda argv, **_: (list(argv), dict(os.environ), None))

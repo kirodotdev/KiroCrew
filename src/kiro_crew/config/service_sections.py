@@ -119,6 +119,8 @@ class MessagingConfig:
             "DM Daily Reset Hour",
             "Local-time hour (0-23) at which the next DM starts a fresh session "
             "generation once per day. -1 (default) disables daily reset.",
+            min=-1,
+            max=23,
         ),
     )
     queue_mode: str = field(
@@ -490,6 +492,8 @@ class WorkLedgerConfig:
             "is 27), so raise it only where concurrency is already capped per level. "
             "Lowering it does not touch ledgers already open: new ledgers and new items "
             "at the levels it removes are refused.",
+            min=WORK_MAX_DEPTH_MIN,
+            max=WORK_MAX_DEPTH_MAX,
         ),
     )
     remote_dispatch: bool = field(

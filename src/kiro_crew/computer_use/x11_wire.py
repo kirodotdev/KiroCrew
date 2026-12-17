@@ -28,6 +28,7 @@ import socket
 import stat
 import struct
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -62,6 +63,7 @@ PROTOCOL_MINOR = 0
 
 # Core request opcodes.
 OP_GET_WINDOW_ATTRIBUTES = 3
+OP_CONFIGURE_WINDOW = 12
 OP_GET_GEOMETRY = 14
 OP_QUERY_TREE = 15
 OP_INTERN_ATOM = 16
@@ -81,6 +83,12 @@ OP_GET_KEYBOARD_MAPPING = 101
 OP_GET_MODIFIER_MAPPING = 119
 
 # Extension names and minor opcodes.
+#: ConfigureWindow value-mask bits: the window's x and y in its parent.
+CONFIGURE_X = 0x1
+CONFIGURE_Y = 0x2
+_INT16_MIN = -0x8000
+_INT16_MAX = 0x7FFF
+
 EXT_XTEST = "XTEST"
 EXT_XRES = "X-Resource"
 EXT_XWAYLAND = "XWAYLAND"
@@ -196,8 +204,22 @@ class X11ConnectError(X11Error):
 class X11ForeignSocket(X11ConnectError):
     """The display's abstract socket belongs to another user, and its path answered nothing.
 
-    ``linux_session`` gives it its own refusal, so the operator learns why.
+    Also raised at once when a display has a peer guard (:func:`register_peer_guard`)
+    and the listener a candidate reached fails it. ``linux_session`` gives it its own
+    refusal, so the operator learns why.
     """
+
+
+class X11RefusedSocket(X11ConnectError):
+    """The display's abstract listener was not used, and its path answered nothing.
+
+    ``reason`` is ``desktop_peer``'s phrase for it: the agent's sandbox started it, or
+    where it was started could not be read. ``linux_session`` names it in its refusal.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class X11AuthError(X11Error):
@@ -364,7 +386,12 @@ def _read_regular_file(path: str, limit: int) -> bytes | None:
     plain open with no deadline, so it is opened non-blocking and judged by
     ``fstat`` before anything is read.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -785,6 +812,46 @@ class _Wire:
 
 # Connection.
 
+#: Given a connected socket before any byte is sent; only ``True`` lets it be used.
+PeerGuard = Callable[[socket.socket], bool]
+
+_peer_guards: dict[int, PeerGuard] = {}  # process-cache-ok: each entry is removed by its owner
+_peer_guards_lock = threading.Lock()
+
+
+def register_peer_guard(number: int, guard: PeerGuard) -> Callable[[], None]:
+    """Make *guard* decide every listener used for display *number*; returns its unregister.
+
+    While it is registered, :func:`connect_socket` hands each socket that connects for
+    that display to *guard* before a byte is sent. A guard that answers anything but
+    ``True``, or raises, closes the socket and raises :class:`X11ForeignSocket` at
+    once, without trying the next candidate; a socket that passes is used without the
+    abstract-name checks. A later registration for the same number replaces this one,
+    and the returned unregister removes only this guard. Displays with no guard
+    connect as before.
+    """
+    with _peer_guards_lock:
+        _peer_guards[number] = guard
+
+    def unregister() -> None:
+        with _peer_guards_lock:
+            if _peer_guards.get(number) is guard:
+                del _peer_guards[number]
+
+    return unregister
+
+
+def _peer_guard(number: int) -> PeerGuard | None:
+    with _peer_guards_lock:
+        return _peer_guards.get(number)
+
+
+def _guard_passes(guard: PeerGuard, sock: socket.socket) -> bool:
+    try:
+        return guard(sock) is True
+    except Exception:  # noqa: BLE001 -- a guard that cannot answer refuses
+        return False
+
 
 def connect_socket(
     display: DisplayAddress,
@@ -801,11 +868,15 @@ def connect_socket(
 
     Any local user can bind an abstract name the X server has not, and the setup
     request carries the session's cookie. So the abstract socket is kept only when
-    the kernel says its listener runs as this process's uid or as root; any other
-    listener, or one whose uid cannot be read, is closed before a byte is sent and
-    the path is tried. The path is not checked: it lives in the root-owned sticky
-    socket directory, where no other user can replace a running display's socket,
-    and an X server another account runs must stay reachable there.
+    the kernel says its listener runs as this process's uid or as root, and, for this
+    uid, ``desktop_peer`` finds nothing against it: a process the agent's sandbox
+    started can bind the name too. Any other listener, or one whose uid cannot be
+    read, is closed before a byte is sent and the path is tried. The path is not
+    checked: it lives in the root-owned sticky socket directory, where no other user
+    can replace a running display's socket, and an X server another account runs, or
+    one a container's backend cannot read the namespace of, must stay reachable there.
+    A display with a peer guard (:func:`register_peer_guard`) is decided by its guard
+    alone, on whichever candidate connects first.
     """
     family = getattr(socket, "AF_UNIX", None)
     label = f"display :{display.number}"
@@ -818,7 +889,9 @@ def connect_socket(
         abstract = sys.platform.startswith("linux")
     path = f"{socket_dir}/X{display.number}"
     candidates = (["\0" + path] if abstract else []) + [path]
-    refused = False
+    guard = _peer_guard(display.number)
+    foreign = False
+    refused = ""
     for address in candidates:
         remaining = deadline - clock()
         if remaining <= 0:
@@ -833,12 +906,27 @@ def connect_socket(
         except OSError:
             sock.close()
             continue
-        if address.startswith("\0") and not _listener_is_ours(sock):
+        if guard is not None:
+            if _guard_passes(guard, sock):
+                return sock
             sock.close()
-            refused = True
-            continue
+            raise X11ForeignSocket(f"the listener of {label} is not the X server it belongs to")
+        if address.startswith("\0"):
+            if not _listener_is_ours(sock):
+                sock.close()
+                foreign = True
+                continue
+            refused = _sandbox_refusal(sock)
+            if refused:
+                sock.close()
+                continue
         return sock
     if refused:
+        raise X11RefusedSocket(
+            f"the abstract socket of {label} was not used, and nothing is listening at its path",
+            refused,
+        )
+    if foreign:
         raise X11ForeignSocket(
             f"the abstract socket of {label} belongs to another user, "
             "and nothing is listening at its path"
@@ -850,6 +938,14 @@ def _listener_is_ours(sock: socket.socket) -> bool:
     """The kernel says the listener on *sock* runs as this process's uid or as root."""
     peer = platform_compat.unix_socket_peer_uid(sock)
     return peer is not None and peer in (platform_compat.effective_uid(), 0)
+
+
+def _sandbox_refusal(sock: socket.socket) -> str:
+    """``desktop_peer``'s reason not to use the abstract listener on *sock*, or ``""``."""
+    # Imported here: desktop_peer builds its X probe on this module.
+    from kiro_crew.computer_use import desktop_peer
+
+    return desktop_peer.socket_refusal(sock, uid=None)
 
 
 class X11Connection:
@@ -1119,6 +1215,16 @@ class X11Connection:
     ) -> None:
         self._void(_pack("<BBHII", OP_SET_INPUT_FOCUS, revert_to, 3, window, time))
 
+    def move_window(self, window: int, x: int, y: int) -> None:
+        """ConfigureWindow with x and y only: *window* moves to (*x*, *y*) in its parent.
+
+        No size, border, sibling or stacking change, and nothing about the pointer.
+        """
+        if not (_INT16_MIN <= x <= _INT16_MAX and _INT16_MIN <= y <= _INT16_MAX):
+            raise ValueError("a window position must fit 16 bits")
+        mask = CONFIGURE_X | CONFIGURE_Y
+        self._void(_pack("<BxHIH2xii", OP_CONFIGURE_WINDOW, 5, window, mask, x, y))
+
     def grab_keyboard(self, window: int) -> int:
         """GrabKeyboard of *window* with both modes asynchronous; the reply status.
 
@@ -1332,3 +1438,28 @@ def open_display(
     return X11Connection.handshake(
         sock, screen=address.screen, cookie=cookie, deadline=deadline, clock=clock
     )
+
+
+def admits_without_auth(
+    display: DisplayAddress,
+    *,
+    deadline: float,
+    clock: Clock = time.monotonic,
+    socket_dir: str = X11_UNIX_DIR,
+) -> bool:
+    """Whether the server for *display* completes a setup that carries no cookie.
+
+    An X server that could not read its authority keeps running and lets every local
+    client in, so the private desktop checks this before it publishes a display, and
+    a server that admits this setup is not used. The connect goes through
+    :func:`connect_socket`, so a registered peer guard holds. Failed and Authenticate
+    are ``False``; any other end of the setup raises as :meth:`X11Connection.handshake`
+    does.
+    """
+    sock = connect_socket(display, deadline=deadline, clock=clock, socket_dir=socket_dir)
+    try:
+        conn = X11Connection.handshake(sock, screen=0, cookie=None, deadline=deadline, clock=clock)
+    except X11AuthError:
+        return False
+    conn.close()
+    return True

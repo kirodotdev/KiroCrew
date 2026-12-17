@@ -280,12 +280,14 @@ def test_the_driver_still_reports_a_button_that_never_comes_up(desk: Desk) -> No
 
 
 def _service_click(svc: ComputerUseService, app: Any) -> str:
-    return svc.click(app, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0)))
+    return svc.click(
+        app, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0)), session_key=None
+    )
 
 
 def _service_drag(svc: ComputerUseService, app: Any) -> str:
     req = DragRequest(start=(150.0, 100.0), end=(250.0, 200.0), method=CLICK_METHOD_GLOBAL)
-    return svc.drag(app, req)
+    return svc.drag(app, req, session_key=None)
 
 
 @pytest.mark.parametrize(

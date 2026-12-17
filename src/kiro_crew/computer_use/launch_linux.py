@@ -26,11 +26,16 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
+from kiro_crew.bounded_read import bounded_read_regular_file
+from kiro_crew.computer_use import desktop_env, desktop_session, x11_wire
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -52,10 +57,18 @@ SYMLINKED_DIR_ROOTS: dict[str, str] = {
     "/var/lib/flatpak/exports/share/applications": "/var/lib/flatpak",
 }
 
+#: What ``/proc/<pid>/exe`` ends with once the program file was replaced or removed.
+_DELETED_SUFFIX = " (deleted)"
+#: Bytes of a ``.flatpak-info`` read, far more than one holds.
+_FLATPAK_INFO_BYTES = 64 * 1024
 #: The PATH an Exec program is resolved on. Never the gateway's own PATH.
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
 MAX_SUGGESTIONS = 5
+#: Programs that start an app in a sandbox of their own (:func:`runs_own_sandbox`).
+_OWN_SANDBOX_RUNNERS = frozenset({"flatpak", "snap"})
+#: Where Snap keeps its programs and apps.
+_SNAP_ROOTS = ("/snap/", "/var/lib/snapd/")
 
 _FIELD_CODE_RE = re.compile(r"%%|%[fFuUdDnNickvm]")
 
@@ -67,6 +80,12 @@ ERR_UNSAFE_PROGRAM = (
     "'{name}' cannot be launched: its program is not a root-owned file on the system "
     "path ({detail})"
 )
+ERR_FLATPAK_DISPLAY = (
+    "'{name}' was not started: it is a Flatpak app, which reaches the X display through "
+    "the display's socket file, and {detail}"
+)
+_DISPLAY_FILE_OTHER = "a process other than the X server answers at that file"
+_DISPLAY_FILE_UNKNOWN = "the process that answers at that file cannot be identified from here"
 
 
 @dataclass(frozen=True)
@@ -86,7 +105,7 @@ def _secure_owner(path: Path) -> bool:
     return st.st_uid == 0 and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
 
 
-def _secure_chain(path: Path) -> bool:
+def secure_chain(path: Path) -> bool:
     """*path* and each directory above it are root-owned and not group/other-writable."""
     current = path
     while True:
@@ -156,7 +175,7 @@ def _entry_file(path: Path, link_root: "str | None") -> "Path | None":
     base = Path(link_root)
     if base not in target.parents or not target.is_file():
         return None
-    if not _secure_owner(target) or not _secure_chain(target.parent):
+    if not _secure_owner(target) or not secure_chain(target.parent):
         return None
     return target
 
@@ -169,7 +188,7 @@ def installed_apps(
     seen: dict[str, DesktopEntry] = {}
     for directory in dirs:
         root = Path(directory)
-        if not root.is_dir() or not _secure_chain(root):
+        if not root.is_dir() or not secure_chain(root):
             continue
         try:
             names = sorted(os.listdir(root))
@@ -201,7 +220,7 @@ def resolve_program(program: str) -> str:
     real = Path(os.path.realpath(candidate))
     if not real.is_file() or not os.access(real, os.X_OK):
         raise ValueError("not an executable file")
-    if not _secure_chain(real):
+    if not secure_chain(real):
         raise ValueError("owned by a non-root user or writable by others")
     return str(real)
 
@@ -296,22 +315,74 @@ def executed_name(target: str) -> str:
     return os.path.basename(program)
 
 
+def _named_programs(target: str) -> list[str]:
+    """The programs *target* names: the vetted path, ``argv[0]``, and the program an
+    ``env`` wrapper runs."""
+    program, _, rest = target.partition("\0")
+    argv = rest.split("\0") if rest else []
+    named = [program]
+    if argv:
+        named.append(argv[0])
+        if os.path.basename(argv[0]) == "env":
+            inner = _wrapped(argv, 1)
+            if inner:
+                named.append(inner)
+    return named
+
+
+def runs_own_sandbox(target: str) -> bool:
+    """Whether *target* starts its app through Flatpak or Snap.
+
+    Either one runs the app in a sandbox of its own, which reaches the display and the
+    session bus by a socket path, so the private desktop refuses both. *target* is
+    :func:`resolve_target`'s: the vetted program's real path, then the entry's argv.
+    Each program it names (that path, ``argv[0]``, and the program an ``env`` wrapper
+    runs) is judged by its name and by its path: the real path names Snap's own
+    program even for a ``/snap/bin`` link, and an entry Snap exports runs its
+    ``/snap/bin`` link through ``env``.
+    """
+    return any(
+        os.path.basename(path) in _OWN_SANDBOX_RUNNERS or path.startswith(_SNAP_ROOTS)
+        for path in _named_programs(target)
+    )
+
+
 def target_identity(target: str, display: str) -> LaunchIdentity:
     return LaunchIdentity(display=display, key=launch_key(target.split("\0")[1:]))
+
+
+def exe_name(pid: int, *, proc_root: str = "/proc") -> str:
+    """The basename of the program file *pid* runs (``/proc/<pid>/exe``), or ``""``.
+
+    A program file replaced while it runs, as a package upgrade does, reads with a
+    ``" (deleted)"`` suffix, which is taken off.
+    """
+    if pid <= 0:
+        return ""
+    try:
+        target = os.readlink(os.path.join(proc_root, str(pid), "exe"))
+    except OSError:
+        return ""
+    if target.endswith(_DELETED_SUFFIX):
+        target = target[: -len(_DELETED_SUFFIX)]
+    return os.path.basename(target)
 
 
 def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     """The Flatpak app id *pid* runs as (``name=`` in its ``.flatpak-info``), or ``""``.
 
     Flatpak writes that file into every sandbox it starts; a process outside a
-    Flatpak sandbox has none. *proc_root* is where ``/proc`` is read, for tests.
+    Flatpak sandbox has none. The path is inside the process's own root, which it
+    controls, so a FIFO there must not park the caller: only a regular file is read.
+    *proc_root* is where ``/proc`` is read, for tests.
     """
     if pid <= 0:
         return ""
     info = os.path.join(proc_root, str(pid), "root", ".flatpak-info")
     try:
-        with open(info, encoding="utf-8", errors="replace") as fh:
-            text = fh.read(65536)
+        text = bounded_read_regular_file(info, _FLATPAK_INFO_BYTES).decode(
+            "utf-8", errors="replace"
+        )
     except OSError:
         return ""
     in_application = False
@@ -324,8 +395,86 @@ def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     return ""
 
 
-def spawn_detached(target: str, env: "dict[str, str] | None" = None) -> None:
-    """Start *target* (from :func:`resolve_target`) detached, with no extra arguments."""
+def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The environment a launched app starts with, from the gateway's *base*.
+
+    The desktop allowlist of :func:`desktop_env.desktop_env` alone, so the app never
+    inherits ``NO_AT_BRIDGE`` or another switch's bridge-off value and starts with
+    its accessibility bridge on, and
+    ``PATH`` is :data:`SYSTEM_PATH`, never the gateway's: a bare name inside a
+    root-owned launcher must not resolve to a file the agent wrote. Both Linux
+    launch paths, the built-in driver's and the downloaded driver's, build it here.
+    """
+    return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
+
+
+def _listener(address: str) -> "tuple[int, int] | None":
+    """``(pid, uid)`` of the process that listens at unix *address*, ``None`` when
+    nothing listens there, and pid ``0`` when the kernel does not say who does or the
+    connect fails any other way, as to a listener whose queue is full. The connect
+    never waits, and nothing is sent."""
+    family = getattr(socket, "AF_UNIX", None)
+    if family is None:
+        return None
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setblocking(False)
+        try:
+            sock.connect(address)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        except OSError:
+            return (0, -1)
+        return platform_compat.unix_socket_peer_credentials(sock) or (0, -1)
+
+
+def _flatpak_display_refusal(target: str, env: Mapping[str, str]) -> str:
+    """Why a Flatpak *target* must not start on *env*'s X11 display, or ``""``.
+
+    Flatpak hands its app the display's socket file, not the abstract name every
+    other client reaches first, and the file sits in a directory every account can
+    write. So when the abstract name answers, a listener at the file must be the same
+    process: both numbers are the kernel's record of each ``listen()``, and another
+    process's can match the X server's only if the number was reused between the two.
+    Without an abstract name every client reaches the file, and with nothing listening
+    at the file the app reaches no one through it, so either launch is left as it is;
+    so is a Wayland session, which this does not check.
+    """
+    if not any(os.path.basename(path) == "flatpak" for path in _named_programs(target)):
+        return ""
+    if desktop_session.env_facts(env).wayland:
+        return ""
+    try:
+        number = x11_wire.parse_display(env.get("DISPLAY", "")).number
+    except x11_wire.X11DisplayError:
+        return ""
+    path = os.path.join(x11_wire.X11_UNIX_DIR, f"X{number}")
+    # The file first: with nothing listening there the abstract name is never
+    # connected to, as an X server with no other client resets when that closes.
+    held = _listener(path)
+    if held is None:
+        return ""
+    server = _listener("\0" + path)
+    if server is None:
+        return ""
+    if server[0] <= 0 or held[0] <= 0:
+        detail = _DISPLAY_FILE_UNKNOWN
+    elif held != server:
+        detail = _DISPLAY_FILE_OTHER
+    else:
+        return ""
+    return ERR_FLATPAK_DISPLAY.format(name=launch_key(target.split("\0")[1:]), detail=detail)
+
+
+def spawn_detached(target: str, env: Mapping[str, str]) -> None:
+    """Start *target* (from :func:`resolve_target`) detached, with no extra arguments.
+
+    *env* is the whole environment the app gets (:func:`spawn_env`); nothing of the
+    gateway's own environment is inherited. A Flatpak app whose X11 display socket
+    file is not the X server's own is refused (:func:`_flatpak_display_refusal`).
+    """
+    refusal = _flatpak_display_refusal(target, env)
+    if refusal:
+        raise ComputerUseError(refusal)
     program, *argv = target.split("\0")
     subprocess.Popen(  # noqa: S603 - argv is a vetted, root-owned desktop entry
         argv or [program],
@@ -343,6 +492,7 @@ def spawn_detached(target: str, env: "dict[str, str] | None" = None) -> None:
 __all__ = [
     "DesktopEntry",
     "SYSTEM_APPLICATION_DIRS",
+    "exe_name",
     "executed_name",
     "flatpak_app_id",
     "installed_apps",
@@ -350,7 +500,9 @@ __all__ = [
     "parse_entry",
     "resolve_program",
     "resolve_target",
+    "runs_own_sandbox",
     "spawn_detached",
+    "spawn_env",
     "strip_field_codes",
     "target_identity",
 ]

@@ -14,9 +14,10 @@ How you talk to the Gateway depends on where your code runs:
   section below.
 - **Python apps / external CLI tools / services** — use the standalone
   `kirocrew-client` package, carried in this repository under
-  `packages/kirocrew-client-py/`. It is async (`aiohttp`) and has no dependency on
-  the Kiro Crew main package, but it is not published to PyPI — use it from a source
-  checkout. See the [Python Client](#python-client) section.
+  `packages/kirocrew-client-py/`. Its App Kit client is async (`aiohttp`), it also
+  carries a preview Crew API client, and it has no dependency on
+  the Kiro Crew main package. It is released to PyPI as a pre-release
+  (`pip install kirocrew-client==1.0.0a1`). See the [Python Client](#python-client) section.
 - **Node.js / Electron apps** — call the Gateway REST/WS endpoints directly via
   `fetch()` / a WebSocket. Selected endpoint paths are in
   [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -25,12 +26,11 @@ There is no published TypeScript gateway-client npm package, and none is planned
 here — the camelCase names used throughout the sections below are **labels for
 Gateway endpoints**, not callable methods. Read them as endpoint identifiers.
 The `@kirocrew/app-sdk` hooks are real and callable — see the next section; they
-resolve from the host import map. The `kirocrew-client` Python package is **not
-published**: it lives in this repository under `packages/kirocrew-client-py/`, is
-outside the installed distribution, and has no release on PyPI, so `pip install
-kirocrew-client` does not work. Use it from a source checkout, or call the
-endpoints directly with `fetch` or `aiohttp`. Its method list is in
-[Python Client](#python-client).
+resolve from the host import map. The `kirocrew-client` Python package lives in
+this repository under `packages/kirocrew-client-py/`, is outside the installed
+distribution, and is released to PyPI as a pre-release: `pip install
+kirocrew-client==1.0.0a1`. You can also call the endpoints directly with `fetch` or
+`aiohttp`. Its method list is in [Python Client](#python-client).
 
 ## App SDK Hooks (dashboard UI)
 
@@ -1133,7 +1133,8 @@ instance can limit the key to the Table API and `GET`.
   front of an instance, or another ServiceNow cloud's domain, is refused.
 - **One table.** `scope` is `incident`, `problem`, `change_request`, `sc_req_item` or
   `sc_task`; anything else is refused. The gateway fixes the field list, ordering
-  (`sort`, `order`) and paging.
+  (`sort`, `order`, then `sys_id` in the same direction, so records with the same time
+  keep one order across pages) and paging.
 - **`raw`** is an encoded query, ANDed after the structured filters (including the
   default `state: 'open'`; send `state: 'all'` for closed records too). Each term is
   `<field><operator><value>` with a lower-case column of the table itself (no
@@ -1389,6 +1390,64 @@ session's messages, the cron list or the subagent list through `useAppApi()`
 A built-in page gets every member as the dashboard has it; outside an app every member
 refuses.
 
+## Composer Spot
+
+`useComposerSpots()` gives your [startup component](manifest-reference.md) (`ui.startup`)
+its own box just right of the send button in the main chat page's docked composer, and
+tells it which session that composer shows, whether the draft is empty and whether the
+composer is offering a send. It needs `APP_SDK_LEVEL >= 99` and no `permissions.api`
+entry. It grants nothing: it cannot send, change the draft or read what is in it. The box
+is display-only, because an app never sends for the person from beside send. While
+your startup component that calls the hook is mounted, its `useAppApi()` client may
+read anything it declares but may write only to your app's own `/api/apps/<name>/`
+routes; any other `POST`, `PUT`, `PATCH` or `DELETE` rejects with
+`AppApiPermissionError`. [`useHostSessions()`](#host-sessions) `send`, `decide` and
+`create` reject the same way (`can.send`, `can.decide` and `can.create` are `false`),
+and so do `useChatLauncher().createChat` and an `openChat` that would send. A draft-only `openChat` (`autoSend: false`, a `memoryMode` or
+`sessionFolder: false`) still works. This is an SDK guardrail, not a server boundary:
+a raw `fetch` from the same origin is outside what the SDK can stop.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+import { createPortal } from 'react-dom'
+
+const spots = sdk.useComposerSpots?.() ?? []
+// One entry per docked composer on screen; today zero or one.
+return <>{spots.map(spot => spot.box && spot.canSend && spot.empty
+  && createPortal(<QuickPromptsList />, spot.box))}</>
+```
+
+| Field | Meaning |
+|---|---|
+| `box` | Your own `HTMLElement`, or `null` when the cap dropped your app (and for the moment before the host has drawn it). Render into it with `createPortal`. |
+| `dropped` | `'cap'` when two other apps hold the boxes; absent otherwise. |
+| `sessionKey` | The session the composer shows: the `key` `useHostSessions` lists it under. |
+| `empty` | No text, files, session references or quote in the draft, and no IME composition open. |
+| `canSend` | The send slot offers send, Resume, Stop or steer. False while a terminal command is in the composer, another tab holds the typing lock or a compaction holds the session: hide your content then. |
+
+The hook returns `[]` everywhere but a startup component, and wherever the main chat page
+draws no dock: an embedded or pop-out chat page, Split View, a new chat with no session
+yet, and the phone layout. No other composer (a split pane, the side chat, a crew chat
+window, a Bot thread) has a box. Your component re-renders when a composer appears or
+goes, when it switches session, and when `empty` or `canSend` changes.
+
+- **At most two apps get a box**, the same cap session controls have. An app that holds
+  a box keeps it until its startup component unmounts; a box left over goes to the other
+  calling apps in the order they first called. Apps that first call in the same render
+  are taken in name order.
+- **A dropped app is told.** Its entry has `box: null` and `dropped: 'cap'`.
+- **The host owns the box.** It is 32px square and clips what you draw
+  (`overflow: hidden; contain: layout paint`), so a `position: fixed` layer or anything
+  larger stays inside it. The host names it "&lt;your app&gt; controls" for assistive
+  technology and shows your app's name on hover and focus; nothing you draw changes
+  either. Put one control in it.
+- **Keys stay in the box.** A key or IME event inside it reaches your own handlers and
+  never the editor or the composer's shortcuts. After your control acts, the host puts
+  focus back in the editor only when the editor had it before and focus would otherwise
+  be lost, so your open menu keeps its focus.
+- Turning your app off, or the owner withdrawing its startup approval, unmounts your
+  startup component and its box goes with it.
+
 ## Browser Sites
 
 `useBrowserSites()` reads the pages your app's own agent may browse and lets your page
@@ -1503,6 +1562,56 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
+
+## Drafts
+
+An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
+`409 {"code": "owner_drafting", "retry_after"}` while a person has an open draft in that
+session, and nothing is queued; retry after `retry_after` seconds. Without the field a
+send is never held.
+
+`ChatEmbed` reports its own composer for its `slotKey`, as the chat page does: open from
+the person's first edit until the draft is sent or emptied, and for at most 60 seconds
+after the last key press. It reports only while your page is shown. You write no code
+for it. When the Gateway is full and does not hold that draft, the embed tells the
+person above the composer that app messages may arrive while they type.
+
+`useDraftReport()` is for drafts your page keeps for sessions whose embed is not
+mounted, such as a queue of cards that each keep an unsent reply. It needs
+`APP_SDK_LEVEL >= 95` and no `permissions.api` entry.
+
+```tsx
+import { useEffect } from 'react'
+import * as sdk from '@kirocrew/app-sdk'
+
+const reportDraft = sdk.useDraftReport?.()
+const hasDraft = keptText.trim() !== ''
+useEffect(() => {
+  if (!reportDraft || !hasDraft) return
+  reportDraft(sessionKey, true)
+  return () => reportDraft(sessionKey, false)
+}, [reportDraft, sessionKey, hasDraft])
+```
+
+- Call it from an effect or an event handler, never while rendering: a render that
+  never commits would leave its hold with nothing to clear it.
+- A session you report open stays open, with no idle lapse, until you report it
+  `false`, the component that called the hook unmounts, the tab's connection to the
+  Gateway closes, or 4 hours pass since the tab last sent it open. A reconnect reports
+  it again and starts a new 4 hours.
+- Report `false` as soon as the person sends that reply or discards it. Until you do,
+  for up to those 4 hours, every `hold_for_draft` send to that session, from any app,
+  gets the 409. A sender should bound its retries and give up or tell the person after
+  a few.
+- To hold one draft past 4 hours, report it `false` and then `true` again. Reporting
+  `true` again while it is still held sends nothing to the Gateway.
+- You may hold several sessions at once, up to 64 per tab. A session the Gateway does
+  not have open holds nothing until it opens.
+- When the Gateway is full it does not hold a session you report open, and
+  `useDraftReport(onRefused)` calls `onRefused(sessionKey)`. Tell the person that sends
+  there will not wait. The tab sends that session again when you clear another kept
+  draft, report it open again, or the tab reconnects.
+- Only the session key and the open flag leave the browser, never the draft.
 
 ## Session Title Ready
 
@@ -1774,6 +1883,10 @@ a frontend consumer to extract:
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
 
+A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
+`text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
+fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.
+
 Two failure modes matter, and both are the consumer's responsibility. Render the text unparsed and
 the user reads machine syntax. Strip the marker without offering the choices and the user's options
 are **deleted** — worse than leaving them visible, because the text is gone too.
@@ -2014,7 +2127,7 @@ that genuinely needs live app state is supplied by the host as an entry.
 ## Gateway API Surface
 
 The sections below name the Gateway API surface by the method of the
-source-only `kirocrew-client` Python package that wraps each route.
+`kirocrew-client` Python package that wraps each route.
 [Method Reference](#method-reference) gives the route each method calls. From
 any other language, call the route directly — the paths are in
 [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -2071,7 +2184,8 @@ applies to both HTTP requests and WebSocket handshakes created by `create_ws()`.
 
 `get_slot_history` returns the slot read (`GET /api/chat/slots/{slot}`). Its
 `running` is `true` while a turn of the session is in flight, a turn still waiting
-to start (`admission_queued`) and a linked channel's turn included. A turn can end
+to start (`admission_queued` in Shared Crew fair admission, `background_queued` for
+a background-turn permit) and a linked channel's turn included. A turn can end
 while the sub-agents it started keep working, so the read also carries `activity`,
 the list of work the session still owns that the `session_status` agent tool
 returns for it (its kinds are in `docs/system-specs/modules/session-control.md`;
@@ -2536,8 +2650,10 @@ if await ctx.spawn.can_require(["tools_allowlist"], "player") == "ok":
 The only guarantee today is `tools_allowlist`: the model is offered only the tools the
 agent file lists, and no sub-agent tool. The manifest asks for it with
 `"permissions": {"harnessRequirements": ["tools_allowlist"]}`, which an install does not
-approve: it waits for the owner, as does a name an update adds. A name the host does not know
-is kept on disk and grants nothing.
+approve: it waits for the owner, as does a name an update adds. The install and update
+screens say what the app may ask for, and the owner approves it on the app's page, with the
+app's other waiting permissions. A name the host does not know is kept on disk and grants
+nothing.
 
 With `require`, the host checks the name, the owner's approval, and that the agent file is
 bounded: it lists its tools by literal name, with no `"*"`, no pattern (`*`, `?` or `[`
@@ -2954,6 +3070,49 @@ answer's status, or `pod.token` with the pod and the token's lifetime, never the
 credential. There is no MCP tool for it; an agent reaches a pod through your app's own
 tools or `kirocrew pod`.
 
+### Pull requests (`ctx.source`)
+
+Level 97. A pull request, and its checks, read through the dashboard's own provider
+cache, so your app never runs `gh` or `glab` for it and never holds a code site
+credential.
+Declare [`permissions.pullRequests`](manifest-reference.md) as `true`; the trust prompt
+and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.source` is `None` without it. Every call checks the
+declaration, the owner's approval and the owner's enable again. It is the Gateway's only:
+your backend SDK has no pull request name. Await it on the Gateway's event loop.
+
+```python
+async def pr_state(ctx, url):
+    source = getattr(ctx, "source", None)
+    if source is None:
+        return None  # an older host, or not declared
+    try:
+        pr = await source.pull_request(url)
+    except source.Refused as exc:
+        return {"refused": exc.code}  # e.g. "invalid_request": not a pull request URL
+    except source.Failed as exc:
+        return {"failed": exc.code}  # e.g. "source_busy": try again shortly
+    return pr.get("state")
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await pull_request(url, *, refresh=False)` | `dict` | The pull request at *url*, normalized as the dashboard's pull request card reads it: its state, draft flag, mergeability, branches, size, checks and review comments. The dashboard's cache may answer, up to 30 seconds old for an open pull request and longer for a closed or merged one; `refresh=True` reads it again. *refresh* must be a `bool` |
+| `await pull_request_checks(url)` | `list[dict]` | The checks of the pull request at *url*, read live from the lighter checks endpoint |
+
+*url* is an `https` pull request or merge request URL on GitHub, gitlab.com, or a GitHub
+Enterprise, GitLab, Bitbucket Server or Gerrit host the owner added. A refused call
+raises `ctx.source.Refused` (a `PermissionError`), with `code` `"invalid_request"` (not
+such a URL, an issue URL, a *url* that is not a `str` or a *refresh* that is not a
+`bool`), `"not_declared"`, `"not_approved"` or `"not_enabled"`. A read that was made but
+did not complete raises `ctx.source.Failed` (a `RuntimeError`) with `code`
+`"provider_error"` (the code site refused or failed; the message says why, redacted and
+at most 300 characters), `"source_busy"` (the Gateway is at its fetch ceiling: retry
+later) or `"redaction_unavailable"`. What you get back passes the Gateway's credential
+redaction first and is your own copy: changing it changes nothing the dashboard shows.
+Every call writes one Security Event Log row under your app, without the URL. There is
+no MCP tool for it.
+
 ### GitHub CLI (`ctx.github_cli`)
 
 Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
@@ -3004,6 +3163,9 @@ checks every call itself:
   and refuses with `"branch_not_owned"` unless its head branch is under the prefix and its
   head repository is the pull request's own repository, or with `"ownership_unverified"`
   when that read fails. That read is recorded under the write's command id.
+- With an approved prefix, `PATCH repos/{owner}/{repo}/pulls/{number}` (edit a pull
+  request) is read and refused the same way, so it reaches only your own. Without a
+  prefix it is not held.
 
 A branch is under the prefix when it starts with it exactly (case counts) and is a plain
 ref name after it: no `..`, no empty or `.`-led segment, no `.lock` end. `commands()` lists
@@ -3580,7 +3742,7 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 | Call | Returns | What it does |
 |------|---------|--------------|
 | `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent*, one of your app's own agents, and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
-| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword |
+| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword. *prompt* is sent as text only: a picture path in it reaches the model as its path |
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
@@ -3811,7 +3973,7 @@ slots.send(state, slot, "Start with the README.")
 | `revoke_trust(state, slot)` | bool | Take auto-approval off the slot (level 24): its trust and that of every tab on the same session are cleared and the session asks again before its next tool call. Whether the slot held trust. It only removes: nothing is granted, no approval mode is set, and a read-only trust or a [`ctx.auto_approve`](#worker-auto-approve-ctxauto_approve) grant is left as it is. A slot bound to a channel thread's session raises `ChatSlotRefused`. Recorded in the security event log under your app when it took trust away |
 | `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). A turn that waited for a free slot under that cap and gave up shows the Gateway's own never-started card, localized for the reader, with nothing for you to write. `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. A send without `user_origin=True` is your app's own and its turn ends quietly, with no turn-done chime or completion notification; a person's send chimes. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError`. A `sendId` in `meta` is checked as the dashboard's own send checks it (level 21): one outside `A-Z a-z 0-9 _ -`, longer than 128, or carrying a credential is dropped, never rewritten |
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
-| `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers and a pending synthesis |
+| `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers, steers held for the turn's next tool call (each sender is told, as a hard stop tells it) and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
@@ -4531,10 +4693,22 @@ an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, 
 for a call to your app's own MCP server;
 and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
 names, which hides kiro-cli's own folders from a sandboxed child as well;
-each level
+and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
+its composer's draft;
+and level 96 adds the backend SDK's `redact_log_line`, the Gateway's own pass for
+one of your backend's log lines;
+and level 97 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
+a pull request and its checks read through the dashboard's own provider cache;
+and level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
+`nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository check
+for a git your backend runs outside the sandbox;
+and level 99 adds [`useComposerSpots`](#composer-spot), a startup component's own box
+beside the docked composer's send button;
+and each level from 91 up is one file, `src/kiro_crew/apps/sdk_levels/<N>.txt` in the
+Kiro Crew repository, whose second line says what that level adds; each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -4547,7 +4721,7 @@ dashboard's [`FileTree`](#file-tree).
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
 sensitive-path check, the file path gate, a no-follow read, an atomic write, an
-owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+owner-only file, folder or database, outbound and log-line redaction, a credential or exfiltration-URL
 check on text you hold, an audit row, a sandboxed child process with its environment,
 hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
 the cross-platform process, clock and lock helpers, the Windows sharing-violation
@@ -4561,7 +4735,8 @@ rebuild of a Kiro Crew checkout asks, a thread pool of your own for blocking cal
 the argv of a locked frontend build, with the running package's folder, a
 resource-limited start of a child you stream yourself, with a stop of its whole tree,
 git in a repository you do not trust, at the strict tier only, whether a nested
-repository names a driver your git call would run, and the check of an MCP tool call's
+repository names a driver your git call would run, the same hook overrides and nested
+check for a git you run outside the sandbox, and the check of an MCP tool call's
 arguments against the schema your server lists. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
@@ -4681,6 +4856,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | Level 21. Renames `src` to `dst`, both relative to directory descriptors you opened (from `pin_parent`, say), and never replaces an existing `dst` (`FileExistsError`). Where the host or filesystem cannot do that atomically it raises `NotImplementedError`; `RENAME_NOREPLACE_AVAILABLE` is `False` on such a host (always on Windows). Never fall back to checking for `dst` and then renaming. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |
 | `redact_local_paths(text)` | Level 21. `(redacted, notes)`: `text` with every absolute host path (`/home/...`, `C:\...`, a UNC share) replaced by `[redacted-path]`, the pass the Gateway runs on an error before it reaches a browser. Each note counts one path's length and quotes none of it. It removes paths, not credentials, so text you send off the machine still goes through `scrub_outbound`. |
+| `redact_log_line(text)` | Level 96. `text` redacted the way the Gateway redacts its own log lines: credentials and exfiltration URLs are masked in full whatever the owner's redaction setting. Cut the result to length, never the input, so a cut cannot leave part of a credential. The pass is the installed platform policy, an edition's extra patterns included, or the public pass when none is installed; when the policy cannot be composed it returns `<withheld: redaction unavailable>` instead of raising. For log lines only: text you send off the machine goes through `scrub_outbound`. On an older Gateway, `getattr(sdk, "redact_log_line", None)` is `None`. |
 | `iter_fence_spans(text)` | Level 21. The `(start, end)` character spans of `text` inside fenced code blocks, delimiter lines included; a fence left open runs to the end. The Gateway's own fence rule, so you need no copy of it. |
 | `iter_credential_matches(text)` | Level 17. Each credential-shaped run in `text`, as `re.Match` objects on `text`, from the Gateway's own credential scan; `any(iter_credential_matches(text))` is the yes-or-no answer. It matches more than redaction masks (an AWS access key ID, say), so use it to refuse serving or uploading content, and `scrub_outbound` for text you send. |
 | `CREDENTIAL_PLACEHOLDER` | Level 17. The text the Gateway writes where it removed a credential (`"[REDACTED: credential]"` today). Write it where your app removes a credential itself, so the two read the same. |
@@ -4694,6 +4870,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `minimal_env(**extra)` | Level 17. Your process's environment cut to location hints (`PATH`, `HOME`, the locale, temp and per-user directories, the SSH agent socket and a few tool homes), plus `extra`: the base environment the Gateway gives its own install and build children, without API keys, tokens or cloud credentials. Pass it as `env` to `run_sandboxed`. |
 | `git_hook_disable_args(cwd, *, mode="standard", env=None, git=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. `git` (level 70; check `SDK_LEVEL >= 70`, since an older Gateway raises `TypeError` for it) is the absolute path of the git your real call runs, and the listing runs that program, still in the sandbox at that `mode` and `env`; `None` runs `git` by name, and anything but the absolute path of an existing regular executable file raises `ValueError` before a git starts. Raises `GitHookScanError` when they cannot be listed safely, a listing the sandbox launcher did not start included (from level 70; before it such a listing read as no hooks), and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
 | `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing's own stderr when it ran and refused (git's, or from level 70 the sandbox launcher's when the launcher did not start git), else `None`. |
+| `git_hook_disable_args_unsandboxed(cwd, *, env=None, git=None)` | Level 98. The same `-c hook.<name>.enabled=false` entries and submodule-recursion pins as `git_hook_disable_args`, for a git your backend runs in its own process rather than with `run_sandboxed`: the names are listed by a git started in your process with `env` (your process's own environment when `None`), never in the sandbox, so the listing reads what your git call reads. Pass the `env` and `git` your real call uses; `git` is checked as for `git_hook_disable_args`, and `None` runs `git` by name. There is no `mode`. Raises `GitHookScanError` when the names cannot be listed safely (git refused the listing of `cwd` or did not answer in time, a name cannot be passed as an override, or more than 256 names or nested repositories): refuse the git call on it. Returns the pins alone when `cwd` is not a directory or the program cannot be found, where your call cannot run either. It blocks, so call it off the event loop. On a Gateway older than level 98, `getattr(sdk, "git_hook_disable_args_unsandboxed", None)` is `None`. |
 | `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Start the `sandboxed_argv_async` plan with `spawn_limited` (level 75), or run that argv with that env yourself, without the resource limits, and delete `cleanup`, when it is not `None`, after the child exits. |
 | `spawn_limited(plan, *, profile="tool", stdin=DEVNULL, stdout=None, stderr=None, cwd=None, start_new_session=True)` | Level 75. A coroutine. Starts the child `plan` prepared, in its sandbox, under the Gateway's resource limits, and returns the `asyncio.subprocess.Process`, so you read its pipes yourself. `plan` is exactly what `sandboxed_argv_async` returned, started once and not changed: anything else (a list or tuple you built, the `sandboxed_argv` answer, a copy, a pickle, a subclass) raises `TypeError`, and a plan whose list or dict you changed, or one already started, raises `ValueError`; prepare again for a second child. `profile` is `"tool"` or `"build"` (a higher open-file limit for builds); any other name raises `ValueError`, and no limit is ever higher than your own process's. `stdin` is `DEVNULL`, `PIPE` or `None` (your own); `stdout` and `stderr` are `None`, `PIPE` or `DEVNULL`, and `stderr` may be `STDOUT`; a descriptor or a file raises `TypeError`. `start_new_session=True` starts the child in a process group of its own, which `kill_and_reap(proc, tree=True)` needs. Every argument is checked first, so a refused call leaves the plan usable, and nothing starts on any refusal. Delete the plan's `cleanup` after the child exits. Do your own work between `sandboxed_argv_async` and `spawn_limited` if you need to (renew a lease, say). On a Gateway older than level 75, `getattr(sdk, "spawn_limited", None)` is `None`. |
@@ -4733,12 +4910,15 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `reap_stale_tmp_packs(clone)` | Level 22. Removes git's orphaned `tmp_pack_*` files, left by a fetch that was killed, from the object store of a clone you own, once they are older than the Gateway's own threshold. Call it after a fetch that runs on a timer. Never raises; returns the paths it removed. |
 | `checkout_filter_reason(repo)` | Level 22. The Gateway's own check before it creates a worktree: the name of a content filter driver (`filter.<name>.process`, `.smudge` or `.clean`) the repository's own config defines, which a checkout would run, or `"unreadable git config"` when that config cannot be read, or `""` when there is none. Refuse a `git worktree add` or `git checkout` on any answer but `""`. Its git runs through the Gateway's sandbox at the strict tier, and it takes no git binary. On a host with no sandbox backend it goes the way the Gateway's own check does: its git runs unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it, and only when that is off or `config.json` is absent does it raise `SandboxUnavailableError`, with no git run. It blocks, so call it off the event loop. |
 | `run_git_isolated(args, cwd, *, env=None, stdin=None, scan_git_stderr=False)` | Level 77. Runs `git <args>` in `cwd` the way the Gateway's own worktree route runs git in a repository an agent picked, and returns the finished `subprocess.CompletedProcess` with `stdout` and `stderr` as UTF-8 text; a non-zero exit is git's answer and is not raised. The git is the one from the fixed system folders (`trusted_git_bin()`), run by its absolute path inside the sandbox at the strict tier, with `core.hooksPath` pointed at the null device and `core.fsmonitor` off ahead of your arguments, every hook the repository defines in its config listed by that same git in the same sandbox and switched off, the Gateway's resource limits, a 120-second timeout (`subprocess.TimeoutExpired`) and `GIT_TERMINAL_PROMPT=0`, so no hook and no filesystem monitor the repository names runs. A program the repository's config names for one command (a checkout filter, `diff.external`, a textconv driver) still runs, inside the sandbox: ask `checkout_filter_reason(repo)` before a `worktree add` or `checkout`, and pass `--no-ext-diff --no-textconv` to a diff or a log with patches. Pass `args` as a list of strings (global options first, as on a command line); a `-c` you pass there is your own setting and comes after the Gateway's. `env` is the environment the credential scrub starts from, your process's own when `None`, and either way it loses `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, `GIT_TERMINAL_PROMPT` and every `KIROCREW_` name, so it cannot outrank what the Gateway sets. It also loses `GIT_CONFIG`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so the hook listing reads the same repository and config as the call. The repository is always the one at `cwd`: a `-C` or `--git-dir` in `args` points git at a repository whose hooks were not listed. `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` stay: they choose your own config files, which the Gateway's settings outrank, and a hook such a file defines is switched off too. `stdin` is bytes written to git's input. When the hook listing fails the answer is exit 128 with the listing's one-line error, or with the listing git's own stderr under `scan_git_stderr=True`. There is no tier argument. It raises `SandboxUnavailableError` with no git run on a host with no sandbox backend, even where `agent.sandbox_allow_unsandboxed_exec` would let the Gateway's own call run git bare (every native Windows host), in a process already inside a sandbox below `strict` (a spawned backend, unless a governed floor makes it `strict`), and when the sandbox launcher refuses; `FileNotFoundError` when no git is in the fixed system folders; `TypeError` or `ValueError` for an argument of the wrong shape. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 77, `getattr(sdk, "run_git_isolated", None)` is `None`. |
-| `nested_repo_driver_reason(repo, *, mode="standard", git=None)` | Level 81. The Gateway's own check for the nested repositories under `repo`: `git add`, `status` and a worktree `diff` start a child git in each initialized repository the index records as a gitlink, and that child runs any driver the nested repository's own config names (`filter.<name>.clean`, `diff.<name>.textconv`, `hook.<name>.command` and the rest), which no `-c` setting can switch off. It reads each nested repository's own config, includes followed, and any global or system `filter` or `diff` driver that repository's attributes bind, at most 8 levels and 256 repositories deep; the config of `repo` itself is not read, so vet it, and pin its attributes, yourself. Every git it runs is a read (`rev-parse`, `ls-files`, `config`, `check-attr`) inside the sandbox at `mode` (`"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE`), with no hook, filesystem monitor or driver able to run. `git` is the git your real call runs, by its absolute path, as for `git_hook_disable_args`; `None` runs `git` by name. The answer is `""` only when every probe finished and found no driver. Otherwise it is a refusal: `repository declares <key>` (at most 120 characters, with any URL credential removed), `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe the sandbox did not start, a probe that timed out, a nested repository or an index of `repo` git cannot read, and a work tree your process cannot see. Refuse your git call on any answer but `""`. The answer holds only for a git call run at the same `mode` with the same `git`: `"strict"` hides folders `"standard"` shows, so the two can read different config. It raises `SandboxUnavailableError` with no git run on a host that cannot sandbox it unless `agent.sandbox_allow_unsandboxed_exec` allows unsandboxed git (every native Windows host needs that setting); `ValueError` for another `mode` or a `git` that is not the absolute path of an existing executable file, and `TypeError` for a `git` that is no path, before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 81, `getattr(sdk, "nested_repo_driver_reason", None)` is `None`. |
+| `nested_repo_driver_reason(repo, *, mode="standard", git=None)` | Level 81. The Gateway's own check for the nested repositories under `repo`: `git add`, `status` and a worktree `diff` start a child git in each initialized repository the index records as a gitlink, and that child runs any driver the nested repository's own config names (`filter.<name>.clean`, `diff.<name>.textconv`, `hook.<name>.command` and the rest), which no `-c` setting can switch off. It reads each nested repository's own config, includes followed, and any global or system `filter` or `diff` driver that repository's attributes bind, at most 8 levels and 256 repositories deep; the config of `repo` itself is not read, so vet it, and pin its attributes, yourself. Every git it runs is a read (`rev-parse`, `ls-files`, `config`, `check-attr`) inside the sandbox at `mode` (`"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE`), with no hook, filesystem monitor or driver able to run. `git` is the git your real call runs, by its absolute path, as for `git_hook_disable_args`; `None` runs `git` by name. The answer is `""` only when every probe finished and found no driver. Otherwise it is a refusal: `repository declares <key>` (at most 120 characters, with any URL credential removed), `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe the sandbox did not start, a probe that timed out, a nested repository or an index of `repo` git cannot read, and a work tree your process cannot see. Refuse your git call on any answer but `""`. The answer holds only for a git call run at the same `mode` with the same `git`: `"strict"` hides folders `"standard"` shows, so the two can read different config. Its answer is for a git that runs in the sandbox at `mode`; a git started outside the sandbox can read files the sandbox hides. It raises `SandboxUnavailableError` with no git run on a host that cannot sandbox it unless `agent.sandbox_allow_unsandboxed_exec` allows unsandboxed git (every native Windows host needs that setting); `ValueError` for another `mode` or a `git` that is not the absolute path of an existing executable file, and `TypeError` for a `git` that is no path, before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 81, `getattr(sdk, "nested_repo_driver_reason", None)` is `None`. |
+| `nested_repo_driver_reason_unsandboxed(repo, *, git=None)` | Level 98. `nested_repo_driver_reason` for a git your backend runs in its own process rather than with `run_sandboxed`: the same walk, key table, bounds and refusals, with every probe git started in your process, never in the sandbox, so the answer is for the files your git call reads. `git` is checked as for `git_hook_disable_args`, and `None` runs `git` by name. There is no `mode`. The answer is `""` when every probe finished and found no driver, and also when git cannot list `repo` itself (not a repository, or an index git cannot read), since your call runs the same git there and starts no child. Otherwise it is a refusal, as for `nested_repo_driver_reason`: `repository declares <key>`, `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe that timed out and a nested repository git cannot read. Refuse your git call on any answer but `""`. A bad `git` raises `ValueError` (`TypeError` for a `git` that is no path) before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 98, `getattr(sdk, "nested_repo_driver_reason_unsandboxed", None)` is `None`. |
 | `locked_console_scripts(target_py)` | Level 55. For a Kiro Crew checkout you pull and rebuild: the venv's `kirocrew` console scripts beside the interpreter `target_py` that a reinstall cannot replace right now, as a list of paths. On Windows that is each `kirocrew*.exe` a running process holds; on every other platform it is `[]`. When it is not empty, `pip install -e .` would fail part way and leave the venv unable to import Kiro Crew, so sync the dependencies alone (`dep_sync_module_path`). It opens files: call it off the event loop. |
 | `installed_package_origin(target_py)` | Level 55. Where the venv of the interpreter `target_py` imports Kiro Crew from, as an absolute path, or `None` when it cannot be found or the interpreter cannot be run. It runs `target_py` once, isolated, with a fixed probe that imports nothing of the package, in your own process: from a spawned backend it runs inside your backend's sandbox. It blocks: call it off the event loop. |
 | `venv_not_mapped_to(origin, repo)` | Level 55. `None` when `origin` (the answer above) lies inside the checkout `repo`, else a sentence saying why that venv cannot be shown to serve it, `origin` of `None` included. Refuse the dependency install and show the sentence when it is not `None`: the venv serves another checkout, and installing into it would change what that checkout runs. |
 | `dep_sync_module_path()` | Level 55. The path of the file the Gateway runs as its dependency-only sync, the step that stands in for `pip install -e .` when a console script is locked. Copy it into a fresh private folder before your merge, then run the copy by path, `[python, copy, repo, target_py]`, through your own sandboxed spawn (`run_sandboxed_async`); it imports only the standard library, so the copy needs no package around it, and it exits `0` when the dependencies are installed. Reading the path opens nothing. |
 | `edition_configured()` | Level 55. `True` when this Gateway runs an edition's dashboard rather than the stock one. A rebuild you drive cannot recompose an edition, so on `True` skip the frontend build and its staging rather than replace the edition's dashboard with a stock one. A spawned backend gets the same answer as the Gateway. |
+| `checkout_has_venv(checkout, *, require_stamp=True)` | Level 100. Whether the Kiro Crew checkout at `checkout` (a `str` or a path) has the venv `pod up` needs: its `kirocrew` program is present and, with `require_stamp=True`, was built from the `pyproject.toml` and `setup.cfg` at the checkout's `HEAD`. It is the same check `pod up`, `pod status --json` (`build`) and `pod ls --json` (`provisioned`) make, for any checkout you name, a worktree no pod runs from included. When git cannot answer (not a git checkout, an input not tracked at `HEAD`, no git in the fixed system folders) the answer is the presence check alone. Pass `require_stamp=False` for a venv you built yourself, which carries no stamp. It takes no pod name, unit or token and starts, stops or reads no pod. It reads files under the checkout and runs up to three read-only git commands in your own process, each bounded at 10 seconds, so call it off the event loop (`asyncio.to_thread`). A `checkout` that is not a `str` or a path, or a `require_stamp` that is not a `bool`, raises `TypeError`, and an empty path or one holding NUL raises `ValueError`. On a Gateway older than level 100, `getattr(sdk, "checkout_has_venv", None)` is `None`. |
+| `checkout_has_dist(checkout)` | Level 100. Whether the Kiro Crew checkout at `checkout` has the dashboard bundle `pod up` needs: `src/kiro_crew/static/dist` is a folder whose build record names the `website/` tree at the checkout's `HEAD`, the same check `pod up`, `pod status --json` and `pod ls --json` make. With no build record, or when git cannot answer, the answer is the presence check alone. It takes no pod name, unit or token, runs one read-only git command in your own process, bounded at 10 seconds, so call it off the event loop, and raises as `checkout_has_venv` does for a `checkout` of the wrong shape. On a Gateway older than level 100, `getattr(sdk, "checkout_has_dist", None)` is `None`. |
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
@@ -5098,12 +5278,35 @@ Use these main-package helpers in Python app backends:
 ## Python Client
 
 Standalone async client using `aiohttp`, carried in this repository under
-`packages/kirocrew-client-py/`. It is not published to PyPI or included in the
-main wheel. Install it from a source checkout; it covers part of the Gateway API
-surface documented above.
+`packages/kirocrew-client-py/`. It is not included in the main wheel. It covers
+part of the Gateway API surface documented above. It is released to PyPI as
+`kirocrew-client`, as a pre-release:
+
+```bash
+python -m pip install kirocrew-client==1.0.0a1
+```
+
+To use changes that are not released, install it from a source checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
+```
+
+The same package also carries a **Crew API client (preview)** for the `/v1`
+routes in the [Crew API reference](../reference/crew-api/README.md): `Crew`
+(blocking) and `AsyncCrew` hold the address (default `http://127.0.0.1:5476`), the
+token and the declared `Crew-API-Version` (`1.0`); `api` holds one generated
+function per operation, `aio` the asyncio forms, and `models` the generated
+pydantic types. It uses `httpx` and `pydantic`, and an App Kit app that imports
+only `KiroCrewClient` never loads them. Names and shapes may change between
+releases.
+
+```python
+from kirocrew_client import Crew, api
+
+with Crew("http://127.0.0.1:5476", token=my_token) as crew:
+    for model in api.list_models(crew).data:
+        print(model.id)
 ```
 
 ```python
@@ -5347,7 +5550,7 @@ the routes on.
 
 ## Gateway REST API Endpoints
 
-The `useAppApi()` hook can call declared paths, while the source-only Python
+The `useAppApi()` hook can call declared paths, while the Python
 client wraps the subset named below. These API routes require the appropriate
 dashboard, app, or internal credential; a bare `curl` request is not authenticated.
 
@@ -5682,6 +5885,7 @@ generic set of environment variables. No app-specific variables are ever injecte
 | Variable | Always set | Meaning |
 |---|---|---|
 | `PORT` | yes | The loopback port your backend must bind (`127.0.0.1:$PORT`). |
+| `HOST` | yes | `127.0.0.1`, the address to bind. Frameworks that read `HOST` bind loopback with no author work; a backend that ignores it must still pass `127.0.0.1` itself, because a listen on the port alone (Node's `listen(PORT)`) binds every interface. |
 | `KIROCREW_APP_NAME` | yes | This app's installed name. |
 | `KIROCREW_HOME` | yes | The gateway's resolved data home, so the backend reads the same app tree. |
 | `KIROCREW_GATEWAY_ORIGIN` | only with bound-port evidence | The gateway's own origin, `http://<bound host>:<bound port>`, for calling back to the gateway (for example `POST /api/notifications/push`). It is set ONLY from the address the gateway ACTUALLY bound: its exported `KIROCREW_BOUND_PORT` (required to be numeric and in `1..65535`), with the host `127.0.0.1` for loopback and wildcard binds and `[::1]` for an IPv6-loopback bind. A gateway bound to one specific interface omits the variable entirely: backend callbacks carry no `Origin` header, which the gateway's CSRF barrier trusts only from a loopback peer, so a specific-interface origin would have every mutating callback refused. It is never your app's `PORT`, an inherited `KIROCREW_PORT`, a config value, a default, or a request-derived value, so a child can never be pointed at a sibling gateway. Without loopback bound-address evidence the variable is omitted entirely (see below). |

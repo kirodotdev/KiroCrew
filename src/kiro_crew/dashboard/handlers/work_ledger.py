@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reaches_a_channel,
         _readmit_caller,
         _refuse_non_internal,
+        _refuse_unattested,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -255,6 +256,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         unit_for_session_key,
     )
     from kiro_crew.dashboard import (  # noqa: F401
+        ready_worker,
         session_control,
         session_control_replay,
         session_managers,
@@ -303,4 +305,5 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
         WORK_MAX_RETIRE_REASON_CHARS,
+        merge_deliverables,
     )

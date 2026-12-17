@@ -532,6 +532,10 @@ async def probe_server(
         return await _probe_on_private_loop(server, client_info)
 
     server.status = "probing"
+    # ``list_servers`` hands in the row with the cached result's error, so a
+    # probe that succeeds would otherwise answer ``ok`` beside an earlier
+    # failure's text. Every failing path below writes its own error.
+    server.error = ""
     # The PATH the spawn will actually search, bound before the try so the
     # FileNotFoundError handler can name the searched directories regardless of
     # how far the attempt got.
@@ -586,8 +590,16 @@ async def probe_server(
         # the SANDBOX LAUNCHER starts under, so loader/interpreter injection
         # keys must not pass through — they would execute before confinement
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
-        # resulting failure to the dashboard reader.
-        env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # resulting failure to the dashboard reader. A managed entry's own pins
+        # (``agent._managed_mcp_env``) are dropped without a warning.
+        from kiro_crew import agent as _agent
+
+        env.update(
+            sanitize_spec_env(
+                ((k, v) for k, v in _declared_env.items() if k != _path_key),
+                pinned=_agent._managed_mcp_env(),
+            )
+        )
         # A server whose list its gateway relayed answers ``ping`` itself and loads its
         # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
         # so that server's answer to the ping ``_handlers_answer`` sends would not show
@@ -613,13 +625,20 @@ async def probe_server(
         # ``saved_command_casing`` heals; a PATH-resolved one gets the casing
         # repair, since a PATHEXT-synthesized ``.EXE`` reaching an
         # ``argv[0]``-dispatching shim would fail (or pass) the probe for a
-        # reason the session does not share.
+        # reason the session does not share. On Windows the session's launchers
+        # start an absolute command's PATHEXT match (CreateProcess adds no
+        # extension to a path), so the probe starts it too.
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
             and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
-            resolved = saved_command_casing(_command)
+            started = _command
+            if platform_compat.IS_WINDOWS:
+                from kiro_crew.kas_env_shim import windows_child_command
+
+                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+            resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))
         if not resolved:

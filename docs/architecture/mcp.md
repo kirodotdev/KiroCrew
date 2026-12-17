@@ -113,19 +113,53 @@ Onto that base:
    step 4. Every other key on the entry is the user's and survives by omission,
    `autoApprove` included.
    Reconciling retires the name, so a lower-priority scope cannot reconcile it
-   again. `url` and `headers` are NOT reconciled — see the fallback's as-a-unit
-   rule below. A stdio entry's `command`, `args` and `env` ARE, as one unit: the
+   again. `url` and `headers` are reconciled only with the rest of the launch, on
+   an entry stamped `x-kirocrew-copied` (below): when the source or the copy is
+   remote (`mcp_cleanup.mcp_entry_is_remote`), that copy takes the source's
+   `command`, `args`, `env`, `url`, `headers`, `type` and OAuth client (`oauth`,
+   `oauthScopes`) as a fresh copy would, and loses the ones the source no longer
+   declares, with the rebuild's own withheld mute (`x-kirocrew-withheld`), which the
+   pass then decides afresh (`mcp_cleanup.adopt_copied_launch`). An unstamped entry
+   (one the user wrote into the spec) keeps its own launch: a `url` never displaces
+   its `command`. Neither does a name whose launch the `~/.kiro/crew/mcp.json` store
+   declares, nor any name in a pass that could not read the store, which may declare
+   it: step 4 decides it.
+   A stdio entry's `command`, `args` and `env` are reconciled as one unit: the
    three are written for one program. A source naming the program the entry
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
    command and hands over its `args` and `env`, so a variable added later reaches
-   the server. A source that switched programs has its command written too, and
-   the unit it replaced becomes the LAST resolution candidate: a new command that
-   does not resolve on this host keeps the old command with its own `args`/`env`
+   the server. A bare command whose source declares another `env.PATH` than the
+   one the entry was resolved on, or no longer declares a string one
+   (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
+   resolved again, because that PATH chose the file. The compared PATH is the one
+   the rebuild emits (`env.spec_env_path`): the declared entries followed by the
+   gateway part (`env.gateway_spec_path`, this process's PATH plus the well-known
+   directories, fixed for a running gateway's life). Install's search path
+   (`env.mcp_search_path`) ends with that same gateway part, so a change to the
+   gateway's PATH alone is followed at the next rebuild. A change to the
+   contributed directories (`mcp.extra_path_dirs`) alone is not, since the
+   emitted PATH does not carry them (a known limit). An entry on the PATH another
+   scope's declaration of the server writes is not moved, because it came from
+   that scope's fallback, unless the source's own search path finds another file
+   for the name. A resolved-again entry's candidate straight after
+   the merged winner, ahead of the other scopes' declarations, is the old command
+   with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
+   running with the edit applied and logs the warning below once. A crew-store
+   entry with no `command` (not an edition-supplied name) lays its `args` over that
+   candidate; one with an `env` replaces the declared PATH, so the entry keeps its
+   command and the candidate is dropped (`mcp_pin.overlay_store`), as on main. Once that
+   fallback is written, a program installed into the new PATH later keeps the old
+   command (a known limit), as does an edit away from a PATH a lower scope also
+   declares. A server that never declared a string `env.PATH` in any scope is
+   not affected. A source that switched programs has its command written too,
+   and the unit it replaced becomes the LAST resolution candidate: a new command
+   that does not resolve on this host keeps the old command with its own `args`/`env`
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as
-   before. The unit is projected, not merged: a key the source dropped is removed.
+   before. In a pass that could not read the store, no entry's launch is reconciled
+   at all (url or command unit): the store may declare it, so it waits for a read. The unit is projected, not merged: a key the source dropped is removed.
    A name the edition supplies through `extra_mcp_servers()` keeps its whole
    command unit (`command`, `args` and `env`), because that invocation is the
    edition's (`_refresh_dynamic_fields()` refreshes its `command` and `args`, and
@@ -139,11 +173,27 @@ Onto that base:
    retired, so it is left alone. Empty in this build.
 4. **`~/.kiro/crew/mcp.json`** via `update()` on an existing entry, so
    Kiro Crew's `command`/`args`/`env` win while user-set fields such as
-   `autoApprove` survive. A name no earlier step claimed in this pass (a server
+   `autoApprove` survive. An entry stamped `x-kirocrew-copied` takes a declaring store
+   entry's whole launch first (`mcp_cleanup.adopt_copied_launch`, as in step 2),
+   so a scope global's `url`, `type` or `headers` never stay beside the store's
+   `command`, nor its `command` beside the store's `url`. A name no earlier step claimed in this pass (a server
    only the store declares) is reconciled first by the step 2 rule: `timeout`,
    `disabled` and (from a declaring entry) `disabledTools` follow the store, and
    one the store has since dropped is removed, so a tool switched back on in the
-   MCP tab is on for the agent again. A name a scope global claimed keeps that
+   MCP tab is on for the agent again. A store entry declaring a server under a
+   name without a `/` that no app and no scope global declares (a stub that only
+   turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
+   `headers` projected the same way: deleting the last argument or variable in the
+   MCP tab's editor, or switching to another program, to a URL or back to a
+   command, reaches the agent too. A name
+   with a `/` whose launch was edited is mounted afresh instead (*A raw store
+   key adopts its own rendering* below).
+   Edition-supplied names are skipped, and so is every name in a pass where a
+   scope global file was ignored or held other keys but no `mcpServers` object,
+   since that file says nothing about what it declares (an absent file or a
+   readable `{}` declares none). A failed lookup of the edition's provider
+   globals (step 3) reads as none, so it does not stop the projection.
+   A name a scope global claimed keeps that
    global's value for a key the store leaves out. On an edition-supplied name
    the store's `env` is merged over the `env` the edition ships instead of
    replacing it, so the store's keys win and the edition's other keys stay.
@@ -185,8 +235,12 @@ removed while one of those files is there but was not read as an object holding
 an object `mcpServers` in that pass (unreadable, malformed, a dangling link, other
 keys under a misspelt one), since it then states nothing about what it declares;
 an absent file and a readable `{}` (the store Kiro Crew seeds) declare none
-(`user_json.read_user_json_object`). The stamp only ever lets the
-rebuild remove an entry: one the user wrote (a hand edit, `kiro-cli mcp add
+(`user_json.read_user_json_object`). A stamped entry under the alias of a slashed
+store name is removed the same way once that store entry no longer launches what
+the entry launches (*A raw store key adopts its own rendering* below). The stamp
+only ever lets the
+rebuild remove an entry or give it the launch a global now declares (step 2):
+one the user wrote (a hand edit, `kiro-cli mcp add
 --agent kirocrew`) carries none and stays, and so does a copy an older build made,
 a slashed name's mount included (a raw key folding onto equal entries leaves the
 one it keeps without the stamp when any of them lacks it). A copy from a seam-contributed provider global is not
@@ -218,7 +272,30 @@ moves that rendering back under the raw key, so the server mounts once, switched
 off, rather than running beside a muted `playwright-mcp-2`. It adopts only when the
 store holds one raw key for the alias, the rendering launches the store entry's own
 program, and no app and no scope global declares a server (a `command` or `url`)
-under the alias. The stub a tool toggle leaves there (`{"disabledTools": [...]}`,
+under the alias. An edit to the store entry's launch (its command, an argument, an
+environment variable, its URL, a header or its transport) leaves a rendering that
+no longer launches the store entry's program, so it is not adopted. When that
+rendering is Kiro Crew's own copy (stamped `x-kirocrew-copied`) and the only mount
+in the alias family (no `playwright-mcp-<n>` sibling, and no other raw key in the
+pass that renders as the alias), and no scope file holds the alias key itself, not
+even a stub, and the two differ in more than `env.PATH`
+(`mcp_aliases.stale_copy`), it is a copy no file
+launches any more: the store loop removes it, and the copy cleanup after step 4
+drops every ref to it, as for any removed copy. The store entry is then added
+fresh and mounts once under the alias, as edited, exactly as after a remove and
+add again: nothing written on the old mount (an `autoApprove`, an `oauth` block)
+and no grant given to it reaches the edited launch, which gets the `tools` and
+`allowedTools` refs a new server gets. This waits for a pass that read every scope
+global, since a file that was not read may declare the alias itself, and it skips
+an edition-supplied name. An entry without the stamp (a server the agent spec
+alone declares under the alias, or a copy an older build made) is never removed,
+and neither is a copy with a sibling in the family, whose owner is not
+recoverable, or one a scope stub adjusts: the edited server mounts beside those
+as `playwright-mcp-2`, until the server is removed and added again. A mount that
+differs from the store entry only in `env.PATH` is left alone as well: the mount
+holds the expanded `PATH`, whose gateway part moves with the host
+(`env.gateway_spec_path`), so that difference alone does not show an edit.
+The stub a tool toggle leaves there (`{"disabledTools": [...]}`,
 or `{}` once the tool is back on) declares nothing, so it does not block adoption.
 The `timeout` and `disabled` it reconciled onto the rendering stay, and a switch
 written onto the stub mutes that one mount. The adopted entry is then reconciled as
@@ -343,7 +420,11 @@ loader and interpreter channels, the keys that move the home directory
 (`_LAUNCHER_EXEC_ENV_KEYS`). It then pins `env.KIROCREW_HOME` to the gateway's
 override data home when the gateway runs under one (with no override no pin is
 written), plus the cache-only policy markers on a centrally governed host
-(`_managed_mcp_env`).
+(`_managed_mcp_env`). A reserved key whose value is exactly the pin about to be
+written is the last rebuild's own value read back, so `sanitize_spec_env(pinned=)`
+drops it without a WARNING; any other reserved key, a different home value
+included, is dropped with one. The rewriter, the ACP element, the probe and a
+script cron's MCP bridge pass the same `_managed_mcp_env()` pins.
 User customizations are preserved, `autoApprove` included: a list in the user's own
 MCP config survives the refresh, whoever wrote it, the owner or the agent,
 which is what `mcp.honour_auto_approve` (on by default) decides. It is worth
@@ -770,7 +851,10 @@ Probes run from `POST /api/mcp/probe`. A server is probed as HTTP when
 `mcp_cleanup.mcp_transport_is_remote` reads it as remote (a `url` with a `type`
 of `http` or `sse`, or a `url` with a blank or absent `command`), the same rule
 the sharing rows, the gateway rewriter and the KAS projection use; otherwise it
-is stdio.
+is stdio. Both probes run on the row `list_servers` built from the probe cache,
+so each clears `error` when it starts and only a failing path writes one: a
+probe that succeeds answers, and caches, `ok` with no error, even after a failed
+one (`test/test_mcp_probe_stale_error.py`).
 
 - **stdio** servers are spawned and driven through an MCP `initialize` handshake
   followed by `tools/list`. One of Kiro Crew's own servers that lists its tools
@@ -1461,7 +1545,10 @@ key, else the single raw key whose alias it is (`npm:@playwright/mcp` for the ro
 `playwright-mcp`). A name that is the alias of several raw keys is refused with `409`
 and `"code": "mcp_server_name_ambiguous"` before any write, by `POST /api/mcp/apply`
 (uninstalls included), by `POST /api/mcp/toggle` and by `POST /api/mcp/toggle-tool`.
-The last writes `disabledTools` onto that key in the Kiro global, so a session also
+`POST /api/mcp/probe/{name}` takes the row's name or a raw key some scope file
+holds (`rf-t4/slash` probes the row `rf-t4-slash`), and refuses a raw key whose row
+folds several raw keys and none under the row's name with the same `409`.
+`POST /api/mcp/toggle-tool` writes `disabledTools` onto that key in the Kiro global, so a session also
 reads a raw slash key's list under the alias it mounts as
 (`session_mcp_disabled_tools`), unless the same file holds the alias or a second raw key
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
@@ -1544,6 +1631,12 @@ with `500` and `"code": "config_unreadable"`; the Discover install and the batch
 apply answer the same two codes, and the store's bytes stay as they were. A file holding
 comments blocks only a toggle that would rewrite it.
 
+Each write of a server's `disabled` flag is audited. `POST /api/mcp/toggle` logs one
+`mcp_toggle` security event per file it sets the flag in, and `POST /api/mcp/toggle-all`
+one `mcp_toggle_all` event per server, each as `<name> file=<path> enabled=<before>-><after>`.
+The `mcp_scope_apply` event of `POST /api/mcp/apply` gives each scope's new state and
+what its write did, for example `kiro=off(removed)` or `mc=on(noop)`.
+
 Listing and probe rows say why a server is off. `disabledIn` is `"kirocrew"` for a
 disable in Kiro Crew's own store, which the Kiro Crew badge plus Apply lifts, and
 `"shared"` for a disable in a config this panel does not write, such as the Kiro
@@ -1612,7 +1705,7 @@ where the record is stored (`mcp_dropped_servers._shown_command`), because both
 `GET /api/mcp` and doctor output, which gets pasted into bug reports, show it as
 stored. It changes no precedence.
 
-The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue.
+The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue, as the settings assistant's `agent_spec_dead_paths` probe lists it. All three readers leave out a server some scope now switches off (`mcp_cleanup.mcp_scope_muted_aliases`), as the MCP tab leaves out its note: a toggle runs no rebuild, so the record can predate the switch, and a `kirocrew-worker` session starts without rebuilding the default agent.
 
 No scope metadata is persisted. Apply does one-shot edits and forgets; state is
 re-read from disk on the next page load, so external edits (`kiro-cli mcp
@@ -1701,6 +1794,9 @@ own spec. One record keyed by template name.
 - **No launch line from the agent.** An entry is the gateway-resolved server entry
   (`command`/`args`/`env` or `url`/`headers`, `type`, `timeout`) plus who approved it,
   when, and the card id. The caller builds the entry; the record only stores it.
+  For a managed server (such as the Settings sets) the merge launches the current
+  invocation instead of the stored one (`with_managed_launch`): the stored line names
+  the installed version's runtime, which an upgrade removes.
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
@@ -1849,7 +1945,9 @@ start, marking that provider at its enqueue re-check.
 The MCP Servers writes that never reset a session mark the same way, through the
 same helper (`mcp_hot_reload.mark_sessions_for_mcp_change`): Apply, the server and
 per-tool switches, switch-all, remove, `PUT`/`DELETE /api/mcp/servers/{name}`, a
-custom add or edit, and an owner server's first Crew sign-in. Each calls it once its
+custom add or edit, a capability-manager install or uninstall
+(`/api/capability/mcp/install` and `/uninstall`, and discovery's
+`provider=capability` install), and an owner server's first Crew sign-in. Each calls it once its
 write has landed and before it answers, best effort (`_mark_live_sessions`): every
 open and pre-warmed session that applies a change at its next turn is marked, the
 pool fence is bumped, and the gateway logs `MCP config changed: N live session(s)
@@ -1869,7 +1967,7 @@ prompt and never while a turn holds the lock, the marked client is replaced
 through the disposed-session path (`acp/relaunch_reload.py`): the old process is
 killed, the new one launches with a freshly written `--mcp-config`, and
 `session/load` of the same id brings the conversation back. Measured on Strands
-CLI 0.6.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
+CLI 0.7.0: `test/fixtures/acp_frames/strands/mcp-relaunch-add-live.jsonl` (an
 added server's tool offered and called, the earlier turns kept) and
 `mcp-relaunch-remove-live.jsonl` (a withdrawn server's tool no longer offered).
 The launch clears the mark right before it reads the spec, so a client still
@@ -2542,7 +2640,7 @@ generation. Either condition closes that connection. At cold start the stub
 takes its normal per-session `fallback_exec`, so a package upgrade cannot leave
 current MCP servers consuming stale caller-identity or directive frames. On a
 mid-session reconnect no exec remains (`initialize` is long consumed), so the
-stub refuses that generation terminally -- the same exit as the `poolable_ack`
+stub refuses that generation terminally -- the same ending as the `poolable_ack`
 and `tenant_nonce` refusals -- rather than retrying a daemon that is up and will
 keep answering the same way for the whole reconnect budget. This is a protocol
 compatibility check, not an authorization proof. Third-party targets send no
@@ -2687,8 +2785,14 @@ looked up by full path only in the absolute entries of the server env's `PATH`
 (`PATHEXT` still applies), because a bare-name `shutil.which` and
 `CreateProcess` both try the current directory first. A name found nowhere
 starts nothing: the launcher exits unstartable and the fallback raises
-`FileNotFoundError`. A command with a directory part is used as given, and
-POSIX keeps `os.execvpe`. Before starting the child, both put their own process
+`FileNotFoundError`. A command with a directory part starts its `PATHEXT` match
+when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
+adds no extension to a path), else the path as given, and POSIX keeps
+`os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
+managed control plane, which starts the binary the daemon attested) and the
+dashboard probe start an absolute command through the same helper on Windows,
+so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
 terminated without cleanup takes its server's whole tree with it instead of
@@ -2699,6 +2803,16 @@ gone; a parent already gone when the launcher looks ends the launcher before
 any server starts. A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Pinned by `test/test_kas_env_shim.py`.
+
+Each of the two records the lookup before it starts anything, with
+`kas_env_shim.windows_child_resolution` (the same scan, plus which entry
+matched) formatted by `program_resolution.resolution_record`:
+`resolved program: command=<as given> path=<file> via=<how>`, where `via` is
+`path[<index>]`, `given` or `not_found` (path `-`). The launcher prints it on
+its stderr as `kirocrew: MCP server resolved program: ...`, the stream its
+unstartable line uses; the fallback logs it at INFO as `fallback: ...`. A miss
+is recorded before the refusal. The line carries no arguments or env values,
+and the home folder is written `~`. Pinned by `test/test_program_resolution.py`.
 
 ### Stub argument transport
 
@@ -2770,6 +2884,41 @@ as `false`. The opt-in still decides which `mcp.json` servers a KAS agent may st
 `acp/harness/kas.py` stamps the spec's own `true` (`kas_settings_mcp.stamp_settings_mcp`),
 and `kas_settings_mcp.excluded_whole` reads it there, so a `tools` ref still reaches its
 server.
+
+### A stub lists the tools `tools` grants
+
+On kiro-cli a stub sent at `session/new` outranks the spec entry it shadows, so the stub
+holds the server to the agent's `tools` the way the spec entry would: `@server/tool`
+lists that one tool, and `@server`, `@server/*` or `*` the whole server. When every ref
+to a stubbed server names a single tool (`mcp_refs.per_tool_grants`, read under the
+stub's own name, the one the session sees), `rewriter_spec._build_stub_entry` writes
+those names on the stub as `--granted-tools`, and the stub narrows each `tools/list`
+answer it forwards to them (`stub_bridge.StubSession`), the refresh after
+`notifications/tools/list_changed` included. Two servers that publish the same tool name
+keep their own grants, since each stub reads only its own. Crew's own servers
+(`KIROCREW_BIN_MCP_SERVERS`) carry no flag: they read per-tool refs themselves under
+`managedToolPolicy`. The flag stays in the stub: the Register frame does not carry it,
+the PoolKey does not hash it, and gatewayd's shareability read and tool scopes still see
+the backend's whole list. An unreadable flag lists every tool and logs a warning. A stub
+that runs the server itself, a per-chat session's or one the gateway cannot serve, keeps
+the server as its child behind the same check (`stub_fallback._fallback_filtered_child`)
+instead of exec'ing it, since the exec would list every tool; a stub with no flag still
+execs. A `tools` edit reaches a shared server's stub with no restart: the declaration
+watch's launch digests carry each spec's per-tool grant (`folder_use._launch_digest`), so
+the watch rewrites the overlays in place, as for a server that only moved between specs.
+
+The flag is for kiro-cli, the harness this stub shadows a declared server on (the
+`tools` row of `src/kiro_crew/docs/agent-spec-fields.md`). A mirrored host and pi mount
+a server `tools` names whole (`src/kiro_crew/docs/agent-spec-fields.md`, "`tools`
+travels, but only at server granularity"), so each is handed its stubs without the flag
+(`session_servers.whole_server_stubs`: the mirror arm of
+`client_mcp_array._resolve_session_mcp_servers`,
+`runtime_session_setup._mirrored_session_mcp` and pi's MCP handoff) and lists what a
+declared server lists there, as before. So is KAS
+(`runtime_session_setup._pooled_session_servers_and_ref_spec`): every agent of a KAS chat
+reaches the session's one stub for a server, and KAS narrows each agent to its own
+`tools` itself, so a flag holding the stub to the session agent's grant would hide from
+a sub-agent a tool its own spec grants.
 
 ### Overlay scope: user-level agents only
 
@@ -3474,10 +3623,12 @@ are direct reads and writes through `/api/member/self/goals/*`
 (`dashboard/handlers/member_goals.py`). `save_goal_report` files a weekly
 report or monthly review under `Crewmates/<name>/Reports`, as `markdown` or as
 `html` (one self-contained printable page, one of the two), and sends one
-notification linking it. `save_notes` replaces the Bot's own briefing
+notification linking it. `save_notes` replaces (an empty `text` clears) the Bot's own briefing
 (`members/<slug>/briefing.md`, its `[CURRENT ASSIGNMENT]` section) through
 `/api/member/self/notes` (`member_notes.write_member_notes`, the read side's
-pinned, no-follow open), under the same admission as the goal writes. The
+pinned, no-follow open), under the same admission as the goal writes. When
+one of these writes, or `update_self`, loses its reply (`transport_error`), the
+tool says the outcome is unknown and what to check, never that it was not saved. The
 route pushes one `agents` refresh for the write and records the notes file as
 seen (`agent_folders.announce_briefing`), so the end-of-turn folder check
 does not announce the same write again. These goal operations are deliberately
@@ -3924,9 +4075,14 @@ stale. An apply interrupted between two writes (a reload, a dropped connection)
 or left waiting on an approval poll stays `applying` and publishes `resume`
 (`{step, responses}`: the step the gateway expects next -- the poll step itself
 while waiting -- and the identity fields earlier steps returned); the card then
-offers Continue, which sends the remaining steps only. An Undo that stopped
-between its steps publishes `undo_resume` the same way, and pressing Undo again
-continues it; every Undo step after the first re-checks what it still removes
+offers Continue, which sends the remaining steps only. A multi-step apply
+still `applying` one `CARD_TTL_SECONDS` after the card expired settles to
+`partial` (code `stopped`) without Undo, since no post-write snapshot was
+recorded for Undo to check against, so it stops counting as a live card. If
+only read steps (a preview) had finished, nothing was written and it ends
+`failed` instead. An
+Undo that stopped between its steps publishes `undo_resume` the same way, and pressing Undo
+again continues it; every Undo step after the first re-checks what it still removes
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
@@ -4643,8 +4799,8 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every first-party app's agent tools (Design Tweak's, Issue Radar's and Ops Mission
-Control's, whose pin rows froze them when their wheel copies were deleted, and Dev Fleet's) are
+Every first-party app's agent tools (Design Tweak's, Issue Radar's, Ops Mission
+Control's and Dev Fleet's, whose pin rows froze them when their wheel copies were deleted) are
 declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
@@ -5195,7 +5351,7 @@ Task Runner page's `app_enabled`). The generator refuses a redirecting page with
 no mapping, a mapping whose location is not where the redirect lands, and a
 mapping for a page that no longer redirects.
 
-Labels are the 12 shipped catalogs (no `en-XA`; English is `en.json` under
+Labels are every shipped catalog (no `en-XA`; English is `en.json` under
 `en.manual.json`), referenced keys only, deduplicated per locale; a product name
 such as a channel brand is stored as a `literal:` key. A placeholder other than
 `{{productName}}` in an alias or caution value (the top-bar search button's
@@ -5220,7 +5376,9 @@ are resolved whole and in dependency order, whatever order the descriptors are
 declared in: a child picks the parent placement on its surface whose viewport
 does not conflict with its own, inherits that placement's chain, route and
 requirements, and must name `parentPlacement` when two compatible parent
-placements differ. The committed file does not carry its own `input_digest`
+placements differ. A page's on/off switch (`page_switched_on`, `page_turned_on`)
+is the one requirement a child does not inherit, in this index or the auto tier: it
+decides only the rail row and the Search Everywhere result, and the route opens either way. The committed file does not carry its own `input_digest`
 or per-kind counts: both changed on almost every UI edit, so two PRs on
 different pages conflicted on the same lines. The reader computes the digest
 as sha256 of the file's text (`parse_index_text` in `ui_index_load.py`), the
@@ -6291,8 +6449,8 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
 | `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
-| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `wait`, `mcp_server_wait` | 7,700 |
-| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the eleven above and `work_brief` | 7,850 |
+| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |
+| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,200 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,350 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
 The tools of the Kiro Crew servers Crew itself added to a custom agent
@@ -6321,10 +6479,15 @@ a process another agent founded runs on that founder's list
 `mcp_server_wait` is in every row because every shipped agent's turn can be told a
 server is still starting (the `[MCP SERVERS]` block), and a load in front of the
 wait would spend the model round trip the wait exists to save. Its descriptor is
-kept to 63 schema tokens. The workers' row fits the budget it had. The pipeline
-and security conductors' row measures 7,653 with it, so its budget is 7,700; the
-goal conductor's, ledger conductor's and team lead's row measures 7,808, so its
-budget is 7,850.
+kept to 63 schema tokens. The workers' row fits the budget it had. The conductors'
+rows carry the budgets the table gives; `JOB_TOOL_BUDGETS` records each addition
+that raised one.
+
+`resource_status` and `session_status` are in the conductors' rows because a
+conductor's prompt sends it to the host check before every dispatch wave and to a
+status read after a dispatch. Deferred, each load is a model step of its own, and
+the host check cannot share the first step of a new chat with the skill read, the
+ledger read and the goal record. The two cost 815 schema tokens together.
 
 The default agent's row also carries its six most used small tools
 (`_MAIN_CHAT_MOST_USED`). They were picked by counting, in a long-running
@@ -6523,7 +6686,9 @@ never unfiles a session or lifts a subfolder: the endpoint reads the mark, count
 archived sessions, then re-checks the mark, subfolders and live slots in
 the same locked folder-store step that removes the row. A slot PATCH and a child
 create both re-check the folder under that lock, so neither can slip between the
-check and the removal. One seam stays open: a session filed and then closed while
+check and the removal. While the session store cannot be listed in full, the
+archived sessions are unknown, so the delete keeps the folder and answers 503
+`history_unreadable`. One seam stays open: a session filed and then closed while
 the archive scan runs is in neither store at the locked check, so the delete
 proceeds and that archived transcript keeps the gone folder's id. Every reader
 already renders such a session as unfiled, which is the same state the person's
@@ -6774,7 +6939,10 @@ drop would turn into a card no agent can move out again. The person's drag is
 never gated.
 The route's rejections carry a `code`: `not_status_lane` and `state_lane` read as
 "Not moved" (calling again changes nothing), while `session_gone` comes back as an
-error telling the caller to re-resolve the session. The member chat-route gate admits
+error telling the caller to re-resolve the session. A drop the route takes onto a
+column whose whole filter still keeps the card out (match all with a label the card
+lacks, or match none over the status it gives) reads as taken but not shown there,
+naming the column's filter and those tags. The member chat-route gate admits
 `POST` on the path; the tool is withheld from unattended conductors and blocked
 for channel agents at the prompt and at dispatch.
 
@@ -6882,10 +7050,12 @@ parent's tree. `mcp_core.py` offers two resolvers (both defined in
   it through the same `host_pid_is_shared` read, an unsigned denies-only read:
   the var is stamped once per runtime and inherited by every MCP child, so on a
   multi-session runtime it names one tenant and cannot say which is calling), or
-  a `KIROCREW_HOST_PID` lookup whose HMAC sidecar verifies against the
-  keystone-protected `sel_hmac.key`. It deliberately **drops** the `/proc`
-  ancestor walk and the bare `session_pid_<pid>.txt` fallback: the `.txt` file is
-  agent-writable and therefore forgeable, and a sub-agent walking ancestors from
+  a `KIROCREW_HOST_PID` lookup whose HMAC sidecar verifies against
+  `sel_hmac.key`. That MAC holds against the agent's file tools, which cannot
+  read the key, and not against a sandboxed shell: the leaf is `VISIBLE`, with
+  no OS fence, the residual `AGENTS.md` carries. It deliberately **drops** the
+  `/proc` ancestor walk and the bare `session_pid_<pid>.txt` fallback: the
+  `.txt` file is agent-writable and therefore forgeable, and a sub-agent walking ancestors from
   its own MCP child resolves to its **parent** slot, which would let it mutate
   the wrong conversation.
 - `_resolve_session_key()` (lenient, still walks ancestors) is only for read-only
@@ -6950,13 +7120,26 @@ daemon's owning gateway (or its exec successor), which is how a
 resource-subscription holder registers. A `recaller` frame is held to the same
 rule: its key is adopted only when the peer walk resolves the same session.
 
+That walk proves the process chain, not the mapping it finds on it. It reads
+`session_pid_<pid>.txt` without checking the signature (the lenient read in
+`peer_resolve`, kept for warm-pool and tokenless compatibility), and the
+mapping directory is same-uid writable, so a tokenless stub's injected caller
+is only as sound as that unsigned file. Switching the walk to the signed read
+would not close this alone, because the key that signs mappings,
+`sel_hmac.key`, is `VISIBLE` inside the sandbox too. The remedy is the one
+`AGENTS.md` names: move the in-sandbox readers of that key behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)) so the leaf can
+become `HIDDEN`, then have the daemon's walk use the signed read.
+
 Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The register
 path asks for the token's binding exactly once, after its last await and immediately
 before it indexes the connection, so a claim cannot bind between the answer and the
 index that lets the claim land. And a binding records the start token of the runtime
-PID its claim named; register snapshots the start token of every PID it indexes, and
-resolves the binding only when the two do not definitely differ. A mismatch means
-the OS recycled the PID for another process. A missing start token never denies.
+PID its claim named; register snapshots the start token of every PID it indexes. A
+binding that carries a start token resolves only when the snapshot holds the same one:
+a different token means the OS recycled the PID for another process, and a snapshot
+that could not be read cannot rule that out, so both deny. A binding with no start
+token checks the PID alone.
 
 **A token nothing has claimed is refused, not resolved.** A binding outranks both
 process-tree sources at register time, and where no claim has named the token yet
@@ -7953,6 +8136,15 @@ whichever caller's stub left last.
   is higher advertises `min(cap, ADVERTISED_MAX_LENGTH_CAP)` and enforces the real
   cap itself (`save_goal_report`'s `html`); `test_mcp_tool_schema_max_length.py`
   walks every stdio server's list, nested properties included.
+- Its `inputSchema` stays in the portable subset the same test walks. The top level
+  is a plain `type: object` with no `anyOf`, `oneOf`, `allOf`, `enum` or `not`, which
+  OpenAI refuses there. Each `type` is one name, since Gemini and Vertex read one. A
+  keyword outside `PORTABLE_KEYWORDS` (the set the servers use today) fails until each
+  provider is checked to take it. Every argument has a description. A type list and an
+  undescribed argument predate the walk on a few servers, so `KNOWN_GAPS` lists each
+  one on its own line (server, kind, tool, argument path) and the scan must match it
+  exactly: a new gap fails, and a closed one fails until its line is deleted. A new
+  tool adds neither.
 - Durable state lives behind a gateway endpoint keyed by session.
 - The tool behaves identically whether it is the only caller or one of many
   sharing the backend.

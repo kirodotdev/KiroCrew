@@ -35,6 +35,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _deny_factory,
     _live_target_refusal,
     _not_creator_reason,
+    _not_open_reason,
     _resolve_slot,
     refuse_caller_identity,
     refuse_caller_surface,
@@ -524,7 +525,7 @@ async def revive_session(
         def _store_free() -> "_ChatSlot":
             live = state.get_slot(live_key)
             if live is None:
-                raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+                raise deny(_not_open_reason(target), "target_not_found", status=404)
             if live.key == caller_key:
                 raise deny("a session cannot control itself", "self_target")
             live_caller = _check_caller_slot_fields(state, caller_key, deny)

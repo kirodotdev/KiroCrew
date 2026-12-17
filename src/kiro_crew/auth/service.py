@@ -1478,6 +1478,8 @@ class KasLoginService:
             portal.generate_code_challenge(portal_verifier),
             signin_methods=EXTERNAL_IDP_PROVIDER,
             external_idp=hints,
+            # The device ID opt-in is for Google and GitHub; this leg never returns one.
+            ask_device_id=False,
         )
         task = asyncio.create_task(
             self._run_external_idp_loopback(

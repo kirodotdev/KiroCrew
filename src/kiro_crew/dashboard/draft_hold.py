@@ -31,6 +31,9 @@ def draft_open_seconds(state: Any, session_key: str) -> float:
     registry = getattr(state, "_shared_crew_presence", None)
     if registry is None or not session_key:
         return 0.0
+    slots = getattr(state, "_slots", None)
+    if isinstance(slots, dict) and session_key not in slots:
+        return 0.0
     return float(registry.draft_open_seconds(session_key))
 
 

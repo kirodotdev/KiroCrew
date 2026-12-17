@@ -800,7 +800,7 @@ class TestAppSecretExchange:
         monkeypatch.setattr("kiro_crew.dashboard.token_auth.validate_app_secret", lambda *_a: True)
         seen: dict = {}
 
-        def _generate(name, app=None):
+        def _generate(name, app=None, iat_floor=0.0):
             seen.update({"name": name, "app": app})
             return "app-scoped-value"
 

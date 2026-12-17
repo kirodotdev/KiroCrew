@@ -719,7 +719,7 @@ class TestTranscripts:
         mc.mkdir()
         summary: dict = {"items": []}
         installed = portability._merge_sessions(snap, mc, summary, allow_unpinned=True)
-        assert installed == frozenset({"dashboard_member-x"})
+        assert installed == frozenset({"dashboard_member-x.jsonl"})
         assert "sessions_member_withheld" not in summary
         assert summary["items"] == [
             "sessions (merged: 1 added, 0 already here, 0 withheld, 0 failed)"
@@ -1229,6 +1229,29 @@ def test_a_merge_whose_config_write_fails_reports_no_config_installed(
     assert installed is False
     assert not (tmp_path / "config.json").exists()
     assert not any(item == "config (restored)" for item in summary["items"])
+
+
+def test_a_merge_that_loses_the_config_race_reports_no_config_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that makes ``config.json`` inside the config lock wins: the Merge installs none."""
+    from kiro_crew import portability
+
+    def another_writer_creates_it_first(target: Path, *, mutate):  # type: ignore[no-untyped-def]
+        target.write_text("{}", encoding="utf-8")
+        assert mutate({}) is None  # the lock-held decision: keep
+
+    monkeypatch.setattr(portability, "update_config_locked", another_writer_creates_it_first)
+    summary: dict = {"items": []}
+
+    installed = portability._merge_settings(
+        tmp_path, {"config.json": {"agents": {}}}, summary, None
+    )
+
+    assert installed is False
+    assert summary["settings_kept"] == ["config.json"]
+    assert (tmp_path / "config.json").read_text(encoding="utf-8") == "{}"
+    assert "config (restored)" not in summary["items"]
 
 
 def test_reserved_slugs_are_read_from_the_destinations_own_config_before_the_import():

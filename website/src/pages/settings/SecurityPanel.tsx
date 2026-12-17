@@ -22,7 +22,7 @@ import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ShieldCheck, EyeOff, Terminal, Layers, ExternalLink, Gavel, Gauge, Boxes, BookOpen,
-  Network, GitBranch, Mail, ShieldAlert, KeyRound, Globe, Route,
+  Network, GitBranch, Mail, ShieldAlert, KeyRound, Globe, Route, CloudAlert,
 } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { SettingsSubNav } from '../../components/SettingsSubNav'
@@ -34,6 +34,7 @@ import { fmtDateFields, fmtTime, toDate } from '../../i18n/format'
 import { CODE_BASE, PostureSection } from './SecurityPanelPosture'
 import { type KirocrewCfgShape, YoloDurationCard } from './SecurityPanelApprovals'
 import { DeniedCommandsSection } from './SecurityPanelDeniedCommands'
+import { SoftConfirmSection } from './SecurityPanelSoftConfirm'
 import { TAILNET_STATE_KEY, TailnetOriginCard } from './SecurityPanelTailnet'
 import { ThirdPartyAppsCard, TrustedRegistriesCard } from './SecurityPanelTrust'
 import { RedactionSection } from './SecurityPanelRedaction'
@@ -91,7 +92,7 @@ function DocsSection() {
  * The rail states which is which before any row is read, and the two large
  * tables (137 rules, ~20 governed scopes) get a pane instead of a fold.
  */
-type SecuritySectionKey = 'posture' | 'approvalFlow' | 'approval' | 'rules' | 'tailnet' | 'apps' | 'registries' | 'redaction' | 'bodyFields' | 'safety' | 'browser' | 'ssh_agent' | 'layers' | 'governance' | 'docs'
+type SecuritySectionKey = 'posture' | 'approvalFlow' | 'approval' | 'rules' | 'soft_confirm' | 'tailnet' | 'apps' | 'registries' | 'redaction' | 'bodyFields' | 'safety' | 'browser' | 'ssh_agent' | 'layers' | 'governance' | 'docs'
 type SecuritySectionGroup = 'status' | 'yours' | 'enforced' | 'reference'
 
 interface SecuritySectionDef {
@@ -124,6 +125,7 @@ export const SECTION_LABEL_KEY: Record<SecuritySectionKey, string> = {
   approvalFlow: 'pages.settings.securityPanel.approvalFlow.title',
   approval: 'pages.settings.securityPanel.yolo_auto_approve',
   rules: 'pages.settings.securityPanel.denied_commands',
+  soft_confirm: 'pages.settings.securityPanel.softConfirm.section_title',
   tailnet: 'pages.settings.securityPanel.tailnet_section',
   apps: 'pages.settings.securityPanel.third_party_apps_section',
   registries: 'pages.settings.securityPanel.trustedRegistries.section_title_rail',
@@ -152,6 +154,7 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'approvalFlow', icon: <Route size={15} />, group: 'status' },
   { key: 'approval', icon: <Gauge size={15} />, group: 'yours' },
   { key: 'rules', icon: <Terminal size={15} />, group: 'yours' },
+  { key: 'soft_confirm', icon: <CloudAlert size={15} />, group: 'yours' },
   { key: 'tailnet', icon: <Network size={15} />, group: 'yours' },
   { key: 'apps', icon: <Boxes size={15} />, group: 'yours' },
   { key: 'registries', icon: <GitBranch size={15} />, group: 'yours' },
@@ -332,6 +335,7 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
                 <YoloDurationCard />
               </SettingsSection>
             )}
+            {key === 'soft_confirm' && <SoftConfirmSection />}
             {key === 'rules' && <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />}
             {key === 'tailnet' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.tailnet_section')}>

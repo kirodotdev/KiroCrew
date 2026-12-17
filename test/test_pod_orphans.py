@@ -8,6 +8,7 @@ symlink or junction planted under the pod root. The fixtures come from ``pod_hel
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     _systemd_backend,
 )
 
-from kiro_crew import platform_compat
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import home_liveness, read_json
 from kiro_crew.pod import runtime as rt
@@ -709,9 +710,12 @@ class TestOrphanSymlinkSafety:
         c = PodConfig.load()
         (c.pod_root / "demo").mkdir()
         seen: list[Path] = []
-        monkeypatch.setattr(
-            rt.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(Path(p))
-        )
+
+        # rmtree_force hands Windows paths over in their extended-length spelling.
+        def _record(p, **_k):
+            seen.append(Path(platform_compat.strip_extended_length_prefix(os.fspath(p))))
+
+        monkeypatch.setattr(rt.shutil, "rmtree", _record)
         monkeypatch.setattr(rt, "_HOME_RECLAIM_PAUSE_SECS", 0.0)
         rt.cleanup_home(c, "demo")
         # Asserted over EVERY call rather than as a one-element list. The reclaim
@@ -729,7 +733,7 @@ class TestOrphanSymlinkSafety:
     def test_a_dangling_symlink_swap_is_reported_not_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
-        """rmtree refuses a symlink SILENTLY under ignore_errors, and a
+        """rmtree refuses a symlink SILENTLY (rmtree_force never raises), and a
         DANGLING link's resolved target does not exist — so verifying by
         target existence would report a clean reclaim while the link remains
         as residue the orphan scan (which skips symlinks) can never surface
@@ -739,10 +743,10 @@ class TestOrphanSymlinkSafety:
         entry = c.pod_root / "swapped"
         entry.mkdir(parents=True)  # a real dir at pre-check time
 
-        def _swap_then_refuse(p, ignore_errors=False):
+        def _swap_then_refuse(p, **_k):
             # Net effect of the worst-case interleaving: by the time rmtree
             # runs, the entry is a dangling symlink, which rmtree refuses
-            # (silently, under ignore_errors).
+            # (silently: rmtree_force never raises).
             entry.rmdir()
             entry.symlink_to(c.pod_root / "gone")
 
@@ -817,9 +821,7 @@ class TestOrphanJunctionSafety:
         c = self._plane(tmp_path, monkeypatch)
         entry = c.pod_root / "alias"
         self._fake_junction(monkeypatch, entry)
-        monkeypatch.setattr(
-            rt.shutil, "rmtree", lambda p, ignore_errors=False: pytest.fail("deleted a link")
-        )
+        monkeypatch.setattr(rt.shutil, "rmtree", lambda p, **_k: pytest.fail("deleted a link"))
 
         assert rt.cleanup_home(c, "alias") == 2
 
@@ -830,8 +832,8 @@ class TestOrphanJunctionSafety:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
         """The post-delete residue check. An entry swapped to a junction between
-        the pre-check and the delete survives rmtree (refused, silently under
-        ignore_errors); the old ``is_symlink()`` residue test then spun the whole
+        the pre-check and the delete survives rmtree (refused, silently: the
+        removal never raises); the old ``is_symlink()`` residue test then spun the whole
         retry window and reported the entry's contents as survivors instead of
         naming the link. Simulated so every platform pins it: the swap happens
         inside the faked rmtree, and the oracle recognises the swapped entry."""
@@ -840,7 +842,7 @@ class TestOrphanJunctionSafety:
         entry.mkdir()  # a real dir at pre-check time
         calls: list[int] = []
 
-        def _swap_then_refuse(p, ignore_errors=False):
+        def _swap_then_refuse(p, **_k):
             calls.append(1)
             # Net effect of the interleaving: the entry is now a junction, which
             # rmtree refuses. Teach the oracle that from here on.
@@ -852,3 +854,92 @@ class TestOrphanJunctionSafety:
         assert len(calls) == 1, "a swapped link must stop the retry window at once"
         out = capsys.readouterr().out
         assert "junction" in out and "still writing" not in out
+
+
+class TestCleanupInternal:
+    """``kirocrew pod _cleanup <name>`` must serialize on the name lock and refuse live homes."""
+
+    @staticmethod
+    def _cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        return PodConfig.load()
+
+    def test_refuses_when_gateway_holds_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "sessions.db").write_text("keep")
+
+        with gateway_lock.GatewayLock(home):
+            with pytest.raises(SystemExit) as exc:
+                pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+            assert exc.value.code == 1
+            assert (home / "sessions.db").exists()
+            err = capsys.readouterr().err
+            assert "gateway.lock" in err and "NOT deleted" in err
+
+        with pytest.raises(SystemExit) as exc_after:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc_after.value.code == 0
+        assert not home.exists()
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "1 process(es) hold files under it (pid 99999)",
+            "whether a gateway still serves it cannot be determined (probe failed)",
+        ],
+    )
+    def test_refuses_when_reclaim_blocker_reports_open_process_or_probe_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        reason: str,
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+        (home / "config.json").write_text("{}")
+        monkeypatch.setattr(home_liveness, "reclaim_blocker", lambda h, links: reason)
+
+        with pytest.raises(SystemExit) as exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert exc.value.code == 1
+        assert (home / "config.json").exists()
+        err = capsys.readouterr().err
+        assert reason in err and "NOT deleted" in err
+
+    def test_takes_pod_name_mutex_after_validating_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        c = self._cfg(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+        home.mkdir(parents=True)
+
+        seen: list[str] = []
+        real_mutex = rt.pod_name_mutex
+
+        @contextlib.contextmanager
+        def _spy_mutex(cfg: PodConfig, name: str):
+            seen.append(name)
+            with real_mutex(cfg, name):
+                yield
+
+        monkeypatch.setattr(rt, "pod_name_mutex", _spy_mutex)
+
+        with pytest.raises(SystemExit) as ok_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="demo"))
+        assert ok_exc.value.code == 0
+        assert seen == ["demo"]
+        assert not home.exists()
+
+        seen.clear()
+        with pytest.raises(SystemExit) as bad_exc:
+            pod_cli._cleanup_internal(c, argparse.Namespace(name="../escape"))
+        assert bad_exc.value.code == 2
+        assert seen == []

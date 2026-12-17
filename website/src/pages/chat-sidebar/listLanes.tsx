@@ -13,7 +13,7 @@ import { LIST_BODY_CLS } from '../../components/listShell'
 import { DndActiveProbe, DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
 import { SessionRowWindowContext } from '../chat/sessionRowWindow'
-import { slotActivityTs } from '../chat/sessionOrder'
+import { liftsRows, slotActivityTs } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
 import { sidebarCollision } from './dnd/collision'
 import { ChatDropZones, RootDropHint, SortableFolderBlock, FolderDragGhost, SessionDragGhost } from './dnd/targets'
@@ -436,10 +436,11 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 // date sorts (segments mislead on name/created order, same
                 // guard as the history pane), and pinned rows render first
                 // without segments since pinning overrides date order, as do
-                // the running rows "In progress, then newest" lifts above the rest.
+                // the running or unread rows "In progress, then newest" and "Unread,
+                // then newest" lift above the rest.
                 // A search orders by relevance, so date segments would mislabel it.
-                const isDateSort = !searchLaneActive && (sortKey === 'date-desc' || sortKey === 'date-asc' || sortKey === 'active-then-date')
-                const undated = (s: Slot) => sidebarRows.isPinned(s) || (sortKey === 'active-then-date' && sidebarRows.isRunning(s))
+                const isDateSort = !searchLaneActive && (sortKey === 'date-desc' || sortKey === 'date-asc' || liftsRows(sortKey))
+                const undated = (s: Slot) => sidebarRows.isPinned(s) || sidebarRows.isLifted(s)
                 // Hoisted above the hold so the pixel anchor can count header heights.
                 const baseSeg = (s: Slot) => (isDateSort && !undated(s) ? dateSegment(slotActivityTs(s)) : '')
                 // "Group by kind": the unpinned rows by section, each in lane order.

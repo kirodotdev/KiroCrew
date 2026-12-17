@@ -3,11 +3,13 @@
  * the Kiro relay, any non-owner refused with 403 `owner_only`) must not see a red
  * "couldn't load" banner with a Retry for it: that refusal is the answer, not a
  * failed read (#32031). A real failure on the same reads still shows its banner.
+ * While the gateway cannot be reached, that banner is only the wait line and its
+ * Retry hides, so the connection banner's Retry is the one on screen (#49045).
  *
  * Real sidebar; the api mock is the only stand-in.
  */
-import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -75,7 +77,9 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
-import { ApiError } from '../api/apiError'
+import { ApiError, friendlyErrText } from '../api/apiError'
+import { noteTransportResponse } from '../api/transportHealth'
+import ConnectionBanner from '../components/ConnectionBanner'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
@@ -84,7 +88,7 @@ const SLOTS = [{ key: 'k-1', title: 'one', running: false, messages: 1 }] as unk
 const refusal = (code: string, authRequired = false) =>
   new ApiError(403, 'owner authorization required', JSON.stringify({ error: 'owner authorization required', code }), authRequired)
 
-function renderSidebar() {
+function renderSidebar(beside: React.ReactNode = null) {
   const defaults = createTestStore().getState()
   const store = createTestStore({
     dashboard: {
@@ -105,6 +109,7 @@ function renderSidebar() {
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter>
+            {beside}
             <ChatSidebar
               slots={SLOTS} activeSlot={null} unreadSlots={[]}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
@@ -145,5 +150,38 @@ describe('sidebar folder and column reads refused to a non-owner', () => {
     renderSidebar()
     expect(await screen.findByTestId('chat-folders-error')).toBeTruthy()
     expect(await screen.findByTestId('tag-columns-error')).toBeTruthy()
+  })
+})
+
+describe('sidebar folder and column reads while the gateway cannot be reached', () => {
+  const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+  const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('hides both Retry buttons beside the wait lines, and brings them back with the cards', async () => {
+    const failure = new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`)
+    mocks.chatFolders.mockRejectedValue(failure)
+    mocks.tagColumns.mockRejectedValue(failure)
+    renderSidebar(<ConnectionBanner covered={false} />)
+    expect(await screen.findByTestId('chat-folders-error')).toBeTruthy()
+    expect(await screen.findByTestId('tag-columns-error')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2)
+    await act(async () => {
+      await noteTransportResponse('/api/chat/folders', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(screen.getAllByTestId('transport-wait')).toHaveLength(2)
+    expect(screen.queryAllByRole('button', { name: 'Retry' })).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/chat/folders', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.queryByTestId('transport-wait')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2)
   })
 })

@@ -311,19 +311,27 @@ class TestPlatformSelection:
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_WINDOWS
 
-    def test_linux_native_choice_degrades_on_any_runner(self, monkeypatch):
+    @pytest.mark.parametrize("choice", ["auto", "native"])
+    def test_linux_auto_and_native_select_the_built_in_driver(self, monkeypatch, choice):
         self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
         driver = select_default_backend()
         assert isinstance(driver, LinuxBackend)
         assert driver.platform_id == PLATFORM_LINUX
 
-    def test_windows_auto_never_selects_the_upstream_driver(self, monkeypatch):
-        # Only ``driver: upstream`` reaches it on Windows; an install does not.
+    def test_an_unreadable_keystone_selects_the_built_in_linux_driver(self, monkeypatch):
+        # An unusable keystone reads as auto, which is the built-in driver here too.
+        self._pin(monkeypatch, linux=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: None)
+        assert isinstance(select_default_backend(), LinuxBackend)
+
+    @pytest.mark.parametrize("flag", ["windows", "linux"])
+    def test_auto_never_selects_the_upstream_driver(self, monkeypatch, flag):
+        # Only ``driver: upstream`` reaches it; an install does not.
         from kiro_crew.computer_use.driver_runtime import install as install_mod
         from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 
-        self._pin(monkeypatch, windows=True)
+        self._pin(monkeypatch, **{flag: True})
         monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "auto")
         monkeypatch.setattr(
             install_mod,
@@ -332,12 +340,12 @@ class TestPlatformSelection:
         )
         assert not isinstance(select_default_backend(), CuaBackend)
 
-    @pytest.mark.parametrize("choice", ["auto", "upstream"])
-    def test_linux_selects_the_upstream_driver(self, monkeypatch, choice):
+    def test_linux_upstream_still_selects_the_upstream_driver(self, monkeypatch):
+        # The hatch: only an explicit ``driver: upstream`` keeps the open-source driver.
         from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 
         self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
         driver = select_default_backend()
         assert isinstance(driver, CuaBackend)
         assert driver.platform_id == PLATFORM_LINUX
@@ -459,7 +467,8 @@ class TestPlatformSelection:
           through ``ctypes.WinDLL``. Same shape as the two native guards above: it asks
           "can I make this call here", and answers ``None`` — "ownership unknown", which
           the caller treats as untrusted — rather than raising on a Linux CI runner where
-          the module is imported but never used;
+          the module is imported but never used. It guards its launch ``STARTUPINFO`` the
+          same way, a class only Windows' ``subprocess`` has;
         * ``windows_program_identity.py`` guards its program-path and gateway reads
           (``GetLongPathNameW``, ``IsWow64Process``, ``TokenElevation``) the same way,
           answering ``None`` off Windows, which every caller treats as unchecked;
@@ -468,13 +477,25 @@ class TestPlatformSelection:
           ``ctypes.WinDLL``. Same shape again: each answers ``None`` off Windows, "it
           cannot be read". An unread session id refuses rather than permits, and an
           unread input desktop refuses nothing, because it only names a cause;
+        * ``desktop_peer.py`` guards its reads of a listener's user namespace, which
+          only Linux has, and reads ``IS_LINUX`` for it: off Linux it answers ``""``,
+          "nothing to refuse", since no other platform can nest a namespace below
+          this one, and it never asks which backend should exist;
+        * ``unix_listener.py`` guards the reads behind that answer, a socket's
+          listener through the kernel's socket diagnostics and ``/proc``, and reads
+          ``IS_LINUX`` for them: off Linux each answers ``None``, "it cannot be read";
+        * ``windows_foreground.py`` guards its one ``user32`` read, the foreground
+          window's root, the same way: it answers ``None`` off Windows, which turns
+          the take report off;
         * ``permissions.py`` is a public probe a caller can reach WITHOUT loading a
           driver, so it must answer ``unsupported`` on its own;
-        * ``overlay.py`` / ``overlay_proc.py`` are Cursor Motion, a COSMETIC
-          subsystem that never consults the driver seam at all (it draws a fake
-          pointer; it reads no window and captures no pixels), so it cannot learn
-          "is this macOS?" from a backend it never asks. The supervisor declines to
-          spawn and the renderer declines to build a window.
+        * ``overlay_proc.py`` / ``overlay_win_proc.py`` are Cursor Motion's two
+          drawing children, each run as its own process that never builds a backend,
+          so each guards its own native window the same way: the macOS child reads
+          ``IS_MACOS`` and the Windows child reads ``IS_WINDOWS``, and either one
+          writes a line and exits off its platform. The supervisor, ``overlay.py``,
+          reads no flag: it asks :func:`platform_id_for_current_os`, so which child
+          it spawns comes from the selector's own answer.
 
         An extra reader anywhere else fails here. Matched by AST attribute access,
         not substring: the driver docstrings NAME these flags to explain how the
@@ -516,13 +537,18 @@ class TestPlatformSelection:
             "macos_ffi_bind.py": {"IS_MACOS"},
             "macos_skylight.py": {"IS_MACOS"},
             "permissions.py": {"IS_MACOS"},
-            "overlay.py": {"IS_MACOS"},
             "overlay_proc.py": {"IS_MACOS"},
+            "overlay_win_proc.py": {"IS_WINDOWS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
             "windows_desktop.py": {"IS_WINDOWS"},
+            "windows_foreground.py": {"IS_WINDOWS"},
             "windows_program_identity.py": {"IS_WINDOWS"},
             "windows_rights_by_open.py": {"IS_WINDOWS"},
+            # A listener's user namespace exists only on Linux.
+            "desktop_peer.py": {"IS_LINUX"},
+            # So do the socket diagnostics and /proc reads that find that listener.
+            "unix_listener.py": {"IS_LINUX"},
         }
         assert set(readers) <= {"backend.py"} | set(guards), readers
         # The selector must read all three (it is the exhaustive branch).

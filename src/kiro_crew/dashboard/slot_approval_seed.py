@@ -44,6 +44,7 @@ def seed_slot_approval(
     *,
     caller: str,
     sel: Callable[[], Any] = _default_sel,
+    owner_set: bool = False,
 ) -> bool:
     """Put *slot* (and every slot sharing its session) on *mode*.
 
@@ -51,6 +52,11 @@ def seed_slot_approval(
     :data:`SEEDABLE_MODES`, or a slot that already holds any trust, is left
     exactly as it is. *caller* names the seeder in the SEL record; *sel* is the
     SEL accessor (a caller whose tests patch its own passes that).
+
+    *owner_set* is True only for the machine owner's own start mode on a plain
+    dashboard chat (``chat_default_mode``): the owner chose that Trust, so it marks
+    ``_trust_owner_set`` as the owner's own press does. A crewmate Profile or a code
+    channel's configured mode leaves it False.
     """
     from kiro_crew.approval_mode_policy import clamp_session_mode
 
@@ -67,7 +73,7 @@ def seed_slot_approval(
         if effective_session_key(sharing) == key:
             if mode == "trust":
                 sharing._trust = True
-                sharing._trust_owner_set = False
+                sharing._trust_owner_set = owner_set
             else:
                 sharing._trust_reads = True
             # The seeder (a crewmate's Profile, a code channel's configured mode)

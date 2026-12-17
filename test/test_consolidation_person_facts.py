@@ -138,7 +138,9 @@ async def test_a_name_the_user_gives_plainly_is_stored(
 ):
     vectors, store_name = _vectors(tmp_path, version)
     try:
-        log = _log(tmp_path, [("assistant", "What should I call you?"), ("user", statement)])
+        log = _log(
+            tmp_path, [("assistant", "What should I call you?"), ("user", statement)], typed=True
+        )
         answer = {
             "history_entry": "",
             "semantic": [{"key": "user.name", "value": value, "confidence": 1}],
@@ -154,7 +156,7 @@ async def test_stated_limit_a_quoted_coworkers_name_passes_the_check(tmp_path, m
     """The check reads no meaning: a name in the user's words passes, whoever it is."""
     vectors, store_name = _vectors(tmp_path, 1)
     try:
-        log = _log(tmp_path, [("user", "My colleague Alex reviewed it")])
+        log = _log(tmp_path, [("user", "My colleague Alex reviewed it")], typed=True)
         answer = {"semantic": [{"key": "user.name", "value": "Alex", "confidence": 1}]}
         await _run(monkeypatch, log, vectors, store_name, answer)
         assert _name(vectors) == "Alex"

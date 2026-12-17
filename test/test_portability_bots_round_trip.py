@@ -1805,3 +1805,40 @@ async def test_s7_memory_only_does_no_bot_work(homes, tmp_path, monkeypatch) -> 
     assert with_bots_summary == without_bots_summary
     for key in ("bots", "bot_transcripts_orphaned", "sessions_member_withheld"):
         assert key not in with_bots_summary
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_unknown_home_counts_no_folder_the_bot_restore_brings(
+    homes, tmp_path, monkeypatch, mode
+) -> None:
+    """A chat's project inside an imported Bot's folder is found here and not counted."""
+    from kiro_crew.members import member_dir
+
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    member_dir(atlas.slug).mkdir(parents=True, exist_ok=True)
+    (member_dir(atlas.slug) / "briefing.md").write_text("# Atlas\n", encoding="utf-8")
+    folder = homes.root / "b" / "crew" / "members" / atlas.slug
+    header = {
+        "_type": "metadata",
+        "title": "chat",
+        "memory_mode": "persistent",
+        "project": str(folder),
+    }
+    row = {"role": "user", "content": "notes", "ts": "2026-01-01T00:00:00"}
+    sessions = data_home() / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / "dashboard_notes.jsonl").write_text(
+        json.dumps(header) + "\n" + json.dumps(row) + "\n", encoding="utf-8"
+    )
+    archive = export_archive(tmp_path / "a.zip")
+    mc = homes.use("b")
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+
+    summary = apply_import_zip(archive, mode=mode)
+
+    assert (folder / "briefing.md").is_file()
+    assert member_dir(atlas.slug).samefile(folder)
+    installed = (mc / "sessions" / "dashboard_notes.jsonl").read_text(encoding="utf-8")
+    assert json.loads(installed.splitlines()[0])["project"] == str(folder)
+    assert "home_paths_unmoved" not in summary

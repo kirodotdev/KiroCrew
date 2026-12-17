@@ -118,7 +118,9 @@ function identityFamily(version, edition = "oss") {
  *        pass it fails SAFE (reuse) rather than inheriting the old
  *        evict-on-payload-alone behavior.
  * @param {boolean} [opts.bundledGateway=false] the listener's executable was
- *        positively identified beneath this desktop install's backend-dist.
+ *        positively identified beneath this desktop install's backend-dist,
+ *        or the listener is a plain local gateway proven to hold this data
+ *        folder's gateway.lock.
  * @param {string} [opts.bundleVersion=""] the version this install's own
  *        folder is named for, when a packager names folders by a build number
  *        that differs from ownVersion. The stale check compares the gateway
@@ -146,8 +148,9 @@ function decideGatewayAction(ownVersion, remoteHealth, {
   const remote = identityFamily(remoteHealth.version, remoteHealth.edition);
   if (remote === own) {
     // An app replacement can leave a detached gateway running the old bundle.
-    // Warn only for that exact local bundled gateway; never warn for a tunnel,
-    // a separate CLI/service install, or a newer gateway on downgrade.
+    // Warn only for that exact local bundled gateway, or one proven to hold
+    // this data folder; never warn for a tunnel, a service of a separate
+    // install, or a newer gateway on downgrade.
     if (bundledGateway && (localOwner === "kirocrew" || localOwner === "service")
         && isNewerVersion(bundleVersion || ownVersion, remoteHealth.version) === true) {
       return { action: "warn-stale", oldVersion: remoteHealth.version, reason: "same-family" };

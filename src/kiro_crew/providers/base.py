@@ -245,6 +245,21 @@ class LLMProvider(ABC):
         """
         return False
 
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether this live session's envelope left the folder's ``local`` settings
+        source out because it is held, so Crew carries ``CLAUDE.local.md``. ``None`` is
+        "not recorded": the steering load then reads the folder. Default: ``None``."""
+        return None
+
+    def project_settings_excluded(self) -> bool:
+        """Whether this session leaves every project settings tier out on its own.
+
+        True where the harness left them out for a settings file Crew does not own,
+        so no owner's yes makes the folder's own settings load. Default: False.
+        """
+        return False
+
     @abstractmethod
     async def start(self) -> None:
         """Initialize the provider (spawn process, create client, etc.)."""
@@ -346,7 +361,7 @@ class LLMProvider(ABC):
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the backend last sent anything for this session.
+        """Monotonic time the backend last sent a frame for this session that can mean work.
 
         The session's own clock moves only when a turn is dispatched, but a
         backend and the children it spawned keep working between turns. The

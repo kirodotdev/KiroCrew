@@ -109,6 +109,19 @@ class DBusConnectError(DBusError):
     default_name = "local.ConnectError"
 
 
+class DBusPeerRefused(DBusConnectError):
+    """Every candidate that connected was refused by the caller's check of its listener.
+
+    ``reason`` is the check's phrase for the last one refused.
+    """
+
+    default_name = "local.PeerRefused"
+
+    def __init__(self, message: str, *, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class DBusAuthError(DBusError):
     """The bus refused authentication, answered with a malformed line, or there is no uid."""
 
@@ -276,6 +289,7 @@ def connect(
     call_timeout: float = DEFAULT_CALL_TIMEOUT_SECS,
     max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
     max_elements: int = DEFAULT_MAX_ELEMENTS,
+    refusal: Callable[[socket.socket], str] | None = None,
 ) -> DBusConnection:
     """Connect to the first candidate of ``address`` that listens, then authenticate.
 
@@ -283,6 +297,11 @@ def connect(
     ``AF_UNIX`` has no candidate at all. On Linux a socket whose other end runs as
     neither ``uid`` nor root is refused before anything is sent to it: an abstract
     name has no file permissions, so any local user can bind one.
+
+    *refusal*, when given, is asked about each connected socket before anything is
+    sent on it, authentication included. A reason back closes that socket and moves on
+    to the next candidate, as one that does not connect; when no later candidate
+    connects, this raises :class:`DBusPeerRefused` with that reason.
 
     On Linux and macOS a unix-domain connect does not wait for the listener: one
     whose accept queue is full answers at once. Linux says ``EAGAIN``, which marks
@@ -297,6 +316,7 @@ def connect(
     if family is None:
         raise DBusConnectError("this platform has no unix-domain sockets, so no D-Bus bus")
     busy = False
+    refused = ""
     for kind, value in candidates:
         if kind == "abstract" and not platform_compat.IS_LINUX:
             continue
@@ -319,6 +339,11 @@ def connect(
         if uid is not None and peer is not None and peer not in (uid, 0):
             sock.close()
             raise DBusAuthError("the D-Bus socket belongs to another user, so it was not used")
+        reason = refusal(sock) if refusal is not None else ""
+        if reason:
+            sock.close()
+            refused = reason
+            continue
         return DBusConnection.handshake(
             sock,
             uid=uid,
@@ -328,6 +353,8 @@ def connect(
             max_message_bytes=max_message_bytes,
             max_elements=max_elements,
         )
+    if refused:
+        raise DBusPeerRefused("the D-Bus bus that answered was not used", reason=refused)
     if busy:
         raise DBusTimeout("the D-Bus bus was too busy to accept the connection")
     raise DBusConnectError("nothing is listening at the D-Bus address")

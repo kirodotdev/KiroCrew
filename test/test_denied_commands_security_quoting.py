@@ -74,6 +74,7 @@ class TestDenyMatchingIsQuoteNormalized:
         # The argv floor reads quote-removed argv on its own, so it is switched off
         # here to keep this cross about the normalized VIEW alone.
         monkeypatch.setattr(rm_floor, "_RM_FLOOR_BY_KIND", {})
+        monkeypatch.setattr(rm_floor, "RM_UNGATED_FLOOR_IDS", {})
         for cmd in self.RESPELLINGS:
             assert security.is_denied(cmd) is None, (
                 f"raw text now matches {cmd!r} on its own -- the cross above no longer "
@@ -171,7 +172,11 @@ class TestDenyMatchingIsQuoteNormalized:
         normalized into the match.
         """
         from kiro_crew import security
+        from kiro_crew.security import rm_floor
 
+        # The always-on rm floor reads argv before the pattern views, so it is
+        # switched off here to keep this about the view's forensics alone.
+        monkeypatch.setattr(rm_floor, "RM_UNGATED_FLOOR_IDS", {})
         events: list[dict] = []
         monkeypatch.setattr(
             security,

@@ -1,6 +1,6 @@
 ---
 title: Computer Use runs behind the user's app and shows where it acts (background launch, an in-call take report, one narrow give-back, Windows chord refusals, and an agent cursor beneath the user's app, on by default)
-status: accepted
+status: partial
 author: bolichen97
 created: 2026-12-07
 last-audited: 2026-12-08
@@ -280,10 +280,11 @@ Then:
 
   | Chords | Effect on the user's desktop |
   |---|---|
-  | `win+d`, `win+m`, `win+shift+m`, `win+comma` | hide or show every window |
-  | `alt+tab`, `alt+shift+tab`, `alt+esc`, `win+tab`, `win+<digit>` | switch the user's front app |
+  | `win+d`, `win+m`, `win+shift+m`, `win+comma`, `win+home` | hide or show every window |
+  | `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>`, `win+ctrl+<digit>` | switch the user's front app |
   | `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d`, `win+ctrl+f4` | switch, add or close a virtual desktop |
-  | `win` alone, `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n` | open a system surface over the user's app |
+  | `win+shift+<digit>`, `win+ctrl+shift+<digit>` | start a taskbar app |
+  | `win` alone, `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d`, `win+alt+<digit>` | open a system surface over the user's app |
   | `win+l` | lock the session |
 
 ### 6. Click methods
@@ -309,9 +310,9 @@ Then:
 - **Pace.** A pointer-free action snaps, or glides for at most 0.15 s. A newer command cancels an
   older glide. Only clicks pulse.
 - **Look.** A tinted glyph, not the system arrow, so it cannot pass for the user's pointer.
-- **Point checks.** The child reports its own window id when it starts. `pid_owns_point`,
-  `hwnd_owns_point`, both `list_apps`, and the Dock-aware point check that ships in the same pull
-  request skip exactly that window, and only while the child's pid owns it and the gateway's handle
+- **Point checks.** The child reports its own window id when it starts. The Dock-aware point
+  check that ships in the same pull request (`point_verdict`), `hwnd_owns_point` and both
+  `list_apps` skip exactly that window, and only while the child's pid owns it and the gateway's handle
   shows the child alive. A skip keyed on the pid alone would outlive the child.
 - **Unchanged.** Click-through, never key, sharing type none (so captures never show it), fire and
   forget, never on the success path, never a permit.

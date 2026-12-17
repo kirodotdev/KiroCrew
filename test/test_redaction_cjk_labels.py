@@ -21,7 +21,12 @@ from kiro_crew.security.redaction_structured.engine import redact_hits
 from kiro_crew.security.redaction_structured.stream import CONTEXT
 from kiro_crew.security.redaction_structured.stream import StreamRedactor as StructuredStream
 from kiro_crew.security.redaction_structured.table import TABLE
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import (
+    SAMPLE_AWS_SECRET,
+    SAMPLE_SLACK_BOT_TOKEN,
+    github_classic,
+    synth,
+)
 
 TAG = "[REDACTED: credential]"
 PW = "Zq8vLm2Kd9pRt4"
@@ -234,6 +239,75 @@ def test_a_long_gap_before_the_scheme_streams_as_the_whole_text(
     for stream in (StreamRedactor(), StructuredStream()):
         chunks = (text[i : i + size] for i in range(0, len(text), size))
         assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
+
+
+def _wide(text: str) -> str:
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+def _bold(text: str) -> str:
+    """Lowercase letters as math-bold small letters, which NFKC reads as ASCII."""
+    return "".join(chr(0x1D41A + ord(c) - 97) if "a" <= c <= "z" else c for c in text)
+
+
+_GITHUB_PAT = "github_pat_" + synth(22, seed=4) + "_" + synth(59, seed=5)
+_STRIPE = "sk_live_" + synth(24, seed=6)
+_GITLAB = "glpat-" + synth(20, seed=7)
+_KEYS = [github_classic(), _GITHUB_PAT, SAMPLE_SLACK_BOT_TOKEN, _STRIPE, _GITLAB]
+
+
+# A published token format in full-width or other compatibility characters reads as its
+# ASCII spelling, in the whole text and in a stream alike: masked where that spelling is.
+@pytest.mark.parametrize("size", [1, 3, 7, 64])
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        *((_wide(key), TAG) for key in _KEYS),
+        *((f"令牌：{_wide(key)}，完成", f"令牌：{TAG}，完成") for key in _KEYS),
+        (f"key {_STRIPE[:8]}{_wide(_STRIPE[8:])} end", f"key {TAG} end"),
+        (f"key {_bold(_GITLAB)} end", f"key {TAG} end"),
+    ],
+)
+def test_a_full_width_token_format_is_read(text: str, want: str, size: int) -> None:
+    for key in _KEYS:
+        assert redact(key) == TAG
+    assert redact(text) == want
+    # The credential plan's readings, NFKC among them, run in the production stream;
+    # the table-level ``StructuredStream`` reads the text as written.
+    stream = StreamRedactor()
+    chunks = (text[i : i + size] for i in range(0, len(text), size))
+    assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
+
+
+# A placeholder or prose in full-width forms, and a run shorter than any token format,
+# stay as written.
+@pytest.mark.parametrize(
+    "text",
+    [
+        _wide("YOUR_SLACK_TOKEN_HERE"),
+        _wide("xoxb-") + "令牌",
+        _wide("sk_live_") + "，请在设置页面里填写",
+        "Ｈｅｌｌｏ　ｗｏｒｌｄ，ｔｈｉｓ　ｉｓ　ｐｒｏｓｅ。" * 20,
+        _wide("glpat-abc"),
+    ],
+)
+def test_full_width_prose_and_placeholders_stay(text: str) -> None:
+    assert redact(text) == text
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == text
+
+
+def test_the_nfkc_reading_folds_runs_as_short_as_the_shortest_token_format() -> None:
+    from kiro_crew.security.redaction_structured.readings import _MIN_RUN
+
+    def shortest(row) -> int:
+        body = sum(
+            min(map(len, p.literals)) if p.literals else min(p.lengths or (p.min,))
+            for p in row.parts
+        )
+        return min(map(len, row.prefixes)) + body
+
+    assert _MIN_RUN <= min(shortest(row) for row in TABLE.formats)
 
 
 _LABEL_SHAPES = (

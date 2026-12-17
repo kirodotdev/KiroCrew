@@ -669,10 +669,14 @@ class TaskRunner:
 
         async def _retry() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            # Pessimistic until the worktree is vouched for, as in execute_plan:
+            # finalize() force-removes run.worktree_path.
+            workspace_lost = bool(run.branch_name)
             try:
                 await self._workflow_rebind(run)
                 if not await self._ensure_resumable_workspace(run, "retry"):
                     return
+                workspace_lost = False
                 await self._notify("Retrying", f"From task {from_task}", run=run)
                 await self._taskq_begin_run(run)
                 watchdog_task = asyncio.create_task(self._watchdog_loop(run))
@@ -731,7 +735,14 @@ class TaskRunner:
                         save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
+                        if run.branch_name and not workspace_lost:
+                            try:
+                                await git_coord.finalize(run)
+                            except Exception:
+                                logger.debug("Git finalize failed", exc_info=True)
                         await self._workflow_finalize(run)
+                        if self._consolidator:
+                            self._consolidator.maybe_consolidate(history_key)
                 finally:
                     if watchdog_task and not watchdog_task.done():
                         watchdog_task.cancel()

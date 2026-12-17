@@ -214,3 +214,40 @@ def test_a_probe_that_died_before_the_requests_reports_its_code_and_stderr(
         "harness exited with code 3; its stderr ended: "
         "Traceback (most recent call last) | ImportError: openai"
     )
+
+
+def test_the_read_back_boots_on_the_real_preset_flags_and_no_inherited_base_url(
+    tmp_path, monkeypatch
+) -> None:
+    """The canaries stand in for secrets; the preset flags are none, so the boot gets
+    their real values and builds the wire the session will run. A base URL the
+    gateway inherited never reaches the probe either."""
+    seen: dict = {}
+
+    class Probe(_ProbeThatDiedAtOnce):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            env = kwargs["env"]
+            seen["env"] = dict(env)
+            with open(env["KIROCREW_STRANDS_KEYS_FILE"], encoding="utf-8") as handle:
+                seen["keys"] = json.load(handle)
+
+    monkeypatch.setattr(strands_mod.subprocess_mod, "Popen", Probe)
+    strands_mod._verify_strands_gate(
+        SimpleNamespace(_spawn_work_dir=str(tmp_path)),
+        ["strands"],
+        {"OPENAI_BASE_URL": "https://inherited.example", "ANTHROPIC_AUTH_TOKEN": "inherited"},
+        "/sealed/agent.py",
+        str(tmp_path / "marker.json"),
+        "nonce",
+        child_scrub_names=("OPENAI_API_KEY",),
+        key_flags={"KIROCREW_STRANDS_OPENAI_WIRE": "chat"},
+    )
+
+    assert seen["keys"] == {
+        "KIROCREW_STRANDS_OPENAI_WIRE": "chat",
+        "OPENAI_API_KEY": "kirocrew-strands-canary-nonce",
+    }
+    assert "OPENAI_BASE_URL" not in seen["env"]
+    assert "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert seen["env"]["KIROCREW_STRANDS_WITHHELD"] == "OPENAI_API_KEY"

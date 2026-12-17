@@ -27,10 +27,12 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
@@ -63,7 +65,12 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SOURCE_USER,
+    SegmentedPrompt,
+    sole_user_segment,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tracing import inbound as trace_inbound
@@ -87,7 +94,10 @@ def _make_id() -> str:
 # Scrubbed from CALLER content only, and deliberately NOT added to
 # ``context._STRUCTURAL_MARKER_RES``: ``ContextBuilder.build_message`` neutralizes
 # the whole turn with that global set, so a global entry would strip the fences
-# added below and collapse the separation it is meant to create.
+# added below and collapse the separation it is meant to create. Matched on the raw
+# text, then on the markers module's normalized view, which folds the characters
+# ``build_message`` later turns into hyphens, so a look-alike cannot become a
+# genuine fence there.
 #
 # A match starts only at the first dash of a run (``(?<!-)``). Any match that
 # starts inside a run is the tail of the one that starts at the run's first
@@ -113,6 +123,9 @@ def _scrub_caller_fences(text: str) -> str:
     """Remove this module's own framing fences and role labels from caller content."""
     for pattern in _CALLER_FENCE_RES:
         text = pattern.sub(_FENCE_NEUTRALIZED, text)
+    for pattern in _CALLER_FENCE_RES:
+        spans = _marker_spans(text, (pattern,), drop_controls=True)
+        text = _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
     spans = _marker_spans(text, _CALLER_ROLE_LABEL_RES, drop_controls=True)
     return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
 
@@ -646,11 +659,13 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         slot._dashboard_card_exempt = True
 
     # App-Kit ownership enforcement — mirror chat_handlers.api_chat
-    # Non-app callers (dashboard, CLI) have no app identity and legitimately
-    # skip this check — they access all slots, same as /api/chat. This is
-    # safe because mixed_internal_paths already gates access via X-Internal-Secret.
+    # Non-app callers (dashboard, CLI) have no app identity and skip this check,
+    # as on /api/chat. mixed_internal_paths admits an X-Internal-Secret caller and
+    # a dashboard session alike; the per-slot checkpoint decides the session
+    # first (slot_ownership.PERSON_CHECKPOINT_ROUTES): only the owner or an
+    # admitted teammate reaches this handler.
     # Note: app_middleware only runs for app-scoped paths; for mixed_internal_paths
-    # callers (dashboard, CLI, curl), request["app"] is unset — treat as non-app.
+    # callers (dashboard, CLI, curl), request["app"] is "" or unset — treat as non-app.
     request_app = request.get("app", "") or ""
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:
@@ -845,12 +860,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # A row that holds the request's history is marked, so a regenerate of its
     # answer sends that text as context, not as the person's own words. When a
     # person sent the request, that regenerate keeps the authority over session
-    # directives its first run has.
-    row_meta: dict[str, bool] | None = None
+    # directives its first run has; a sandboxed agent's request never had it. The
+    # row keeps the request's last user message too, which that regenerate reads
+    # for skills, as the first run does.
+    persons_request = is_dashboard_caller and not sandboxed
+    row_meta: dict[str, bool | str] | None = None
     if isinstance(prompt, SegmentedPrompt):
         row_meta = {TEXT_INJECTED_META_KEY: True}
-        if is_dashboard_caller:
+        if (last_user := sole_user_segment(prompt)) is not None:
+            row_meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
+        if persons_request:
             row_meta[PERSON_REQUEST_META_KEY] = True
+    if sandboxed:
+        # The agent is named on its row whatever the request's shape, as on
+        # `POST /api/chat`, so a regenerate of a one-message request keeps the
+        # agent's limits too.
+        row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
     slot.append("user", prompt, "msg msg-u", meta=row_meta)
 
     # SEL audit for tool invocation visibility

@@ -26,8 +26,14 @@ behind a "Technical details" disclosure. The card offers three answers: **Allow 
 Every rule of the deny list can be overridden this way, floors included, except the
 rules that guard the agent's own controls (see *Rules that are never overridable*).
 A rule that an enterprise governance policy pins, or that the companion
-`SecurityOverlay` adds, can never be overridden either. The card is offered only on a backend whose sub-agent calls
-its transport is proven to tell apart. Nothing outside the deny list changes.
+`SecurityOverlay` adds, can never be overridden either. Nothing outside the deny list changes.
+
+Since the decision
+[2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md),
+a sub-agent's call and a call on the chat's background turns follow the chat's mode on
+every backend: the card (or, under YOLO, the pass) reaches them too. Where this RFC
+below keeps them out, or requires a proven child-call mark, it now decides only
+whether "Trust all tools" answers the card with no card.
 
 Owner rulings, by the security owner Bolin Chen (@bolichen97), are on the issue:
 [the first ruling](https://github.com/kirodotdev/KiroCrew/issues/26984#issuecomment-6563928608)
@@ -199,8 +205,9 @@ checks against the slot's live instance: request ids recur when a session's
 connection is replaced, and a stale card must not approve a newer command under the
 same id. Every other approval route (approve by id, an app's session grant, the
 bulk resolver) goes through `ApprovalCoordinator.resolve_on_slot`, which settles
-nothing when asked to approve an override card, so the card stays open. A later trust or YOLO sweep of pending cards never answers an override card:
-the sweep skips it, and any answer other than the two override decisions is read as
+nothing when asked to approve an override card, so the card stays open. A later trust sweep of pending cards never answers an override card, and a YOLO
+sweep answers only one drawn with `yolo_answers`, by Allow once, while the turn is
+still the owner's: the sweep skips every other one, and any answer other than the two override decisions is read as
 a rejection (`override_decision`). The turn's own grant does: on a chat the owner
 drives, on a turn the owner sent, a live YOLO that reaches the chat or the chat's
 own "Trust all tools" allows the call once with no card

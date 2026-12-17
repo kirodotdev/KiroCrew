@@ -531,6 +531,11 @@ async def close_slot(
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
+        if state.get_slot(name) is not slot:
+            # Before the hand-back, so an untaken ready worker is closed, not handed up.
+            from kiro_crew.dashboard import ready_worker
+
+            await ready_worker.close_for(state, slot.key)
         if hand_back and state.get_slot(name) is not slot:
             from kiro_crew.dashboard.session_control import hand_back_on_close
 

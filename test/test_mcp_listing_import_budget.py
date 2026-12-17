@@ -255,14 +255,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
 #: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
 #: ``kiro_crew.default_ignorable``. The other servers had room.
+#: Raised by 2 for every server: ``computer_use.types`` imports its tool vocabulary and its
+#: cursor motion numbers from the new owners ``computer_use.types_tools`` and
+#: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
+#: them; the module count rose by those two files, which import nothing of the package, and
+#: nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 532,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
-    "mcp-panel": 457,
-    "mcp-dashboard": 386,
+    "mcp-core": 534,
+    "mcp-cron": 389,
+    "mcp-guide": 383,
+    "mcp-mate": 387,
+    "mcp-work": 384,
+    "mcp-panel": 459,
+    "mcp-dashboard": 388,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

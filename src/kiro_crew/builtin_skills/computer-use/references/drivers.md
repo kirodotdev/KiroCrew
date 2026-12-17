@@ -6,7 +6,7 @@ Moved verbatim from the computer-use `SKILL.md` core.
   keyboard focus; relay it. An `auto` left click at a point presses a control by
   element, as `click_method` describes, or is refused; check the control the result
   names. Only `global` moves their real cursor.
-- **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
+- **Open-source driver** (Linux, Windows; not offered on macOS): `sky_click`
   and `app_post` do not exist here; coordinate clicks and drags run in the
   background, and `global` is refused for both, because it would send the input to
   whatever window is on top at that point. A field whose password status cannot be proven

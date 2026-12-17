@@ -324,9 +324,26 @@ class TestOptimizerEndpoint:
         assert data["optimized"] == "Confirm and proceed with the previous action."
 
     @pytest.mark.asyncio
-    async def test_llm_error_returns_original(self):
+    async def test_a_failed_stream_answers_502(self):
+        """A rewrite that fails is an error, not "nothing to rewrite".
+
+        A 200 ``changed: false`` reads to the composer as an unchanged draft, so
+        Optimize Before Sending showed no failure notice and the next Send sent
+        the raw draft. A non-OK answer is what makes the composer show it.
+        """
+        mock_client = AsyncMock()
+
+        async def failing_stream(prompt):
+            del prompt
+            raise RuntimeError("LLM unavailable")
+            yield  # pragma: no cover - makes this an async generator
+
+        mock_client.stream = failing_stream
+
         mock_sessions = MagicMock()
-        mock_sessions.get_or_create = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
+        mock_sessions.get_or_create = AsyncMock(return_value=(mock_client, True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
 
         mock_state = MagicMock()
         mock_state.sessions = mock_sessions
@@ -336,9 +353,51 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module"
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
+        mock_sessions.release.assert_called_once_with("_optimizer")
+        mock_sessions.discard_conversation.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_rewrite_answers_504(self, monkeypatch):
+        """The 30s budget expiring is an error the composer shows, and the
+        dedicated conversation is still discarded. The handler's ``asyncio`` is
+        swapped for one whose ``wait_for`` raises at once, so no time passes.
+        """
+        import asyncio
+
+        from kiro_crew.dashboard.handlers import optimizer
+
+        class _ExpiredBudgetAsyncio:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            @staticmethod
+            async def wait_for(awaitable, timeout):
+                del timeout
+                awaitable.close()
+                raise asyncio.TimeoutError
+
+        monkeypatch.setattr(optimizer, "asyncio", _ExpiredBudgetAsyncio())
+
+        mock_sessions = MagicMock()
+        mock_sessions.get_or_create = AsyncMock(return_value=(AsyncMock(), True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
+
+        mock_state = MagicMock()
+        mock_state.sessions = mock_sessions
+
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the auth module", "context": ""})
+        request.app = _ready_app(mock_state)
+
+        resp = await handle_optimize(request)
+        assert resp.status == 504
+        assert json.loads(resp.body)["code"] == "optimizer_timeout"
+        mock_sessions.discard_conversation.assert_awaited_once()
+        _args, kwargs = mock_sessions.discard_conversation.await_args
+        assert kwargs.get("replay") is False
 
     @pytest.mark.asyncio
     async def test_quoted_response_stripped(self):
@@ -524,8 +583,8 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
         mock_sessions.discard_conversation.assert_awaited_once()
         _args, kwargs = mock_sessions.discard_conversation.await_args
         assert kwargs.get("replay") is False

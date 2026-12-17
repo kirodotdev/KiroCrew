@@ -46,6 +46,24 @@ def _held_to_parent_denies(owner: Any, key: str, agent: str | None) -> bool:
     return on_kas and run_is_held(key, agent or owner._pool_agent or "", owner._pool_cwd or "")
 
 
+def _claude_spawn_ask_needs_cold_start(
+    owner: Any, key: str, agent: str | None, app: str = ""
+) -> bool:
+    """Whether *key*'s session under *app* on a claude pool asks for its sub-agent tool where
+    a pooled one does not. The caller asks it only when the pool's backend is claude.
+
+    A pooled claude process built its session envelope for no session, so the profile it
+    asked was not *key*'s (``claude_worker_tools.claude_spawn_ask_rules``). An answer that
+    cannot be read counts as asking, so it cold-starts the session unless the no-session
+    answer asks too (refused, or unreadable). Blocking.
+    """
+    from kiro_crew.agent_sdk.claude_worker_tools import claude_spawn_ask_rules
+
+    name = agent or owner._pool_agent or ""
+    asks = claude_spawn_ask_rules(key, name, app)
+    return bool(asks) and asks != claude_spawn_ask_rules("", name)
+
+
 def _session_masks_need_cold_start(key: str) -> bool:
     """Whether the edition hides anything from *key*'s agent, which a pooled process lacks.
 

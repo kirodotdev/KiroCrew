@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Executor
 from typing import Any
 
+from kiro_crew.notifications.bridge import BELL_ONLY_CHANNELS
 from kiro_crew.notifications.bus import PRIORITIES
 from kiro_crew.notifications.dnd import DoNotDisturb
 from kiro_crew.notifications.settings import PROTECTED_CHANNELS
@@ -370,6 +371,8 @@ class NotificationCoordinator:
         if self._web_push_fanout is None:
             return
         if note.get("silenced") or note.get("priority") == "passive" or note.get("quiet"):
+            return
+        if note.get("channel") in BELL_ONLY_CHANNELS:
             return
         from kiro_crew.dashboard.ws_event_scope import owner_only_note
 

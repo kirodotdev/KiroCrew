@@ -171,6 +171,10 @@ def _tailscale_config_from(
     that simply has no tailscale section. Callers that do not know pass nothing
     and get the absent reading, which is what the direct-value tests rely on.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if (key_present and raw is None) or (raw is not None and not isinstance(raw, dict)):
         # Reached only because "dashboard.tailscale" is a fail-closed path in
         # config/validation.py; without that entry the malformed value is
@@ -180,7 +184,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale' is not a JSON object (got %s) — the "
             "tailnet login allowlist is unknown, so tailnet peers are DENIED "
             "until the file is fixed and the gateway restarted",
@@ -207,7 +211,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.trust_identity' is not a boolean (got "
             "%s) — it is the switch for the tailnet login allowlist, so the "
             "allowlist is enforced as written and every peer it does not name "
@@ -238,7 +242,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' is not a list (got "
             "%s) — the tailnet login allowlist is unknown, so tailnet peers "
             "are DENIED until the file is fixed and the gateway restarted",
@@ -269,7 +273,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' carries entr(y/ies) "
             "that are not non-empty strings — the tailnet login allowlist is "
             "not what was written, so any peer it does not name is DENIED "
@@ -283,7 +287,7 @@ def _tailscale_config_from(
     raw_pin_scope = str(data.get("pin_scope") or section.default("pin_scope")).strip().lower()
     pin_scope = effective_pin_scope(raw_pin_scope)
     if pin_scope != raw_pin_scope:
-        logger.warning(
+        _warn_agent_field_once(
             "dashboard.tailscale.pin_scope %r is not recognised; falling back to "
             "'node' (the narrower scope)",
             raw_pin_scope,
@@ -291,16 +295,17 @@ def _tailscale_config_from(
     raw_https_port = section.get("https_port")
     https_port = _safe_int(raw_https_port, 0)
     if not 0 < https_port <= 65535:
-        logger.warning(
+        _warn_agent_field_once(
             "dashboard.tailscale.https_port %r is not a port from 1 to 65535; using 443",
             raw_https_port,
         )
         https_port = section.default("https_port")
     if trust_identity and not allowed_logins:
-        logger.error(
+        _warn_agent_field_once(
             "dashboard.tailscale.trust_identity is on but allowed_logins is "
             "empty — identity trust requires an explicit login allowlist and "
-            "stays OFF. Add the Tailscale logins you want to admit."
+            "stays OFF. Add the Tailscale logins you want to admit.",
+            log=logger.error,
         )
         trust_identity = False
     return TailscaleConfig(

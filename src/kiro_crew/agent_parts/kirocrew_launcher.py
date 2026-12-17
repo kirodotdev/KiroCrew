@@ -365,8 +365,8 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
 
     For a chat server in :data:`_OO_MCP_SUBCOMMANDS`, a pip console script is
     unwrapped to the interpreter its shebang names -- ``<python> [-s] -OO -X
-    pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a console script
-    cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
+    no_debug_ranges -X pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a
+    console script cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
     sandbox-sealed package directory (:mod:`kiro_crew.opt2_pycache`), used only once
     its fill completed; until then, and for an unsealed or unwritable install, the
     console script stays. Every other launcher and server keeps the forms above.
@@ -397,6 +397,8 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
         if cache is not None:
             argv = platform_compat.isolated_python_argv(
                 "-OO",
+                "-X",
+                opt2_pycache.NO_DEBUG_RANGES,
                 "-X",
                 f"pycache_prefix={cache}",
                 "-P",

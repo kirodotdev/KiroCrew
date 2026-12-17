@@ -31,6 +31,15 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 | Settings → Chat → Discovery → Feature Tips | Turns Feature Tips off or back on. The toggle is disabled with an instance-config hint when `dashboard.tips_enabled` is false. |
 | Settings → Chat → Discovery → All tips | Lists every hand-written tip, including ones you dismissed, each with its own button to open its setting. Browsing it does not change which tip appears next. Empty when `dashboard.tips_enabled` is false. |
 | `dashboard.tips_enabled: false` in config | Instance-wide kill switch. |
+| `dashboard.tips_contextual: true` in config | Picks the tip from what you just did instead of at random. Off by default. See below. |
+
+## Contextual tips
+
+With `dashboard.tips_contextual` on, a curated tip whose moment has come is shown instead of a random one. The moments are: you first used scheduled tasks, artifacts or parallel chats in the last 24 hours; you have never used a feature the tip is about, such as skills or workflows; Kiro is rate-limiting you right now; or you are typing in the message box while the agent works (the line beside "Thinking..."). When no moment matches, the pick is the same random pick as with the setting off.
+
+While an Explore row is open, the card does not show the tip that introduces that same feature. "Never used" is read only while usage data is on, and only from use counted since this install began counting.
+
+The step reads fixed values the gateway already keeps (first-use times, days of use, the rate-limit flag) and, in the browser, whether the message box is empty. It never reads the text of a message, a chat or memory, and no such text is sent. With usage data on, each pick adds one count of which kind of moment chose the tip (`kirocrew.tips.context_pick`), and the tip reactions carry whether a moment chose the tip (`pick`). The model-written tips are not changed. The map of moments to tips is `src/kiro_crew/data/tips_context.json`.
 
 ## Privacy
 
@@ -46,6 +55,7 @@ dashboard:
   tips_recency_decay: 0.6     # newer-tip weighting
   tips_model: auto            # model for candidate generation
   tips_explore_ratio: 0.2     # random-selection probability
+  tips_contextual: false      # pick the tip from what you just did
 ```
 
 See [Configuration Reference](configuration.md) for the full list.

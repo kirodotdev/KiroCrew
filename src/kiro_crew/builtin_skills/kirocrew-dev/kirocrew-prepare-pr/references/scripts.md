@@ -31,6 +31,11 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
 
+`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start` and
+end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
+escalate. A `NOTICE: CI check status UNAVAILABLE/DISCARDED` line means the token
+cannot read Checks; it still fails closed at 20. Use a token with Checks read.
+
 A `push_guard.py` check that exits 0 (the plain check, or `--require-single-on-base`)
 also writes a SAFE record for HEAD in git's common directory
 (`push_guard-safe/<sha>.json`: worktree, origin's fetch and push URLs, branch, commit
@@ -53,7 +58,8 @@ CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, ne
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 `_review_models.py` (which model each review lane runs on) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
-PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too). The first reads a
+PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
+`push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;

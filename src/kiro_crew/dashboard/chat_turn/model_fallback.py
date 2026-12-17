@@ -100,30 +100,57 @@ def _slot_backend_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
 
 
 def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
-    """Whether *slot* was created on a harness and its live session runs another.
+    """Whether *slot*'s live session runs another harness than the chat's own.
 
-    A live session that runs another harness than the pick takes the slot
-    reset onto the pick: an idle one before the claim, a busy one at its next
-    idle point. Compared with what the selection gate resolves the pick to, so
-    a pick governance has since degraded does not reset on every turn. A live
-    provider naming no backend is left alone.
+    Two chats name one: a slot created on a harness (its pick), and a Bot's own
+    chat, which runs where a new session for it starts now: the selection gate
+    over the config the provider factory was built from, so the Bot's pin, else
+    the harness Settings gives Bots. Not ``_cfg``: a change outside the factory's
+    paths adopts that alone while the claim starts through the factory, so a
+    comparison with it could reset the chat on every turn. A harness change
+    rebuilds the factory but leaves live sessions alone, so a live session on
+    another harness takes the slot reset: an idle one before the claim, a busy one
+    at its next idle point. Compared with what the selection gate resolves, so a
+    pick governance has since degraded does not reset on every turn. A live
+    provider naming no backend is left alone, and so is a Bot pin this gateway
+    cannot start: its live session keeps running, and only a new session is
+    refused with the pin's reason.
     """
+    # ``members`` stays local: it is a module, and ``chat_turn.compose`` binds no
+    # module onto the chat_runner globals this function runs on.
+    from kiro_crew import members
     from kiro_crew.agent_sdk.backends import resolve_selected_backend
     from kiro_crew.agent_sdk.capabilities import SessionCapabilities
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
 
+    # circular import: chat_handlers imports chat_turn; its re-export is the facade's.
+    from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+
+    key = effective_session_key(slot)
     picked = _slot_backend_allocation_kwargs(slot).get("backend_override")
-    if picked is None:
+    cfg = getattr(state.sessions, "_factory_cfg", None)
+    if picked is None and not (
+        members.is_member_session_key(key) and isinstance(cfg, KiroCrewConfig)
+    ):
         return False
-    provider = state.sessions.get_provider(effective_session_key(slot))
+    provider = state.sessions.get_provider(key)
     caps = getattr(provider, "capabilities", None)
     if not isinstance(caps, SessionCapabilities) or caps.backend is None:
         return False
-    if caps.backend == resolve_selected_backend(picked):
+    try:
+        wanted = (
+            resolve_selected_backend(picked)
+            if picked is not None
+            else configured_backend_for_session(key, cfg)
+        )
+    except CrewmateHarnessUnavailable:
+        return False
+    if caps.backend == wanted:
         return False
     logger.info(
-        "Slot %s was created on %r but its live session runs %r; resetting it",
+        "Slot %s runs on %r but its live session runs %r; resetting it",
         slot.key,
-        picked,
+        wanted,
         caps.backend,
     )
     return True
@@ -481,20 +508,26 @@ def _configured_refusal_fallback() -> str:
         return ""
 
 
-def _resolve_refusal_fallback_target(refusal: "RefusalInfo | None") -> str:
+def _resolve_refusal_fallback_target(refusal: "RefusalInfo | None", client: Any) -> str:
     """The model one refusal retry should run on, or ``""`` (no retry).
 
     ``"auto"`` defers to the provider's own suggestion — the refusal
     envelope's ``recommended_model`` — and resolves to ``""`` when the
     envelope names none: with no configured id and no recommendation there
     is nothing sensible to retry on. A concrete configured id wins outright;
-    the user chose it knowing their own refusal patterns.
+    the user chose it knowing their own refusal patterns. A Claude Code
+    family alias is sent as written only where *client*'s model list holds
+    it; elsewhere its kiro id is sent (KAS lists no models).
     """
     cfg = _configured_refusal_fallback()
     if not cfg:
         return ""
     if cfg == "auto":
         return (refusal.recommended_model or "").strip() if refusal else ""
+    if cfg in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and cfg not in {
+        a.strip().lower() for a in provider_advertised_ids(client)
+    }:
+        return model_registry.to_provider_id(cfg, "acp")
     return cfg
 
 
@@ -514,7 +547,7 @@ def _refusal_fallback_is_same_model(client: Any, refusal: "RefusalInfo | None") 
     case — those are handled by the ``fallback_off`` hint or by the swap's
     own unprovable-primary branch.
     """
-    cand = _resolve_refusal_fallback_target(refusal)
+    cand = _resolve_refusal_fallback_target(refusal, client)
     if not cand:
         return False
     primary = provider_active_model(client)
@@ -1207,7 +1240,7 @@ async def _refusal_fallback_retry(turn) -> bool:
         # exists to prevent. Surface the refusal instead; the queued
         # message drains normally.
         return False
-    _cand = _resolve_refusal_fallback_target(turn._turn_refusal)
+    _cand = _resolve_refusal_fallback_target(turn._turn_refusal, turn.client)
     if not _cand:
         return False
     _primary = await _refusal_fallback_swap(slot, turn.client, _cand, session_key=session_key)

@@ -430,6 +430,20 @@ class TestSelfReview:
         assert step.error.startswith("Self-review could not verify the step")
 
     @pytest.mark.asyncio
+    async def test_review_reports_a_codex_setting_refusal(self, tmp_path: Path) -> None:
+        from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+
+        sessions = _make_mock_sessions()
+        refusal = "Codex could not apply the Task Runner reasoning effort."
+        sessions.open_task_session = AsyncMock(side_effect=TaskSessionModelError(refusal))
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s")
+        step = Step(index=1, title="Test", description="d")
+
+        assert await runner.self_review(run, step) is False
+        assert step.error == f"Self-review could not verify the step: {refusal}"
+
+    @pytest.mark.asyncio
     async def testself_review_no_diff_on_a_git_run_is_unverified(self, tmp_path: Path) -> None:
         """A git run whose step left no diff has nothing to review: not passed."""
         sessions = _make_mock_sessions()

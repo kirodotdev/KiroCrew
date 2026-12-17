@@ -68,8 +68,13 @@ export const DEFAULT_BUDGET_BYTES = 500 * KB
  * unused main-thread highlight.js: 11 chunks, 7,995,050 B (main alone 8,878,590 B;
  * chunk sizes from the Bundle Size Gate build log). Ceiling = 7,995,050 B * 1.05,
  * rounded up to whole KB.
+ *
+ * Lowered on that change plus the one that loads the side panel, the app host,
+ * the command palette and the guide engine with their first use: 11 chunks,
+ * 7,112,780 B (Bundle Size Gate build log). Ceiling = 7,112,780 B * 1.05,
+ * rounded up to whole KB.
  */
-export const FIRST_LOAD_BUDGET_BYTES = 8198 * KB
+export const FIRST_LOAD_BUDGET_BYTES = 7294 * KB
 
 /**
  * Explicit ceilings for the chunks that are already known-large, keyed by
@@ -91,7 +96,7 @@ const CATALOG_CHUNK_BUDGET = 3 * 1024 * KB
 
 /** The non-English catalogs `src/i18n/lazy.ts` emits as their own chunks. */
 const CATALOG_CHUNK_BUDGETS = Object.fromEntries(
-  ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'zh-CN'].map((code) => [code, CATALOG_CHUNK_BUDGET])
+  ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'tr', 'zh-CN'].map((code) => [code, CATALOG_CHUNK_BUDGET])
 )
 
 export const CHUNK_BUDGETS = {
@@ -122,6 +127,13 @@ export const CHUNK_BUDGETS = {
   // change only with an ooxml upgrade -- re-measure and rename this entry then,
   // the same contract as the mermaid entry below.
   'presentation-CEIzNIP1': 700 * KB, // measured 663 KB
+
+  // The same package's word-processing engine and its font-metrics module, reached
+  // ONLY through officeDocRender.ts's lazy `import()` when a workbook or document
+  // opens in the file panel (neither is in dist/index.html's modulepreload list).
+  // Vendor names and sizes, same upgrade contract as the entry above.
+  'document-DtsolMa7': 680 * KB, // measured 646 KB
+  'open-type-metrics-BlHDsmjh': 750 * KB, // measured 716 KB
 
   // The oniguruma regex engine WASM payload backing those grammars
   // (PR #4072); a single prebuilt binary, loaded on demand.
@@ -195,7 +207,14 @@ export const CHUNK_BUDGETS = {
   // Lowered on main @ 89dafe12a8, same 5% rule: only the English keys the first
   // load names stay here (scripts/lib/enCatalogSplit.mjs), taking the chunk from
   // 2,540,660 B to 1,725,550 B.
-  'first-load-shared': 1770 * KB, // measured 1,725,550 B
+  //
+  // Lowered again, same 5% rule, when the side panel, the app host, the command
+  // palette and the guide engine moved to their first use: 1,527,550 B.
+  //
+  // Re-measured on an analyze build of main @ 688661ebe4, same 5% rule: 1,603,772 B,
+  // 836 B under the 1567 KB ceiling, its headroom spent by first-load growth
+  // across many features since the last cut.
+  'first-load-shared': 1645 * KB, // measured 1,603,772 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -215,7 +234,9 @@ export const CHUNK_BUDGETS = {
   // ceiling, its headroom spent by first-load growth across many features since
   // 3e6036b8c1; ChatEmbed's per-chat drafts (#46797, about 510 B here) and the chat status
   // it reports to the app (#47261, about 350 B) added the last part.
-  'first-load-0': 1152 * KB, // measured 1,156,332 B
+  // Lowered, same 5% rule, with the four parts below, when the side panel, the app
+  // host, the command palette and the guide engine moved to their first use.
+  'first-load-0': 965 * KB, // measured 940,310 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
@@ -227,13 +248,13 @@ export const CHUNK_BUDGETS = {
   // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
   // Re-measured over main @ 4216053674 with 2% headroom: ChatEmbed's per-chat drafts grew the
   // first load 6,539 B, and the size cut put 2,056 B here, 1,520 B over its 1273 KB ceiling.
-  'first-load-1': 1189 * KB, // measured 1,192,747 B
-  'first-load-2': 1300 * KB, // measured 1,305,072 B
+  'first-load-1': 1084 * KB, // measured 1,056,330 B
+  'first-load-2': 1196 * KB, // measured 1,165,780 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
   // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by
   // first-load growth across many features since 666d93c742.
-  main: 1481 * KB, // measured 1,444,178 B
+  main: 1377 * KB, // measured 1,342,110 B
 
   // The English keys the first load does not name (scripts/lib/enCatalogSplit.mjs),
   // loaded with the first lazy component, never on the first load. Catalog copy,
@@ -241,7 +262,7 @@ export const CHUNK_BUDGETS = {
   // chunks above (+7 KB between two main commits a few hours apart), and it takes
   // a ceiling well above its size for their reason: a 5% one would fail open PRs
   // within days. A key moving here from the first load also lands here.
-  'en-rest': 1024 * KB, // measured 791,210 B
+  'en-rest': 1024 * KB, // measured 926,150 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`
@@ -249,6 +270,13 @@ export const CHUNK_BUDGETS = {
   // no native HEIC decoder, so it is never on the first load. The size is the
   // vendor's decoder; no app code reaches this chunk. Re-measure on an upgrade.
   'heic-to': 3231 * KB, // measured 3,150,907 B (heic-to 1.6.6)
+
+  // The chunk the Mochi app's windows (pet, panel, avatar, settings, snip) share
+  // through `apps/mochi/mochiLanguage.tsx`; it is not on the dashboard's first load.
+  // Most of it is the dashboard's compiled stylesheet as one string
+  // (`apps/mochi/src/shared/themes.ts` imports `index.css?inline`), so it grows with
+  // every Tailwind utility class the dashboard uses for the first time.
+  mochiLanguage: 525 * KB, // measured 511,949 B
 }
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')

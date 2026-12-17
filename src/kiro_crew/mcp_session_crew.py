@@ -243,6 +243,9 @@ def run_crew_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("server_fault"):
+            # The route raised after the close may have started: not a refusal.
+            refused = DashboardError({**refused.body, "transport_error": True})
         unknown = _unknown_outcome(
             refused,
             "close",

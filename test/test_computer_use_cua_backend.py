@@ -441,7 +441,7 @@ class TestActions:
         assert result.ok and result.effect is None
         assert result.text == "Clicked element [0]."
         svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
-        text = svc.click(APP, BUTTON, ClickRequest(method="accessibility"))
+        text = svc.click(APP, BUTTON, ClickRequest(method="accessibility"), session_key=None)
         assert text == f"Clicked element [0].\n{effect.line(None)}"
 
     def test_no_effect_is_not_done(self) -> None:
@@ -678,14 +678,16 @@ class TestFloorsThroughTheService:
         svc.snapshot(APP, REQ, session_key="s")
         n = len(fake.calls)
         with pytest.raises(ComputerUseError, match="outside"):
-            svc.click(APP, None, ClickRequest(method="app_post", point=(5.0, 5.0)))
+            svc.click(
+                APP, None, ClickRequest(method="app_post", point=(5.0, 5.0)), session_key=None
+            )
         assert len(fake.calls) == n
 
     def test_point_with_unknown_bounds_fails_closed(self) -> None:
         backend, fake = _backend()
         with pytest.raises(ComputerUseError, match="unknown"):
             self._svc(backend).click(
-                APP, None, ClickRequest(method="app_post", point=(150.0, 80.0))
+                APP, None, ClickRequest(method="app_post", point=(150.0, 80.0)), session_key=None
             )
         assert fake.calls == []
 

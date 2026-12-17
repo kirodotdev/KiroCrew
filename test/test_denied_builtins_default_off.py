@@ -27,7 +27,9 @@ from kiro_crew.platform import governance as gov
 from kiro_crew.platform.context import current_context, scoped_context
 
 RM_ID = "local-destructive-rm-rf-root"
-RM_COMMAND = "rm -rf /"
+# A path under the root, not the root itself: the row refuses it, the always-on
+# rm floor (``rm_floor.RM_UNGATED_FLOOR_IDS``) does not, so it shows the row's switch.
+RM_COMMAND = "rm -rf /opt/build"
 PUSH_ID = "git-publish-push-protected-branch-name"
 PUSH_COMMAND = "git push origin main"
 IMDS_ID = "credential-exfil-imds-any"

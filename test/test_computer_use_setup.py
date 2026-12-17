@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import importlib
 import json
 import os
 from pathlib import Path
@@ -9,12 +11,24 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import desktop_session, setup, windows_desktop
+from kiro_crew.computer_use import (
+    check_record,
+    desktop_check,
+    desktop_session,
+    setup,
+    windows_desktop,
+)
 from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import pin
 from kiro_crew.computer_use.driver_runtime import session as session_mod
-from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS
+from kiro_crew.computer_use.types import (
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    PLATFORM_WINDOWS,
+    DriverResult,
+)
+from kiro_crew.testing.wait import default_timeout
 
 SHA = "ab" * 32
 INSTALLED = install_mod.InstallState(installed=True, version="0.47.8", binary_sha256=SHA)
@@ -27,6 +41,10 @@ AQUA = desktop_session.SessionInfo(
     capabilities={"observe_tree": True},
 )
 VERIFIED = {"verify": {"ok": True, "binary_sha256": SHA}}
+#: A passed desktop check, as ``get_setup_status`` hands ``build_status`` the one it found.
+CHECKED = check_record.CheckEntry(
+    identity=(("host", "process"),), version="0", passed=True, at=0.0, detail="read 2 controls"
+)
 TEST_ASSET = pin.PinnedAsset(
     os="linux",
     arch="x86_64",
@@ -41,7 +59,7 @@ TEST_ASSET = pin.PinnedAsset(
 def _status(**kw: Any) -> dict[str, Any]:
     args: dict[str, Any] = dict(
         platform=PLATFORM_LINUX,
-        choice="auto",
+        choice="upstream",
         keystone_enabled=True,
         locked=False,
         install_state=INSTALLED,
@@ -55,6 +73,17 @@ def _status(**kw: Any) -> dict[str, Any]:
 
 def _steps(doc: dict) -> dict[str, str]:
     return {s["id"]: s["status"] for s in doc["steps"]}
+
+
+@pytest.fixture(name="in_a_window_server")
+def in_a_window_server_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window server gives this process a session, whatever host runs the test.
+
+    The module is resolved here rather than imported at the top, so a tree without it
+    fails only the tests that ask for this fixture.
+    """
+    session_macos = importlib.import_module("kiro_crew.computer_use.session_macos")
+    monkeypatch.setattr(session_macos, "window_server_session", lambda: True)
 
 
 class TestEveryState:
@@ -190,9 +219,11 @@ class TestMacNative:
     def test_windows_auto_stays_native_even_with_the_upstream_driver_installed(self) -> None:
         # Only ``driver: upstream`` reaches the open-source driver on Windows.
         win = desktop_session.detect_windows(1)
-        before = _status(platform=PLATFORM_WINDOWS, session=win, install_state=MISSING_INSTALL)
+        before = _status(
+            platform=PLATFORM_WINDOWS, choice="auto", session=win, install_state=MISSING_INSTALL
+        )
         assert before["driver"]["kind"] == "native" and before["state"] == setup.READY
-        after = _status(platform=PLATFORM_WINDOWS, session=win)
+        after = _status(platform=PLATFORM_WINDOWS, choice="auto", session=win)
         assert after["driver"]["kind"] == "native" and after["state"] == setup.READY
         assert [s["id"] for s in after["steps"]] == ["verify", "ready"]
         # The leftover install and its passed check say nothing about the native driver.
@@ -206,11 +237,15 @@ class TestMacNative:
             }
         )
 
-    def test_native_default_on_mac_has_no_driver_steps(self) -> None:
-        doc = _status(platform=PLATFORM_MACOS, choice="auto", session=AQUA)
-        assert doc["driver"]["kind"] == "native" and doc["state"] == setup.READY
-        assert [s["id"] for s in doc["steps"]] == ["verify", "ready"]
-        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
+    def test_native_default_on_mac_is_ready_only_after_its_desktop_check(self) -> None:
+        unchecked = _status(platform=PLATFORM_MACOS, choice="auto", session=AQUA)
+        assert unchecked["driver"]["kind"] == "native"
+        assert unchecked["state"] == setup.NOT_CONFIGURED
+        assert [s["id"] for s in unchecked["steps"]] == ["verify", "ready"]
+        assert _steps(unchecked) == {"verify": setup.STEP_CURRENT, "ready": setup.STEP_PENDING}
+        doc = _status(platform=PLATFORM_MACOS, choice="auto", session=AQUA, check=CHECKED)
+        assert doc["state"] == setup.READY
+        assert _steps(doc) == {"verify": setup.STEP_DONE, "ready": setup.STEP_DONE}
 
     def test_native_mac_status_read_never_probes_grants_in_the_gateway(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -223,15 +258,17 @@ class TestMacNative:
         def in_process_probe(*_a: Any, **_kw: Any) -> Any:
             raise AssertionError("the setup status read probed the grants in-process")
 
-        for name in ("probe", "probe_dict", "responsible_process_name"):
+        for name in ("probe", "probe_dict", "responsible_app"):
             monkeypatch.setattr(permissions, name, in_process_probe)
+        # Nor does a read run the desktop check: only the owner's Run check does.
+        monkeypatch.setattr(desktop_check, "run", in_process_probe)
         monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_MACOS)
         monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True})
         monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
         monkeypatch.setattr(desktop_session, "detect_macos", lambda: AQUA)
         doc = setup.get_setup_status(tmp_path)
-        assert doc["driver"]["kind"] == "native" and doc["state"] == setup.READY
-        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
+        assert doc["driver"]["kind"] == "native" and doc["state"] == setup.NOT_CONFIGURED
+        assert _steps(doc) == {"verify": setup.STEP_CURRENT, "ready": setup.STEP_PENDING}
         assert "permissions" not in doc
         assert doc["limitations"] == []
 
@@ -242,7 +279,8 @@ class TestMacNative:
         assert doc["driver"]["kind"] == "native"
         assert doc["state"] == setup.TEMPORARILY_UNAVAILABLE
         assert "login window" in doc["user_action"]
-        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+        # The check never ran on a session the driver cannot use.
+        assert _steps(doc) == {"verify": setup.STEP_PENDING, "ready": setup.STEP_FAILED}
 
     def test_the_upstream_driver_is_not_offered_on_mac(self) -> None:
         # Before or after an install, ``driver: upstream`` on macOS is refused
@@ -269,18 +307,18 @@ class TestMacNative:
 
 
 _NATIVE_HOSTS = [
-    pytest.param(PLATFORM_MACOS, "auto", AQUA, id="macos-auto"),
-    pytest.param(PLATFORM_MACOS, "native", AQUA, id="macos-native"),
     pytest.param(PLATFORM_WINDOWS, "auto", desktop_session.detect_windows(1), id="windows-auto"),
     pytest.param(
         PLATFORM_WINDOWS, "native", desktop_session.detect_windows(1), id="windows-native"
     ),
-    pytest.param(PLATFORM_LINUX, "native", X11, id="linux-native"),
 ]
 
 
 class TestNativeRunsNoCheckYet:
-    """The native driver has no desktop check, so setup never says one passed."""
+    """The built-in Windows driver has no desktop check, so setup never says one
+    passed. The built-in Linux driver's check is
+    ``test_computer_use_setup_native_linux``'s, and the macOS one's is
+    ``test_computer_use_macos_desktop_check``'s."""
 
     @pytest.mark.parametrize(("platform", "choice", "session"), _NATIVE_HOSTS)
     @pytest.mark.parametrize(
@@ -343,9 +381,12 @@ class TestNativeRunsNoCheckYet:
         ],
     )
     def test_a_failure_marks_ready_failed(self, kw: dict, state: str) -> None:
-        doc = _status(**kw)
+        doc = _status(**{"choice": "auto", **kw})
         assert doc["driver"]["kind"] == "native" and doc["state"] == state
-        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+        # The Linux and macOS check never ran on a session the driver cannot use.
+        checks = kw.get("platform") in (PLATFORM_LINUX, PLATFORM_MACOS)
+        verify = setup.STEP_PENDING if checks else setup.STEP_NA
+        assert _steps(doc) == {"verify": verify, "ready": setup.STEP_FAILED}
         assert doc["driver"]["healthy"] is False
 
     def test_the_upstream_driver_still_needs_its_check(self) -> None:
@@ -454,13 +495,14 @@ class TestNativeWindowsClaimsItsOwnLimits:
             assert doc["driver"]["kind"] == "upstream"
             assert doc["capabilities"]["background_input"] is True
             assert all(doc["capabilities"].values())
-            assert doc["limitations"] == [_UPSTREAM_WINDOWS_LINE]
+            assert doc["limitations"] == [_UPSTREAM_WINDOWS_LINE, setup.LIMIT_UPSTREAM_RETIRING]
 
     @pytest.mark.parametrize("choice", ["auto", "native"])
+    @pytest.mark.usefixtures("in_a_window_server")
     def test_native_macos_is_unchanged(self, monkeypatch: pytest.MonkeyPatch, choice: str) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 501, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
         session = desktop_session.detect_macos(console_uid=501)
-        doc = _status(platform=PLATFORM_MACOS, choice=choice, session=session)
+        doc = _status(platform=PLATFORM_MACOS, choice=choice, session=session, check=CHECKED)
         assert doc["state"] == setup.READY
         assert doc["capabilities"] == dict(session.capabilities)
         assert doc["capabilities"]["background_input"] is True
@@ -471,12 +513,13 @@ class TestMacSession:
     def test_root_owned_console_is_the_login_window_even_for_root(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 0, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
         info = desktop_session.detect_macos(console_uid=0)
         assert not info.supported and info.kind == desktop_session.KIND_NONE
 
+    @pytest.mark.usefixtures("in_a_window_server")
     def test_own_console_is_an_aqua_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 501, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
         assert desktop_session.detect_macos(console_uid=501).kind == desktop_session.KIND_AQUA
         assert not desktop_session.detect_macos(console_uid=502).supported
 
@@ -524,10 +567,10 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[Path, F
     (vdir / "cua-driver").write_bytes(b"x")
     fake = FakeSup()
     monkeypatch.setattr(setup, "_supervisor", lambda root: fake)
-    # The planted install is the upstream driver's, so the host is one where
-    # ``auto`` runs it: verify and restart act on the upstream driver only.
+    # The planted install is the upstream driver's, and ``driver: upstream`` runs
+    # it: verify and restart act on the upstream driver only.
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_keystone", lambda: {})
+    monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
     return tmp_path, fake
 
 
@@ -603,10 +646,10 @@ class TestActions:
     ) -> None:
         fake = FakeSup()
         monkeypatch.setattr(setup, "_supervisor", lambda root: fake)
-        # A host where ``auto`` is the upstream driver, so the not-installed
-        # guard is what stops both actions, not the native early return.
+        # The upstream driver is chosen, so the not-installed guard is what
+        # stops both actions, not the native early return.
         monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-        monkeypatch.setattr(setup, "_keystone", lambda: {})
+        monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
         for action in ("verify", "restart_driver"):
             setup.run_setup_action(action, tmp_path)
         assert fake.calls == [] and fake.restarted == 0
@@ -617,6 +660,7 @@ class TestActions:
             pytest.param(PLATFORM_WINDOWS, {}, id="windows-auto"),
             pytest.param(PLATFORM_WINDOWS, {"driver": "native"}, id="windows-native"),
             pytest.param(PLATFORM_MACOS, {"enabled": True}, id="macos-auto"),
+            pytest.param(PLATFORM_LINUX, {}, id="linux-auto"),
             pytest.param(PLATFORM_LINUX, {"driver": "native"}, id="linux-native"),
         ],
     )
@@ -633,8 +677,17 @@ class TestActions:
 
         built: list[Path] = []
         resets: list[int] = []
+        listed: list[str] = []
+
+        def no_windows() -> DriverResult:
+            listed.append("list_apps")
+            return DriverResult(ok=True, apps=())
+
         monkeypatch.setattr(setup, "_supervisor", lambda root: built.append(root) or fake)
         monkeypatch.setattr(backend_mod, "reset_shared_backend", lambda: resets.append(1))
+        # The built-in Linux check reads the shared backend: never this machine's own.
+        stub = type("NoWindows", (), {"list_apps": staticmethod(no_windows)})()
+        monkeypatch.setattr(backend_mod, "get_shared_backend", lambda: stub)
         monkeypatch.setattr(setup, "_platform", lambda: platform)
         monkeypatch.setattr(setup, "_keystone", lambda: keystone)
         monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
@@ -647,7 +700,19 @@ class TestActions:
         assert built == [] and fake.calls == [] and fake.restarted == 0 and resets == []
         assert setup.load_progress(installed_home) == {}
         assert doc["driver"]["kind"] == "native"
-        assert _steps(doc)["verify"] == setup.STEP_NA
+        if platform == PLATFORM_LINUX and action == "verify":
+            # Linux's own check runs on the shared backend, and finds no window here.
+            assert listed == ["list_apps"]
+            assert _steps(doc)["verify"] == setup.STEP_FAILED
+            assert doc["problem"]["code"] == setup.PROBLEM_VERIFY_FAILED
+            return
+        assert listed == []
+        # The Linux and macOS check is still to run; this macOS session names no
+        # install to check, so its verify records nothing.
+        verify = (
+            setup.STEP_CURRENT if platform in (PLATFORM_LINUX, PLATFORM_MACOS) else setup.STEP_NA
+        )
+        assert _steps(doc)["verify"] == verify
         assert doc["problem"] is None
 
     def test_restart_driver_restarts_it(self, installed) -> None:  # type: ignore[no-untyped-def]
@@ -723,18 +788,21 @@ class TestActions:
 
         def fake_install(root, **_kw):  # type: ignore[no-untyped-def]
             seen.append(root)
-            gate.wait(5)
+            gate.wait(default_timeout())
             raise install_mod.InstallError("verifying", "the download's sha256 does not match")
 
         monkeypatch.setattr(install_mod, "_install_locked", fake_install)
         monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+        monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
         monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
         monkeypatch.setattr(setup, "asset_for", lambda os_id: object())
         progress = install_mod.InstallProgress()
         monkeypatch.setattr(install_mod, "PROGRESS", progress)
-        doc = setup.run_setup_action("install", tmp_path)
-        assert doc["state"] == setup.INSTALLING
-        gate.set()
+        try:
+            doc = setup.run_setup_action("install", tmp_path)
+            assert doc["state"] == setup.INSTALLING
+        finally:
+            gate.set()
         setup._install_thread.join(5)  # type: ignore[union-attr]
         assert seen == [tmp_path]
         assert "sha256" in progress.snapshot()["error"]
@@ -749,6 +817,7 @@ class TestActions:
         progress.running = True
         monkeypatch.setattr(install_mod, "PROGRESS", progress)
         monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+        monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "upstream"})
         monkeypatch.setattr(upstream_backend, "detect_session", lambda platform: X11)
         monkeypatch.setattr(setup, "asset_for", lambda os_id: TEST_ASSET)
         real_state = install_mod.install_state
@@ -804,19 +873,27 @@ class TestProgressReadForUpdate:
 
 
 _WIN_SESSION = desktop_session.detect_windows(1)
-_SESSION_FOR = {PLATFORM_LINUX: X11, PLATFORM_MACOS: AQUA, PLATFORM_WINDOWS: _WIN_SESSION}
+#: The built-in Linux driver's session names the desktop its check is kept for; the
+#: open-source driver reads none of it.
+_LINUX_SESSION = dataclasses.replace(X11, check_identity=(("route", "x"), ("display", ":1")))
+_SESSION_FOR = {
+    PLATFORM_LINUX: _LINUX_SESSION,
+    PLATFORM_MACOS: AQUA,
+    PLATFORM_WINDOWS: _WIN_SESSION,
+}
 
 
 @pytest.mark.parametrize(
     ("platform", "choice", "kind", "state"),
     [
-        # Linux native reports its own session.
-        (PLATFORM_LINUX, "native", "native", setup.READY),
-        (PLATFORM_LINUX, "auto", "upstream", setup.READY),
+        # Linux native reports its own session, and waits for its desktop check.
+        (PLATFORM_LINUX, "native", "native", setup.NOT_CONFIGURED),
+        (PLATFORM_LINUX, "auto", "native", setup.NOT_CONFIGURED),
         (PLATFORM_LINUX, "upstream", "upstream", setup.READY),
-        (PLATFORM_MACOS, "native", "native", setup.READY),
-        (PLATFORM_MACOS, "auto", "native", setup.READY),
-        # The upstream driver is not offered on macOS yet.
+        # So does macOS native, whose check names the install that ran it.
+        (PLATFORM_MACOS, "native", "native", setup.NOT_CONFIGURED),
+        (PLATFORM_MACOS, "auto", "native", setup.NOT_CONFIGURED),
+        # The upstream driver is not offered on macOS.
         (PLATFORM_MACOS, "upstream", "upstream", setup.UNSUPPORTED),
         (PLATFORM_WINDOWS, "native", "native", setup.READY),
         (PLATFORM_WINDOWS, "auto", "native", setup.READY),
@@ -832,8 +909,8 @@ def test_every_platform_and_driver_pair_reports_what_the_backend_can_do(
     doc = _status(platform=platform, choice=choice, session=session)
     assert doc["driver"]["kind"] == kind
     assert doc["state"] == state
-    if kind == "native":
-        # No native desktop check runs yet, so no outcome reports one.
+    if kind == "native" and platform not in (PLATFORM_LINUX, PLATFORM_MACOS):
+        # No desktop check runs on the other built-in drivers, so no outcome reports one.
         assert _steps(doc)["verify"] == setup.STEP_NA
     if state == setup.UNSUPPORTED:
         # Nothing claims a usable driver or capability on a refused pair.
@@ -865,6 +942,18 @@ def test_the_driver_asset_is_looked_up_for_the_platform_the_document_names(
     assert looked_up == [os_id]
 
 
+def test_linux_auto_with_nothing_installed_walks_the_built_in_driver() -> None:
+    # The built-in driver is Linux's default: nothing to install, its own check next.
+    doc = _status(choice="auto", install_state=MISSING_INSTALL, progress={}, session=_LINUX_SESSION)
+    assert doc["driver"]["kind"] == "native" and doc["driver"]["version"] == ""
+    assert [(s["id"], s["status"]) for s in doc["steps"]] == [
+        ("verify", setup.STEP_CURRENT),
+        ("ready", setup.STEP_PENDING),
+    ]
+    assert doc["state"] == setup.NOT_CONFIGURED
+    assert "install" not in doc["user_action"].lower()
+
+
 def test_linux_native_reports_its_session() -> None:
     wayland = desktop_session.SessionInfo(
         kind=desktop_session.KIND_WAYLAND,
@@ -877,7 +966,7 @@ def test_linux_native_reports_its_session() -> None:
     assert doc["state"] == setup.UNSUPPORTED
     assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
     assert doc["user_action"] == "this is a Wayland session"
-    assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+    assert _steps(doc) == {"verify": setup.STEP_PENDING, "ready": setup.STEP_FAILED}
 
 
 # ── the problem field: failure reasons travel there, never in ``limitations`` ──
@@ -917,7 +1006,7 @@ _FAILURE_CASES = {
         dict(
             install_state=MISSING_INSTALL,
             install_progress={
-                "error": install_mod.blocked_message("signal 9", pin.OS_LINUX),
+                "error": install_mod.blocked_message("signal 9"),
                 "blocked": "signal 9",
             },
         ),
@@ -951,6 +1040,17 @@ _FAILURE_CASES = {
         ),
         setup.ERROR,
         setup.PROBLEM_VERIFY_FAILED,
+        True,
+    ),
+    "macos_check_waiting": (
+        dict(
+            platform=PLATFORM_MACOS,
+            choice="auto",
+            session=AQUA,
+            check=dataclasses.replace(CHECKED, passed=False, waiting=True, detail="still waiting"),
+        ),
+        setup.ERROR,
+        setup.PROBLEM_VERIFY_WAITING,
         True,
     ),
     "macos_upstream": (

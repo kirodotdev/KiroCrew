@@ -14,6 +14,7 @@ tests hold unchanged before and after the definitions move to their owner module
 from __future__ import annotations
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 from redaction_structured_cases import github_classic
 
 from kiro_crew.acp import client as acp_client
@@ -315,11 +316,13 @@ _ERROR_ROWS = [
 ]
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, _expected_tags", _ERROR_ROWS)
 def test_format_acp_error_text(error, available, expected_text, _expected_tags):
     assert acp_client._format_acp_error(error, available) == expected_text
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, expected_tags", _ERROR_ROWS)
 def test_raise_acp_error_type_and_tags(error, available, expected_text, expected_tags):
     with pytest.raises(acp_client.AcpError) as caught:
@@ -426,6 +429,7 @@ def test_aws_signed_backend_keeps_the_aws_credential_remedy(data):
         (["x"], "or (2) "),
     ],
 )
+@pytest.mark.usefixtures("default_data_home")
 def test_auto_remedy(available, expected):
     assert acp_client._auto_remedy(available) == expected
 

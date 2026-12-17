@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
@@ -581,21 +581,23 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     if tool_call_id:
         return _get_tool_call_output(_chain_log(), key, tool_call_id, session_key)
 
-    # RECALL_ROLES rather than a literal, because this is the one surface whose
+    # REPLAY_ROLES rather than a literal, because this is the one surface whose
     # whole purpose is reading a past session: a breadcrumb appended with
     # role="inject" (a /note, a cron result) is precisely a message meant to
-    # survive the session boundary being crossed here, and a hardcoded
-    # {"user", "assistant"} dropped it. The constant already governs replay and
-    # compression in context.py, so sharing it keeps the fetch from drifting
-    # from them. Note it is narrowING as well as widening: "system" is absent
-    # from RECALL_ROLES, so passing no roles at all would not be equivalent --
-    # recent() treats a falsy roles as "no filter" and would admit internal
-    # rows here.
+    # survive the session boundary being crossed here, and a sub-agent report or
+    # wake that opened a turn is what the reply after it answers. The constant
+    # names the rows the session replay keeps (RECALL_ROLES, or a wake that opened a
+    # turn: _opens_wake_turn in context_assembly/replay.py); a report or wake steered
+    # into a running turn opened none, and the role filter leaves it out as the
+    # replay does. Note it is narrowING as well as widening: "system" is absent
+    # from REPLAY_ROLES, so passing no roles at all would not be equivalent --
+    # recent() treats a falsy roles as "no filter" and would admit internal rows
+    # here.
     # Through the derivation seam: the line checked above is a snapshot, and a
     # writer can tighten it before the rows are read; the seam validates the
     # line with the rows under one lock. Same refusal as above.
     try:
-        messages = cl.derive_recent(key, max_messages=max_messages, roles=RECALL_ROLES)
+        messages = cl.derive_recent(key, max_messages=max_messages, roles=REPLAY_ROLES)
     except TranscriptBusy:
         # The seam could not take the transcript lock in time (its own save, a
         # cron append, a second gateway). Not private -- say retry, not refused.

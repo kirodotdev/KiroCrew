@@ -7,19 +7,30 @@ It speaks just enough of three wire APIs to finish one text turn:
 * ``POST .../messages`` -- Anthropic Messages (claude), streamed;
 * ``GET`` anything -- a one-model list.
 
-Every POST is recorded as ``{path, bytes, tools: {name: bytes}}``, so the size of
-the tool specs a harness sends on a request is observable. Bodies are not kept.
+Every POST is recorded as ``{path, bytes, tools: {name: bytes}, call}``, so the size
+of the tool specs a harness sends on a request is observable. Bodies are not kept.
+
+One scripted reply, on the Anthropic wire only: when the newest user text carries
+``SMOKE-TOOL[<command>]``, the request offers ``Bash``, and no tool result has come
+back since that text, the reply is ONE ``Bash`` call running ``<command>`` (``call``
+records it). ``SMOKE-MCP[<tool>]`` instead gets ONE call of ``<tool>`` with no
+arguments, whether the request lists it or defers it behind a tool search. Every
+other request gets the text reply.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG: list[dict] = []
 _LOCK = threading.Lock()
+# No bracket inside the capture, so a search stays linear on any prompt text.
+_TOOL_MARK = re.compile(r"SMOKE-TOOL\[([^\[\]]+)\]")
+_MCP_MARK = re.compile(r"SMOKE-MCP\[([^\[\]]+)\]")
 
 
 def _tools(body: dict) -> dict[str, int]:
@@ -30,6 +41,28 @@ def _tools(body: dict) -> dict[str, int]:
         name = tool.get("name") or (tool.get("function") or {}).get("name") or tool.get("type")
         sizes[str(name)] = len(json.dumps(tool))
     return sizes
+
+
+def scripted_call(body: dict) -> tuple[str, dict] | None:
+    """``(tool, arguments)`` when this Anthropic request is due the scripted call."""
+    if not any(isinstance(t, dict) and t.get("name") == "Bash" for t in body.get("tools") or []):
+        return None
+    for message in reversed(body.get("messages") or []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        parts = [part for part in parts or [] if isinstance(part, dict)]
+        if any(part.get("type") == "tool_result" for part in parts):
+            return None
+        for part in parts:
+            mcp = _MCP_MARK.search(part.get("text") or "")
+            if mcp:
+                return mcp.group(1), {}
+            match = _TOOL_MARK.search(part.get("text") or "")
+            if match:
+                return "Bash", {"command": match.group(1), "description": "smoke"}
+    return None
 
 
 class _Server(ThreadingHTTPServer):
@@ -62,14 +95,22 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8", "replace"))
         except ValueError:
             body = {}
-        with _LOCK:
-            LOG.append({"path": self.path, "bytes": len(raw), "tools": _tools(body)})
-            n = len(LOG)
         path = self.path.split("?")[0]
+        call = scripted_call(body) if path.endswith("/messages") else None
+        with _LOCK:
+            LOG.append(
+                {
+                    "path": self.path,
+                    "bytes": len(raw),
+                    "tools": _tools(body),
+                    "call": call[0] if call else None,
+                }
+            )
+            n = len(LOG)
         if path.endswith("/responses"):
             return self._responses(n)
         if path.endswith("/messages"):
-            return self._anthropic(n, body)
+            return self._anthropic(n, body, call)
         return self._chat(n, body)
 
     def _sse(self, events: list[tuple[str | None, dict | str]]):
@@ -145,7 +186,7 @@ class _Handler(BaseHTTPRequestHandler):
             ]
         )
 
-    def _anthropic(self, n: int, body: dict):
+    def _anthropic(self, n: int, body: dict, call: tuple[str, dict] | None = None):
         message = {
             "id": f"msg_{n}",
             "type": "message",
@@ -159,6 +200,10 @@ class _Handler(BaseHTTPRequestHandler):
         block = {"type": "text", "text": ""}
         delta = {"type": "text_delta", "text": "STUB-OK"}
         stop = {"stop_reason": "end_turn", "stop_sequence": None}
+        if call:
+            block = {"type": "tool_use", "id": f"toolu_stub_{n:03d}", "name": call[0], "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(call[1])}
+            stop = {"stop_reason": "tool_use", "stop_sequence": None}
         self._sse(
             [
                 ("message_start", {"type": "message_start", "message": message}),

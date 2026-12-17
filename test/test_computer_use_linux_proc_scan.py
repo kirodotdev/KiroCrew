@@ -10,6 +10,8 @@ The /proc trees are written under ``tmp_path`` and every clock is a counter.
 
 from __future__ import annotations
 
+import ntpath
+import os
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +85,34 @@ def test_an_xwayland_on_another_display_is_not_this_one(tmp_path: Path) -> None:
     assert not ls.xwayland_names_display(0, proc_root=root, uid=None)
 
 
+class _WindowsPathsOs:
+    """This host's ``os`` as a module reads it on Windows, where ``os.path`` is ``ntpath``."""
+
+    path = ntpath
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(os, name)
+
+
+def test_a_program_whose_file_name_holds_a_backslash_is_not_xwayland_on_any_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Linux keeps a backslash inside a file name: /opt/kc\Xwayland runs the program
+    # "kc\Xwayland", and a host whose own path rules split there reads it the same.
+    root = _proc(
+        tmp_path,
+        ("812", None, b"/opt/kc\\Xwayland\0:0\0"),
+        ("813", None, b"/usr/bin/Xwayland\0:1\0"),
+    )
+    monkeypatch.setattr(ls, "os", _WindowsPathsOs())
+    # The command line is read from this host's tree; only the name is cut Linux's way.
+    monkeypatch.setattr(
+        ls, "_cmdline", lambda proc_dir: (Path(proc_dir) / "cmdline").read_bytes().split(b"\0")
+    )
+    assert not ls.xwayland_names_display(0, proc_root=root, uid=None)
+    assert ls.xwayland_names_display(1, proc_root=root, uid=None)
+
+
 def test_a_scan_that_reaches_its_deadline_has_no_verdict(tmp_path: Path) -> None:
     root = _proc(
         tmp_path,
@@ -129,3 +159,37 @@ def test_connect_refuses_a_display_whose_scan_did_not_finish(tmp_path: Path) -> 
     assert refused.verdict.kind == desktop_session.KIND_X11
     assert refused.verdict.reason == ls.R_PROC_SCAN.format(display=":97")
     assert opened == []
+
+
+@pytest.mark.parametrize(
+    ("cap", "deadline"),
+    [
+        # The counting clock moves a second per read: the cap row never reaches
+        # its deadline, and the deadline row passes it at the second entry.
+        pytest.param(1, 1e9, id="cap"),
+        pytest.param(ls.MAX_PROC_SCAN, 1.5, id="deadline"),
+    ],
+)
+def test_a_scan_that_did_not_finish_gives_no_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: int, deadline: float
+) -> None:
+    # Neither "plain X11" nor "Xwayland": the classifier claims no route and
+    # nothing at all, and never opens the display it could not check.
+    root = _proc(tmp_path, ("1", b"systemd", b"/sbin/init\0"), ("2", b"bash", b"bash\0"))
+    monkeypatch.setattr(ls, "MAX_PROC_SCAN", cap)
+
+    def opener(env: Any, **_kw: Any) -> Any:
+        pytest.fail("the display must not be opened")
+
+    def bus(env: Any, **_kw: Any) -> Any:
+        pytest.fail("the bus must not be asked")
+
+    inject: dict[str, Any] = dict(proc_root=root, uid=None, open_display=opener, bus_state=bus)
+    verdict = ls.classify({"DISPLAY": ":97"}, deadline=deadline, clock=_Ticks(), **inject)
+    assert (verdict.route, verdict.supported, verdict.code, verdict.reason) == (
+        ls.ROUTE_NONE,
+        False,
+        ls.CODE_UNSUPPORTED_SESSION,
+        ls.R_PROC_SCAN.format(display=":97"),
+    )
+    assert ls.capabilities(verdict) == dict(desktop_session.NO_CAPS)

@@ -72,6 +72,43 @@ def test_claude_code_runs_dont_ask_with_only_the_case_tools_and_no_mcp(monkeypat
     assert "bypassPermissions" not in argv and "--dangerously-skip-permissions" not in argv
 
 
+def test_claude_code_runs_on_the_pinned_model_at_the_batchs_effort():
+    import copy
+
+    arm = copy.copy(ARMS["claude-code"])
+    assert "--effort" not in arm.argv("fix it", "/repo", CAPS, "", TOOLS)
+    arm.effort = "xhigh"
+    argv = arm.argv("fix it", "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(argv, "--model"), _flag(argv, "--effort")) == ("claude-opus-5-5", "xhigh")
+    # A resumed round asks for the same model and effort.
+    stream = json.dumps({"type": "result", "session_id": "s-1"})
+    again = arm.followup_argv("more", stream, "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(again, "--model"), _flag(again, "--effort")) == ("claude-opus-5-5", "xhigh")
+
+
+@pytest.mark.parametrize(
+    ("pin", "served", "ok"),
+    [
+        ("claude-opus-5.5", ["claude-opus-5.5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["claude-opus-5-5[1m]"], True),
+        ("global.anthropic.claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5"], True),
+        ("auto", ["auto"], False),  # an alias is never a match, even for itself
+        ("claude-opus-5.5", ["auto"], False),
+        ("claude-opus-5.5", [""], False),
+        ("claude-opus-5.5", [], False),
+        ("claude-opus-5.5", ["claude-opus-5.5", "claude-sonnet-5.5"], False),
+        ("claude-opus-5-5", ["xanthropic.claude-opus-5-5"], False),
+        ("", [], True),  # no pin: nothing to hold the run to
+    ],
+)
+def test_a_run_must_serve_its_pinned_model_on_every_turn(pin, served, ok):
+    assert (arms.model_fault(pin, served) == "") is ok
+
+
 @pytest.mark.parametrize("name", ["kiro-cli-v3", "codex"])
 def test_an_arm_not_built_yet_says_so(name):
     assert "not available" in ARMS[name].unavailable()

@@ -1,4 +1,7 @@
-"""Assembles a :class:`Snapshot` from one AT-SPI walk and one X11 window.
+"""Assembles a :class:`Snapshot` from one AT-SPI walk and the window it walked.
+
+The window is an X11 window, or on a Wayland session with no X server
+(``linux_wayland``) the walked frame itself, measured by its own extents.
 
 The walk (``atspi_tree.AtspiClient.walk``) has already decided what is secure;
 this module only shapes the result for the renderer and the index:
@@ -10,11 +13,12 @@ this module only shapes the result for the renderer and the index:
   why the screenshot is withheld.
 * **Dense indices in pre-order.** Index ``i`` of the snapshot is entry ``i`` of
   the :class:`WalkRefs`, which is how a later action finds the same accessible
-  and re-checks it by role and name.
+  and re-checks it by role and name. Its surface is web when the node or any
+  ancestor is a ``document web``, whose readback echoes a write (``effect``).
 * **A secure node shows nothing of itself** but its kind: no name, no value, no
   actions, no geometry. It keeps ``focused`` and ``enabled``, which say where
   typing would go without saying what is there.
-* **Frames are window-local**, relative to the X window's client area, which is
+* **Frames are window-local**, relative to the window's client area, which is
   what ``window_bounds`` publishes and what a screenshot crops. A GTK 4 walk is read
   in GTK's own window coordinates, which measure from the window widget's origin
   rather than the X window's corner: the frame's own extents give that offset,
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Protocol
 
 from kiro_crew.computer_use.atspi_actions import vocabulary
 from kiro_crew.computer_use.atspi_tree import (
@@ -94,6 +99,8 @@ from kiro_crew.computer_use.atspi_tree import (
     extents_are_window_relative,
 )
 from kiro_crew.computer_use.types import (
+    SURFACE_NATIVE,
+    SURFACE_WEB,
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
@@ -103,7 +110,6 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.computer_use.x11_capture import CaptureResult
-from kiro_crew.computer_use.x11_windows import X11Window
 
 #: AT-SPI role number to the compact role the renderer prints. A role not here
 #: prints as its AT-SPI name with the spaces taken out.
@@ -228,6 +234,16 @@ FRAME_SIZE_SLACK_PX = 2
 Frame = tuple[float, float, float, float]
 
 
+class Window(Protocol):
+    """What a snapshot reads of its window: the title, and the rectangle frames measure from."""
+
+    @property
+    def title(self) -> str: ...
+
+    @property
+    def bounds(self) -> tuple[int, int, int, int]: ...
+
+
 def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
     if node.extents is None:
         return None
@@ -238,7 +254,7 @@ def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
 
 
 def _placement(
-    win: X11Window, walk: Walk, frame_extents: tuple[int, int, int, int] | None
+    win: Window, walk: Walk, frame_extents: tuple[int, int, int, int] | None
 ) -> Callable[[Node], Frame | None]:
     """How a node's extents become a window-local frame, for this walk in this window.
 
@@ -313,7 +329,7 @@ def _record(
 
 def build_snapshot(
     app: AppRef,
-    win: X11Window,
+    win: Window,
     walk: Walk,
     req: SnapshotRequest,
     *,
@@ -328,7 +344,9 @@ def build_snapshot(
     nodes = walk.nodes
     depths: list[int] = []
     dropped: list[bool] = []
+    webs: list[bool] = []
     kept: list[tuple[Node, int]] = []
+    surfaces: list[str] = []
     for i, node in enumerate(nodes):
         parent = node.parent
         if 0 <= parent < i:
@@ -336,10 +354,13 @@ def build_snapshot(
         else:
             depth = 0
         depths.append(depth)
+        web = node.role == ROLE_DOCUMENT_WEB or (0 <= parent < i and webs[parent])
+        webs.append(web)
         drop = i > 0 and _elidable(node)
         dropped.append(drop)
         if not drop:
             kept.append((node, depth))
+            surfaces.append(SURFACE_WEB if web else SURFACE_NATIVE)
     # At most one record is the focused one; the deepest focused node is the
     # specific control, where a container may also report FOCUSED.
     focus_at = -1
@@ -370,6 +391,7 @@ def build_snapshot(
         refs=tuple(node.ref for node, _depth in kept),
         roles=tuple(node.role for node, _depth in kept),
         names=tuple(node.name for node, _depth in kept),
+        surfaces=tuple(surfaces),
         toolkit=walk.toolkit,
         captured_at=captured_at,
     )
@@ -387,6 +409,7 @@ __all__ = [
     "FRAME_SIZE_SLACK_PX",
     "ROLE_COMPACT",
     "TOGGLE_ROLES",
+    "Window",
     "attach_capture",
     "build_snapshot",
     "compact_role",

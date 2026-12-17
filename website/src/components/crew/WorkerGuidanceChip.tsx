@@ -1,20 +1,17 @@
-import { useId, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Settings2 } from 'lucide-react'
+import { useId, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ChevronRight, Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
+import type { WorkerGuidanceFile, WorkerGuidanceRulesLayer, WorkItemGuidance } from '../../api/crewBoard'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { guidanceDirs } from '../../lib/workerGuidance'
 import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
-import SimpleSelect from '../SimpleSelect'
 import ErrorNotice from '../ErrorNotice'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
-
-/** Where conductor.md lives (`worker_guidance.rules_files`): the layer roots, one level above `guidanceDirs`. */
-const rulesDirs = { global: '~/.kiro/crew/', project: '.kiro/crew/' } as const
 
 /** The query key of one conductor chat's worker guidance read. */
 export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
@@ -23,9 +20,9 @@ export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
 
 /**
  * The conductor Board's Status worker guidance chip (rfc-conductor-worker-profiles.md
- * v0): which guidance files this chat's conductor may hand a worker, and the one
- * an item gets when the conductor names none. The list is read-only: the files
- * are edited by hand. Renders nothing while the `conductor_worker_guidance`
+ * v0): every guidance file this chat's conductor may hand a worker, with the
+ * name and description its turn note shows (`worker_guidance.conductor_note`),
+ * and how it picks. The list is read-only: the files are edited by hand. Renders nothing while the `conductor_worker_guidance`
  * preview is off. *onOpenSteering*, when given, opens this chat's own
  * "Steering in this chat" list (the side panel's Context breakdown tab).
  */
@@ -54,6 +51,37 @@ export function ItemGuidanceChip({ guidance }: { guidance?: WorkItemGuidance | n
   )
 }
 
+/** One conductor.md place: its layer, who it reaches (`worker_guidance.conductor_rules_section`
+ *  adds the global file to every built-in conductor, `CONDUCTOR_TEMPLATES`, and the project
+ *  file to those of that workspace), its path and whether it is there. Literal keys for the i18n check. */
+function RulesLayerRow({ row }: { row: WorkerGuidanceRulesLayer }) {
+  const global = row.layer === 'global'
+  const state = (() => {
+    switch (row.state) {
+      case 'found': return i18nT('components.workerGuidance.rules_found')
+      case 'unusable': return i18nT('components.workerGuidance.rules_unusable')
+      case 'no_workspace': return i18nT('components.workerGuidance.rules_no_workspace')
+      default: return i18nT('components.workerGuidance.rules_missing')
+    }
+  })()
+  return (
+    <li className="flex flex-col" data-testid={`worker-guidance-rules-${row.layer}`} data-state={row.state}>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-text">
+          {global ? i18nT('components.workerGuidance.rules_global') : i18nT('components.workerGuidance.rules_project')}
+        </span>
+        {row.state !== 'unusable' && <span className={row.state === 'found' ? 'text-ok-text' : 'text-muted'}>{state}</span>}
+      </span>
+      {/* A file that is there but not read is an error to fix, with the agent hand-off. */}
+      {row.state === 'unusable' && <ErrorNotice variant="inline" message={state} askAgent testId={`worker-guidance-rules-error-${row.layer}`} />}
+      <span className="text-muted">
+        {global ? i18nT('components.workerGuidance.rules_global_scope') : i18nT('components.workerGuidance.rules_project_scope')}
+      </span>
+      {row.path && <span className="text-muted break-all">{row.path}</span>}
+    </li>
+  )
+}
+
 /** How to fix a file the gateway cannot use, per its code (`worker_guidance.GuidanceFile`).
  *  *stem* is the file name without `.md`, the value `name:` must carry.
  *  Literal keys, so the i18n key check sees each one. */
@@ -67,27 +95,112 @@ function unusableText(code: string, stem: string): string {
   }
 }
 
+/** A chevron that turns as its fold opens; still under reduced motion. */
+function FoldChevron() {
+  return (
+    <ChevronRight
+      size={12}
+      aria-hidden="true"
+      className="mr-1 shrink-0 text-muted transition-transform duration-150 motion-reduce:transition-none group-data-[state=open]:rotate-90"
+    />
+  )
+}
+
+/** Long text folded behind a small toggle: a real button with aria-expanded and aria-controls (Radix Collapsible).
+ *  Colour and type sit on plain wrappers; the primitives carry layout only. */
+function Fold({ label, testId, className, children }: { label: string; testId: string; className?: string; children: ReactNode }) {
+  return (
+    <div className={`text-muted ${className ?? ''}`}>
+      <Collapsible>
+        <CollapsibleTrigger data-testid={testId} className="group inline-flex items-center cursor-pointer">
+          <FoldChevron />
+          <span className="group-hover:text-text group-focus-visible:underline">{label}</span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="mt-1 ml-[5px] pl-[11px] border-l border-border">{children}</div>
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  )
+}
+
+/** One guidance file: its name row opens the description and path, nested under it.
+ *  What needs action or explains a surprise (a hidden global file, a file the
+ *  gateway cannot use) stays visible while folded. */
+function FileRow({ file }: { file: WorkerGuidanceFile }) {
+  const hint = file.error && unusableText(file.error, file.name)
+  return (
+    <li data-testid={`worker-guidance-file-${file.name}`} data-layer={file.layer}>
+      <Collapsible>
+        <CollapsibleTrigger data-testid={`worker-guidance-file-toggle-${file.name}`} className="group flex items-center max-w-full cursor-pointer">
+          <span className={`flex items-center ${file.error ? 'opacity-60' : ''}`}>
+            <FoldChevron />
+            <span className="break-all text-left font-medium text-text group-focus-visible:underline">{file.name}</span>
+          </span>
+        </CollapsibleTrigger>
+        <div className="ml-[17px]">
+          {file.hides && (
+            <span className="block text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+          )}
+          {file.error === 'unreadable'
+            ? <ErrorNotice variant="inline" message={hint} askAgent testId={`worker-guidance-file-error-${file.name}`} />
+            : hint && <span className="block text-danger-text">{hint}</span>}
+        </div>
+        <CollapsibleContent data-testid={`worker-guidance-file-details-${file.name}`}>
+          <div className="mt-0.5 ml-[5px] pl-[11px] border-l border-border flex flex-col text-[11.5px] leading-snug text-muted">
+            {/* The description exactly as the conductor's turn note carries it. */}
+            {file.description && <span className="text-text">{file.description}</span>}
+            <span className="break-all">{file.path}</span>
+            {file.ignored_keys.length > 0 && (
+              <span>{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </li>
+  )
+}
+
+/** One guidance layer, laid out like a conductor.md row: its heading, who it
+ *  reaches (`worker_guidance.offered` lists the global folder to every
+ *  conductor chat and the workspace folder to that workspace's), then its files
+ *  or, with none, where to add one. Literal keys for the i18n check. */
+function FilesLayer({ layer, files, hasWorkspace }: { layer: 'global' | 'project'; files: WorkerGuidanceFile[]; hasWorkspace: boolean }) {
+  const global = layer === 'global'
+  const mine = files.filter(file => file.layer === layer)
+  return (
+    <section className="flex flex-col" data-testid={`worker-guidance-layer-${layer}`}>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-text">
+          {global ? i18nT('components.workerGuidance.rules_global') : i18nT('components.workerGuidance.rules_project')}
+        </span>
+        {mine.length === 0 && (
+          <span className="text-muted">
+            {hasWorkspace ? i18nT('components.workerGuidance.rules_missing') : i18nT('components.workerGuidance.rules_no_workspace')}
+          </span>
+        )}
+      </span>
+      <span className="text-muted">
+        {global ? i18nT('components.workerGuidance.files_global_scope') : i18nT('components.workerGuidance.files_project_scope')}
+      </span>
+      {/* With no file, the folder is how a person learns where one goes. */}
+      {mine.length === 0 && hasWorkspace && <span className="text-muted break-all">{global ? guidanceDirs.global : guidanceDirs.project}</span>}
+      {mine.length > 0 && (
+        <ul className="mt-1 flex flex-col gap-1 list-none p-0 m-0">{mine.map(file => <FileRow key={file.name} file={file} />)}</ul>
+      )}
+    </section>
+  )
+}
+
 function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
   const [open, setOpen] = useState(false)
-  const qc = useQueryClient()
   const titleId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
-  const key = workerGuidanceQueryKey(conductor)
-  const read = useQuery({ queryKey: key, queryFn: () => api.workerGuidance(conductor) })
-  const write = useMutation({
-    mutationFn: (next: { allowed: string[]; fallback: string }) => api.setWorkerGuidance(conductor, next.allowed, next.fallback),
-    onMutate: async () => { await qc.cancelQueries({ queryKey: key }) },
-    onSuccess: (data: WorkerGuidanceState) => qc.setQueryData(key, data),
-  })
+  const read = useQuery({ queryKey: workerGuidanceQueryKey(conductor), queryFn: () => api.workerGuidance(conductor) })
   const data = read.data
-  const allowed = data?.allowed ?? []
-  const fallback = data?.default ?? ''
-  const missing = allowed.filter(name => !data?.files.some(file => file.name === name))
-  const toggle = (name: string, checked: boolean) => {
-    const next = checked ? [...allowed, name] : allowed.filter(n => n !== name)
-    write.mutate({ allowed: next, fallback: next.includes(fallback) ? fallback : '' })
-  }
-  const label = i18nT('components.workerGuidance.chip', { n: fmtNumber(allowed.length) })
+  // The count the conductor is offered: every usable file (`worker_guidance.offered`).
+  const usable = data?.files.filter(file => !file.error).length ?? 0
+  const label = i18nT('components.workerGuidance.chip', { n: fmtNumber(usable) })
   return (
     // Files are edited by hand while the dashboard is open, so every opening reads them again.
     <Popover open={open} onOpenChange={next => { setOpen(next); if (next) void read.refetch() }}>
@@ -115,9 +228,8 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         data-testid="worker-guidance-popover"
         ref={contentRef}
         tabIndex={-1}
-        // Focus the panel itself, not its first control: while the opening read
-        // runs every box is off, so focus would jump to a link at the bottom.
-        // Tab then walks the controls in order.
+        // Focus the panel itself, not its first control: the only controls are
+        // links near the bottom, and focus there would scroll the list away.
         onOpenAutoFocus={e => { e.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
         className="w-[380px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
@@ -126,84 +238,33 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
             right where the options are. */}
         <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
         <p className="mt-1 text-muted leading-snug">{i18nT('components.workerGuidance.intro_access')}</p>
-        {/* Nothing to lose on hand-off: every tick is saved as it is made. */}
         {read.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.load_failed')} askAgent testId="worker-guidance-load-error" />}
-        {data && data.files.length === 0 && (
-          <p className="mt-2 text-muted" data-testid="worker-guidance-empty">{i18nT('components.workerGuidance.no_files', guidanceDirs)}</p>
+        {data && data.files.length > 0 && (
+          // How the conductor uses the list below; the board label is where its pick shows.
+          <Fold label={i18nT('components.workerGuidance.how_picks_toggle')} testId="worker-guidance-how-toggle" className="mt-2">
+            <p className="m-0 text-text leading-snug" data-testid="worker-guidance-how">{i18nT('components.workerGuidance.how_picks')}</p>
+            <p className="mt-1 mb-0 text-muted leading-snug">{i18nT('components.workerGuidance.board_label')}</p>
+          </Fold>
         )}
-        {data && (data.files.length > 0 || missing.length > 0) && (
-          <ul className="mt-2 flex flex-col gap-1.5 list-none p-0 m-0">
-            {data.files.map(file => {
-              const usable = !file.error
-              return (
-                <li key={file.name} className="flex flex-col">
-                  <label className={`flex items-center gap-2 ${usable ? 'cursor-pointer' : 'opacity-60'}`}>
-                    <input
-                      type="checkbox"
-                      className="rounded"
-                      aria-label={file.name}
-                      checked={allowed.includes(file.name)}
-                      disabled={(!usable && !allowed.includes(file.name)) || write.isPending || read.isFetching}
-                      onChange={e => toggle(file.name, e.target.checked)}
-                    />
-                    <span className="font-medium text-text">{file.name}</span>
-                    <span className="text-muted">
-                      {file.layer === 'project' ? i18nT('components.workerGuidance.layer_project') : i18nT('components.workerGuidance.layer_global')}
-                    </span>
-                  </label>
-                  <span className="pl-6 text-muted break-all">{file.path}</span>
-                  {file.description && <span className="pl-6 text-text">{file.description}</span>}
-                  {file.error === 'unreadable'
-                    ? <ErrorNotice variant="inline" message={unusableText(file.error, file.name)} askAgent testId={`worker-guidance-file-error-${file.name}`} />
-                    : file.error && <span className="pl-6 text-danger-text">{unusableText(file.error, file.name)}</span>}
-                  {file.ignored_keys.length > 0 && (
-                    <span className="pl-6 text-muted">{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
-                  )}
-                </li>
-              )
-            })}
-            {missing.map(name => (
-              <li key={name} className="flex flex-col">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="rounded"
-                    aria-label={name}
-                    checked
-                    disabled={write.isPending || read.isFetching}
-                    onChange={e => toggle(name, e.target.checked)}
-                  />
-                  <span className="font-medium text-text">{name}</span>
-                </label>
-                <span className="pl-6 text-muted">{i18nT('components.workerGuidance.missing')}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {/* Always shown, so ticking a file never moves the rows under the
-            pointer; only an allowed file can be chosen, so with none it is off. */}
         {data && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-muted" aria-hidden="true">{i18nT('components.workerGuidance.default_when_none')}</span>
-            <SimpleSelect
-              aria-label={i18nT('components.workerGuidance.default_when_none')}
-              options={allowed}
-              clearLabel={i18nT('components.workerGuidance.default_none')}
-              value={fallback}
-              disabled={allowed.length === 0 || write.isPending || read.isFetching}
-              onChange={value => write.mutate({ allowed, fallback: value })}
-            />
+          <div className="mt-2 flex flex-col gap-1.5">
+            <FilesLayer layer="global" files={data.files} hasWorkspace />
+            <FilesLayer layer="project" files={data.files} hasWorkspace={!!data.workspace} />
           </div>
         )}
         {data && (
           <div className="mt-3">
             <span className="block font-medium text-text">{i18nT('components.workerGuidance.rules_label')}</span>
-            {data.rules.length === 0
-              ? <span className="block text-muted">{i18nT('components.workerGuidance.rules_none', rulesDirs)}</span>
-              : <ul className="list-none p-0 m-0">{data.rules.map(path => <li key={path} className="text-muted break-all">{path}</li>)}</ul>}
-            {/* Steering reaches every chat; its own per-chat list lives in the
-                Context breakdown tab, so this points there rather than copying it. */}
-            <p className="mt-1 text-muted leading-snug" data-testid="worker-guidance-steering">
+            {/* Both places always, found or not: the path itself is how a person learns where the file goes. */}
+            <ul className="mt-1 flex flex-col gap-1.5 list-none p-0 m-0">{data.rule_layers.map(row => <RulesLayerRow key={row.layer} row={row} />)}</ul>
+          </div>
+        )}
+        {/* Steering reaches every chat; its own per-chat list lives in the
+            Context breakdown tab, so this points there rather than copying it. */}
+        {data && (
+          <div className="mt-3" data-testid="worker-guidance-steering">
+            <span className="block font-medium text-text">{i18nT('components.workerGuidance.steering_label')}</span>
+            <p className="m-0 text-muted leading-snug">
               {i18nT('components.workerGuidance.steering_note')}
               {onOpenSteering && (
                 <>
@@ -221,11 +282,14 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
             </p>
           </div>
         )}
-        {write.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.save_failed')} askAgent testId="worker-guidance-save-error" />}
         {data && data.omitted > 0 && (
           <p className="mt-2 text-muted" data-testid="worker-guidance-omitted">{i18nT('components.workerGuidance.omitted', { n: fmtNumber(data.omitted) })}</p>
         )}
-        <p className="mt-2 text-muted leading-snug">{i18nT('components.workerGuidance.edit_by_hand')}</p>
+        {/* A note about every section above, so it sits apart below them. */}
+        <p className="mt-3 mb-0 flex items-start gap-1.5 rounded-md bg-bg-hover/60 px-2 py-1.5 text-text leading-snug" data-testid="worker-guidance-edit-note">
+          <Info size={13} aria-hidden="true" className="mt-px shrink-0 text-muted" />
+          <span>{i18nT('components.workerGuidance.edit_by_hand')}</span>
+        </p>
         </div>
       </PopoverContent>
     </Popover>

@@ -30,6 +30,8 @@ import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
+import { useBackgroundTasksPreview } from './backgroundTasks/preview'
+import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 
 /**
  * Where a turn's live-browser card goes. The card belongs to the turn's FIRST
@@ -136,9 +138,11 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * turn before its tool rows, and its Turn on / Turn off is the only way to change
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
  * so it is never folded with the steps.
+ * section_marker: a boundary between units of work; folded away, it marks nothing.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
+  it.msg.role === 'section_marker' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
   it.msg.meta?.kind === 'memory_change' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
@@ -587,6 +591,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
+  // A turn the agent started for a background task: its divider stands where
+  // a prompt would, above every row and outside any fold (preview only).
+  const bgPreview = useBackgroundTasksPreview()
   const browserLive = useMemo(() => (browserLiveSessionKey ? browserLivePlacement(items) : null), [items, browserLiveSessionKey])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
@@ -748,6 +755,13 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // a moved one: moving a keyed sibling makes React re-insert the rows it
   // passes, and a re-inserted iframe reloads too.
   const out: ReactNode[] = []
+  if (turn.wake && bgPreview) {
+    out.push(
+      <div key="wake-divider" data-content-column="" className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+        <WakeTurnDivider origin={turn.wake} />
+      </div>,
+    )
+  }
   items.forEach((it, i) => {
     const k = rowKey(i)
     if (i === fold.first) {

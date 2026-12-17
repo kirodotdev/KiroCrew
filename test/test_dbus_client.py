@@ -1024,6 +1024,97 @@ def test_a_socket_owned_by_another_user_is_refused_before_auth(
     one_shot_bus.clear()
 
 
+class _RecordingListener:
+    """A listening unix socket that takes one connection and keeps every byte it gets."""
+
+    def __init__(self, address: str) -> None:
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(address)
+        self.listener.listen(2)
+        self.listener.settimeout(FALLBACK_TIMEOUT_SECS)
+        #: What the connection sent before it closed; ``None`` until it has closed.
+        self.received: bytes | None = None
+        self._thread = threading.Thread(target=self._serve, name="fake-refused-bus", daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            sock, _ = self.listener.accept()
+        except OSError:
+            return
+        with sock:
+            sock.settimeout(FALLBACK_TIMEOUT_SECS)
+            data = b""
+            try:
+                while chunk := sock.recv(4096):
+                    data += chunk
+            except OSError:
+                return
+            self.received = data
+
+    def close(self) -> None:
+        self._thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not self._thread.is_alive()
+        self.listener.close()
+
+
+def _refuse_at(path: Path, reason: str) -> Callable[[socket.socket], str]:
+    """A listener check that refuses the socket connected to *path* with *reason*."""
+
+    def refusal(sock: socket.socket) -> str:
+        name = sock.getpeername()
+        return reason if os.fsdecode(name) == str(path) else ""
+
+    return refusal
+
+
+@needs_unix_paths
+def test_a_refused_listener_is_sent_nothing_and_the_next_candidate_is_used(
+    clock: ManualClock, sock_dir: Path, one_shot_bus: list[_OneShotBus]
+) -> None:
+    refused = _RecordingListener(str(sock_dir / "refused"))
+    bus = _OneShotBus(str(sock_dir / "bus"))
+    one_shot_bus.append(bus)
+    try:
+        with dbus_client.connect(
+            f"unix:path={sock_dir}/refused;unix:path={sock_dir}/bus",
+            uid=_uid(),
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            call_timeout=FALLBACK_TIMEOUT_SECS,
+            refusal=_refuse_at(sock_dir / "refused", "it was started inside the agent's sandbox"),
+        ) as conn:
+            assert conn.unique_name == ":1.42"
+    finally:
+        refused.close()
+    # Not the credentials byte, not the SASL line, not Hello.
+    assert refused.received == b""
+    assert bus.peer is not None and bus.peer.auth_line is not None
+
+
+@needs_unix_paths
+def test_a_bus_whose_only_listener_is_refused_says_why_and_is_sent_nothing(
+    clock: ManualClock, sock_dir: Path
+) -> None:
+    why = "where it was started could not be read"
+    refused = _RecordingListener(str(sock_dir / "refused"))
+    try:
+        with pytest.raises(dbus_client.DBusPeerRefused) as caught:
+            dbus_client.connect(
+                f"unix:path={sock_dir}/refused",
+                uid=_uid(),
+                deadline=FALLBACK_TIMEOUT_SECS,
+                clock=clock.monotonic,
+                call_timeout=FALLBACK_TIMEOUT_SECS,
+                refusal=_refuse_at(sock_dir / "refused", why),
+            )
+    finally:
+        refused.close()
+    assert caught.value.reason == why
+    assert isinstance(caught.value, DBusConnectError)
+    assert refused.received == b""
+
+
 #: The uid the fake host gives this process, on every OS: Windows has none.
 OWN_UID = 1000
 FAKE_BUS_PATH = "/fake-dbus/bus"

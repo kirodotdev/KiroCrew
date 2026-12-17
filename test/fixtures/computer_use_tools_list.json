@@ -1,0 +1,542 @@
+{
+  "about": "The eleven computer-use tools as tools/list advertises them. 'tools' is the shape, compared strictly; 'text' is the wording, per group of platforms that share it. Read by test/test_computer_use_advertised_tools.py.",
+  "tools": [
+    {
+      "name": "computer_list_apps",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "computer_launch_app",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "app"
+        ]
+      }
+    },
+    {
+      "name": "computer_get_state",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "text_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000
+          },
+          "max_tree_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000
+          },
+          "max_tree_depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "screenshot": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app"
+        ]
+      }
+    },
+    {
+      "name": "computer_click",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "x": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "y": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "click_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "mouse_button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ]
+          },
+          "click_method": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "accessibility",
+              "app_post",
+              "sky_click",
+              "global"
+            ]
+          }
+        },
+        "required": [
+          "app"
+        ]
+      }
+    },
+    {
+      "name": "computer_drag",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "from_x": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "from_y": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "to_x": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "to_y": {
+            "type": "number",
+            "minimum": -32768.0,
+            "maximum": 32767.0
+          },
+          "mouse_button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ]
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 512
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "straight",
+              "curved"
+            ]
+          },
+          "click_method": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "accessibility",
+              "app_post",
+              "sky_click",
+              "global"
+            ]
+          }
+        },
+        "required": [
+          "app",
+          "from_x",
+          "from_y",
+          "to_x",
+          "to_y"
+        ]
+      }
+    },
+    {
+      "name": "computer_type_text",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          }
+        },
+        "required": [
+          "app",
+          "text",
+          "element_index"
+        ]
+      }
+    },
+    {
+      "name": "computer_press_key",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          }
+        },
+        "required": [
+          "app",
+          "key",
+          "element_index"
+        ]
+      }
+    },
+    {
+      "name": "computer_set_value",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "required": [
+          "app",
+          "element_index",
+          "value"
+        ]
+      }
+    },
+    {
+      "name": "computer_scroll",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ]
+          },
+          "pages": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 20.0
+          }
+        },
+        "required": [
+          "app",
+          "element_index",
+          "direction"
+        ]
+      }
+    },
+    {
+      "name": "computer_perform_action",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "element_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "app",
+          "element_index",
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "computer_end_turn",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "text": [
+    {
+      "platforms": [
+        "macos",
+        "linux"
+      ],
+      "tools": {
+        "computer_list_apps": {
+          "why": "the text main advertised when this pin was added",
+          "description": "List desktop applications that currently have an on-screen window, with their bundle id and window title. Start here when you do not already know how the user names the app.",
+          "arguments": {}
+        },
+        "computer_launch_app": {
+          "why": "an app that already has a window is not opened again, and the refusal now carries that window's tree, so the description says to act on it instead of reading it",
+          "description": "Open an installed application that is not running yet, so the other tools have a window to drive. Give the app's NAME as the operating system knows it ('Paint', 'Notepad', 'Preview') \u2014 a filesystem path, a command line and a document are all refused, because this opens an application and nothing else. Returns the new window's element tree, so you can act on it without a separate computer_get_state call. If the app already has a window, no second copy is opened: the refusal names that window and carries its element tree to act on. A cold start can take ten seconds; the result says how long it took, so do NOT call this twice for one app. The app can still come forward as it opens, so it may cover the user's own window.",
+          "arguments": {
+            "app": "The application's name, as it appears in the Start menu or Applications folder. Not a path."
+          }
+        },
+        "computer_get_state": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Read one application's window as an indexed accessibility tree (roles, titles, values, available actions) plus, when permitted, the path to a compressed screenshot. CALL THIS FIRST every turn before any click/type/scroll: the other tools address elements by the index this returns and refuse a stale one. The tree is the primary channel \u2014 read the screenshot file only when the tree is insufficient. Password fields are reported as present but their contents are never readable, and a window containing one is not captured.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "text_limit": "Max characters per title/value (default 500).",
+            "max_tree_nodes": "Max elements to return (default 1200).",
+            "max_tree_depth": "Max tree depth to walk (default 64).",
+            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy."
+          }
+        },
+        "computer_click": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Click in an application window. Give EITHER element_index (from computer_get_state) OR both x and y screen coordinates \u2014 not both, and not neither. Prefer element_index: it activates the control directly through accessibility, needs no pixel measurement and never moves the mouse pointer. Use x/y for canvases, maps and custom-drawn UI that exposes no addressable element.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The control to press, from the most recent computer_get_state result. Omit when clicking x/y.",
+            "x": "X screen coordinate. Requires y. Omit when using element_index.",
+            "y": "Y screen coordinate. Requires x. Omit when using element_index.",
+            "click_count": "1 for a single click, 2 for a double click, 3 for a triple click. Defaults to 1.",
+            "mouse_button": "Mouse button. Defaults to left.",
+            "click_method": "How the click is delivered. 'auto' (default) uses 'accessibility' when you gave an element_index and 'app_post' when you gave x/y. 'accessibility' presses the control and requires element_index. 'app_post' sends a click at x/y to the target app WITHOUT moving the pointer \u2014 correct for a background window, and macOS-only: WINDOWS HAS NO PER-PROCESS MOUSE ROUTE, so it is refused there. On Windows, 'auto' with x/y presses the control Windows reports at the point, matched to your last computer_get_state (a button, check box, radio button, list or tree item, menu item, tab or link), without moving the pointer, or refuses; in a browser page that can be a control under another element, so check the control the result names. Name 'global' to accept the cursor move. 'global' MOVES THE USER'S REAL MOUSE POINTER and clicks there, so only ask for it when a click must be physically real. 'sky_click' clicks a point in a window that may sit behind others, without raising it or moving the pointer, through a private macOS window-server path: macOS only (refused on Windows), left button only, click_count 1 or 2, and never chosen by 'auto', so name it explicitly."
+          }
+        },
+        "computer_drag": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Drag from one screen point to another inside an application \u2014 for canvas strokes, sliders, range selections and reordering. Coordinate-only: there is no element form, because a drag's meaning is the path between the two points. On macOS the pointer is not moved unless you ask for click_method 'global'. ON WINDOWS EVERY DRAG MOVES THE USER'S REAL CURSOR, so click_method 'global' must be passed EXPLICITLY there and the default is refused \u2014 the refusal is what keeps 'the pointer was not moved' a true statement.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "from_x": "Start X screen coordinate.",
+            "from_y": "Start Y screen coordinate.",
+            "to_x": "End X screen coordinate.",
+            "to_y": "End Y screen coordinate.",
+            "mouse_button": "Mouse button. Defaults to left.",
+            "steps": "How many segments the path is divided into. 1 (the default) is a plain two-point sweep \u2014 correct for a slider, a range selection or a reorder. TO DRAW a stroke you need many: an app samples the pointer as it moves, so a 1-step drag can only ever produce a straight line. 32-64 draws a smooth curve.",
+            "path": "The shape between the two points. 'straight' (default) interpolates the straight line; 'curved' bows it sideways, which is what a hand-drawn stroke looks like. Only meaningful with steps > 1.",
+            "click_method": "'auto' (default) and 'app_post' send the drag to the target app without moving the pointer \u2014 macOS only. On WINDOWS both are refused and 'global' is the only method, because there is no per-process mouse route: name it explicitly to accept the cursor move. 'global' MOVES THE USER'S REAL MOUSE POINTER along the path. 'accessibility' and 'sky_click' cannot express a drag and are refused everywhere."
+          }
+        },
+        "computer_type_text": {
+          "why": "the text argument says how a newline is typed and how to press Enter, as main advertises it",
+          "description": "Type text into an application, as keystrokes. Name the target field with element_index from the most recent computer_get_state result. Refused for password fields and for text that looks like a destructive shell command.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "text": "The literal text to type. A newline is typed as the character U+000A, which each app handles its own way; to press Enter, use computer_press_key with key 'return'.",
+            "element_index": "The field to type into, from the most recent computer_get_state result."
+          }
+        },
+        "computer_press_key": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Send one keyboard shortcut to an application, e.g. 'cmd+s', 'shift+tab', 'escape', 'cmd+shift+a'. Modifiers: cmd/command, shift, option/alt, control/ctrl, fn. One shortcut per call.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "key": "Key spec, e.g. 'cmd+s' or 'escape'.",
+            "element_index": "The element to send the shortcut to, from the most recent computer_get_state result."
+          }
+        },
+        "computer_set_value": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Set a field's value directly, replacing its contents without keystrokes. Faster and more reliable than typing for long text, but it does not fire per-keystroke handlers, so prefer computer_type_text for search boxes and autocompletes. Refused for password fields.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "value": "The new value."
+          }
+        },
+        "computer_scroll": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Scroll a scrollable element by pages. Address the scroll area (or a list/table) by its index. On Windows a page is what the app itself treats as one (as Page Down does), and the result gives the scroll position before and after, so read how far the view moved from it.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "direction": "Scroll direction.",
+            "pages": "Pages to scroll (default 1). On Windows only whole pages are sent, and at least one."
+          }
+        },
+        "computer_perform_action": {
+          "why": "rows no longer list AXShowMenu or AXScrollToVisible, so the description names both and says an element without one refuses",
+          "description": "Perform a named accessibility action on an element \u2014 use this for the actions the element advertises in its computer_get_state line (e.g. 'AXIncrement' on a stepper), and on macOS for 'AXShowMenu' (open a context menu) or 'AXScrollToVisible', which lines do not list. Prefer computer_click for a plain press.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "action": "An action name the element advertised, e.g. 'AXShowMenu'. An element without it refuses."
+          }
+        },
+        "computer_end_turn": {
+          "why": "a task no longer ends with this call, so the description says when it helps: releasing state early, or ending the Keep the screen awake hold at once",
+          "description": "Drop this session's cached window state now. A task does not need to end with it: cached state expires on its own 90 seconds after the read that made it. Call it to release that state early, for example before a long pause, and to end this session's hold on the screen at once when Keep the screen awake is on.",
+          "arguments": {}
+        }
+      }
+    },
+    {
+      "platforms": [
+        "windows"
+      ],
+      "tools": {
+        "computer_list_apps": {
+          "why": "the text main advertised when this pin was added",
+          "description": "List desktop applications that currently have an on-screen window, with their image name and window title. Start here when you do not already know how the user names the app.",
+          "arguments": {}
+        },
+        "computer_launch_app": {
+          "why": "an app that already has a window is not opened again, and the refusal now carries that window's tree, so the description says to act on it instead of reading it",
+          "description": "Open an installed application that is not running yet, so the other tools have a window to drive. Give the app's NAME as the operating system knows it ('Paint', 'Notepad', 'Preview') \u2014 a filesystem path, a command line and a document are all refused, because this opens an application and nothing else. Returns the new window's element tree, so you can act on it without a separate computer_get_state call. If the app already has a window, no second copy is opened: the refusal names that window and carries its element tree to act on. A cold start can take ten seconds; the result says how long it took, so do NOT call this twice for one app. The app can still come forward as it opens, so it may cover the user's own window.",
+          "arguments": {
+            "app": "The application's name, as it appears in the Start menu or Applications folder. Not a path."
+          }
+        },
+        "computer_get_state": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Read one application's window as an indexed accessibility tree (roles, titles, values, available actions) plus, when permitted, the path to a compressed screenshot. CALL THIS FIRST every turn before any click/type/scroll: the other tools address elements by the index this returns and refuse a stale one. The tree is the primary channel \u2014 read the screenshot file only when the tree is insufficient. Password fields are reported as present but their contents are never readable, and a window containing one is not captured.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "text_limit": "Max characters per title/value (default 500).",
+            "max_tree_nodes": "Max elements to return (default 1200).",
+            "max_tree_depth": "Max tree depth to walk (default 64).",
+            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy."
+          }
+        },
+        "computer_click": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Click in an application window. Give EITHER element_index (from computer_get_state) OR both x and y screen coordinates \u2014 not both, and not neither. Prefer element_index: it activates the control directly through accessibility, needs no pixel measurement and never moves the mouse pointer. Use x/y for canvases, maps and custom-drawn UI that exposes no addressable element.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The control to press, from the most recent computer_get_state result. Omit when clicking x/y.",
+            "x": "X screen coordinate. Requires y. Omit when using element_index.",
+            "y": "Y screen coordinate. Requires x. Omit when using element_index.",
+            "click_count": "1 for a single click, 2 for a double click, 3 for a triple click. Defaults to 1.",
+            "mouse_button": "Mouse button. Defaults to left.",
+            "click_method": "How the click is delivered. 'auto' (default) uses 'accessibility' when you gave an element_index and 'app_post' when you gave x/y. 'accessibility' presses the control and requires element_index. 'app_post' sends a click at x/y to the target app WITHOUT moving the pointer \u2014 correct for a background window, and macOS-only: WINDOWS HAS NO PER-PROCESS MOUSE ROUTE, so it is refused there. On Windows, 'auto' with x/y presses the control Windows reports at the point, matched to your last computer_get_state (a button, check box, radio button, list or tree item, menu item, tab or link), without moving the pointer, or refuses; in a browser page that can be a control under another element, so check the control the result names. Name 'global' to accept the cursor move. 'global' MOVES THE USER'S REAL MOUSE POINTER and clicks there, so only ask for it when a click must be physically real. 'sky_click' clicks a point in a window that may sit behind others, without raising it or moving the pointer, through a private macOS window-server path: macOS only (refused on Windows), left button only, click_count 1 or 2, and never chosen by 'auto', so name it explicitly."
+          }
+        },
+        "computer_drag": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Drag from one screen point to another inside an application \u2014 for canvas strokes, sliders, range selections and reordering. Coordinate-only: there is no element form, because a drag's meaning is the path between the two points. On macOS the pointer is not moved unless you ask for click_method 'global'. ON WINDOWS EVERY DRAG MOVES THE USER'S REAL CURSOR, so click_method 'global' must be passed EXPLICITLY there and the default is refused \u2014 the refusal is what keeps 'the pointer was not moved' a true statement.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "from_x": "Start X screen coordinate.",
+            "from_y": "Start Y screen coordinate.",
+            "to_x": "End X screen coordinate.",
+            "to_y": "End Y screen coordinate.",
+            "mouse_button": "Mouse button. Defaults to left.",
+            "steps": "How many segments the path is divided into. 1 (the default) is a plain two-point sweep \u2014 correct for a slider, a range selection or a reorder. TO DRAW a stroke you need many: an app samples the pointer as it moves, so a 1-step drag can only ever produce a straight line. 32-64 draws a smooth curve.",
+            "path": "The shape between the two points. 'straight' (default) interpolates the straight line; 'curved' bows it sideways, which is what a hand-drawn stroke looks like. Only meaningful with steps > 1.",
+            "click_method": "'auto' (default) and 'app_post' send the drag to the target app without moving the pointer \u2014 macOS only. On WINDOWS both are refused and 'global' is the only method, because there is no per-process mouse route: name it explicitly to accept the cursor move. 'global' MOVES THE USER'S REAL MOUSE POINTER along the path. 'accessibility' and 'sky_click' cannot express a drag and are refused everywhere."
+          }
+        },
+        "computer_type_text": {
+          "why": "the text argument says how a newline is typed and how to press Enter, as main advertises it",
+          "description": "Type text into an application, as keystrokes. Name the target field with element_index from the most recent computer_get_state result. Refused for password fields and for text that looks like a destructive shell command.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "text": "The literal text to type. A newline is typed as the character U+000A, which each app handles its own way; to press Enter, use computer_press_key with key 'return'.",
+            "element_index": "The field to type into, from the most recent computer_get_state result."
+          }
+        },
+        "computer_press_key": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Send one keyboard shortcut to an application, e.g. 'cmd+s', 'shift+tab', 'escape', 'cmd+shift+a'. Modifiers: cmd/command, shift, option/alt, control/ctrl, fn. One shortcut per call.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "key": "Key spec, e.g. 'cmd+s' or 'escape'.",
+            "element_index": "The element to send the shortcut to, from the most recent computer_get_state result."
+          }
+        },
+        "computer_set_value": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Set a field's value directly, replacing its contents without keystrokes. Faster and more reliable than typing for long text, but it does not fire per-keystroke handlers, so prefer computer_type_text for search boxes and autocompletes. Refused for password fields.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "value": "The new value."
+          }
+        },
+        "computer_scroll": {
+          "why": "the text main advertised when this pin was added",
+          "description": "Scroll a scrollable element by pages. Address the scroll area (or a list/table) by its index. On Windows a page is what the app itself treats as one (as Page Down does), and the result gives the scroll position before and after, so read how far the view moved from it.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "direction": "Scroll direction.",
+            "pages": "Pages to scroll (default 1). On Windows only whole pages are sent, and at least one."
+          }
+        },
+        "computer_perform_action": {
+          "why": "rows no longer list AXShowMenu or AXScrollToVisible, so the description names both and says an element without one refuses",
+          "description": "Perform a named accessibility action on an element \u2014 use this for the actions the element advertises in its computer_get_state line (e.g. 'AXIncrement' on a stepper), and on macOS for 'AXShowMenu' (open a context menu) or 'AXScrollToVisible', which lines do not list. Prefer computer_click for a plain press.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
+            "element_index": "The element's index from the most recent computer_get_state result. Refused if the window changed since then \u2014 call computer_get_state again.",
+            "action": "An action name the element advertised, e.g. 'AXShowMenu'. An element without it refuses."
+          }
+        },
+        "computer_end_turn": {
+          "why": "a task no longer ends with this call, so the description says when it helps: releasing state early, or ending the Keep the screen awake hold at once",
+          "description": "Drop this session's cached window state now. A task does not need to end with it: cached state expires on its own 90 seconds after the read that made it. Call it to release that state early, for example before a long pause, and to end this session's hold on the screen at once when Keep the screen awake is on.",
+          "arguments": {}
+        }
+      }
+    }
+  ]
+}

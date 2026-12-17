@@ -86,6 +86,7 @@ from kiro_crew.constants import (  # noqa: F401 - read by the owners
     MARKER_WRAPPERS,
     OPTIONS_RE_LINE,
     STEER_NOTICE_BOUND_SECS,
+    _FenceWalk,
     is_control_tag_tail,
     relocate_glued_tail_marker,
     strip_control_comments,
@@ -179,6 +180,10 @@ from kiro_crew.messaging.driver_quoted_markers import (  # noqa: F401 - read by 
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.messaging.markup import (  # noqa: F401 - read by the owners
+    strip_thinking_after,
+    strip_thinking_tags,
+)
 from kiro_crew.messaging.renderer import (  # noqa: F401 - read by the owners
     count_redaction_tags,
     mcp_identity_line,
@@ -196,7 +201,10 @@ from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owne
 )
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the owners
-from kiro_crew.option_marker_scan import LINE_BREAKS  # noqa: F401 - read by the owners
+from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
+    LINE_BREAKS,
+    FencePairing,
+)
 from kiro_crew.parent_turns import note_turn_landed, settle_turn
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform import current_context
@@ -278,7 +286,6 @@ from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     markdown_table_parts,
     render_one_for_slack,
     split_message,
-    strip_thinking_tags,
 )
 from kiro_crew.slack.handler_runtime import access as _owner_access
 from kiro_crew.slack.handler_runtime import agent_names as _owner_agent_names
@@ -291,6 +298,7 @@ from kiro_crew.slack.handler_runtime import inbound as _owner_inbound
 from kiro_crew.slack.handler_runtime import permission_ladder as _owner_permission_ladder
 from kiro_crew.slack.handler_runtime import reactions as _owner_reactions
 from kiro_crew.slack.handler_runtime import stream as _owner_stream
+from kiro_crew.slack.handler_runtime import stream_holds as _owner_stream_holds
 from kiro_crew.slack.handler_runtime import turn as _owner_turn
 from kiro_crew.slack.handler_runtime import turn_context as _owner_turn_context
 from kiro_crew.slack.handler_runtime import voice as _owner_voice
@@ -435,20 +443,25 @@ from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
 from kiro_crew.slack.handler_runtime.stream import (  # noqa: F401
     _add_to_rich_text,
     _AnswerStream,
-    _at_tag_line_start,
     _blocks_with_run,
-    _comment_hold_is_protocol,
-    _could_open_marker_line,
-    _filter_options_brackets,
     _final_update_landed,
-    _resolve_comment_hold,
-    _resolve_options_hold,
     _safe_final_update,
     _safe_update,
-    _settle_marker_line,
     _shown_tool_name,
     _tool_line,
     _ts_before,
+)
+from kiro_crew.slack.handler_runtime.stream_holds import (  # noqa: F401
+    _at_tag_line_start,
+    _comment_hold_is_protocol,
+    _could_open_marker_line,
+    _end_fenced,
+    _filter_options_brackets,
+    _filter_streamed,
+    _resolve_comment_hold,
+    _resolve_options_hold,
+    _settle_fenced,
+    _settle_marker_line,
 )
 from kiro_crew.slack.handler_runtime.turn import (  # noqa: F401
     _run_turn,
@@ -474,6 +487,7 @@ from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the o
 )
 from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.reply_pieces import _append_pieces  # noqa: F401 - read by the owners
 from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
     SESSIONS_INCLUDE_ENDED_ARGS,
     _build_sessions_blocks,
@@ -1243,6 +1257,7 @@ _facade_compose(
         _owner_permission_ladder,
         _owner_reactions,
         _owner_stream,
+        _owner_stream_holds,
         _owner_turn,
         _owner_turn_context,
         _owner_voice,

@@ -26,6 +26,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew import _llama_lib_path, cli_doctor, loopback_http
 from kiro_crew.agent_sdk import kiro_cli_release
@@ -900,7 +901,9 @@ Slack Integration
 
 Other Channels
   telegram:    ❌ enabled but missing TELEGRAM_BOT_TOKEN and telegram.allowed_chat_ids
-               The channel will not start. Set it in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               The channel will not start.
+               Set TELEGRAM_BOT_TOKEN in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               Set telegram.allowed_chat_ids in Settings > Messaging Channels (saved to config.json)
 
 Loop-stall Crash Dumps
   last dump:   ⚠️  crash-1.dump (fired 2026-11-07T18:28:28Z, 2.0h ago)
@@ -931,6 +934,7 @@ Connectivity
 
 
 @pytest.mark.parametrize("root_name", ["plain", "tmp.d+x(y"])
+@pytest.mark.usefixtures("default_data_home")
 def test_a_broken_host_reports_every_issue_in_order_and_exits_one(
     root_name, tmp_path, monkeypatch, capsys
 ) -> None:
@@ -1310,6 +1314,7 @@ def test_bundle_mode_prints_the_bundle_when_the_companion_does_not_compose(
     assert host.calls == []
 
 
+@pytest.mark.usefixtures("default_data_home")
 def test_bundle_mode_exits_one_when_the_bundle_cannot_be_written(host, capsys, monkeypatch) -> None:
     def refuse(**_):
         raise OSError("disk full")

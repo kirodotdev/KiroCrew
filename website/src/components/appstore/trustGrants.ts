@@ -18,6 +18,7 @@ export interface DisclosedPermissions {
   desktopCapabilities?: string[]
   browser?: string[]
   kiroOperations?: string[]
+  harnessRequirements?: string[]
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
@@ -30,12 +31,13 @@ export interface DisclosedPermissions {
   unattended?: boolean
   slack?: boolean
   pods?: boolean
+  pullRequests?: boolean
   hostData?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hostData'
 >
 
 /**
@@ -58,6 +60,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     desktopCapabilities: permissions?.desktopCapabilities,
     browser: permissions?.browser,
     kiroOperations: permissions?.kiroOperations,
+    harnessRequirements: permissions?.harnessRequirements,
     browserRecipes: permissions?.browserRecipes,
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,
@@ -67,6 +70,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     unattended: permissions?.unattended === true,
     slack: permissions?.slack === true,
     pods: permissions?.pods === true,
+    pullRequests: permissions?.pullRequests === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
     crewApi: permissions?.crewApi,

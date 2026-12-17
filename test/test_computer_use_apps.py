@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -- by name
 
 from kiro_crew.computer_use import apps_macos, enable_state, macos_driver, macos_ffi, policy
 from kiro_crew.computer_use.types import (
@@ -41,6 +42,7 @@ from kiro_crew.computer_use.types import (
     PolicyConfig,
 )
 from kiro_crew.platform_compat import IS_POSIX
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The live finding, as a fixture. Both entries claim the same owner name; only the
 # layer distinguishes them, and only the layer-0 one has a populated AX tree.
@@ -213,16 +215,27 @@ def test_the_dashboard_floor_still_runs_over_every_window(monkeypatch: pytest.Mo
     assert policy.check_app(app, PolicyConfig()) is not None
 
 
+@pytest.mark.usefixtures("point_facts")
+@pytest.mark.parametrize("window_id", [0, 81], ids=["no window named", "the dialog named"])
 def test_a_point_on_a_modal_panel_is_still_not_the_apps_to_click_with_the_pointer(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, window_id: int
 ):
-    """Element actions reach the dialog; a ``global`` click keeps the layer-0 rule."""
+    """Element actions reach the dialog; a ``global`` click keeps the layer-0 rule.
+
+    Refused whether the call names no window or the dialog itself, which is the window
+    ``list_apps`` hands over for the app, while a point on the document beside the
+    dialog is still the app's.
+    """
     under = _win(
         window_id=80, pid=_TEXTEDIT_PID, owner="TextEdit", bounds=(0.0, 0.0, 1600.0, 1000.0)
     )
     _stub_windows(monkeypatch, [_alert(), under])
     left, top, width, height = _ALERT
-    assert apps_macos.pid_owns_point(_TEXTEDIT_PID, left + width / 2, top + height / 2) is False
+    on_dialog = (left + width / 2, top + height / 2)
+    verdict = apps_macos.point_verdict(_TEXTEDIT_PID, [on_dialog], window_id)
+    assert verdict.granted is False
+    assert "TextEdit" in verdict.label
+    assert apps_macos.point_verdict(_TEXTEDIT_PID, [(left / 2, top / 2)]).granted is True
 
 
 def test_a_modal_panel_has_no_window_rect_for_a_pointer_path(monkeypatch: pytest.MonkeyPatch):
@@ -231,6 +244,33 @@ def test_a_modal_panel_has_no_window_rect_for_a_pointer_path(monkeypatch: pytest
     _stub_windows(monkeypatch, [_alert(), under])
     assert apps_macos.window_bounds(81, _TEXTEDIT_PID) is None
     assert apps_macos.window_bounds(80, _TEXTEDIT_PID) == (0.0, 0.0, 800.0, 600.0)
+
+
+@pytest.mark.parametrize(
+    ("window", "window_id", "pid", "expected"),
+    [
+        pytest.param(_alert(), 81, _TEXTEDIT_PID, True, id="the dialog"),
+        pytest.param(_alert(), 80, _TEXTEDIT_PID, False, id="the document"),
+        pytest.param(_alert(), 81, 777, False, id="another pid"),
+        pytest.param(_alert(), 99, _TEXTEDIT_PID, False, id="gone"),
+        pytest.param(_alert(alpha=0.0), 81, _TEXTEDIT_PID, False, id="not drawn"),
+        pytest.param(_alert(layer=3), 81, _TEXTEDIT_PID, False, id="a floating panel"),
+    ],
+)
+def test_a_modal_dialog_is_told_from_a_window_whose_rect_is_unread(
+    monkeypatch: pytest.MonkeyPatch, window, window_id: int, pid: int, expected: bool
+):
+    """The dialog ``list_apps`` admits, by the same rule, and nothing else."""
+    _stub_windows(monkeypatch, [window, _document()])
+    assert apps_macos.is_modal_dialog(window_id, pid) is expected
+
+
+def test_a_window_list_that_cannot_be_read_names_no_dialog(monkeypatch: pytest.MonkeyPatch):
+    def unreadable() -> list:
+        raise OSError("the window server did not answer")
+
+    monkeypatch.setattr(macos_ffi, "window_list", unreadable)
+    assert apps_macos.is_modal_dialog(81, _TEXTEDIT_PID) is False
 
 
 def test_a_sky_click_on_a_modal_panel_sends_nothing_and_names_the_element_route(
@@ -941,22 +981,29 @@ class TestMultiWindowHostPrefersTheDeniedTitle:
         assert reads == [1]
 
 
-# ── the Dock full-screen backstop: fail closed (pid_owns_point) ──
+# ── the Dock's full-display backing window (point_verdict) ──
+
+#: Where the Dock runs from. Spelled here rather than imported so this file also
+#: collects against a tree without the point guard;
+#: ``test_computer_use_point_guard_macos.py`` pins the two equal.
+DOCK_EXECUTABLE = "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
 
 
+@pytest.mark.usefixtures("point_facts")
 class TestPidOwnsPointDockBackstop:
-    """``pid_owns_point`` must FAIL CLOSED over the Dock's full-screen window.
+    """``point_verdict`` looks past the Dock's backing window only when it can name it.
 
-    Reconstructed from the reporter's on-screen window list. The Dock
-    keeps a window at layer 20 whose bounds are the whole display, above every
-    layer-0 app window; "first rectangle that contains the point" returns ON it,
-    so a confined ``global`` click over any app is refused. Looking past it would
-    rest on two macOS-runtime premises nothing off a real Mac can verify — that
-    this window is genuinely click-through, and that no INTERACTIVE Dock-owned
-    surface (Launchpad, Mission Control) shares its level and geometry — so the
-    guard deliberately stays closed over it rather than widen the real-cursor
-    boundary on an unproven premise. These cases pin that fail-closed decision and
-    the diagnosability that makes the resulting refusal readable.
+    Reconstructed from the reporter's on-screen window list. The Dock keeps a window
+    at layer 20 whose bounds are the whole display, above every layer-0 app window, so
+    a walk that stops on the first rectangle containing the point refused every
+    confined ``global`` click over any app. A physical click passes through that window
+    everywhere but the Dock strip, so the guard looks past it when it is identified
+    live (layer 20, the title "Dock", the Dock's executable on the system volume,
+    bounds equal to the display under the point, and no other window of the Dock's
+    pid on screen) and accessibility names the target's own window at the point. These
+    cases pin that decision, each fact the identification rests on, and the labels
+    that make a refusal readable. The facts beyond the window list come from the
+    ``point_facts`` stubs, so no native call is made.
     """
 
     _TARGET_PID = 9590  # 微信 (WeChat), the authorized app
@@ -986,27 +1033,54 @@ class TestPidOwnsPointDockBackstop:
             bounds=(1772.0, 329.0, 1222.0, 920.0),
         )
 
-    def test_a_point_under_the_dock_backstop_fails_closed(self, monkeypatch):
-        # (1953, 1107): inside WeChat, but the layer-20 Dock window is first in
-        # z-order and wins the rectangle hit test. The guard must refuse rather
-        # than look past it — the live-Mac premises that would justify looking
-        # past are unverifiable, so the safe default holds.
-        _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
-        assert apps_macos.pid_owns_point(self._TARGET_PID, 1953.0, 1107.0) is False
+    def _facts(self, point_facts, dock_path: str = DOCK_EXECUTABLE):
+        """The reporter's display, with the Dock's pid running *dock_path*."""
+        point_facts.display = (0.0, 0.0, self._DISPLAY_W, self._DISPLAY_H)
+        point_facts.paths[self._DOCK_PID] = dock_path
+        return point_facts
 
-    def test_a_point_with_no_dock_window_is_owned(self, monkeypatch):
+    def test_a_point_under_the_dock_backing_window_is_owned_when_accessibility_agrees(
+        self, monkeypatch, point_facts
+    ):
+        # (1953, 1107): inside WeChat, under the layer-20 Dock window that is first in
+        # z-order. The backing window is identified and accessibility names WeChat's
+        # window 3 there, so the click is the app's. A walk that stops on the first
+        # rectangle refuses this point.
+        self._facts(point_facts)
+        _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
+        assert apps_macos.point_verdict(self._TARGET_PID, [(1953.0, 1107.0)]).granted is True
+
+    def test_the_same_point_refuses_when_the_backing_window_is_not_the_docks(
+        self, monkeypatch, point_facts
+    ):
+        # A window that copies the Dock's title, layer and bounds but runs from
+        # anywhere else is not looked past: it may be taking the click.
+        self._facts(point_facts, dock_path="/tmp/Dock.app/Contents/MacOS/Dock")
+        _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
+        assert apps_macos.point_verdict(self._TARGET_PID, [(1953.0, 1107.0)]).granted is False
+
+    def test_the_same_point_refuses_when_accessibility_names_another_app(
+        self, monkeypatch, point_facts
+    ):
+        self._facts(point_facts).hits[(1953.0, 1107.0)] = macos_ffi.AXHit(pid=self._DOCK_PID)
+        _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
+        assert apps_macos.point_verdict(self._TARGET_PID, [(1953.0, 1107.0)]).granted is False
+
+    def test_a_point_with_no_dock_window_is_owned(self, monkeypatch, point_facts):
         # Same point, no Dock backstop present: the authorized layer-0 window is
         # first and owns the point. The guard is not over-refusing in general — it
         # only refuses when some window really is reported above the app.
+        self._facts(point_facts)
         _stub_windows(monkeypatch, [self._target_window()])
-        assert apps_macos.pid_owns_point(self._TARGET_PID, 1953.0, 1107.0) is True
+        assert apps_macos.point_verdict(self._TARGET_PID, [(1953.0, 1107.0)]).granted is True
 
-    def test_a_point_over_no_app_is_unowned(self, monkeypatch):
+    def test_a_point_over_no_app_is_unowned(self, monkeypatch, point_facts):
         # Over only the backstop, no layer-0 window beneath: nobody owns it.
+        self._facts(point_facts)
         _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
-        assert apps_macos.pid_owns_point(self._TARGET_PID, 100.0, 100.0) is False
+        assert apps_macos.point_verdict(self._TARGET_PID, [(100.0, 100.0)]).granted is False
 
-    def test_an_overlay_above_the_app_is_not_owned(self, monkeypatch):
+    def test_an_overlay_above_the_app_is_not_owned(self, monkeypatch, point_facts):
         # A non-Dock window above the app at the point: a physical click lands on
         # it, so the app underneath must not grant permission for it.
         other = macos_ffi.WindowInfo(
@@ -1017,28 +1091,71 @@ class TestPidOwnsPointDockBackstop:
             layer=macos_ffi.CG_WINDOW_LAYER_NORMAL,
             bounds=(1900.0, 1000.0, 400.0, 300.0),
         )
-        _stub_windows(monkeypatch, [other, self._target_window()])
-        assert apps_macos.pid_owns_point(self._TARGET_PID, 2000.0, 1100.0) is False
+        self._facts(point_facts)
+        _stub_windows(monkeypatch, [self._dock_backstop(), other, self._target_window()])
+        assert apps_macos.point_verdict(self._TARGET_PID, [(2000.0, 1100.0)]).granted is False
 
-    def test_topmost_window_label_names_the_dock_backstop(self, monkeypatch):
-        # Diagnosability: the refusal must be able to name the
-        # window that won the hit test, so a false refusal over the Dock backstop
-        # is readable from the tool result instead of by reimplementing the walk.
+    def test_the_label_names_the_window_under_the_backing_window(self, monkeypatch, point_facts):
+        # Diagnosability: when the backing window is identified, a refusal names the
+        # window the click goes to, and when it is not, the backing window itself.
+        self._facts(point_facts)
         _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
-        label = apps_macos.topmost_window_label(1953.0, 1107.0)
-        assert label == "'Dock' (layer 20, 3440x1440)"
+        label = apps_macos.point_verdict(UNALLOCATABLE_PID, [(1953.0, 1107.0)]).label
+        assert label == "the topmost window there is '微信' (layer 0, 1222x920)"
 
-    def test_topmost_window_label_is_empty_over_nothing(self, monkeypatch):
-        # No window contains the point: the label is "" so the message collapses
-        # the winner clause rather than asserting a window that is not there.
-        _stub_windows(monkeypatch, [self._target_window()])
-        assert apps_macos.topmost_window_label(5.0, 5.0) == ""
+    def test_the_label_names_the_dock_backstop_it_cannot_identify(self, monkeypatch, point_facts):
+        self._facts(point_facts, dock_path="")
+        _stub_windows(monkeypatch, [self._dock_backstop(), self._target_window()])
+        label = apps_macos.point_verdict(UNALLOCATABLE_PID, [(1953.0, 1107.0)]).label
+        assert label == "the topmost window there is 'Dock' (layer 20, 3440x1440)"
 
-    def test_topmost_window_label_fails_soft_on_error(self, monkeypatch):
-        # A window-list failure must not raise into the refusal path; the label is
-        # purely diagnostic, so it degrades to "".
-        def _boom():
-            raise RuntimeError("window_list down")
 
-        monkeypatch.setattr(macos_ffi, "window_list", _boom)
-        assert apps_macos.topmost_window_label(1953.0, 1107.0) == ""
+# ── the window-sharing indicator never stands for the captured app ──
+
+#: The AppKit service that draws the indicator's control, spelled out once for both suites.
+SHARING_INDICATOR_SERVICE = (
+    "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/"
+    "ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService"
+)
+_TEXTEDIT_PID = 76431
+_SERVICE_PID = 1777
+
+
+def _bounded(window_id, pid, owner, bounds, title=""):
+    return macos_ffi.WindowInfo(
+        window_id=window_id,
+        pid=pid,
+        owner_name=owner,
+        title=title,
+        layer=macos_ffi.CG_WINDOW_LAYER_NORMAL,
+        bounds=tuple(float(v) for v in bounds),
+    )
+
+
+def _captured_textedit(monkeypatch, *, document: bool = True) -> None:
+    """TextEdit with its indicator in front, a service window inside it, then the document."""
+    windows = [
+        _bounded(30901, _SERVICE_PID, "ThemeWidgetControlViewService", (430, 96, 20, 8)),
+        _bounded(30900, _TEXTEDIT_PID, "TextEdit", (400, 90, 66, 20), "Window"),
+    ]
+    if document:
+        windows.append(_bounded(30806, _TEXTEDIT_PID, "TextEdit", (185, 83, 656, 422)))
+    _stub_windows(monkeypatch, windows)
+    paths = {_SERVICE_PID: SHARING_INDICATOR_SERVICE}
+    monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: paths.get(pid, ""))
+
+
+def _textedit_window(apps) -> int:
+    return next(app.window_id for app in apps if app.pid == _TEXTEDIT_PID)
+
+
+def test_list_apps_keeps_the_document_over_the_sharing_indicator(monkeypatch, no_identity):
+    # The indicator is TextEdit's frontmost layer-0 window and the only titled one, so
+    # without the check it stands for TextEdit and get_state walks its one control.
+    _captured_textedit(monkeypatch)
+    assert _textedit_window(apps_macos.list_apps()) == 30806
+
+
+def test_list_apps_keeps_the_indicator_when_the_app_shows_nothing_else(monkeypatch, no_identity):
+    _captured_textedit(monkeypatch, document=False)
+    assert _textedit_window(apps_macos.list_apps()) == 30900

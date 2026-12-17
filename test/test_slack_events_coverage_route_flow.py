@@ -739,7 +739,7 @@ class TestRouteMessageSlackDown:
         ((args, kwargs),) = [(c.args, c.kwargs) for c in orch.dashboard_state.notify.call_args_list]
         assert args[1] == "Slack: message not delivered"
         expected = 'your message "look"' if caption else "an attachment"
-        assert f"so {expected} in a direct message was not delivered" in args[2]
+        assert f": {expected} in a direct message was not delivered" in args[2]
         assert kwargs["meta"]["msg_ts"] == "100.0"
 
     @staticmethod

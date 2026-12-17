@@ -3,9 +3,10 @@
 The code-channel dispatch exemption
 (:mod:`kiro_crew.dashboard.session_control_parts.code_channel_exemption`) lets a
 channel's own conductor hand work to workers, and what it reads back lands in the
-channel. A channel shared beyond this workspace -- Slack Connect, an org-wide
-share, or an external invitation still pending -- puts that in front of people
-outside the organisation, so the exemption is withheld there.
+channel. A channel shared with another organisation -- Slack Connect, or an
+invitation to it still pending -- puts that in front of people outside the
+organisation, so the exemption is withheld there. A share between workspaces of
+this Enterprise org reads as not shared.
 
 The reading comes from ``conversations.info``. The inbound gate calls it for every
 directed message (:func:`recognition.classify_channel`), and the exemption asks for
@@ -78,7 +79,7 @@ def note_channel_info(info: Any) -> None:
 
 
 def channel_shared(channel_id: str) -> bool | None:
-    """``True`` shared, ``False`` confirmed workspace-internal, ``None`` unknown or stale."""
+    """``True`` shared with another organisation, ``False`` not, ``None`` unknown or stale."""
     with _lock:
         entry = _shared.get(channel_id)
     if entry is None:

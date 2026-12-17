@@ -87,6 +87,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
@@ -1359,6 +1360,7 @@ async def execute_task(
                 from kiro_crew.taskq.dependency import (
                     classify_exception,
                 )
+                from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
 
                 signal = classify_exception(exc)
             if signal is not None and taskq is not None:
@@ -1374,7 +1376,20 @@ async def execute_task(
                     f"{signal.kind}: {signal.detail or exc}",
                     run=run,
                 )
-                resumed = await taskq.admission.yield_dependency(taskq, signal)
+                # A wait for a usage limit's reset is no stall: the watchdog skips the run
+                # while any of its steps waits, re-admission included (parallel steps
+                # share the run, so it is a count), and its clock restarts after.
+                limit_wait = signal.dependency_scope == USAGE_LIMIT_SCOPE
+                if limit_wait:
+                    run.__dict__["_usage_limit_waiting"] = (
+                        run.__dict__.get("_usage_limit_waiting", 0) + 1
+                    )
+                try:
+                    resumed = await taskq.admission.yield_dependency(taskq, signal)
+                finally:
+                    if limit_wait:
+                        run.last_task_time = _time.time()
+                        run.__dict__["_usage_limit_waiting"] -= 1
                 if not resumed:
                     task.status = TaskStatus.FAILED
                     task.error = (
@@ -1773,6 +1788,10 @@ async def self_review(
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
@@ -1797,16 +1816,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)

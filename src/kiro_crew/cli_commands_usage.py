@@ -93,7 +93,13 @@ def _usage_report(args: argparse.Namespace) -> None:
         # Here too: the view's module loads only when the view runs.
         from kiro_crew import usage_model_outcomes
 
-        usage_model_outcomes.print_view(days, today, as_json=args.json)
+        usage_model_outcomes.print_view(
+            days,
+            today,
+            as_json=args.json,
+            by_effort=getattr(args, "by_effort", False),
+            by_kind=getattr(args, "by_kind", False),
+        )
         return
     scan = usage_series.load_rows()
     report = usage_series.build_report(

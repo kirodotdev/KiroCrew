@@ -324,6 +324,9 @@ def _save_slot_to_history(
     # Read before the copy, so the check under the lock can tell a window
     # copied before a Regenerate swap committed (see ``snapshot_predates_swap``).
     swap_basis = _write_guards.swap_basis(slot)
+    # Read before the count: a count another save re-bases after this read is
+    # then counted again under the lock instead of trusted.
+    prefix_generation = slot._disk_older_generation
     snapshot = _write_guards.paired_window_snapshot(slot, messages, expected_disk_older_count)
     if snapshot is None:
         return False
@@ -647,6 +650,13 @@ def _save_slot_to_history(
                 )
                 return False
 
+            # A size rotation by another writer since the count was taken can
+            # leave it naming rows the window holds.
+            prefix_rows = _write_guards.prefix_rows_after_rotation(
+                slot, path, existing_meta, prefix_generation, window
+            )
+            rotated_out = 0 if prefix_rows is None else max(0, disk_older - prefix_rows)
+            disk_older -= rotated_out
             # Digested before any row is built, so a row mutated after this
             # point reads as changed on the next save rather than as written.
             digests = _transcript_merge.row_digests(window)
@@ -844,11 +854,21 @@ def _save_slot_to_history(
             # recognize a file recreated by another writer after a permanent
             # delete on the NEXT save.
             _post_write_created_at = str(meta_line.get("created_at") or "")
+            _post_write_generation = _write_guards.rotation_generation(meta_line)
             if slot_history_key(slot) == history_key:
                 # A rewrite (archive-safe) save succeeded → clear the pending-rewrite
                 # flag so later saves return to the cheap default path.
                 if rewrite:
                     slot._pending_rewrite = False
+                # The count drops by the rows the rotation took, once: only a
+                # save that read it before any other save re-based it moves it. A
+                # caller's own snapshot (a rewind) puts back the count it read,
+                # so its re-base is left to the next save.
+                if slot._disk_older_generation == prefix_generation and (
+                    messages is None or not rotated_out
+                ):
+                    slot._disk_older_count = max(0, slot._disk_older_count - rotated_out)
+                    slot._disk_older_generation = _post_write_generation
                 # How many window messages are now on disk, so memory trimming can
                 # safely fold leading window messages into the frozen prefix.
                 slot._disk_window_len = _write_guards.saved_rows_still_held(slot, window)

@@ -665,7 +665,8 @@ describe('CrewProfileSettings worker model and effort', () => {
 describe('CrewProfileSettings without a dashboard lock', () => {
   it('offers no lock switch and does not read the dashboard', async () => {
     setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
+    await screen.findByTestId('crew-profile-worker-conducts')
+    expect(screen.queryByTestId('crew-profile-dynamic-capabilities')).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Lock dashboard layout' })).toBeNull()
     expect(screen.queryByTestId('crew-profile-dashboard-lock')).toBeNull()
     expect(group()).not.toHaveTextContent("can't replace its dashboard")
@@ -698,53 +699,6 @@ function setupRosterBacked(m: MemberRosterRow) {
     </QueryClientProvider>,
   )
 }
-
-describe('CrewProfileSettings Dynamic capabilities preview', () => {
-  const sw = () => within(screen.getByTestId('crew-profile-dynamic-capabilities')).getByRole('switch')
-
-  it('follows a later change to the stored flag after its own save', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-    // An undo from elsewhere writes the roster row back to off.
-    act(() => {
-      lastQc.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
-        rows?.map((r) => ({ ...r, dynamic_capabilities: false })))
-    })
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('is off for a new crewmate and carries a Preview tag', async () => {
-    setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByTestId('crew-profile-dynamic-capabilities-preview')).toHaveTextContent('Preview')
-  })
-
-  it('writes only this crewmate\'s record', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: true }))
-    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-  })
-
-  it('turns an on crewmate back off', async () => {
-    setupRosterBacked(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: false }))
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('shows a crewmate\'s stored flag', async () => {
-    setup(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('true')
-  })
-})
 
 /* The owner's Workers can conduct switch (`agents.<name>.worker_conducts`), off by
  * default: an older gateway sends no field, and a Bot never switched on has false.
@@ -962,6 +916,48 @@ describe('CrewProfileSettings harness', () => {
     const options = open('model')
     await within(options).findByRole('radio', { name: 'sonnet-cc' })
     expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
+  })
+
+  it.each([
+    // Its workers need settings the Settings harness cannot carry, so it runs on KAS.
+    ['worker_spec', 'codex'],
+    // Bots cannot run on the Settings harness, so it falls back.
+    ['fallback', 'claude'],
+    // The legacy member setting picks the member harness.
+    ['legacy', 'kiro'],
+  ])('lists the models of the harness an Inherited bot runs on (%s), not the install list', async (source, settings) => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: source, settings_harness: settings })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('kas'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith(settings)
+    const options = open('model')
+    await within(options).findByRole('radio', { name: 'sonnet-cc' })
+    expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
+  })
+
+  it("says the list failed when the Inherited bot's own harness list cannot be read", async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'worker_spec', settings_harness: 'codex' })
+    mockApi.harnessModels.mockRejectedValue(new Error('down'))
+    setup(member())
+    expect(await screen.findByTestId('crew-profile-settings-models-error')).toBeInTheDocument()
+  })
+
+  it("lists an Inherited bot's own harness as is, never mapped like a pin", async () => {
+    // The legacy member setting runs the bot on deepseek itself; only a pin to it lands on KAS.
+    readout({ acp_backend: '', inherited_harness: 'deepseek', inherited_source: 'legacy', settings_harness: 'kiro', kas_pin_harnesses: ['deepseek'] })
+    setup(member())
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('deepseek'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith('kas')
+  })
+
+  it('keeps the install list for an Inherited bot that follows Settings', async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'settings', settings_harness: 'kas' })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    const options = open('model')
+    expect(within(options).getByRole('radio', { name: 'claude-haiku-4' })).toBeInTheDocument()
+    expect(mockApi.harnessModels).not.toHaveBeenCalled()
   })
 
   it('says so when the pinned harness cannot start, naming it', async () => {
@@ -1208,5 +1204,43 @@ describe('CrewProfileSettings workers at once', () => {
     expect(rowValue('max_workers')).toHaveTextContent('5')
     open('max_workers')
     expect(checked('max_workers')).toHaveAccessibleName('5')
+  })
+
+  // While Workers can conduct is on, the record's 0 holds the Bot to 4
+  // (BOT_MAX_WORKERS_CONDUCTING), so neither the row nor that choice says No limit.
+  it('reads the 4 that Workers can conduct sets when the record sets no limit', () => {
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('4 (Workers can conduct is on)')
+    expect(within(page('max_workers')).queryByRole('radio', { name: 'No limit' })).toBeNull()
+  })
+
+  it.each([[true], [false]])('reads a limit the owner set as set, and names what its 0 choice holds to (switch on: %s)', (on) => {
+    setup(member({ max_workers: 3, worker_conducts: on }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^3$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('3')
+    expect(within(page('max_workers')).getByRole('radio', { name: on ? '4 (Workers can conduct is on)' : 'No limit' })).toBeInTheDocument()
+  })
+
+  it('still sends that choice as 0', async () => {
+    setup(member({ max_workers: 3, worker_conducts: true }))
+    pick('max_workers', '4 (Workers can conduct is on)')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  it('follows the switch as it is flipped', async () => {
+    setupRosterBacked(member())
+    const value = () => screen.getByTestId('crew-profile-setting-max_workers-value')
+    expect(value()).toHaveTextContent(/^No limit$/)
+    const flip = () => screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" })
+    fireEvent.click(flip())
+    await waitFor(() => expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/))
+    // That reads the flip while its save runs, and a busy switch takes no press: wait for the save.
+    await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
+    expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    fireEvent.click(flip())
+    await waitFor(() => expect(value()).toHaveTextContent(/^No limit$/))
   })
 })

@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { useState, type ReactNode } from 'react'
 import type { MilestoneFeatureItem, Milestones } from '../../api/client/featureDiscovery'
 
@@ -1307,3 +1307,22 @@ describe('Escape stack (#25202)', () => {
   })
 })
 
+
+describe('Explore sheet and route changes', () => {
+  let navigate!: NavigateFunction
+  function Navigator() {
+    navigate = useNavigate()
+    return null
+  }
+
+  it('stays open when the page replaces its own address, and closes when the user leaves', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    renderWith(<><MilestonesSheet /><Navigator /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    act(() => { navigate('/chat/my-chat?sid=k1', { replace: true }) })
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+    act(() => { navigate('/schedule') })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+  })
+})

@@ -125,6 +125,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
  */
 export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.artifact-deploy',
+  'developer.give-each-bot-its-own-slack-app-and-full-slack-tools',
   'developer.webhooks',
   'developer.explore',
   'developer.mcp-sign-in-by-kiro-crew',
@@ -135,6 +136,7 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.agent-harness-for-worker-chats',
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',
+  'developer.artifacts-via-crew-api',
   'developer.worker-guidance-for-conductor-chats',
   'developer.session-environments',
   'developer.kiro-managed-environments',
@@ -235,9 +237,9 @@ export interface SettingsSearchGovernance {
   /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
-   * (`supported`) or no overlay (`cursor_motion_supported`), or, before that read,
-   * once the cached gateway platform is Windows. `undefined` (no answer) keeps the
-   * entry. Whether Computer Use is on does not withhold it, as on main.
+   * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
+   * answer, before that read) keeps the entry. Whether Computer Use is on does not
+   * withhold it, as on main.
    */
   cursorMotionShown?: boolean
 }

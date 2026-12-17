@@ -578,10 +578,13 @@ class TestEmbeddingStatusEndpoint:
         mgr = MagicMock()
         mgr.status = {"step": "downloading", "error": "", "attempt": 2}
 
+        # server_healthy also reads the worker-wide cached runtime import; pin
+        # it so an earlier test's cached None cannot turn this red.
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg), \
              patch(f"{_MOD}.get_shared_embedder", return_value=embedder), \
              patch(f"{_MOD}.model_download_manager", return_value=mgr), \
-             patch(f"{_MOD}.model_file_present", return_value=False):
+             patch(f"{_MOD}.model_file_present", return_value=False), \
+             patch(f"{_MOD}._load_llama_class", return_value=object):
             async with TestClient(TestServer(_make_app())) as c:
                 resp = await c.get("/api/memory/embedding-status")
                 assert resp.status == 200

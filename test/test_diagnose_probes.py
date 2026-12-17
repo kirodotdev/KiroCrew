@@ -241,6 +241,33 @@ def test_config_naming_a_deprecated_agent_spec(world):
     assert new in f["fix"]["steps"][0]
 
 
+def test_a_conductor_mode_agent_naming_a_deprecated_spec(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["uses"] == [
+        {"holder": "agent.crew_mode_agent", "name": old, "replacement": new}
+    ]
+
+
+def test_a_conductor_mode_agent_is_read_as_a_template_beside_a_same_named_crew(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+    from kiro_crew.config.sections import KiroCrewAgentConfig
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agents = {old: KiroCrewAgentConfig(kiro_agent=new)}
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert [u["holder"] for u in f["evidence"]["uses"]] == ["agent.crew_mode_agent"]
+
+
+def test_the_shipped_conductor_mode_agent_is_not_a_deprecated_use(world):
+    assert _run(world)["deprecated_agent_spec"]["status"] == dp.OK
+
+
 def _write_crons(home: Path, jobs: list[dict[str, Any]]) -> None:
     (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
     (home / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}))
@@ -402,6 +429,31 @@ def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(worl
     assert f["summary"].endswith("program is not on this computer: notes")
     assert f["evidence"]["dropped"] == [{"server": "notes", "program": "uvx"}]
     assert "start a new chat with the default agent" in f["fix"]["steps"][0]
+
+
+def test_a_left_out_server_switched_off_since_the_rebuild_is_not_named(world):
+    """The MCP page's toggle writes ``disabled`` into a scope and runs no rebuild.
+
+    So the record still names the server; the probe leaves it out, as doctor does. The
+    record keeps the raw ``npm:`` name and the toggle's stub is keyed by the alias.
+    """
+    from kiro_crew import mcp_dropped_servers
+
+    mcp_dropped_servers.record_rebuild_drops({"notes": "uvx", "npm:@acme/tasks": "npx"})
+    kiro_global = world["agents"].parent / "settings" / "mcp.json"
+    kiro_global.parent.mkdir(parents=True)
+    kiro_global.write_text(
+        json.dumps({"mcpServers": {"notes": {"disabled": True}}}), encoding="utf-8"
+    )
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dropped"] == [{"server": "npm:@acme/tasks", "program": "npx"}]
+
+    store = world["home"] / "mcp.json"
+    store.write_text(
+        json.dumps({"mcpServers": {"acme-tasks": {"disabled": True}}}), encoding="utf-8"
+    )
+    assert _run(world)["agent_spec_dead_paths"]["status"] == dp.OK
 
 
 def test_agent_spec_dead_path_set_in_the_users_mcp_file_names_that_file(world, tmp_path):

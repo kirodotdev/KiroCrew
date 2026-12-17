@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import contextlib
     import sys
 
     from kiro_crew.slack.gateway import (
@@ -79,6 +80,8 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
         try:
             providers = state.sessions.active_providers()
             names = work_holders.provider_names(state.sessions, slot_names)
+            # A sub-agent run's own session is sub-agent work, not a chat turn.
+            runs = work_holders.subagent_providers(state.sessions)
             for provider in providers:
                 checker = getattr(provider, "has_active_turn", None)
                 if not callable(checker):
@@ -86,9 +89,8 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
                     continue
                 try:
                     if checker():
-                        held.append(
-                            Holder(work_holders.TURN, names.get(id(provider), ""), turn=True)
-                        )
+                        kind = work_holders.SUBAGENT if id(provider) in runs else work_holders.TURN
+                        held.append(Holder(kind, names.get(id(provider), ""), turn=True))
                 except Exception:
                     logger.warning("in-flight count: provider turn state failed", exc_info=True)
                     unreadable("provider")
@@ -124,6 +126,24 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
             except Exception:
                 logger.warning("in-flight count: workflow listing failed", exc_info=True)
                 unreadable("workflows")
+
+    # A Kiro Workflows run a live Kiro Agent process of this gateway drives: the
+    # restart stops that process. As for the Crew engine, a run paused on a
+    # person is not counted.
+    from kiro_crew.kas_workflows import router as kas_router
+    from kiro_crew.kas_workflows import wire as kas_wire
+
+    router = getattr(kas_router, "_ROUTER", None)
+    if router is not None:
+        try:
+            held.extend(
+                Holder(work_holders.WORKFLOW)
+                for row in router.rows()
+                if row.get("driven") and row.get("status") == kas_wire.STATUS_RUNNING
+            )
+        except Exception:
+            logger.warning("in-flight count: Kiro Workflows run rows failed", exc_info=True)
+            unreadable("kas workflows")
 
     for session_key, task in list(self._session_tasks.items()):
         if not task.done():
@@ -411,9 +431,10 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
 
     An allowlist, not a list of the kinds that are lost: every holder the
     in-flight census counts (chat turns of every kind, channel turns and
-    handlers, sub-agent work, workflow runs, script crons, the TaskRunner, update
-    builds, callbacks, and anything the census cannot read) counts here, less
-    only the turns of the dashboard chats ``restart_resume.cut_slots`` records
+    handlers, workflow runs, script crons, the TaskRunner, update builds,
+    callbacks, and anything the census cannot read) counts here, less only
+    sub-agent work, which counts as ``restart_unresumable_count`` says, and
+    the turns of the dashboard chats ``restart_resume.cut_slots`` records
     for the next start to resume. Those are proven only while the next start's
     restore budget (``RESTORE_SLOT_BUDGET``) can rebuild every open tab: past it
     no chat is subtracted. Every cron fire (``_cron_fires_in_flight``, a
@@ -454,24 +475,52 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
     count = lost + sum(
         holder.count
         for holder in self._in_flight_work_census()
-        if not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
+        if holder.kind != work_holders.SUBAGENT
+        and not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
     )
-    # Every cron fire for its whole span (a reminder's send included), and a
-    # message run's task: a restart cancels them and nothing reruns them.
-    fires = {
-        id(task): task
-        for task in (
-            *getattr(self, "_cron_fires_in_flight", ()),
-            *getattr(self, "_cron_runs_holding", ()),
+    # Sub-agent work, the census's holders aside: a running run the next start
+    # resumes or announces to its parent is cut, and every other item of
+    # sub-agent work still waits. An unreadable count waits.
+    subagents = getattr(self, "subagent_mgr", None)
+    if subagents is not None:
+        try:
+            count += max(0, int(subagents.restart_unresumable_count))
+        except Exception:
+            logger.warning("unresumable count: subagent state failed", exc_info=True)
+            count += 1
+    # Every cron fire and every claimed cron run (restart_admission.cron_claims):
+    # a restart cancels them and nothing reruns them.
+    from kiro_crew.restart_admission import cron_claims
+
+    return count + cron_claims(self)
+
+
+async def _look_again_tonight(
+    self: GatewayOrchestrator, outcome: str, window_end: float
+) -> float | None:
+    """Run the night again every ``RECHECK_SECS`` while it finds nothing, until its window ends.
+
+    A version installed after the night's first look (an install manager's sweep
+    at 01:46, say) still comes in that night rather than the next. No update check
+    runs here, so the looks add no network call: ``run_night`` reads what is
+    installed or staged. Returns the window end while it is still open, else None.
+    """
+    from kiro_crew import update_overnight
+
+    open_end: float | None = window_end
+    while open_end is not None and update_overnight.look_again_tonight(outcome):
+        open_end = await update_overnight.retry_in_window(update_overnight.RECHECK_SECS, open_end)
+        if open_end is None or self.dashboard_state is None:
+            break
+        last = outcome
+        outcome = await update_overnight.run_night(
+            self.dashboard_state, deadline=open_end, unresumable=self._unresumable_work
         )
-    }
-    count += sum(1 for task in list(fires.values()) if not task.done())
-    # Every claimed cron run, from its claim on: one still waiting out its jitter
-    # has not reached the callback, and a restart's cron stop cancels it.
-    claimed = getattr(self.cron_svc, "claimed_run_count", None)
-    if callable(claimed):
-        count += max(0, int(claimed()))
-    return count
+        # The one line a night stays one line: a look that found the same nothing
+        # logs below the default level.
+        log = logger.info if outcome == last else logger.warning
+        log("Overnight update (look again): %s", outcome)
+    return open_end
 
 
 async def _run_update_checks(self: GatewayOrchestrator) -> None:
@@ -497,6 +546,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
     handled: float | None = None
     while True:
         self._update_apply_deferred = False
+        # Time a night spent looking again, taken off the next full check's wait so
+        # the looks do not push the regular check later.
+        looked = 0.0
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -512,13 +564,19 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
                 logger.warning("Overnight update: %s", outcome)
+                if not self._update_apply_deferred:
+                    started = update_overnight._wall()
+                    window_end = await self._look_again_tonight(outcome, window_end)
+                    looked = max(0.0, update_overnight._wall() - started)
         except asyncio.CancelledError:
             raise
         except Exception:
             # A failed cycle must not permanently kill automatic updates.
             logger.exception("Automatic update coordinator failed")
         delay = (
-            self._UPDATE_BUSY_RETRY_SECS if self._update_apply_deferred else _UPDATE_CHECK_INTERVAL
+            self._UPDATE_BUSY_RETRY_SECS
+            if self._update_apply_deferred
+            else max(0.0, _UPDATE_CHECK_INTERVAL - looked)
         )
         if self._update_apply_deferred and window_end is not None:
             # The short retry, inside the same night: the window stays this night's.
@@ -685,7 +743,8 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         if self.dashboard_state:
             self.dashboard_state.push_refresh("update_available")
     else:
-        print("👻 Already on latest version")
+        with contextlib.suppress(Exception):
+            print("👻 Already on latest version")
 
 
 async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:

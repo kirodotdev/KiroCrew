@@ -36,6 +36,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     refuse_caller_surface,
 )
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+from kiro_crew.history_search import _has_user_content
 from kiro_crew.metrics.sessions import END_REASON_REMOVED
 from kiro_crew.metrics.turns import turn_outcome
 from kiro_crew.security import redact, redact_and_truncate
@@ -415,6 +416,10 @@ def _created_history_roster(
         if str(meta.get("created_by", "")) != caller_key:
             continue
         if str(meta.get("workspace", "default")) != caller_workspace:
+            continue
+        if not _has_user_content(log, session, indexed=True):
+            # Never used: no title and no message, which is what a ready worker
+            # nobody took leaves behind. Older Sessions drops it by the same test.
             continue
         if ownership_fenced:
             creator = _creation_parent(slot_key)

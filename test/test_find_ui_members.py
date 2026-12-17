@@ -235,16 +235,18 @@ def test_a_question_about_something_else_does_not_open_the_bots_model_field(
 
 
 # A bot's own chat draws none of the ordinary message box's session controls
-# (CrewComposer's SESSION_CHROME_PROPS). Its effort and the threshold at which
-# its chats are summarized are set on its Settings page, its approval mode on
-# that page's Permissions row and its workspace on its Profile tab, so a
-# question about one of them in a bot chat leads there.
+# (CrewComposer's SESSION_CHROME_PROPS). Its model, its effort and the
+# threshold at which its chats are summarized are set on its Settings page,
+# its approval mode on that page's Permissions row and its workspace on its
+# Profile tab, so a question about one of them in a bot chat leads there.
 @pytest.mark.parametrize(
     ("query", "target", "path"),
     [
         ("reasoning effort in a bot chat", "members.settings", ["Bots", "Settings"]),
         ("change the Bot's effort", "members.settings", ["Bots", "Settings"]),
         ("context window in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("model picker in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("model chip bot thread", "members.settings", ["Bots", "Settings"]),
         ("approval mode in a bot chat", "members.permissions", ["Bots", "Permissions"]),
         ("change the Bot's approval mode", "members.permissions", ["Bots", "Permissions"]),
         ("workspace in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
@@ -262,6 +264,43 @@ def test_a_session_control_asked_for_in_a_bot_chat_leads_to_the_bots_profile_car
     (placement,) = top["placements"]
     assert _path(placement) == path
     assert _conditions(placement) == ["crewmate_selected"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Workers at once",
+        "Workers can conduct",
+        "where do I change how many workers my Bot runs at once",
+        "how many workers at once in a bot chat",
+        "let workers conduct in a bot chat",
+    ],
+)
+def test_a_bots_worker_rows_lead_to_its_settings_page(query: str) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == "members.settings"
+    (placement,) = top["placements"]
+    assert _path(placement) == ["Bots", "Settings"]
+
+
+# Workers a conductor chat or a workflow runs are not a Bot's: with no bot
+# named, these questions never reach the Bot's settings page.
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how many workers run at once",
+        "how many workers at once",
+        "how many workers at once in conductor mode",
+        "how many workers at once in a workflow",
+        "workflow workers at once",
+        "let workers conduct in conductor mode",
+    ],
+)
+def test_a_worker_question_with_no_bot_named_never_leads_to_the_bots_settings(query: str) -> None:
+    ids = [r["id"] for r in ui_index.find_ui(query, "en").get("results") or []]
+    assert "members.settings" not in ids
 
 
 _BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile-tab"}
@@ -296,6 +335,10 @@ _BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile
         ("which teams workspace does my bot chat in", "en"),
         ("bot crewmate chat history", "en"),
         ("model in a bot crewmate chat", "en"),
+        ("model picker in chat", "en"),
+        ("model chip in a chat thread", "en"),
+        ("telegram bot model picker", "en"),
+        ("model picker in a telegram bot chat", "en"),
     ],
 )
 def test_a_session_control_asked_for_with_no_bot_named_never_leads_to_the_bots_profile_card(

@@ -27,8 +27,17 @@ _OTHER = "dashboard:other"
 _WORKER = "tab-1"
 
 
-def _slot(key: str, created_by: str = "") -> SimpleNamespace:
-    return SimpleNamespace(key=key, _created_by=created_by, linked_session_key="")
+def _slot(key: str, created_by: str = "", creator_sid: str = "") -> SimpleNamespace:
+    """A live slot on session ``sid-<key>``; one this process minted for *created_by*
+    carries the creator's session id at mint, ``sid-<created_by>`` unless given."""
+    return SimpleNamespace(
+        key=key,
+        _created_by=created_by,
+        linked_session_key="",
+        _acp_client=SimpleNamespace(session_id=f"sid-{key}"),
+        _lineage_minted=bool(created_by),
+        _created_by_sid=creator_sid or (f"sid-{created_by}" if created_by else ""),
+    )
 
 
 def _state(world, *, created_by: str = "starter", loaded: bool = True):  # noqa: F811
@@ -133,16 +142,40 @@ class TestWho:
     ):
         _fact(world.store(""))
         parents = {_WORKER: "starter"}
+        #: The log each worker's ``session/spawned`` was written on.
+        spawned = {_WORKER: "sid-starter"}
         monkeypatch.setattr(
             "kiro_crew.dashboard.session_control._creation_parent",
             lambda key: parents.get(key, ""),
         )
+        monkeypatch.setattr(
+            "kiro_crew.crew_log.session_tree_projection.spawned_by_lineage",
+            lambda child, creator, sids: parents.get(child) == creator
+            and spawned.get(child) in sids,
+        )
         state = _state(world, loaded=False)
         assert _call(world, monkeypatch, _STARTER, _pin(), state)["outcome"] == "pinned"
         assert pm.load(_KEY).pins[0].by == "starter"
-        parents[_WORKER] = "other"
         unpin = {**_own("unpin"), "chat": _WORKER}
+        # A chat that now holds the starter's key, on a log the worker was not made from.
+        spawned[_WORKER] = "sid-gone"
         assert _call(world, monkeypatch, _STARTER, unpin, state)["reason"] == "not_your_worker"
+        spawned[_WORKER] = "sid-starter"
+        parents[_WORKER] = "other"
+        assert _call(world, monkeypatch, _STARTER, unpin, state)["reason"] == "not_your_worker"
+
+    def test_a_chat_that_took_a_deleted_starters_key_is_refused(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        """The worker was made from another session than the one the key runs now."""
+        _fact(world.store(""))
+        state = _state(world)
+        state._slots[_WORKER] = _slot(_WORKER, "starter", creator_sid="sid-gone")
+        refused = {"ok": False, "reason": "not_your_worker"}
+        assert _call(world, monkeypatch, _STARTER, _pin(), state) == refused
+        listing = {"op": "list", "chat": _WORKER}
+        assert _call(world, monkeypatch, _STARTER, listing, state) == refused
+        assert pm.load(_KEY).pins == ()
 
     def test_a_worker_on_another_store_is_refused(self, world, monkeypatch):  # noqa: F811
         _fact(world.store(""))

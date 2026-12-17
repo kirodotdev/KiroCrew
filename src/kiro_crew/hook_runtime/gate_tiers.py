@@ -18,15 +18,13 @@ it.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
-        _GATE_TIER_KINDS,
         _HOST_SEARCH_BUILTIN_TOOLS,
         _READ_ONLY_TOOL_KINDS,
-        GateRule,
         GateTier,
         HookManager,
         HooksConfig,
@@ -66,9 +64,11 @@ if TYPE_CHECKING:
         mcp_identity_ref,
         policy_alias_split,
         policy_aliases,
+        raw_shell_commands,
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        share_read_asks,
         target_paths,
         title_is_trusted_mcp_identity,
         untruncated_shell_title,
@@ -208,18 +208,9 @@ class GateFacts:
         ``command`` argument is checked too.
         """
 
-        def compute() -> list[str]:
-            call = self.call
-            raw_params = call.raw_params
-            commands: list[str] = []
-            if not call.command and not call.mcp_server and isinstance(raw_params, dict):
-                for key in ("command", "cmd"):
-                    raw_command = raw_params.get(key)
-                    if isinstance(raw_command, str) and raw_command and raw_command not in commands:
-                        commands.append(raw_command)
-            return commands
-
-        return self._once("raw_shell_commands", compute)  # type: ignore[no-any-return]
+        return self._once(  # type: ignore[no-any-return]
+            "raw_shell_commands", lambda: raw_shell_commands(self.call)
+        )
 
     def snapshot(self) -> None:
         """Take the gate's ONE context snapshot and the enabled rule ids it yields.
@@ -647,7 +638,11 @@ def _rule_exfil(facts: GateFacts, target: str) -> str | None:
         and not facts.raw_shell_commands
     ):
         return None
-    return audit_bash_exfiltration(target, enabled_ids=facts.enabled_ids)
+    from kiro_crew.platform.guest_paths import guest_posix_shell
+
+    return audit_bash_exfiltration(
+        target, enabled_ids=facts.enabled_ids, posix_shell_only=guest_posix_shell(call.raw_params)
+    )
 
 
 def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
@@ -810,6 +805,13 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
                 exc_info=True,
             )
             waived = frozenset()
+    # A remote workspace runs the command under its guest's ``sh``, whatever this
+    # gateway runs; only the permission-event builder tags a call as that guest's,
+    # and only a placed call is that guest's alone (``posix_shell_only``).
+    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
+
+    posix_shell = guest_root(facts.call.raw_params) is not None
+    posix_shell_only = guest_posix_shell(facts.call.raw_params)
     for target in facts.deny_targets:
         reason = authority.is_denied(
             target,
@@ -817,6 +819,8 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             denied_regexes=denied_regexes,
             reason_notes=denied_notes,
             waived=waived,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
         )
         if reason:
             return ToolHookResult.deny(reason)
@@ -1032,6 +1036,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         alias_groups=alias_groups,
         deny_aliases=deny_aliases,
         spawn_target=call.spawn_target,
+        subagent_tool=call.subagent_tool,
         own_scopes=own_scopes,
         shell_command=shell_command,
     )
@@ -1236,7 +1241,9 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and identity_grant_approves(facts.config, call, facts.agent, identity_ref):
+    if identity_ref and identity_grant_approves(
+        facts.config, call, facts.agent, identity_ref, facts.session_key
+    ):
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern
@@ -1415,8 +1422,8 @@ def _command_is_read_only(command: str | None) -> bool:
 def _is_spec_write_call(call: ToolCall) -> bool:
     """Whether *call* is a file write of a KAS built-in: on the write plane
     (:func:`is_edit_call`), or kiro-cli's ``fs_write`` among its names, deny-only
-    aliases included (KAS's ``delete_file``)."""
-    if is_edit_call(call.kind, call.diff_path):
+    aliases included (KAS's ``delete_file``); or of a claude one by its stated name."""
+    if is_edit_call(call.kind, call.diff_path) or call.stated_file_write:
         return True
     return "fs_write" in _spec_builtin_names(call) or "fs_write" in policy_aliases(call.mcp_tool)
 
@@ -1795,6 +1802,8 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         # watching, so git falls through to the surface's own approval instead.
         command = call.command
         if command and not command_invokes_git(command) and is_read_only_bash(command):
+            if not facts.classifier_only and share_read_asks(call, command):
+                return None
             return ToolHookResult.auto_approve(read_only=True)
         return None
     from kiro_crew.slack.gateway import _is_read_only_tool
@@ -1851,6 +1860,8 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         ):
             return ToolHookResult.auto_approve(read_only=True)
         return ToolHookResult.allow()
+    if share_read_asks(call):
+        return ToolHookResult.allow() if kind else None
     # kiro-cli's file searches (``grep``, ``glob``, a read-only ``code`` lookup),
     # proven by the host-stamped identity and the call's own arguments
     # (``_is_host_search_builtin_call``): the kind kiro-cli stamps on them is
@@ -1939,52 +1950,3 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     if _is_read_only_tool(call.title):
         return ToolHookResult.auto_approve(read_only=True)
     return None
-
-
-# ── the table's own soundness ─────────────────────────────────────────────────
-
-
-def shell_rules(tiers: Sequence[GateTier]) -> Iterator[GateTier | GateRule]:
-    """Every check of *tiers* that judges a shell command line, in table order.
-
-    A per-target tier contributes its rules that name a ``shell_rule``; any other
-    tier contributes itself when it names one. ``hooks.SHELL_DENY_TIERS`` is this
-    projection of ``GATE_TIERS`` written out as a literal, so the denial
-    differential can read it without importing the product.
-    """
-    for tier in tiers:
-        if tier.rules:
-            yield from (rule for rule in tier.rules if rule.shell_rule)
-        elif tier.shell_rule:
-            yield tier
-
-
-def gate_tier_problems(tiers: Sequence[GateTier]) -> list[str]:
-    """Why *tiers* is not a sound gate table, or ``[]``.
-
-    The kinds must be monotone in ``_GATE_TIER_KINDS`` order -- every security deny
-    before the policy deny, every deny before any grant, the classifier last --
-    because a deny tier that moved below a grant would let the grant re-admit
-    something the deny blocked. Names, rule names included, are unique, since a
-    verdict's ``tier`` names the row that decided. Only a deny tier carries
-    per-target rules, because a rule can only refuse.
-    """
-    problems: list[str] = []
-    ranks = [_GATE_TIER_KINDS.index(t.kind) if t.kind in _GATE_TIER_KINDS else -1 for t in tiers]
-    for tier, rank in zip(tiers, ranks):
-        if rank < 0:
-            problems.append(f"tier {tier.name!r} has unknown kind {tier.kind!r}")
-        if tier.rules and tier.kind != "deny":
-            problems.append(f"tier {tier.name!r} carries per-target rules but is {tier.kind!r}")
-    for (before, rank_before), (after, rank_after) in zip(
-        zip(tiers, ranks), zip(tiers[1:], ranks[1:])
-    ):
-        if rank_after < rank_before:
-            problems.append(
-                f"tier {after.name!r} ({after.kind}) runs after {before.name!r} ({before.kind})"
-            )
-    names = [t.name for t in tiers] + [r.name for t in tiers for r in t.rules]
-    problems.extend(
-        f"name {name!r} is used twice" for name in sorted({n for n in names if names.count(n) > 1})
-    )
-    return problems

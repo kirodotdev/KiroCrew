@@ -119,6 +119,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     resolve_cron_memory,
 )
 from kiro_crew.cron_service.model import (  # noqa: F401 -- re-exported
+    _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_THRESHOLD,
     _JOB_TIMEOUT_SECS,
     CronJob,
@@ -564,6 +565,10 @@ class CronService:
     # The jobs[] objects the last _load could build no job from and kept
     # (StoreDocument.skipped). _save writes them back after the jobs.
     _skipped_records: tuple[Any, ...] = ()
+    # True while a restart's committed hold stands (hold_claims): no run is
+    # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
+    # on the instance; the class default covers a service built without __init__.
+    _claims_held: bool = False
 
     def __init__(
         self,
@@ -626,10 +631,11 @@ class CronService:
         # under the store lock (_drain_pending_removals_locked), so a completed
         # one-shot is eventually removed and never re-fires meanwhile.
         self._pending_removals: set[str] = set()
-        # The schedule that fired, for each queued ``delete_after_run`` consume:
-        # the drain keeps a row given a new schedule since. An entry lives until
-        # the drain resolves its id, independently of the held run records.
-        self._fired_schedules: dict[str, CronSchedule] = {}
+        # The schedule that fired, for each queued ``delete_after_run`` consume
+        # (the drain keeps a row given a new schedule since), and ``None`` for a
+        # queued Done(), which removes the job whatever its schedule. An entry lives
+        # until the drain resolves its id, independently of the held run records.
+        self._fired_schedules: dict[str, CronSchedule | None] = {}
         # Completed runs whose result merge has not been saved yet, the newest
         # run per job id (see _hold_run_record). The guard covers the dict and
         # every apply of a held record: the loop holds, worker threads re-apply
@@ -793,6 +799,8 @@ class CronService:
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count
+    hold_claims = _run_registry.hold_claims
+    claims_held = _run_registry.claims_held
     _claim_run = _run_registry._claim_run
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run

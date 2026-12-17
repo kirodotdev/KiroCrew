@@ -4,8 +4,8 @@
 runs under; the per-window reads (title, class, pid, root, bounds, liveness, on-screen and
 minimized state, the layered style, :func:`window_render_scale`); the responsiveness
 probe :func:`window_responds`; :func:`quantize_point`,
-the one rounding the hit test and the click share; :func:`root_window_at_point`; and
-:func:`window_list`.
+the one rounding the hit test and the click share; :func:`root_window_at_point` and
+:func:`root_window_beneath`; and :func:`window_list`.
 
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -344,14 +344,19 @@ def window_is_layered(hwnd: int) -> bool:
     return bool(style & WS_EX_LAYERED)
 
 
-def window_responds(hwnd: int) -> bool:
-    """Whether *hwnd*'s thread answers a ``WM_NULL`` within :data:`RESPONSE_PROBE_MS`.
+def window_responds(hwnd: int, *, timeout_ms: int = RESPONSE_PROBE_MS) -> bool:
+    """Whether *hwnd*'s thread answers a ``WM_NULL`` within *timeout_ms*.
+
+    *timeout_ms* defaults to :data:`RESPONSE_PROBE_MS`, the bound the checks before a
+    walk, a lookup or ``PrintWindow`` wait. A caller with a shorter budget passes its
+    own: the live stream's check before a frame waits
+    ``live_capture_windows.LIVE_RESPONSE_TIMEOUT_MS``.
 
     ``WM_NULL`` does nothing, so the only thing the reply says is that the thread is
     reading its messages, and a thread that is not would hold any UI Automation walk
     or ``PrintWindow`` sent to the window. ``SMTO_ABORTIFHUNG`` returns at once for a
-    thread the system already counts as hung, and the bound, the UI Automation
-    connection timeout, covers one that has only just stopped.
+    thread the system already counts as hung, and the bound covers one that has only
+    just stopped.
 
     Only a thread that did not answer answers False, and the caller then refuses the
     call before it sends anything. ``SendMessageTimeoutW`` returns 0 both when it gets
@@ -370,9 +375,10 @@ def window_responds(hwnd: int) -> bool:
 
     It is a check before a call and nothing else: a reply says the thread read one
     message, not that an earlier call into the window did anything, so it is never read
-    as an action's Effect and never as evidence that an action landed. Its two callers
-    are the checks before a walk or lookup (``snapshot_windows._answering``) and before
-    ``PrintWindow`` (``capture_windows._capture_in_scope``).
+    as an action's Effect and never as evidence that an action landed. Its callers are
+    the checks before a walk or lookup (``snapshot_windows._answering``), before
+    ``PrintWindow`` (``capture_windows._capture_in_scope``) and before a live frame
+    (``live_capture_windows.live_frame``).
 
     ``IsHungAppWindow`` is not used: it only reports a thread that has not read a
     message for five seconds, so it misses a window that stopped a moment ago, and the
@@ -387,7 +393,7 @@ def window_responds(hwnd: int) -> bool:
         0,
         0,
         SMTO_ABORTIFHUNG | SMTO_BLOCK,
-        RESPONSE_PROBE_MS,
+        timeout_ms,
         ctypes.byref(reply),
     )
     if answered:
@@ -397,7 +403,7 @@ def window_responds(hwnd: int) -> bool:
         logger.debug(
             "window 0x%X did not answer WM_NULL within %d ms (GetLastError=%d)",
             int(hwnd),
-            RESPONSE_PROBE_MS,
+            timeout_ms,
             error,
         )
         return False
@@ -481,6 +487,43 @@ def root_window_at_point(x: float, y: float) -> int:
         if not hwnd:
             return 0
         return int(libs["user32"].GetAncestor(ctypes.c_void_p(hwnd), GA_ROOT) or hwnd)
+
+
+#: ``GetWindow``'s step to the next window down the z-order.
+GW_HWNDNEXT = 2
+#: How many windows :func:`root_window_beneath` steps past before it gives up. The
+#: cursor sits directly above the window it is drawn for, so the walk is one step in
+#: practice; the bound only keeps a z-order that churns under it from looping.
+_WINDOW_BENEATH_MAX_STEPS = 4096
+
+
+def root_window_beneath(hwnd: int, x: float, y: float) -> int:
+    """The window directly below *hwnd* at the screen point, or 0.
+
+    For the one case where :func:`root_window_at_point` names the agent cursor's own
+    window: the answer is then what the point would name without it. Steps down the
+    z-order from *hwnd* and returns the first live, on-screen top-level window whose
+    rect holds the point. 0 when none does within :data:`_WINDOW_BENEATH_MAX_STEPS`,
+    which every caller treats as "not the target". Inside :func:`dpi_awareness_scope`,
+    like the hit test it stands in for.
+    """
+    libs = _libraries()
+    with dpi_awareness_scope():
+        px, py = quantize_point(x, y)
+        current = int(hwnd)
+        for _ in range(_WINDOW_BENEATH_MAX_STEPS):
+            current = int(libs["user32"].GetWindow(ctypes.c_void_p(current), GW_HWNDNEXT) or 0)
+            if not current:
+                return 0
+            if not window_is_live(current) or not window_is_on_screen(current):
+                continue
+            bounds = window_bounds(current)
+            if bounds is None:
+                continue
+            left, top, width, height = bounds
+            if left <= px < left + width and top <= py < top + height:
+                return current
+        return 0
 
 
 def window_list() -> list[WindowInfo]:

@@ -368,6 +368,46 @@ class TestDoctorDeprecatedAgentSpecs:
         assert out.count("names deprecated agent spec") == 1
         assert "crew 'myteam'" in out
 
+    def test_a_conductor_mode_agent_naming_deprecated_is_flagged(
+        self, no_other_surfaces, capsys
+    ) -> None:
+        # Written through config.json, as Settings writes it: the loader keeps
+        # a non-empty name as written, so the deprecated name survives a load.
+        saved = KiroCrewConfig()
+        saved.agent.crew_mode_agent = DEPRECATED
+        saved.save()
+        cfg = KiroCrewConfig.load()
+        assert cfg.agent.crew_mode_agent == DEPRECATED
+        issues: list[str] = []
+        cli_doctor._doctor_deprecated_agent_specs(cfg, issues)
+        out = capsys.readouterr().out
+        assert "agent.crew_mode_agent" in out
+        assert REPLACEMENT in out
+        assert out.count("names deprecated agent spec") == 1
+        assert issues == ["a config names a deprecated agent spec"]
+
+    def test_the_shipped_conductor_mode_agent_is_silent(self, no_other_surfaces, capsys) -> None:
+        cfg = KiroCrewConfig()
+        assert cfg.agent.crew_mode_agent == REPLACEMENT
+        issues: list[str] = []
+        cli_doctor._doctor_deprecated_agent_specs(cfg, issues)
+        assert capsys.readouterr().out == ""
+        assert issues == []
+
+    def test_a_conductor_mode_agent_is_read_as_a_template_even_when_a_crew_shares_its_name(
+        self, no_other_surfaces, capsys
+    ) -> None:
+        # Conductor mode runs agent.crew_mode_agent as a TEMPLATE only, so a
+        # user crew that happens to share the deprecated name must not hide it.
+        cfg = KiroCrewConfig()
+        cfg.agents = {DEPRECATED: KiroCrewAgentConfig(kiro_agent=REPLACEMENT)}
+        cfg.agent.crew_mode_agent = DEPRECATED
+        issues: list[str] = []
+        cli_doctor._doctor_deprecated_agent_specs(cfg, issues)
+        out = capsys.readouterr().out
+        assert out.count("names deprecated agent spec") == 1
+        assert "agent.crew_mode_agent" in out
+
     def test_malformed_selector_values_do_not_crash_doctor(self, no_other_surfaces, capsys) -> None:
         # config.json is hand-editable and the loader preserves kiro_agent
         # verbatim, so a list can arrive here; dict.get on an unhashable value

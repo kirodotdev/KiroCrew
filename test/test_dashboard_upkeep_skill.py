@@ -12,11 +12,13 @@ printing a payload the write path accepts.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -353,6 +355,63 @@ class TestTheView:
         none = dashboard_upkeep.view(SLUG)
         assert none is not None and none["pointer"] == "" and none["fields"] == []
         assert "Upkeep:" not in dashboard_agentic.turn_block(SLUG)
+
+
+def _package_page() -> Any:
+    """A package page's manifest, as ``package_manifest`` builds it for the page in force."""
+    from kiro_crew.dashboard.handlers.member_dashboard_fields import package_manifest
+
+    types = {
+        "note": {"type": "text", "source": {"agentic": True}},
+        "seq": {"type": "number", "source": {"fold": "work", "path": "seq"}},
+    }
+    return package_manifest({"model": {"types": types}}, slug=SLUG, version=3)
+
+
+def _tracebacks(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard_upkeep" and r.exc_info
+    ]
+
+
+class TestThePackagePage:
+    """A package page has no catalog entry: the default text, no helpers, no traceback."""
+
+    def test_a_package_page_gets_the_default_rows_without_a_catalog_miss(self, caplog) -> None:
+        manifest = _package_page()
+        assert manifest.id == instance.PACKAGE_TEMPLATE_ID
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.dashboard_upkeep"):
+            rows = dashboard_upkeep.upkeep_rows(manifest, SLUG)
+            scripts = dashboard_upkeep.render_scripts(manifest)
+        assert _tracebacks(caplog) == [], "a package page's upkeep read logged a catalog miss"
+        assert rows == {
+            "note": {
+                "means": "the note field, in the shape dashboard_fields gives for it",
+                "when": dashboard_upkeep.DEFAULT_WHEN,
+                "how": "write it with dashboard_write in that shape",
+            }
+        }
+        assert scripts == {}
+
+    def test_an_operator_template_named_like_the_package_keeps_its_text(self, tmp_path) -> None:
+        # The source decides, not the id: a user template may be named dashboard-package.
+        raw = {**_raw(source={"agentic": True}, upkeep=UPKEEP), "id": instance.PACKAGE_TEMPLATE_ID}
+        manifest = parse_manifest(raw)
+        entry = SimpleNamespace(manifest=manifest, directory=tmp_path)
+        with patch("kiro_crew.dashboard_templates.catalog.load_one", return_value=entry) as load:
+            rows = dashboard_upkeep.upkeep_rows(manifest, SLUG)
+        load.assert_called_once_with(instance.PACKAGE_TEMPLATE_ID)
+        assert rows == {"f": UPKEEP}
+
+    def test_a_catalog_that_cannot_be_read_still_logs_why(self, caplog) -> None:
+        with (
+            patch("kiro_crew.dashboard_templates.catalog.load_one", side_effect=OSError("disk")),
+            caplog.at_level(logging.DEBUG, logger="kiro_crew.dashboard_upkeep"),
+        ):
+            assert dashboard_upkeep.render_scripts(_shipped("project-report")) == {}
+        assert _tracebacks(caplog) == ["no shipped template for 'project-report'"]
 
 
 # ------------------------------------------------------------------ the helpers

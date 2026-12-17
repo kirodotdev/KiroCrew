@@ -1,11 +1,11 @@
 """The opt-2 bytecode the chat MCP servers load, kept inside the installed package.
 
-The 7 chat MCP servers run as ``<python> -s -OO -X pycache_prefix=<cache> -P -m
-kiro_crew mcp-<x>`` (``agent_parts.kirocrew_launcher._kirocrew_mcp_invocation``) once
-the cache is complete (:func:`ready_cache_dir`). ``-OO`` drops docstrings and
-asserts, about 31 MB per chat. It needs ``.opt-2.pyc`` files, which no install ships;
-with none, every start would compile each module it imports from source (seconds
-more for the first call, less than half the saving), so until the cache is complete
+The 7 chat MCP servers run as ``<python> -s -OO -X no_debug_ranges -X
+pycache_prefix=<cache> -P -m kiro_crew mcp-<x>``
+(``agent_parts.kirocrew_launcher._kirocrew_mcp_invocation``) once the cache is complete
+(:func:`ready_cache_dir`). ``-OO`` drops docstrings and asserts, about 31 MB per chat.
+It needs ``.opt-2.pyc`` files, which no install ships; with none, every start would
+compile each module it imports from source (seconds more for the first call, less than half the saving), so until the cache is complete
 the servers keep the plain console-script launch. With ``pycache_prefix`` set, Python
 reads and writes bytecode ONLY under that directory, never in a ``__pycache__``
 beside a source file.
@@ -55,6 +55,13 @@ logger = logging.getLogger(__name__)
 
 #: The directory inside the package that holds one cache per version.
 LEAF = ".pycache-opt2"
+
+#: The servers' ``-X`` option and the fill's environment variable for one compile mode:
+#: code objects without column ranges. That is about 0.5 MB less per server; a traceback
+#: keeps its line numbers and loses only the ``^^^`` carets under them. The fill takes
+#: the variable because a ``spawn`` worker (macOS) inherits the environment, not ``-X``.
+NO_DEBUG_RANGES = "no_debug_ranges"
+_NO_DEBUG_RANGES_ENV = "PYTHONNODEBUGRANGES"
 
 #: The compile script, run by path (it imports nothing from this package).
 _FILL_SCRIPT = Path(__file__).with_name("opt2_fill.py")
@@ -220,8 +227,8 @@ def _recorded(target: Path) -> str | None:
 
 
 def _fingerprint(python: str, target: Path) -> str:
-    """What a cache is compiled from: the versions, the interpreter and the package
-    tree's newest ``.py`` mtime and file count."""
+    """What a cache is compiled from: the versions, the interpreter, the package
+    tree's newest ``.py`` mtime and file count, and the compile mode."""
     package = _package_dir()
     newest, count = 0, 0
     for dirpath, dirs, files in os.walk(package):
@@ -235,7 +242,7 @@ def _fingerprint(python: str, target: Path) -> str:
         interpreter = os.stat(python).st_mtime_ns
     except OSError:
         interpreter = 0
-    return f"{target.name}|{python}|{interpreter}|{package}|{newest}|{count}"
+    return f"{target.name}|{python}|{interpreter}|{package}|{newest}|{count}|{NO_DEBUG_RANGES}"
 
 
 def _fill(python: str, target: Path, fingerprint: str) -> None:
@@ -263,7 +270,11 @@ def _fill(python: str, target: Path, fingerprint: str) -> None:
                 return
             proc = subprocess.Popen(
                 command,
-                env={**os.environ, "PYTHONPYCACHEPREFIX": str(staging)},
+                env={
+                    **os.environ,
+                    "PYTHONPYCACHEPREFIX": str(staging),
+                    _NO_DEBUG_RANGES_ENV: "1",
+                },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=err,

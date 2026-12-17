@@ -308,14 +308,14 @@ class TestCursorMotionIsWiredToThePointerPath:
 
     @pytest.fixture
     def motions(self, monkeypatch) -> list:
-        """Record ``show_pointer_motion`` calls instead of drawing anything."""
+        """Record ``show_pointer_motion`` calls, with the target window, instead of drawing."""
         from kiro_crew.computer_use import overlay as overlay_mod
 
         seen: list = []
         monkeypatch.setattr(
             overlay_mod,
             "show_pointer_motion",
-            lambda x, y, count=1: seen.append((x, y, count)),
+            lambda x, y, count=1, *, window_id: seen.append((x, y, count, window_id)),
         )
         return seen
 
@@ -328,7 +328,8 @@ class TestCursorMotionIsWiredToThePointerPath:
             TOOL_CLICK, app=FAKE_FILES_APP.name, x=42, y=99, click_method="global", click_count=2
         )
         assert not result.startswith(ERROR_PREFIX), result
-        assert motions == [(42, 99, 2)]
+        # Drawn above the window the click addresses, never above every window.
+        assert motions == [(42, 99, 2, FAKE_FILES_APP.window_id)]
 
     def test_an_app_scoped_click_animates_NOTHING(
         self, keystone: Path, fake_backend: FakeComputerUseBackend, motions
@@ -372,7 +373,7 @@ class TestCursorMotionIsWiredToThePointerPath:
             click_method="global",
         )
         assert not result.startswith(ERROR_PREFIX), result
-        assert motions == [(10, 20, 1)]
+        assert motions == [(10, 20, 1, FAKE_FILES_APP.window_id)]
 
     def test_an_unrecognized_keystone_key_does_not_imply_the_primary_enable(
         self, keystone: Path, fake_backend: FakeComputerUseBackend

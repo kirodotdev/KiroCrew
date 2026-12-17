@@ -66,7 +66,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import aws_consent_path
 from kiro_crew.constants import AWS_PROFILE_FIRST_CHARS
 
@@ -350,7 +350,9 @@ def _write_all(data: dict[str, Any]) -> None:
     # post-write lockdown failed; that state is unreachable, and the unlink
     # would instead delete the previous, healthy, already-locked-down store on
     # any transient failure.
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True), restrict_to_owner=True)
+    text = json.dumps(data, indent=2, sort_keys=True)
+    atomic_write(path, text, restrict_to_owner=True, fsync=True)
+    fsync_dir(path.parent)
 
 
 def read_grant(service: str) -> Grant | None:

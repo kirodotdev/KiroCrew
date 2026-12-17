@@ -12,7 +12,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_effort_per_model``, ``_picker_probe_at``,
 ``_unbound_effort``, ``_unbound_effort_drop_logged``.
 
-Instance fields read: ``_client``, ``_effort_defaults``.
+Instance fields read: ``_client``, ``_effort_defaults``, ``_effort_overlay_too_large``.
 """
 
 from __future__ import annotations
@@ -27,9 +27,7 @@ from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.client import (
     DEFAULT_MODEL,
     AcpClient,
-    AcpError,
     ClaudeAcpClient,
-    _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
 )
@@ -63,6 +61,7 @@ from kiro_crew.agent_sdk.backends import (
     effort_refused_by_model,
     launch_effort_supported,
 )
+from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
 from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort, resolve_effort_for_model
 from kiro_crew.providers.acp_cli_overlay import _clear_cli_overlay_effort
 from kiro_crew.providers.base import LLMProvider
@@ -189,14 +188,21 @@ async def _bind_unbound_effort(self: AcpProvider) -> None:
 
         self._effort_per_model[model] = level
         if self._resolve_effort():
-            if stored != level and self._client.backend in ACP_BACKENDS_KIRO_FAMILY:
+            # A stored level is the one the overlay gave the spawn, unless the
+            # write was refused for size and the file does not hold it.
+            if (
+                stored != level or self._effort_overlay_too_large
+            ) and self._client.backend in ACP_BACKENDS_KIRO_FAMILY:
                 # change_effort stores the level itself once the overlay
                 # write and the live push have both landed, and rolls back
                 # to the entry it found when either fails. That entry must
                 # be the level this session was spawned with (the overlay's,
                 # or none), so a push kiro-cli refuses leaves the map and
                 # the overlay naming the level the session actually runs.
-                _restore_stored()
+                if self._effort_overlay_too_large:
+                    self._effort_per_model.pop(model, None)
+                else:
+                    _restore_stored()
                 try:
                     await self.change_effort(level)
                 except Exception:
@@ -543,91 +549,14 @@ def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
 
 
 async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> bool:
-    """Push an effort level over ``session/set_config_option``, stepping down
-    on reject.
-
-    *client* is the session to push to when it is not ``self._client`` yet (see
-    :func:`_apply_initial_effort`).
-
-    Serves every member of ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION``.
-
-    The option id is per backend (``effort_config_option_id``): claude-agent-acp
-    ``effort``, codex-acp ``reasoning_effort``, pi-acp ``thought_level``. A wrong id
-    comes back as "unknown config option", which reads as "no effort selector", so
-    the session would keep its old level while the dashboard shows the new one.
-    The value is resolved per backend too (``effort_config_option_value``), before
-    the descent, because the descent recovers from an omitted level only when the
-    refusal is a shape ``_is_config_value_rejection`` recognises.
-
-    claude-agent-acp rejects a level the current model does not advertise (e.g.
-    ``"max"`` with an ``"xhigh"`` ceiling) with ``Invalid value for config option
-    effort: <level>``; codex-acp with a bare ``-32602``. Letting that bubble up would
-    reset the session to the adapter default, so the push steps down the ladder to
-    the highest level the model takes. Any other failure propagates.
-
-    A session that advertises no effort option skips the push: the adapter would
-    answer ``Unknown config option`` (-32603) and reset the session every turn.
-
-    Returns True when a level was written, False when the push was skipped.
-    """
-    session = self._client if client is None else client
-    effort_option = effort_config_option_id(self._client.backend)
-    if not session.supports_config_option(effort_option):
-        logger.debug("adapter exposes no %r config option; skipping effort push", effort_option)
-        return False
-    advertised = self._advertised_effort_levels()
-    target = effort_config_option_value(self._client.backend, level, advertised)
-    if target != level:
-        logger.info(
-            "effort %r spelled %r on backend %s",
-            level,
-            target,
-            self._client.backend,
-        )
-    # Descend from the requested level (max → xhigh → high), never above it. A
-    # harness that advertises its vocabulary is walked only on its advertised
-    # rungs, and a target it never advertised is not written at all.
-    if advertised and target not in advertised:
-        logger.info(
-            "effort %r is not advertised by backend %s; skipping effort push",
-            level,
-            self._client.backend,
-        )
-        return False
-    try:
-        start = EFFORT_LEVELS.index(target)
-    except ValueError:
-        await session.set_config_option(effort_option, target)
-        return True
-    ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
-    if advertised:
-        ladder = [lvl for lvl in ladder if lvl in advertised]
-    last_exc: Exception | None = None
-    for candidate in ladder:
-        try:
-            await session.set_config_option(effort_option, candidate)
-            if candidate != target:
-                logger.info(
-                    "CC effort %r unsupported by model %s — applied %r instead",
-                    level,
-                    session._model,
-                    candidate,
-                )
-            return True
-        except AcpError as exc:
-            if "unknown config option" in str(exc).lower():
-                # Adapter has no effort option at all (older build) —
-                # nothing to set; skip silently rather than reset.
-                logger.debug("adapter rejected %r as unknown; skipping", effort_option)
-                return False
-            if not _is_config_value_rejection(exc, effort_option):
-                raise  # not a value-rejection — a real failure
-            last_exc = exc
-            continue
-    # Every candidate rejected (unexpected) — surface the last error.
-    if last_exc is not None:
-        raise last_exc
-    return False
+    """Push an effort level through the shared config-option writer."""
+    applied = await apply_effort_config_option(
+        self._client if client is None else client,
+        level,
+        backend=self._client.backend,
+        advertised=self._advertised_effort_levels(),
+    )
+    return applied is True
 
 
 async def change_effort(self: AcpProvider, level: str) -> bool:
@@ -697,10 +626,12 @@ async def change_effort(self: AcpProvider, level: str) -> bool:
     # a change the next reset undoes. A ceiling far above projection's own
     # critical section makes losing the lock a stuck holder rather than
     # routine contention, and waiting it out on the loop would freeze every
-    # session.
-    if not await asyncio.to_thread(
+    # session. A write refused for size leaves the file as it was, and it cannot
+    # take the level, so the level goes live only and every spawn pushes it again.
+    overlay_written = await asyncio.to_thread(
         self._apply_effort_overlay, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
-    ):
+    )
+    if not overlay_written and not self._effort_overlay_too_large:
         if _prev is None:
             self._effort_per_model.pop(model, None)
         else:
@@ -715,10 +646,11 @@ async def change_effort(self: AcpProvider, level: str) -> bool:
         else:
             await self._client.send_command("/effort", args={"level": level})
     except Exception as exc:
-        # Roll back to the prior state before propagating to the caller.
+        # Roll back to the prior state before propagating to the caller; the
+        # file only when this call wrote it.
         if _prev is None:
             self._effort_per_model.pop(model, None)
-            if self._client.backend in ACP_BACKENDS_EFFORT_OVERLAY:
+            if overlay_written and self._client.backend in ACP_BACKENDS_EFFORT_OVERLAY:
                 if not await asyncio.to_thread(
                     _clear_cli_overlay_effort, self._client._work_dir, model
                 ):
@@ -734,7 +666,7 @@ async def change_effort(self: AcpProvider, level: str) -> bool:
                     )
         else:
             self._effort_per_model[model] = _prev
-            if not await asyncio.to_thread(self._apply_effort_overlay):
+            if overlay_written and not await asyncio.to_thread(self._apply_effort_overlay):
                 # Same divergence the branch above guards: the file keeps the
                 # level the live push never applied and construction re-seeds
                 # from it, so the map follows the file rather than reporting
@@ -945,8 +877,12 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
         # Persist before pushing live, as change_effort does: the FILE is what
         # a respawn reads, so pushing over a write that did not persist reports
         # a default the next spawn replaces with the level just cleared.
-        if not await asyncio.to_thread(
-            self._apply_effort_overlay, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
+        # A write refused for size goes live only, as in change_effort.
+        if (
+            not await asyncio.to_thread(
+                self._apply_effort_overlay, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
+            )
+            and not self._effort_overlay_too_large
         ):
             if cleared is not None:
                 self._effort_per_model[model] = cleared
@@ -1141,12 +1077,32 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
     CHANNEL, not on ``is_acp_runtime_backend`` (harness-parity H6): codex is on the
     runtime and takes effort no other way. The kiro family reads the spawn-time
     cli.json overlay instead, KAS reads no overlay and is a member, and opencode
-    advertises no ``effort`` option.
+    advertises no ``effort`` option. When the write was refused for size the file
+    does not hold the level, so it is pushed with ``/effort`` here; a level
+    requested with nothing pinned is pushed by ``_bind_unbound_effort`` instead.
 
     With no level resolved, a session KAS resumed on another level is put back on
     the model's own (:func:`_engine_default_effort`).
     """
     if not self.capabilities.effort_via_config_option:
+        pinned = self._client._model
+        if (
+            self._effort_overlay_too_large
+            and self.capabilities.effort_via_slash_command
+            and not (self._unbound_effort and pinned in ("", DEFAULT_MODEL))
+        ):
+            level = self._resolve_effort()
+            if level:
+                try:
+                    await self._client.send_command("/effort", args={"level": level})
+                except Exception:
+                    logger.warning(
+                        "ACP initial effort apply failed (backend=%s model=%s effort=%s)",
+                        self._client.backend,
+                        self._effort_model,
+                        level,
+                        exc_info=True,
+                    )
         return
     session = self._client if client is None else client
     level = (

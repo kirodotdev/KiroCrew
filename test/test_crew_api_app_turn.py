@@ -86,7 +86,7 @@ def roster(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_a_grants_session_may_run_a_bot_the_grant_may_run(may_run, roster):
-    slot = SimpleNamespace(_app=CLAIM)
+    slot = SimpleNamespace(_app=CLAIM, key="resp-g-0123")
 
     assert await crew_api_app_turn.runs_listed_bot(slot, _bindings(), object()) is True
     may_run.bots_a_turn_may_run.assert_called_once_with(GRANT, ROSTER)
@@ -108,7 +108,7 @@ async def test_a_grants_session_may_run_a_bot_the_grant_may_run(may_run, roster)
     ids=["another-bot", "a-template", "no-name", "a-record-of-another-member", "no-bindings"],
 )
 async def test_a_grants_session_may_run_nothing_else(may_run, roster, bindings):
-    slot = SimpleNamespace(_app=CLAIM)
+    slot = SimpleNamespace(_app=CLAIM, key="resp-g-0123")
 
     assert await crew_api_app_turn.runs_listed_bot(slot, bindings, object()) is False
 
@@ -116,7 +116,7 @@ async def test_a_grants_session_may_run_nothing_else(may_run, roster, bindings):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["notely", ""])
 async def test_a_session_of_no_grant_is_never_answered_yes(may_run, roster, owner):
-    slot = SimpleNamespace(_app=owner)
+    slot = SimpleNamespace(_app=owner, key="resp-0123")
 
     assert await crew_api_app_turn.runs_listed_bot(slot, _bindings(), object()) is False
     may_run.bots_a_turn_may_run.assert_not_called()
@@ -124,7 +124,7 @@ async def test_a_session_of_no_grant_is_never_answered_yes(may_run, roster, owne
 
 @pytest.mark.asyncio
 async def test_a_grant_record_or_a_config_that_cannot_be_read_gives_no_bot(may_run, roster):
-    slot = SimpleNamespace(_app=CLAIM)
+    slot = SimpleNamespace(_app=CLAIM, key="resp-g-0123")
 
     assert await crew_api_app_turn.runs_listed_bot(slot, _bindings(), None) is False
     may_run.bots_a_turn_may_run.side_effect = OSError("unreadable")
@@ -435,6 +435,7 @@ async def test_the_owners_dashboard_still_lists_and_stops_a_grants_session(tmp_p
     """A grant's turn is another caller's on the Crew API routes only. Its session is
     a dashboard session of the owner's gateway: the owner's slot list names it and the
     owner's Stop ends its turn."""
+    from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from test_app_token_stop_source import (
         _dashboard_state,
@@ -451,7 +452,14 @@ async def test_the_owners_dashboard_still_lists_and_stops_a_grants_session(tmp_p
     slot = _running(state.get_or_create_slot(key, app=CLAIM))
     slot._dashboard_card_exempt = True  # as ``POST /v1/responses`` marks it
     lines = _fences(monkeypatch, state, events=[])
-    app = _wire_route(state, app_name="")  # the owner: a caller with no app scope
+    app = _wire_route(state, app_name="")  # a caller with no app scope
+
+    @web.middleware
+    async def _the_owner(request, handler):
+        request["user"] = "local-app"  # the owner, with no owner id configured
+        return await handler(request)
+
+    app.middlewares.append(_the_owner)
     app.router.add_get("/api/chat/slots", api_chat_slots)
     async with TestClient(TestServer(app)) as client:
         listed = await client.get("/api/chat/slots")

@@ -12,6 +12,7 @@ import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import KiroCrewCfgTab, { AgentRunSettings } from '../pages/overview/KiroCrewCfgTab'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR } from '../hooks/useSettingHighlight'
 import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import { i18next } from '../i18n/all'
@@ -362,6 +363,13 @@ describe('KiroCrewCfgTab — numeric rows', () => {
 })
 
 // ── CfgSelect + CfgToggle ────────────────────────────────────────────────
+/** What a config.json save is answered when the file can't be read: the gateway's
+ *  English line, with the code the page maps to its own sentence. */
+const unreadableConfig = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable',
+}))
+const UNREADABLE_TEXT = "Failed to save. config.json can't be read."
+
 describe('KiroCrewCfgTab — select and toggle rows', () => {
   it('patches the selected option for the row that owns it', async () => {
     const updated = clone()
@@ -645,6 +653,23 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 
+  it.each([
+    ['the config table', async () => { await renderTab(); fireEvent.click(toggleFor('MCP Tool Search')) }],
+    ['the warm pool card', async () => {
+      await renderRun()
+      fireEvent.change(num('Kept Ready'), { target: { value: '4' } })
+      fireEvent.blur(num('Kept Ready'))
+    }],
+  ])('names an unreadable config.json in an alert in %s and links its note', async (_where, trigger) => {
+    vi.mocked(api).patchConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await trigger()
+
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+  })
+
   it('applies defaults for the keys an older config file omits', async () => {
     const sparse = clone() as Cfg
     const agent = sparse.agent as Record<string, unknown>
@@ -755,6 +780,22 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     fireEvent.click(saveBtn())
 
     expect(await screen.findByText('socket hang up')).toBeInTheDocument()
+    expect(saveBtn()).toBeEnabled()
+  })
+
+  it('names an unreadable config.json in an alert and links its note', async () => {
+    const m = vi.mocked(api)
+    m.saveKirocrewConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await renderRun()
+    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '50' } })
+    fireEvent.click(saveBtn())
+
+    // An alert, so a screen reader announces the failed save.
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' }))
+      .toHaveAttribute('href', '/notifications?note_key=config-syntax-error')
+    expect(screen.queryByText('failed to read config file')).toBeNull()
     expect(saveBtn()).toBeEnabled()
   })
 

@@ -57,6 +57,7 @@ from aiohttp import web
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.control_chars import _named_dropped
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
@@ -281,6 +282,13 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
     return web.json_response({"slug": slug, "member": member, **view, "spend": spend})
 
 
+def _dropped_characters(texts: Any) -> dict[str, list[str]]:
+    """``dropped_characters``: each control character, joiner or bidi control the save
+    takes out of *texts* as sent, once, by code point; nothing when it takes none out."""
+    named = dict.fromkeys(c for t in texts if isinstance(t, str) for c in _named_dropped(t))
+    return {"dropped_characters": list(named)} if named else {}
+
+
 async def _owner_write(
     request: web.Request,
     operation: str,
@@ -325,7 +333,8 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
     ``long_term`` is one goal's text. Without ``goal_id`` it is added as a new
     goal (``expected`` may then only be ``""``: "no goal yet"); with one it
     replaces that goal's text, an empty text removing it. The answer names the
-    goal written as ``goal_id``.
+    goal written as ``goal_id``, and what the cleaning took out of the text as
+    ``dropped_characters`` (:func:`_dropped_characters`).
     """
     body = await _body(request)
     if isinstance(body, web.Response):
@@ -370,7 +379,11 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
         "members.goals.write",
         body.get("member"),
         fn,
-        extra=lambda: {"goal_id": saved[0]["goal_id"]} if saved else {},
+        extra=lambda: (
+            {"goal_id": saved[0]["goal_id"], **_dropped_characters([body["long_term"]])}
+            if saved
+            else {}
+        ),
     )
     # A new goal or a real change to one (not an Undo putting an old one back,
     # not a small edit) sends the crewmate its goal-setup nudge: understand it,
@@ -437,7 +450,11 @@ async def api_member_goals_goal_restore(request: web.Request) -> web.Response:
 
 
 async def api_member_goals_key_results(request: web.Request) -> web.Response:
-    """PUT /api/members/{slug}/goals/key-results — ``{member, items, expected?}``."""
+    """PUT /api/members/{slug}/goals/key-results — ``{member, items, expected?}``.
+
+    The answer names what the cleaning took out of the items' text as
+    ``dropped_characters`` (:func:`_dropped_characters`).
+    """
     body = await _body(request)
     if isinstance(body, web.Response):
         return body
@@ -504,7 +521,16 @@ async def api_member_goals_key_results(request: web.Request) -> web.Response:
         written.append((slug, member))
         return result["record"]
 
-    resp = await _owner_write(request, "members.goals.write", body.get("member"), fn)
+    items = body["items"] if isinstance(body["items"], list) else []
+    resp = await _owner_write(
+        request,
+        "members.goals.write",
+        body.get("member"),
+        fn,
+        extra=lambda: _dropped_characters(
+            i.get(k) for i in items if isinstance(i, dict) for k in ("text", "target", "current")
+        ),
+    )
     if replaced and 200 <= resp.status < 300:
         from kiro_crew.dashboard.handlers.change_cards import (
             REQ_CARD_KEY_RESULTS_APPLY,

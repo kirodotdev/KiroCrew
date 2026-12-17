@@ -85,7 +85,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
         ("kiro_crew/context_assembly/turn_message.py", "recent"),
-        # Resume's cursor: counts slot detail's full-reader corpus, renders nothing.
+        # Resume's cursor: counts slot detail's full-reader corpus, renders nothing;
+        # and the chat's own history search pages that corpus, as slot detail does.
         ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),
         ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
         # The conductor mode lock: a yes/no "has a user message" over the chat's
@@ -175,6 +176,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),
         ("kiro_crew/history_projection_reads.py", "read_messages_chained"),
+        # recent_with_provenance: the live session's OWN cited rows into its OWN
+        # prompt, read newest first (it read them with _read_messages before).
+        ("kiro_crew/history_projection_reads.py", "read_newest_first"),
         # SEL audit log `recent` (the class binds sel_reader's), not a transcript.
         ("kiro_crew/sel.py", "recent"),
         ("kiro_crew/slack/gateway_runtime/nudge_wiring.py", "read_messages"),

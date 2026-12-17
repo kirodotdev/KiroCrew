@@ -10,7 +10,8 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_project_memory_loaded``, ``_claude_settings_authored``,
+Instance fields written: ``_claude_project_memory_loaded``, ``_claude_local_memory_held``,
+``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``,
 ``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_worker_builtin_tools``,
 ``_permission_surface_share_validated``.
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.acp import seed_provenance
+from kiro_crew.acp.client_claude_seed import _remove_seed_folder_ignore, _write_seed_folder_ignore
 from kiro_crew.acp.session_mcp_crewmate import worker_array_outruns_seed
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.bounded_read import bounded_read_fd
@@ -313,7 +315,8 @@ def _remove_folder_if_empty(folder: Path, identity: tuple[int, int]) -> None:
     Only the folder with *identity*, the ``(st_dev, st_ino)`` the seed write recorded
     when it created it: a folder made in its place since is someone else's. ``rmdir``
     removes only an empty directory, so a folder that still holds the seed, a
-    moved-aside entry or anything a user put there stays as it is. ``lstat`` reads a
+    moved-aside entry or anything a user put there stays as it is, and so does the
+    folder's ignore file (:func:`_remove_seed_folder_ignore`). ``lstat`` reads a
     link or junction in the folder's place as itself, so its identity never matches
     and it is left alone (Windows ``rmdir`` would remove a directory link whatever its
     target holds). A sibling session starting on the same work dir in
@@ -325,7 +328,15 @@ def _remove_folder_if_empty(folder: Path, identity: tuple[int, int]) -> None:
         found = os.lstat(folder)
         if (found.st_dev, found.st_ino) != identity:
             return
-        os.rmdir(folder)
+        removed_ignore = _remove_seed_folder_ignore(folder)
+        try:
+            os.rmdir(folder)
+        except OSError:
+            # Something landed in the folder after the ignore file went, a sibling's
+            # seed most likely: put the file back so git still ignores that seed.
+            if removed_ignore:
+                _write_seed_folder_ignore(folder)
+            raise
     except OSError:
         logger.debug("left %s in place: it is not an empty folder", folder, exc_info=True)
 
@@ -767,6 +778,7 @@ def _reset_settings_seed_state(self: ClaudeAcpClient) -> None:
     self._claude_worker_builtin_tools = None
     # The project memory the last envelope let load died with the process.
     self._claude_project_memory_loaded = False
+    self._claude_local_memory_held = None
 
 
 async def _discard_settings_seed(self: ClaudeAcpClient) -> None:

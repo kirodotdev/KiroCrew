@@ -444,7 +444,6 @@ class TestCuratedTips:
             "interface-cli-mode",
             "warm-pool",
             "mcp-gateway",
-            "dev-fleet",
             "app-store",
             "schedule-repeated-work",
             "reusable-workflow",

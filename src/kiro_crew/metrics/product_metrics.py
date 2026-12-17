@@ -169,6 +169,7 @@ _VOICE = frozenset(
 _RECOMMENDATIONS = frozenset(
     {
         "kirocrew.tips.feedback",
+        "kirocrew.tips.context_pick",
         "kirocrew.feature_video.status",
         "kirocrew.milestone.panel_opened",
         "kirocrew.milestone.starter_clicked",

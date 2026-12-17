@@ -81,14 +81,23 @@ export function useYoloAcknowledgement({ remote = false, onSaveFailed }: { remot
   return { acknowledged, remember, saveFailed, setSaveFailed, failure }
 }
 
+/** The line every YOLO description carries, in the theme's danger color: YOLO
+ *  also passes the denied-command rules that offer an override card, while
+ *  floors, the credential and self-protection families and governance-pinned
+ *  rules still refuse. */
+export function YoloUnlockedDenyRulesNote({ className = '' }: { className?: string }) {
+  return <span className={`block text-danger ${className}`}>{i18nT('components.approvalModePicker.yolo_unlocked_deny_rules')}</span>
+}
+
 /** What the YOLO confirmation says: an app-wide setting, every tool
- *  auto-approved in every session, and how long it lasts (`duration`, the
- *  gateway's `status.yolo_duration`). */
+ *  auto-approved in every session, what else it passes, and how long it lasts
+ *  (`duration`, the gateway's `status.yolo_duration`). */
 export function YoloConfirmationText({ duration }: { duration: string | undefined }) {
   return (
     <>
       <p className="font-medium text-text">{i18nT('components.approvalModePicker.yolo_mode_is_an_app_wide_setting')}</p>
       <p className="text-muted mt-0.5">{i18nT('components.approvalModePicker.all_tools_will_get_auto_approved_across_all_sess')}</p>
+      <p className="mt-0.5"><YoloUnlockedDenyRulesNote /></p>
       <p className="text-muted mt-1 flex items-center gap-1">
         <Clock size={11} className="shrink-0" />
         {duration === 'until_shutdown'

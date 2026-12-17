@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.mcp_gateway import backend_record, hazards, lifecycle_log
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import BackendPool
@@ -274,11 +275,38 @@ async def _socket_liveness_sweeper(
         pass
 
 
+async def _backend_record_writer(pool: BackendPool, path: Path, interval: float) -> None:
+    """Keep ``path`` (``<socket>.backends``) naming every backend ``pool`` holds.
+
+    The supervising manager and the next daemon reap from this record when a
+    daemon dies without draining (:mod:`backend_record`), so it is rewritten as
+    soon as the pool's live set changes (``pool.live_set_changed``): a backend is
+    on record as soon as the pool holds it. Changes that land together cost
+    one write, and an unchanged record is not rewritten. The write runs off the
+    event loop and replaces the file whole, so a failed one leaves the previous
+    record in place; it is retried every ``interval``.
+    """
+    written: Optional[str] = None
+    try:
+        while True:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(pool.live_set_changed.wait(), timeout=interval)
+            pool.live_set_changed.clear()
+            # Each pid carries the start id its backend captured at spawn, so a
+            # reap from this record cannot signal a recycled pid.
+            record = backend_record.render(pool.live_backend_identities())
+            if record != written:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(atomic_write, path, record)
+                    written = record
+    except asyncio.CancelledError:
+        pass
+
+
 async def _heartbeat_sweeper(
     pool: BackendPool,
     interval: float,
     stop_event: asyncio.Event,
-    backends_pidfile: Optional[Path] = None,
 ) -> None:
     """Probe stub transports and every pooled backend once per ``interval``,
     until ``stop_event`` is set.
@@ -331,8 +359,8 @@ async def _heartbeat_sweeper(
                         pool.note_backend_death(key.stable_hash(), now - backend.created_at)
                         evicted = await pool.evict(key, expected=backend)
                         if evicted is not None:
-                            with contextlib.suppress(Exception):
-                                await evicted.shutdown(timeout=2.0)
+                            # Tracked, so the record keeps it until it is down.
+                            await asyncio.shield(pool.spawn_shutdown(evicted))
                         logger.warning(
                             "heartbeat recycled %s backend pool=%s %s",
                             state,
@@ -357,24 +385,10 @@ async def _heartbeat_sweeper(
                         backend.pid,
                         backend.refcount,
                     )
-                # Persist live backend pids out-of-band so the supervising
-                # manager can killpg them if it must SIGKILL a wedged gatewayd
-                # (which then never runs pool.shutdown_all()).
-                if backends_pidfile is not None:
-                    # Offload the file write: it is otherwise a synchronous
-                    # open+write+close on the event loop (every other write in
-                    # the daemon — _write_diagnostic, hot_keys.flush, socket
-                    # probes — is offloaded via to_thread for the same reason).
-                    # Each pid carries the start id its backend captured at
-                    # spawn, so a reap from this record cannot signal a
-                    # recycled pid (backend_record).
-                    record = backend_record.render(pool.live_backend_identities())
-                    with contextlib.suppress(OSError):
-                        await asyncio.to_thread(backends_pidfile.write_text, record)
                 # Persist any per-client behaviour observed since the last
-                # sweep. Offloaded for the same reason as the pidfile write,
-                # and cheap when nothing was observed (the flush is a no-op
-                # unless the in-memory ledger is dirty).
+                # sweep. Offloaded: it is otherwise a synchronous file write on
+                # the event loop. Cheap when nothing was observed (the flush is a
+                # no-op unless the in-memory ledger is dirty).
                 await asyncio.to_thread(hazards.flush_sink)
             except Exception:  # pragma: no cover — defensive
                 logger.exception("heartbeat sweep failed; continuing")

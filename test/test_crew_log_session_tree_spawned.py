@@ -658,3 +658,23 @@ def test_the_creator_log_is_a_real_unit_with_the_entry_type_registered():
     )
     written = handle.append("session/spawned", {"child": {"slot": "W"}}, src=GATEWAY)
     assert written is not None and written.type == "session/spawned"
+
+
+def test_a_spawn_counts_only_from_the_creators_own_lineage():
+    """A spawn names the creator's LOG: a chat on the creator's slot key whose own chain
+    does not reach that log is not the creator, while a creator whose session moved on
+    to a log that chains back to it still is."""
+    proj = SessionTreeProjection()
+    proj.apply(OpenedRecord(sid="s-l1", slot="L", created_at=1))
+    proj.apply(OpenedRecord(sid="s-l2", slot="L", created_at=2, previous_sid="s-l1"))
+    proj.apply_spawned(_spawn("W", "L", "s-l1"))
+    assert proj.lineage("L", "s-l2") == {"s-l2", "s-l1"}
+    assert proj.spawned_by_lineage("W", "L", proj.lineage("L", "s-l2"))
+    # A resume of s-l2 announces no predecessor; its chain still reaches s-l1.
+    proj.apply(OpenedRecord(sid="s-l2", slot="L", created_at=2))
+    assert proj.lineage("L", "s-l2") == {"s-l2", "s-l1"}
+    # A later chat that took L's key starts a chain of its own.
+    proj.apply(OpenedRecord(sid="s-new", slot="L", created_at=3))
+    assert proj.lineage("L", "s-new") == {"s-new"}
+    assert not proj.spawned_by_lineage("W", "L", proj.lineage("L", "s-new"))
+    assert not proj.spawned_by_lineage("W", "other", proj.lineage("L", "s-l2"))

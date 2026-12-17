@@ -290,7 +290,8 @@ def _registered_path_for(root: str, branch: str) -> str | None:
     checkout, adopting that checkout would run the channel there, the very
     thing the worktree exists to prevent (and the identity gate,
     :func:`is_channel_worktree`, refuses it for the diff). Such a branch takes
-    the ordinary retry path instead.
+    the ordinary retry path instead. Nor a tree git still locks ``initializing``
+    (an unfinished ``worktree add``, half checked out) or whose lock cannot be read.
     """
     trees = _wt._worktree_branches(root)
     if not trees:
@@ -298,6 +299,8 @@ def _registered_path_for(root: str, branch: str) -> str | None:
     shared = {_canonical(next(iter(trees))), _canonical(root)}
     for path, held in trees.items():
         if held == branch and os.path.isdir(path) and _canonical(path) not in shared:
+            if _wt._lock_reason(root, path, _wt._GIT_ADD_LOCK_REASON) == _wt._GIT_ADD_LOCK_REASON:
+                continue
             return path
     return None
 
@@ -394,6 +397,9 @@ def create_or_adopt_worktree(root: str, branch: str) -> CreatedWorktree | str:
         # The same tree, written into since: no retry clears that, and it is still
         # not a worktree to adopt.
         return WorktreeRefused(reason)
+    if payload.get("code") == "worktree_unfinished":
+        # A tree a killed `git worktree add` left half checked out: settled, never adopted.
+        return WorktreeRefused(reason)
     existing = _registered_path_for(root, branch) or _checkout_kept_branch(root, branch)
     if existing:
         # Resolve the base in the MAIN checkout: inside the worktree "HEAD" is
@@ -412,15 +418,22 @@ def create_or_adopt_worktree(root: str, branch: str) -> CreatedWorktree | str:
     return reason
 
 
-def adopt_confirmed_worktree(root: str, tree: str, branch: str) -> CreatedWorktree:
+def adopt_confirmed_worktree(root: str, tree: str, branch: str) -> CreatedWorktree | str:
     """Adopt ``tree``, ALREADY confirmed by :func:`is_channel_worktree` as this
     channel's worktree of ``root``, whatever its HEAD is now.
 
     The by-branch lookup in :func:`create_or_adopt_worktree` cannot find a tree
     the agent has switched off the channel branch, and would refuse its
     destination as occupied; the confirmed tree is taken as it stands, with the
-    base resolved in the checkout as an adoption does.
+    base resolved in the checkout as an adoption does. A tree git still locks ``initializing`` gets
+    the route's refusal (the confirmation sees no lock); an unlisted lock gets a retried reason.
     """
+    lock = _wt._lock_reason(root, tree, unread=" ")  # never a reason: those come back stripped
+    if lock == " ":
+        return _wt._WORKTREE_LIST_FAILED
+    if lock == _wt._GIT_ADD_LOCK_REASON:
+        payload, _status = _wt._unfinished_refusal(root, tree, branch)
+        return WorktreeRefused(str(payload["error"])[:300])
     base_ref = _wt._resolve_base_ref(root)
     recorded_ref = base_ref if base_ref == "refs/remotes/origin/HEAD" else ""
     base_sha = resolve_commit(root, base_ref)

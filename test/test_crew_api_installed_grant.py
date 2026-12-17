@@ -109,6 +109,7 @@ def enabled(monkeypatch) -> set[str]:
         ),
     )
     monkeypatch.setattr(manager, "staged_app_grants", lambda name, family, read: read())
+    monkeypatch.setattr(manager, "_known_app_grants", lambda name, family, read: read())
     names: set[str] = {APP}
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: name in names)
     # The App's folder is there, as its stubbed manifest says.
@@ -983,7 +984,7 @@ class TestARealUpdate:
             if failure == "missing":
                 patch.setattr(manager, "get_app_manifest", lambda name: None)
             elif failure == "unreadable":
-                patch.setattr(manager, "staged_app_grants", Mock(side_effect=OSError("disk full")))
+                patch.setattr(manager, "_known_app_grants", Mock(side_effect=OSError("disk full")))
             else:
                 patch.setattr(manager, "_tree_swap_state", lambda name: (1, None, 0))
             assert installed.access_token(store, "crew-app", ISSUER)["scope"] == ""

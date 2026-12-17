@@ -2,9 +2,13 @@
 
 An element is pressed through AT-SPI and a point is posted to the app's own X window
 (``SendEvent``), so neither moves the pointer. Only ``global``, the method the model must
-name, moves the real pointer through XTest; ``auto`` never resolves onto it. The
-``LinuxBackend`` members here are bound in its one class body in ``linux_driver``, the
-import path.
+name, moves the real pointer through XTest; ``auto`` never resolves onto it. Routes
+``wa`` and ``wx`` send no raw input, so there every gesture but an element press gets
+the one raw-input refusal, and so does an element click only the pointer could deliver
+(a middle click, or a right click on an element with no menu action). Every gesture that
+posts or moves opens its X connection through ``_input_session``, which refuses every
+route but ``x`` before anything is sent. The ``LinuxBackend`` members here are bound in
+its one class body in ``linux_driver``, the import path.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _ERR_MIDDLE_BUTTON,
     _ERR_NO_MENU,
     _ERR_NO_PRESS,
+    _ERR_NO_RAW_INPUT,
     _ERR_POINT_RANGE,
     _REFUSE_DRAG_ACCESSIBILITY,
     _REFUSE_SKY_CLICK,
@@ -92,12 +97,14 @@ def click(
     moves = _Moves()
 
     def run() -> DriverResult:
-        if req.moves_pointer:
-            return self._global_click(app, req, moves)
         method = req.method
         if method == CLICK_METHOD_AUTO:
             # Never onto the pointer-moving route: an element is pressed, a point posted.
             method = CLICK_METHOD_ACCESSIBILITY if rec is not None else CLICK_METHOD_APP_POST
+        if method != CLICK_METHOD_ACCESSIBILITY and self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
+        if req.moves_pointer:
+            return self._global_click(app, req, moves)
         if method == CLICK_METHOD_ACCESSIBILITY:
             return self._press(app, rec, req, moves)
         if method == CLICK_METHOD_APP_POST:
@@ -124,6 +131,9 @@ def _press(
         return _fail(REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
     label = _label(app)
     if req.button == MOUSE_BUTTON_MIDDLE:
+        # The pointer is the only route left for it, and routes wa and wx send none.
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
         return _fail(_ERR_MIDDLE_BUTTON.format(index=rec.index, app=label))
     deadline = self._deadline()
     with self._client(deadline) as client:
@@ -147,6 +157,8 @@ def _press(
                 deadline=deadline,
             )
             if name is None:
+                if self._raw_input_off():
+                    return _fail(_ERR_NO_RAW_INPUT)
                 return _fail(_ERR_NO_MENU.format(index=rec.index, app=label))
             return DriverResult(ok=True, text=_RESULT_MENU.format(index=rec.index, name=name))
         editable = IFACE_EDITABLE_TEXT in node.interfaces or STATE_EDITABLE in node.states
@@ -206,7 +218,7 @@ def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverR
         return _fail(ERR_POINT_REQUIRED.format(method=CLICK_METHOD_APP_POST))
     button = self._button(req.button)
     x, y = _check_point(req.point)
-    with self._session(self._deadline()) as sess:
+    with self._input_session(self._deadline()) as sess:
         win = self._window(sess, app)
         refusal = floors.check_point_in_window(app, _bounds(win), [req.point])
         if refusal:
@@ -227,7 +239,7 @@ def _global_click(
         return _fail(ERR_POINT_REQUIRED.format(method=req.method))
     button = self._button(req.button)
     x, y = _check_point(req.point)
-    with self._session(self._deadline()) as sess:
+    with self._input_session(self._deadline()) as sess:
         opcode = x11_input.require_xtest(sess.conn, what=_WHAT_GLOBAL_CLICK)
         win = self._window(sess, app)
         if not x11_windows.owns_point(sess.conn, win, x, y):
@@ -255,6 +267,8 @@ def drag(self: LinuxBackend, app: AppRef, req: DragRequest) -> DriverResult:
     moves = _Moves()
 
     def run() -> DriverResult:
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
         if req.moves_pointer:
             return self._drag(app, req, moves, moves_pointer=True)
         if req.method in (CLICK_METHOD_APP_POST, CLICK_METHOD_AUTO):
@@ -278,7 +292,7 @@ def _drag(
     ints = [_check_point(p) for p in points]
     shape = "" if len(points) <= 2 else DRAG_SHAPE_NOTE.format(count=len(points), path=req.path)
     (x0, y0), (x1, y1) = ints[0], ints[-1]
-    with self._session(self._deadline()) as sess:
+    with self._input_session(self._deadline()) as sess:
         if moves_pointer:
             opcode = x11_input.require_xtest(sess.conn, what=_WHAT_GLOBAL_DRAG)
             win = self._window(sess, app)

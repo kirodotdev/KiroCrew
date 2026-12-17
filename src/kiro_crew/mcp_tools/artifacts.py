@@ -308,8 +308,19 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if kind == "widget":
         tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+        # The reference link sits in the metadata, never after the content: a
+        # markdown link right below a markdown document reads as its last line,
+        # so an agent that edits and saves the copy writes the link into the
+        # artifact, one more line on every edit. The end marker closes the
+        # content so its last line is unambiguous.
+        meta_lines.append(
+            f"link: {mcp_core._artifact_ref_link(d.get('slug', '?'), d.get('name', ''))}"
+        )
+        tail = "\n" + _CONTENT_END
     return _fit_reply(meta_lines, content, tail)
+
+
+_CONTENT_END = "--- end content ---"
 
 
 def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
@@ -318,7 +329,7 @@ def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
     A reply that fits is returned whole. Past the cut, only the head of the
     content is kept and a ``content:`` line in the metadata says so, because
     ``sanitize_response`` would keep only the head anyway and drop the closing
-    hint or link with it, and a Bot that saved that copy back with
+    hint or end marker with it, and a Bot that saved that copy back with
     ``artifact_update`` would lose the artifact's tail.
     """
     sep = "\n\n--- content ---\n"
@@ -528,8 +539,16 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     comments = d.get("comments", [])
     if not comments:
         return f"No comments on artifact `{slug}`."
+    # A thread's status lives on its root (Resolve, Review and Reopen act on the
+    # root; a reply keeps the status it was written with), so each comment is
+    # shown with the status of the comment its thread_id names, as
+    # artifact_store.comments.thread_root does. A reply whose root is missing
+    # keeps its own.
+    by_id = {c.get("id"): c for c in comments if c.get("id")}
     lines = []
     for c in comments:
+        root = by_id.get(c.get("thread_id") or c.get("id"), c)
+        status = root.get("status", "open")
         # Agent provenance rides on the structured is_agent field, not the
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
@@ -560,7 +579,7 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
             meta += f" at={c['created_at']}"
         lines.append(
             f"{indent}{prefix}{c.get('author', '?')}: {comment_body}"
-            f"{anchor} [{c.get('status', 'open')}]{id_tag}{meta}"
+            f"{anchor} [{status}]{id_tag}{meta}"
         )
     result_str = f"Comments on `{slug}` ({len(comments)}):\n" + "\n".join(lines)
     # Route verbatim comment egress through the canonical context-aware shim
