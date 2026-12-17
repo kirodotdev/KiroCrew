@@ -10711,7 +10711,12 @@
         "chip_stopped_many": "{{count}} agentes detenidos",
         "chip_stopped_other": "{{count}} agentes detenidos",
         "state_some_failed": "Algunos fallaron",
-        "state_partial": "Entregado en parte"
+        "state_partial": "Entregado en parte",
+        "no_final_reply": "Sin respuesta final",
+        "chip_no_final_reply_one": "{{count}} agente terminó sin respuesta final",
+        "chip_no_final_reply_many": "{{count}} agentes terminaron sin respuesta final",
+        "chip_no_final_reply_other": "{{count}} agentes terminaron sin respuesta final",
+        "state_some_no_final_reply": "Algunos terminaron sin respuesta final"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "conexión inestable — reintentando…",

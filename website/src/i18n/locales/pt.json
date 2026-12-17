@@ -10711,7 +10711,12 @@
         "chip_stopped_many": "{{count}} agentes interrompidos",
         "chip_stopped_other": "{{count}} agentes interrompidos",
         "state_some_failed": "Algumas falharam",
-        "state_partial": "Entregue em parte"
+        "state_partial": "Entregue em parte",
+        "no_final_reply": "Sem resposta final",
+        "chip_no_final_reply_one": "{{count}} agente terminou sem resposta final",
+        "chip_no_final_reply_many": "{{count}} agentes terminaram sem resposta final",
+        "chip_no_final_reply_other": "{{count}} agentes terminaram sem resposta final",
+        "state_some_no_final_reply": "Algumas terminaram sem resposta final"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "conexão instável — tentando novamente…",

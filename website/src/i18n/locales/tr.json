@@ -12069,7 +12069,11 @@
         "show_details": "Ayrıntıları göster",
         "state_partial": "Kısmen teslim edildi",
         "state_some_failed": "Bazıları başarısız",
-        "stopped": "Durduruldu"
+        "stopped": "Durduruldu",
+        "no_final_reply": "Son yanıt yok",
+        "chip_no_final_reply_one": "{{count}} ajan son yanıt vermeden bitti",
+        "chip_no_final_reply_other": "{{count}} ajan son yanıt vermeden bitti",
+        "state_some_no_final_reply": "Bazıları son yanıt vermeden bitti"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "bağlantı kararsız — yeniden deneniyor…",

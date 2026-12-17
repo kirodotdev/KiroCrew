@@ -10301,7 +10301,10 @@
         "chip_failed_other": "에이전트 {{count}}개 실패",
         "chip_stopped_other": "에이전트 {{count}}개 중지됨",
         "state_some_failed": "일부 실패",
-        "state_partial": "일부 전달됨"
+        "state_partial": "일부 전달됨",
+        "no_final_reply": "최종 응답 없음",
+        "chip_no_final_reply_other": "에이전트 {{count}}개 최종 응답 없이 종료",
+        "state_some_no_final_reply": "일부 최종 응답 없음"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "연결 불안정 — 재시도 중…",

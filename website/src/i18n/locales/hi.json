@@ -10506,7 +10506,11 @@
         "chip_stopped_one": "{{count}} एजेंट रोका गया",
         "chip_stopped_other": "{{count}} एजेंट रोके गए",
         "state_some_failed": "कुछ विफल",
-        "state_partial": "आंशिक रूप से पहुँचा"
+        "state_partial": "आंशिक रूप से पहुँचा",
+        "no_final_reply": "अंतिम उत्तर नहीं",
+        "chip_no_final_reply_one": "{{count}} एजेंट बिना अंतिम उत्तर के समाप्त हुआ",
+        "chip_no_final_reply_other": "{{count}} एजेंट बिना अंतिम उत्तर के समाप्त हुए",
+        "state_some_no_final_reply": "कुछ बिना अंतिम उत्तर के समाप्त हुए"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "कनेक्शन अस्थिर — पुनः प्रयास…",

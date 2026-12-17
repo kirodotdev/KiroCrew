@@ -10916,7 +10916,13 @@
         "chip_stopped_many": "{{count}} агентов остановлены",
         "chip_stopped_other": "{{count}} агента остановлены",
         "state_some_failed": "Есть сбои",
-        "state_partial": "Доставлено частично"
+        "state_partial": "Доставлено частично",
+        "no_final_reply": "Без финального ответа",
+        "chip_no_final_reply_one": "{{count}} агент завершил работу без финального ответа",
+        "chip_no_final_reply_few": "{{count}} агента завершили работу без финального ответа",
+        "chip_no_final_reply_many": "{{count}} агентов завершили работу без финального ответа",
+        "chip_no_final_reply_other": "{{count}} агента завершили работу без финального ответа",
+        "state_some_no_final_reply": "Не все дали финальный ответ"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "соединение нестабильно — повтор…",
