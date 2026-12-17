@@ -126,6 +126,8 @@ class Inbox:
                 await anyio.sleep(0.05)
 
     def _event(self, u: dict[str, Any]) -> dict[str, Any]:
+        from kiro_crew.channel_host.deliver import display_name
+
         m = u["message"]
         files = file_rows(m.get("files"))
         file_text = files_line(files)
@@ -134,7 +136,11 @@ class Inbox:
             "channel_type": self.channel,
             "account": self.account,
             "user_id": _clip(m.get("user"), MAX_ID),
+            # Names for memory and addressing, "" when not known; every check
+            # (sender list, owner, approver) reads the ids, never these.
+            "user_name": display_name(m.get("user_name")),
             "conversation_id": _clip(m.get("conversation"), MAX_ID),
+            "channel_name": display_name(m.get("conversation_name")),
             "thread_id": _clip(m.get("thread"), MAX_ID),
             "message_id": _clip(m.get("message_id"), MAX_ID),
             # Files the person attached show as "(file) <id> <name> <type> <size> bytes"

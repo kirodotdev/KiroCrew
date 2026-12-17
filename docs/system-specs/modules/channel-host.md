@@ -20,7 +20,7 @@ Socket Mode come through `slack-sdk`, which core already pins. Its environment i
 listed in `server.py`'s docstring: `SLACK_ENV_FILE` (an owner-only file holding
 `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, so the gateway config names a path, never a
 token), `CHANNEL_REAL=1` for real Slack (Socket Mode inbound, journaled and fsynced
-before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
+before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`; each message's sender is named from the `user_profile` (a bot's, `bot_profile`) Slack puts on the message, else `users.info`, and its conversation from `conversations.info` (`names.py`: cached an hour, a failure or missing scope for a minute, the bot check reading the same cache; a DM is named by its person, a private channel or group DM only when the token can read it, which the shipped manifest's `channels:read`/`im:read` do not cover; a lookup runs on its own thread and a message waits at most 1.5 s for it, then goes out with ids alone) into the event's `user_name` and `channel_name`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
 `SLACK_SEED_SINCE_S`. Its bot token scopes and Socket Mode events are owned by
 `website/src/pages/members/slackChannelManifest.ts` (the Bots page's app manifest):
 the four `*:history` scopes, `channels:read`, `im:read`, `users:read`,
@@ -143,7 +143,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the piece to remove; the server interface stays.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
-  and calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  (with the event's `channel_name` and `user_name`, when the server sent them, after
+  the ids: `[slack:C1 #general thread:<id>] [msg <id>] W1 (Bolin Chen): <text>`, a
+  conversation id starting with `D` shown as `@<person>`). A name is text its owner
+  can change, so it goes through `display_name`: NFKC-folded, control, format and
+  separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
+  spaces collapsed, cut to 64 characters, so it can neither close the header nor
+  pass for another sender. Names are for memory and addressing; the sender list and
+  every owner or approver check read the ids only. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in
