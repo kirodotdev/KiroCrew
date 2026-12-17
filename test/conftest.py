@@ -669,6 +669,7 @@ from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for
 from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_thread_reply_watermarks,
 )
+from conftest_resets_slack_wake import _no_slack_wake_state_carried  # noqa: E402,F401
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
 )
