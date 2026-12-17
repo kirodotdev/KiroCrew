@@ -117,6 +117,17 @@ def _loaded_env(props: dict[str, list[str]]) -> dict[str, str]:
         if optional and not _present(path):
             continue  # optional and absent: systemd skips it too
         _env_file(path, env)
+    # The manager applies UnsetEnvironment last: a bare name drops that variable,
+    # a NAME=value entry drops it only when the value is exactly that.
+    for shown in props.get("UnsetEnvironment", []):
+        try:
+            words = shlex.split(shown)
+        except ValueError as exc:
+            raise _Unreadable("its UnsetEnvironment cannot be parsed") from exc
+        for word in words:
+            name, eq, val = word.partition("=")
+            if not eq or env.get(name) == val:
+                env.pop(name, None)
     return env
 
 

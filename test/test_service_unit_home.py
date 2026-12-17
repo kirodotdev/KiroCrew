@@ -121,6 +121,34 @@ def test_an_empty_environment_files_property_means_no_files(run, monkeypatch) ->
     run.disable.assert_called_once()
 
 
+@pytest.mark.parametrize("unset", ["KIROCREW_HOME", "KIROCREW_HOME={home}"])
+def test_unset_environment_removes_the_baked_home(run, monkeypatch, unset) -> None:
+    # The unit's default home is not the caller's, so a baked home that the
+    # manager unsets cannot vouch for the caller.
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env(f"KIROCREW_HOME={run.caller}", "HOME=/home/unit"),
+            "UnsetEnvironment": [unset.format(home=run.caller)],
+        },
+    )
+    assert run() == 1
+    run.disable.assert_not_called()
+
+
+def test_unset_environment_with_another_value_keeps_the_home(run, monkeypatch) -> None:
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env(f"KIROCREW_HOME={run.caller}"),
+            "UnsetEnvironment": ["KIROCREW_HOME=/elsewhere"],
+        },
+    )
+    assert run() == 0
+
+
 def test_an_absent_optional_overrides_file_is_skipped(run, tmp_path, monkeypatch) -> None:
     _systemd(
         monkeypatch,
