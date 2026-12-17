@@ -560,23 +560,24 @@ and the refusal is logged at WARNING. A runtime budget already at the ceiling
 cannot be raised, so `_reanchor_budget` moves `created_ts` forward to the last
 activity, stored like the person-wait release; the budget then runs out one
 ceiling after the ledger last moved. The age is read from `created_ts` once per
-process (on the first read after a load) and advances on the monotonic clock
-from there, so a wall-clock step while the gateway runs neither spends a loop's
-runtime budget nor gives it back. A writer of `created_ts` in the running
-gateway moves that reading with it instead of having it read again: a new loop
-and a resume of a spent budget start it at zero, and a released approval or
-person-wait hold hands back the span it held, measured on the monotonic clock
-from the hold's start, while `created_ts` moves by the wall-clock span, which
-is what a restart reads. A step before or during a hold therefore changes the
-budget only across a restart.
+process (on the first read after a load) and advances on the awake clock
+(`platform_compat.awake_now()`) from there, so a wall-clock step while the
+gateway runs neither spends a loop's runtime budget nor gives it back. A
+writer of `created_ts` in the running gateway moves that reading with it
+instead of having it read again: a new loop and a resume of a spent budget
+start it at zero, and a released approval or person-wait hold hands back the
+span it held, measured on the awake clock from the hold's start, while
+`created_ts` moves by the wall-clock span, which is what a restart reads. A
+step before or during a hold therefore changes the budget only across a
+restart.
 `test_autonudge_budget.py::test_a_released_hold_hands_back_the_time_it_really_held`
 pins the hold cases. The
-budget is awake time while the gateway runs, the clock the loop's own
-`asyncio` waits use: `time.monotonic()` stops while the host is suspended on
-Linux and macOS, so a suspend there spends none of the budget, and it keeps
-counting on Windows, where a suspend is spent. Time before a restart is read
-back from the stored `created_ts` on the wall clock, so a suspend or a step that
-came before a restart counts in full.
+budget is awake time while the gateway runs: `awake_now()` is
+`time.monotonic()` on Linux and macOS, which stops while the host is suspended,
+and the unbiased interrupt time on Windows, whose `time.monotonic()` counts a
+suspend, so a suspend spends none of the budget on any of the three. Time
+before a restart is read back from the stored `created_ts` on the wall clock,
+so a suspend or a step that came before a restart counts in full.
 `test_autonudge_budget.py::test_a_suspend_spends_no_runtime_budget_until_a_restart`
 pins both readings.
 
@@ -1036,10 +1037,9 @@ while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
 watch's `created_ts`, under the service lock, by the wall clock's gain over
 that awake time once the gain reaches a second, so every reader of
 `now - created_ts` sees awake time and `created_ts` reads as the budget's
-start rather than the arming time. A host suspend on Linux and macOS, or a
+start rather than the arming time. A host suspend on any platform, or a
 wall-clock step either way, therefore neither spends the budget nor gives it
-back (`test_monitor_controller_suspend.py`), while on Windows, whose monotonic
-clock counts a suspend, a suspend is spent, as a prompt loop's is. The moved
+back (`test_monitor_controller_suspend.py`). The moved
 `created_ts` is stored with the watch's next write, which a probe makes, so a
 suspend a tick saw stays out of the budget across a restart; one no tick saw
 before a restart, such as a gateway stopped while the host slept, is read from
