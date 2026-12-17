@@ -33,14 +33,18 @@ root, and a boot where the volume is missing gets the saved-root boot wait from
 otherwise. `workspace_root()` (`config/loader_locations.py`) uses it whenever
 `KIROCREW_WORKSPACE` is unset and no path is saved in `workspace_dir`.
 
-Only the full `kirocrew setup` wizard writes `workspace_dir`
-(`_setup_workspace_dir` in `cli_setup.py`). A grep of `src/` and `website/` for
-`_workspace_dir_file` and `"workspace_dir"` finds no other writer. `install.sh`
-runs `setup --agent-only`, which skips that step (the agent-config step of
-`install.sh`, and `_setup_impl` in `cli_setup.py`), and a grep of
-`website/electron/` finds no call to `kirocrew setup`. So a desktop-app install,
-or an `install.sh` install, has no saved path unless someone ran the full
-wizard.
+Two things write `workspace_dir`. The full `kirocrew setup` wizard writes it
+(`_setup_workspace_dir` in `cli_setup.py`). A full-replace archive import can
+install the archive's saved path (`_plan_workspace_dir` and
+`_workspace_dir_verdict` in `portability.py`), but only when it names a folder
+inside the importing computer's home. A grep of `src/` and `website/` for
+`_workspace_dir_file` and `"workspace_dir"` finds no other writer. The other
+hits read the file, list it for export, or rewrite an archive's staged copy.
+`install.sh` runs `setup --agent-only`, which skips the wizard's workspace step
+(the agent-config step of `install.sh`, and `_setup_impl` in `cli_setup.py`),
+and a grep of `website/electron/` finds no call to `kirocrew setup`. So a
+desktop-app install, or an `install.sh` install, has no saved path unless
+someone ran the full wizard or imported an archive that carried one.
 
 On those Macs an unmounted or late-unlocking volume sends that boot's task
 runner to `~/workplace/kirocrew-workspace`, and nothing logs it. #45648's boot
@@ -87,14 +91,24 @@ install also gets a default chosen by a volume name the user never picked.
    holding at most the constant path. Nothing reads it, so it is harmless and
    stays until someone deletes it. If the link fails because the file exists,
    `workspace_root()` reads it again. A non-empty path, such as one
-   `kirocrew setup` finished writing in the meantime, is resolved and returned.
-   A file that reads as blank or can't be read is left alone, the legacy path is
-   returned without a save, and one warning per process names the file so the
-   user can fix or delete it. Setup truncates the file before it writes
-   (`write_text` in `_setup_workspace_dir`), so a call in that moment can warn
-   about a file that is fine by the next call. An install with a lasting blank
-   file stays unpinned, as in step 5. A `create=False` caller never saves and
-   never warns.
+   `kirocrew setup` or an import finished writing in the meantime, is resolved
+   and returned. A file that reads as blank or can't be read is left alone, the
+   legacy path is returned without a save, and one warning per process names the
+   file so the user can fix or delete it. Setup truncates the file before it
+   writes (`write_text` in `_setup_workspace_dir`), so a call in that moment can
+   warn about a file that is fine by the next call. The implementation PR may
+   make setup write through a temporary file and a rename instead, which removes
+   that case for setup. An install with a lasting blank file stays unpinned, as
+   in step 5. A `create=False` caller never saves and never warns. An import
+   that installs a path moves an existing `workspace_dir` file aside, a pin
+   included, and creates the new one only if the name is free
+   (`_backup_and_copy` in `snapshot_restore.py`, and its pinned branch in
+   `snapshot_restore_files.py`). From then on `workspace_root()` reads the
+   imported path from the saved branch, so the legacy check doesn't run and
+   the install isn't pinned. If the legacy check saves a pin during the
+   import, after the old file is moved and before the new one is created, the
+   import's create finds the name taken, and the import stops with an error
+   instead of writing over it.
 5. Any other save failure, such as a read-only data home or one on a filesystem
    without hard links, logs one warning per process. `workspace_root()` still
    returns the legacy path and tries the save again on the next call. Such an
@@ -182,8 +196,12 @@ covers the macOS default.
 
 The saved path is a constant, not input. It goes to a file `kirocrew setup`
 already writes, under the data home. Snapshots keep `workspace_dir` host-local
-(`snapshot_components.py` lists it as host-local), so a pin doesn't travel to
-another machine.
+(`snapshot_components.py` lists it as host-local), so a restore never installs
+it. A full-replace import installs the archive's saved path only when it names
+a folder inside the importing computer's home (`_workspace_dir_verdict` in
+`portability.py`). A `/Volumes` pin is outside the home, so the import doesn't
+install it and leaves the importing install's `workspace_dir` as it was. A pin
+isn't installed on another machine.
 
 ## Alternatives considered
 
@@ -216,8 +234,8 @@ another machine.
   pin falls back like any saved root.
 - A failed save logs one warning per process, returns the path, and the next call
   retries.
-- A path setup has written before the link is never replaced, and that same
-  call returns it. A blank `workspace_dir` is left alone,
+- A path that setup or an import wrote before the link is never replaced, and
+  that same call returns it. A blank `workspace_dir` is left alone,
   and the call returns the legacy path with one warning per process.
 - With two different folders present, the save logs one warning naming both.
   With `~/workplace` a link to the volume, it logs nothing.
