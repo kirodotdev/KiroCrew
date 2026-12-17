@@ -50,6 +50,9 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
                 f"{path}.name", "must be a custom record type: letters, digits and _ only"
             )
         assert isinstance(name, str)  # custom_type_name_ok holds only for a str
+        if "__" in name:
+            # The record door refuses it too: '__' spells an installed app's key.
+            raise _refuse(f"{path}.name", "must not contain '__', reserved for app records")
         if name in out or name in refresh_types:
             raise _refuse(f"{path}.name", f"{name!r} is already a refresh type or another summary")
         sources = entry.get("from")

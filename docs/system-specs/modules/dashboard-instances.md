@@ -170,7 +170,14 @@ the one it last summarized (`dashboard-summary-inputs.json` in the data home), a
 once per `FLOOR_S` (10 min) per summary and one run per Bot at a time. The answer lands
 as `custom.latest.<name>` (`data.text`, writer `gateway:summary`), so a page shows it
 with its own `at`. A type with no record yet, unchanged inputs and a failed call run or
-record nothing; the raw fields stay script-fed.
+record nothing; the raw fields stay script-fed. A summary name may not hold `__`, which
+the record door reserves for app records. The book keeps each summary's text, so a
+summary record that leaves the fold (evicted, or overwritten by another writer) over
+unchanged inputs is written back with no model call. Inputs over `MAX_INPUT_CHARS`
+(8000 JSON characters) are never cut: the summary's record says they were not
+summarized and how large they are. A tick that arrives during a Bot's run makes that
+run read the fold once more when it ends, so a record that landed meanwhile is
+summarized.
 
 ## Four states, derived
 
