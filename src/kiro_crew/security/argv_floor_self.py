@@ -1190,6 +1190,11 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
     """
+    if raw_text is not None and "KIROCREW_SCRATCH" in raw_text:  # judged with the path in
+        from .self_kill_scratch_var import scratch_verdict as _sv
+
+        if (v := _sv(text_lower, raw_text, _self_kill_span)) is not NotImplemented:
+            return v
     # Perf short-circuit: both kill walks and the Windows check below re-run the
     # payload descent. A kill can only target the product if the gate's necessary
     # condition holds, so a miss skips every descent.

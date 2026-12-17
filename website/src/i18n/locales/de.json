@@ -7418,6 +7418,18 @@
       "conductor_mode_ms_hide_hint": "„{{t}}“ aus dieser Liste ausblenden",
       "conductor_mode_ms_hidden": "Ausgeblendet: {{n}}",
       "conductor_mode_ms_restore": "Wieder anzeigen",
+      "conductor_mode_ms_sort_label": "Meilensteine sortieren",
+      "conductor_mode_ms_sort_auto": "Offene nach Start, erledigte nach Ende",
+      "conductor_mode_ms_sort_started_oldest": "Gestartet (älteste)",
+      "conductor_mode_ms_sort_started_newest": "Gestartet (neueste)",
+      "conductor_mode_ms_sort_updated_newest": "Aktualisiert (neueste)",
+      "conductor_mode_ms_sort_updated_oldest": "Aktualisiert (älteste)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "Meilensteine durchsuchen",
+      "conductor_mode_ms_search_placeholder": "Meilensteine durchsuchen…",
+      "conductor_mode_ms_search_none": "Kein Meilenstein passt.",
+      "conductor_mode_ms_search_count": "Meilensteine · {{shown}} von {{total}} angezeigt",
       "conductor_mode_recap_wait": "{{names}} warten auf dich",
       "conductor_mode_recap_wait_one": "{{names}} wartet auf dich",
       "conductor_mode_recap_stuck_one": "{{names}} hängt fest",
@@ -11868,7 +11880,6 @@
       "tool_status_loaded": "In dieser Sitzung geladen",
       "type_to_filter": "Zum Filtern tippen…",
       "unknown_error": "unbekannter Fehler",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Upload fehlgeschlagen — Dateityp und Größe prüfen (max. 50 MB)",
       "upload_failed_error": "Upload fehlgeschlagen: {{error}}",
       "what_can_i_do_for_you": "Was kann ich für dich tun?",
       "worktree_creation_returned_no_path": "Die Worktree-Erstellung hat keinen Pfad zurückgegeben",
@@ -21743,6 +21754,9 @@
       "too_many_pixels": "{{name}} hat {{width}} × {{height}} Pixel und liegt damit über der Grenze von {{max}} Megapixeln für die Umwandlung eines HEIC-Fotos hier. Exportiere ein kleineres JPEG und hänge stattdessen das an.",
       "convert_failed": "Dieser Browser konnte {{name}} nicht in JPEG umwandeln. Lade die Seite neu und versuche es noch einmal, oder exportiere es als JPEG und hänge stattdessen das an.",
       "cannot_fit": "{{name}} ließ sich als JPEG nicht unter {{max}} verkleinern. Exportiere ein kleineres JPEG und hänge stattdessen das an."
+    },
+    "composerUpload": {
+      "unreadable": "Speichere eine Kopie von {{name}} auf diesem Gerät und hänge sie erneut an. Der Browser konnte die Datei nicht lesen, wie bei einer Datei aus einem anderen Profil oder einer anderen App oder einer noch nicht heruntergeladenen Cloud-Datei."
     },
     "tz": {
       "local_zone_caption": "Lokal · {{zone}}"

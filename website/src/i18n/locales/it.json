@@ -7543,6 +7543,18 @@
       "conductor_mode_ms_hide_hint": "Nascondi \"{{t}}\" da questo elenco",
       "conductor_mode_ms_hidden": "Nascosti: {{n}}",
       "conductor_mode_ms_restore": "Mostra di nuovo",
+      "conductor_mode_ms_sort_label": "Ordina traguardi",
+      "conductor_mode_ms_sort_auto": "Aperti per inizio, fatti per fine",
+      "conductor_mode_ms_sort_started_oldest": "Inizio (più vecchi)",
+      "conductor_mode_ms_sort_started_newest": "Inizio (più recenti)",
+      "conductor_mode_ms_sort_updated_newest": "Aggiornamento (più recenti)",
+      "conductor_mode_ms_sort_updated_oldest": "Aggiornamento (più vecchi)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "Cerca traguardi",
+      "conductor_mode_ms_search_placeholder": "Cerca traguardi…",
+      "conductor_mode_ms_search_none": "Nessun traguardo corrisponde.",
+      "conductor_mode_ms_search_count": "Traguardi · {{shown}} di {{total}} mostrati",
       "conductor_mode_recap_wait": "{{names}} ti aspettano",
       "conductor_mode_recap_wait_one": "{{names}} ti aspetta",
       "conductor_mode_recap_stuck_one": "{{names}} è bloccato",
@@ -12131,7 +12143,6 @@
       "tool_status_loaded": "Caricato in questa sessione",
       "type_to_filter": "Digita per filtrare…",
       "unknown_error": "errore sconosciuto",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Caricamento non riuscito — controlla tipo e dimensione del file (max 50 MB)",
       "upload_failed_error": "Caricamento non riuscito: {{error}}",
       "what_can_i_do_for_you": "Cosa posso fare per te?",
       "worktree_creation_returned_no_path": "La creazione del worktree non ha restituito alcun percorso",
@@ -22256,6 +22267,9 @@
       "too_many_pixels": "{{name}} misura {{width}} × {{height}} pixel, oltre il limite di {{max}} megapixel per convertire qui una foto HEIC. Esporta un JPEG più piccolo e allega quel file al suo posto.",
       "convert_failed": "Questo browser non è riuscito a convertire {{name}} in JPEG. Ricarica la pagina e riprova, oppure esportala come JPEG e allega quel file al suo posto.",
       "cannot_fit": "Impossibile ridurre {{name}} sotto {{max}} come JPEG. Esporta un JPEG più piccolo e allega quel file al suo posto."
+    },
+    "composerUpload": {
+      "unreadable": "Salva una copia di {{name}} su questo dispositivo, poi allegala di nuovo. Il browser non è riuscito a leggerlo, come succede con un file di un altro profilo o app, o con un file cloud non ancora scaricato."
     },
     "tz": {
       "local_zone_caption": "Ora locale · {{zone}}"
