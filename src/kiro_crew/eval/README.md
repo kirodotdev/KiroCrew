@@ -200,6 +200,9 @@ Results print to stdout and save to `eval_results/` under the current working di
 - `eval_<timestamp>.md` — full markdown report
 - `eval_<timestamp>.json` — structured JSON for programmatic comparison
 
+A run that finds `eval_<timestamp>.json` already there (another run ended in the same
+second) saves `eval_<timestamp>_2.md` / `.json` instead, then `_3`, and so on.
+
 ### Example Output
 
 ```
