@@ -430,10 +430,12 @@ PANEL_PUBLISH_SCHEMA = ToolSchema(
 # would pass it through unvalidated.
 PANEL_TEMPLATES_SCHEMA = ToolSchema(tool_name="panel_templates")
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason: the tool takes no
-#: arguments, and an empty registered schema REJECTS an unexpected one where no
-#: schema at all would pass it through unvalidated.
-DASHBOARD_FIELDS_SCHEMA = ToolSchema(tool_name="dashboard_fields")
+#: ``names`` narrows the read to the fields a crewmate is about to write; each name is
+#: capped like ``dashboard_write``'s ``field``.
+DASHBOARD_FIELDS_SCHEMA = ToolSchema(
+    tool_name="dashboard_fields",
+    fields=[FieldSpec("names", list, item_type=str, item_max_len=64)],
+)
 
 DASHBOARD_WRITE_SCHEMA = ToolSchema(
     tool_name="dashboard_write",

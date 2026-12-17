@@ -30,6 +30,13 @@ an MCP client can drop an empty list, an empty object or a top-level null from a
 call's arguments before the server reads them, so `value: []` or `value: {}` arrives
 as no value at all and is refused as missing; a boolean arrives intact.
 
+`dashboard_fields` takes one optional argument, `names` (`DASHBOARD_FIELDS_SCHEMA`).
+With it, the MCP server keeps only those field rows and the mistake-book rows whose
+`field` or `use_instead` is one of them, and adds one line naming each name the page
+does not have, followed by the page's fields. The route still returns the whole page;
+the cut is made in `mcp_panel.py` before the reply is rendered. Without `names` the
+reply lists every field, as before.
+
 The sharing and snapshot modules are designed in the RFC and built behind the surface
 that calls each -- a chooser, an export button -- because a module with no caller is
 one nobody can review against a use. Neither is in the tree yet, so this table names
