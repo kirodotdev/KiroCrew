@@ -49,6 +49,7 @@ def test_a_summary_is_stored_and_versioned_with_the_page():
         ({**SUMMARY, "name": "ci"}, "already a refresh type"),
         ({**SUMMARY, "prompt": "x" * 401}, "1 to 400"),
         ({**SUMMARY, "extra": 1}, "unknown key"),
+        ({**SUMMARY, "from": [{}]}, "1 to 4 distinct"),
     ],
 )
 def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
@@ -132,3 +133,32 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
     )
     assert _tick() == 1
     assert len(wired["calls"]) == 2
+
+
+def test_a_failed_attempt_waits_out_the_floor(wired, monkeypatch) -> None:
+    async def fails(_state, _summary, inputs, _slot):
+        wired["calls"].append(inputs)
+        return ""
+
+    monkeypatch.setattr(page_summaries, "_summarize", fails)
+    assert _tick() == 0
+    wired["clock"].advance(60)
+    assert _tick() == 0
+    assert len(wired["calls"]) == 1  # not retried on every tick
+    wired["clock"].advance(page_summaries.FLOOR_S)
+    _tick()
+    assert len(wired["calls"]) == 2
+
+
+def test_a_summary_waits_for_every_source_it_reads(wired, monkeypatch) -> None:
+    two = {**SUMMARY, "from": ["ci", "deploys"]}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [two])
+    assert _tick() == 0 and wired["calls"] == []
+    wired["latest"] = {"ci": {"data": {"state": "green"}}, "deploys": {"data": {"ok": 3}}}
+    assert _tick() == 1
+
+
+def test_inputs_too_large_for_one_prompt_are_not_cut() -> None:
+    big = {"ci": {"log": "x" * (page_summaries.MAX_INPUT_CHARS + 1)}}
+    assert page_summaries._prompt(SUMMARY, big) is None
+    assert page_summaries._prompt(SUMMARY, {"ci": {"state": "red"}}) is not None

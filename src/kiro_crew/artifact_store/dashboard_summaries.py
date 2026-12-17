@@ -56,7 +56,8 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
         if (
             not isinstance(sources, list)
             or not 1 <= len(sources) <= MAX_FROM
-            or len(set(map(str, sources))) != len(sources)
+            or not all(isinstance(source, str) for source in sources)
+            or len(set(sources)) != len(sources)
         ):
             raise _refuse(f"{path}.from", f"must list 1 to {MAX_FROM} distinct refresh types")
         unknown = sorted(str(s) for s in sources if s not in refresh_types)

@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 import time
 from typing import Any, Final
 
@@ -131,8 +132,8 @@ def due(
             for t in summary.get("from") or []
             if isinstance(latest.get(t), dict)
         }
-        if not inputs:
-            continue
+        if not inputs or len(inputs) != len(summary.get("from") or []):
+            continue  # every source it reads has a record before it says anything
         # The prompt and the sources are part of what was summarized: a new prompt
         # over the same data is a new summary.
         digest = inputs_hash(
@@ -142,15 +143,28 @@ def due(
         last = last if isinstance(last, dict) else {}
         if last.get("hash") == digest:
             continue
-        at = last.get("at")
+        # The floor counts ATTEMPTS, so a failing model call or write is not retried
+        # on every refresh tick.
+        at = last.get("tried", last.get("at"))
         if isinstance(at, (int, float)) and now - at < FLOOR_S:
             continue
         out.append((summary, inputs, digest))
     return out
 
 
-def _prompt(summary: dict[str, Any], inputs: dict[str, Any]) -> str:
-    data = json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)[:8000]
+#: The most JSON one summary's inputs may take in its prompt.
+MAX_INPUT_CHARS: Final[int] = 8000
+
+
+def _prompt(summary: dict[str, Any], inputs: dict[str, Any]) -> str | None:
+    """The model prompt, or ``None`` when the inputs do not fit whole.
+
+    The data goes in as whole, valid JSON: a cut would drop a source while the
+    summary still read as covering it.
+    """
+    data = json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)
+    if len(data) > MAX_INPUT_CHARS:
+        return None
     return (
         "You write one short summary for a dashboard. Reply with the summary text only: "
         "one to three plain sentences, no heading, no list, no preamble.\n\n"
@@ -178,6 +192,7 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
         book = await asyncio.to_thread(_read_book)
         ran = 0
         for summary, inputs, digest in due(summaries, latest, book.get(slug) or {}, time.time()):
+            await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time())
             text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
@@ -193,22 +208,40 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
         _RUNNING.discard(slug)
 
 
+#: Serializes the book's read-modify-write across the worker threads that mark it.
+_BOOK_LOCK = threading.Lock()
+
+
 def _mark(slug: str, name: str, digest: str, at: float) -> None:
     """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read."""
-    book = _read_book_strict()
-    book.setdefault(slug, {})[name] = {"hash": digest, "at": at}
-    _write_book(book)
+    with _BOOK_LOCK:
+        book = _read_book_strict()
+        book.setdefault(slug, {})[name] = {"hash": digest, "at": at, "tried": at}
+        _write_book(book)
+
+
+def _mark_attempt(slug: str, name: str, at: float) -> None:
+    """Record that *name* was attempted at *at*, keeping its last summarized hash."""
+    with _BOOK_LOCK:
+        book = _read_book_strict()
+        row = book.setdefault(slug, {}).setdefault(name, {})
+        row["tried"] = at
+        _write_book(book)
 
 
 async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any], slot: str) -> str:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.llm_helpers import run_bg_oneliner
 
+    prompt = _prompt(summary, inputs)
+    if prompt is None:
+        logger.warning("page summary %r: its inputs do not fit one prompt", summary.get("name"))
+        return ""
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     try:
         text = await run_bg_oneliner(
             getattr(state, "sessions", None),
-            _prompt(summary, inputs),
+            prompt,
             model=cfg.agent.resolve_model(ROLE),
             sel_source="dashboard_summary",
             timeout=TIMEOUT_S,
@@ -218,7 +251,11 @@ async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any]
     except Exception:
         logger.warning("page summary %r: the model call failed", summary.get("name"), exc_info=True)
         return ""
-    return " ".join(str(text or "").split())[:MAX_TEXT_CHARS]
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    # The model's text is shown on the page: scrubbed as a script's record is.
+    clean = redact_credentials(redact_exfiltration_urls(" ".join(str(text or "").split()))[0])[0]
+    return clean[:MAX_TEXT_CHARS]
 
 
 def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
