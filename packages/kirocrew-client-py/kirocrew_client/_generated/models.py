@@ -645,24 +645,19 @@ class McpApprovalResponseInput(BaseModel):
     type: Literal["mcp_approval_response"]
 
 
-class McpCallItem(BaseModel):
+class McpCallItemCrew(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
-    arguments: str | None = None
+    tool_call_id: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
     """
-    error: str | None = None
-    id: str
-    name: str
-    output: str | None = None
+    ts: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
     """
-    server_label: str
-    type: Literal["mcp_call"]
 
 
 class McpTool(BaseModel):
@@ -675,6 +670,17 @@ class McpTool(BaseModel):
     server_label: str
     server_url: AnyUrl
     type: Literal["mcp"]
+
+
+class MessageItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+    """
+
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+    """
 
 
 MetadataAdditionalProperty = TypeAliasType(
@@ -1742,6 +1748,27 @@ class KeyResult(BaseModel):
     updated_at: int | None = None
 
 
+class McpCallItem(BaseModel):
+    """
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    """
+
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpCallItemCrew | None = None
+    error: str | None = None
+    id: str
+    name: str
+    output: str | None = None
+    """
+    Summary.
+    """
+    server_label: str
+    type: Literal["mcp_call"]
+
+
 class MessageInput(BaseModel):
     """
     Content is a string, or a list of content parts: `input_text` (phase 1), `input_image` and `input_file` (phase 2). Images and files are allowed only in user messages.
@@ -1754,6 +1781,7 @@ class MessageInput(BaseModel):
 
 class MessageItem(BaseModel):
     content: list[OutputText | InputText]
+    crew: MessageItemCrew | None = None
     id: Annotated[str, Field(pattern="^msg_")]
     role: str
     """
@@ -2014,7 +2042,7 @@ class Capabilities(BaseModel):
 
 class ChatItemList(BaseModel):
     """
-    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
     """
 
     data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
