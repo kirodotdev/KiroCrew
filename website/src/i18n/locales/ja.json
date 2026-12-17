@@ -9700,7 +9700,13 @@
       "team_preset": "チームプリセット",
       "this_will_reset_conversation_history_for_all_age": "すべてのエージェントのコンテキストを消去し、チャネルのメッセージを削除します。設定は保持されます。",
       "thread": "スレッド",
-      "topic": "トピック"
+      "topic": "トピック",
+      "crew_rooms_unreachable": "このクルーのチャネルを読み込めませんでした",
+      "crew_rooms_empty": "このクルーにはチャネルがありません",
+      "crew_room_approval_hint": "承認への回答は {{crew}} で行います。",
+      "crew_room_post_too_long": "送信するには、このメッセージを {{max}} 文字以内に短くしてください。",
+      "no_channels_on_this_computer": "このコンピューターにはチャネルがありません",
+      "open_a_channel_from_the_list_or_create_one": "リストからチャネルを開くか、新しく作成してください"
     },
     "chat": {
       "projectHooksNotice": {

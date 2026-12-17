@@ -538,7 +538,7 @@ async def peer_call(
     sent. The reply must be JSON within :data:`PROXY_REDACT_BUFFER_MAX_BYTES`, and
     is redacted as one document before it is decoded for use.
     """
-    canonical, reason = _proxy_canonical_path(path)
+    canonical, reason = _proxy_canonical_path(path, method)
     if reason:
         raise CrewCallError(400, "proxy_path_denied", reason)
     data = json.dumps(body).encode() if body is not None else None

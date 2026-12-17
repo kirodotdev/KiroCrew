@@ -9700,7 +9700,13 @@
       "team_preset": "团队预设",
       "this_will_reset_conversation_history_for_all_age": "清除所有智能体的上下文，并删除该频道的消息。配置会保留。",
       "thread": "话题",
-      "topic": "主题"
+      "topic": "主题",
+      "crew_rooms_unreachable": "无法读取此 Crew 的频道",
+      "crew_rooms_empty": "此 Crew 上没有频道",
+      "crew_room_approval_hint": "审批在 {{crew}} 上回复。",
+      "crew_room_post_too_long": "请将此消息缩短到 {{max}} 个字符以内后再发送。",
+      "no_channels_on_this_computer": "这台电脑上没有频道",
+      "open_a_channel_from_the_list_or_create_one": "从列表中打开一个频道，或创建一个"
     },
     "chat": {
       "projectHooksNotice": {

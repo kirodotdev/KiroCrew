@@ -9700,7 +9700,13 @@
       "team_preset": "팀 프리셋",
       "this_will_reset_conversation_history_for_all_age": "모든 에이전트의 컨텍스트를 지우고 채널의 메시지를 삭제합니다. 구성은 유지됩니다.",
       "thread": "스레드",
-      "topic": "주제"
+      "topic": "주제",
+      "crew_rooms_unreachable": "이 크루의 채널을 읽을 수 없습니다",
+      "crew_rooms_empty": "이 크루에 채널이 없습니다",
+      "crew_room_approval_hint": "승인 요청에는 {{crew}}에서 응답합니다.",
+      "crew_room_post_too_long": "보내려면 이 메시지를 {{max}}자 이하로 줄이세요.",
+      "no_channels_on_this_computer": "이 컴퓨터에 채널이 없습니다",
+      "open_a_channel_from_the_list_or_create_one": "목록에서 채널을 열거나 새로 만드세요"
     },
     "chat": {
       "projectHooksNotice": {

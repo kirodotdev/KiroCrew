@@ -9891,7 +9891,13 @@
       "team_preset": "টিম প্রিসেট",
       "this_will_reset_conversation_history_for_all_age": "এটি সব এজেন্টের প্রসঙ্গ মুছে দেয় এবং চ্যানেলের বার্তাগুলি মুছে ফেলে। কনফিগ সংরক্ষিত থাকে।",
       "thread": "থ্রেড",
-      "topic": "টপিক"
+      "topic": "টপিক",
+      "crew_rooms_unreachable": "এই ক্রু-র চ্যানেলগুলো পড়া যায়নি",
+      "crew_rooms_empty": "এই ক্রু-তে কোনো চ্যানেল নেই",
+      "crew_room_approval_hint": "অনুমোদনের উত্তর {{crew}}-এ দেওয়া হয়।",
+      "crew_room_post_too_long": "পাঠাতে এই বার্তাটি {{max}} অক্ষরের মধ্যে ছোট করো।",
+      "no_channels_on_this_computer": "এই কম্পিউটারে কোনো চ্যানেল নেই",
+      "open_a_channel_from_the_list_or_create_one": "তালিকা থেকে একটি চ্যানেল খোলো বা একটি তৈরি করো"
     },
     "chat": {
       "projectHooksNotice": {

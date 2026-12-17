@@ -95,6 +95,8 @@ export interface ClientTransport {
   jCrewPeerFolders: (r: Response) => ReturnType<Response['json']>
   /** The same two opt-outs for the sidebar's chat-slots poll (see client.ts). */
   jInstanceChatSlots: (r: Response) => ReturnType<Response['json']>
+  /** The same two opt-outs, plus the crew's own 503 `channels_unavailable` while it boots, for the Channels page's crew room polls (see client.ts). */
+  jCrewPeerRooms: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the sign-in link status read's 404 `not_found` (see client.ts). */
   jMobileLinkStatus: (r: Response) => ReturnType<Response['json']>
   /** The shared `X-Session-Key: dashboard:ui` header, for a raw `fetch` that must still carry it. */
