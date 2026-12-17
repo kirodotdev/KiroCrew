@@ -438,7 +438,12 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    download fails them at the very end, after their other steps.
 
 Both targets bootstrap their toolchain first (`ensure-node.sh`,
-`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails. The
+`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails.
+`ensure-node.sh` gives each probe (`node -v`, `mise which node`) 10 seconds
+(`ENSURE_NODE_PROBE_SECS` changes it). When a probe runs out, the script ends
+the probe's whole process group, says which binary did not answer, and tries
+the next node it knows. A version-manager shim that cannot find its tool can
+otherwise run itself again forever. The
 backend target refuses to build a venv from an interpreter older than 3.12,
 matching `pyproject.toml`'s `requires-python`, rather than letting dependency
 resolution backtrack or the package fail at import. `ensure-python.sh` also
