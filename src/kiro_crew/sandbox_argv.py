@@ -113,7 +113,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -650,14 +650,77 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A link whose folder this user owns can be replaced after a chmod. No uid on
     # Windows: there only a writable folder counts.
     owner_uid = platform_compat.effective_uid()
-    # Call-time import, so the facade's census of this module's names is unchanged.
+    # Call-time imports, so the facade's census of this module's names is unchanged.
     from kiro_crew.agent_spec_format import is_agent_spec_name
+    from kiro_crew.sandbox_run_later import (
+        _inside_any,
+        link_folder_walk,
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
+    )
 
     def replaceable(link: str) -> bool:
         return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
 
-    hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
-        _resolved_kiro_hooks_targets(), _resolution_entries, replaceable
+    def through_folder_links(
+        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+    ) -> tuple[list[str], list[str], list[str]]:
+        # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
+        # folder link reaches, sealed whole, each file a link reaches outside them that
+        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
+        # the walked folders are sealed with them and add nothing.
+        folders, linked, dir_links = walked
+        trees = [*folders, *linked]
+        files, file_links, way = _linked_kiro_hook_files(
+            trees, _resolution_entries, replaceable, is_scanned=None
+        )
+        # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+        # and folder on its way outside the sealed trees is guarded, so none can be
+        # re-pointed.
+        dir_way = [
+            entry
+            for link in dir_links
+            for entry in _resolution_entries(link)
+            if entry != link and not _inside_any(entry, trees) and replaceable(entry)
+        ]
+        return (
+            [*linked, *(f for f in files if not _inside_any(f, trees) and keep(f))],
+            [
+                *(link for link in file_links if not _inside_any(link, trees)),
+                *(e for e in dir_way if os.path.islink(e)),
+            ],
+            [
+                *(f for f in way if not _inside_any(f, trees)),
+                *(e for e in dir_way if not os.path.islink(e)),
+            ],
+        )
+
+    # A hook command runs a script by any name under the hooks folder, through a folder
+    # link too (``hooks/lib -> ~/dotfiles/lib``), so the hooks folders take the run-later
+    # walk. A folder a link there reaches is sealed whole, unless it holds a hooks folder
+    # or the crew data home (the home), or the agent could not rename it (``/tmp``).
+    kept_open: list[str] = []
+    for spelling in _resolved_kiro_hooks_targets():
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            kept_open.append(os.path.realpath(spelling))
+    hook_roots = [folder for folder in kept_open if os.path.isdir(folder)]
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        kept_open.append(os.path.realpath(config_dir()))
+
+    def hook_folder_sealable(link: str, folder: str) -> bool:
+        if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
+            return True
+        logger.warning(
+            "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
+            "crew data home, or a shared system folder; nothing in it is sealed",
+            safe_terminal_line(link),
+            safe_terminal_line(folder),
+        )
+        return False
+
+    hook_files, hook_links, hook_way_folders = through_folder_links(
+        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
     )
     spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
         _resolved_kiro_agents_targets(),
@@ -672,13 +735,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # dotfiles manager) is followed by the program that loads it, so the file it reaches
     # is sealed the same way, and a folder link there seals the folder it reaches. Names
     # inside a sealed folder are sealed already and add nothing.
-    from kiro_crew.sandbox_run_later import (
-        run_later_link_folders,
-        run_later_links_in_the_way,
-        writable_by_caller,
-    )
-
-    run_later_folders, run_later_linked, run_later_dir_links = (
+    run_later_walked: tuple[list[str], list[str], list[str]] = (
         ([], [], [])
         if run_later_kept
         else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
@@ -693,55 +750,28 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             home, namespace=namespace, env=os.environ, tier=request.tier
         )
     )
-    sealed_trees = (*run_later_folders, *run_later_linked)
-
-    def _outside_sealed(name: str) -> bool:
-        return not any(
-            name == t or name.startswith(t.rstrip(os.sep) + os.sep) for t in sealed_trees
-        )
-
-    linked_files, linked_links, linked_way = _linked_kiro_hook_files(
-        list(sealed_trees),
-        _resolution_entries,
-        replaceable,
-        is_scanned=None,
+    sealed_trees = [*run_later_walked[0], *run_later_walked[1]]
+    run_later_files, run_later_links, run_later_way = through_folder_links(
+        run_later_walked, writable_by_caller
     )
-    hook_files = [
-        *hook_files,
-        *run_later_linked,
-        *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
-    ]
-    # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
-    # and folder on its way outside the sealed trees is guarded, so none can be re-pointed.
-    dir_way = [
-        entry
-        for link in run_later_dir_links
-        for entry in _resolution_entries(link)
-        if entry != link
-        and _outside_sealed(entry)
-        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
-    ]
     # The same for a link in the way that reaches out of the home: the link and each link
     # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
     blocker_way = [
         entry
         for link in run_later_blocker_links
         for entry in _resolution_entries(link)
-        if entry != link
-        and _outside_sealed(entry)
-        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+        if entry != link and not _inside_any(entry, sealed_trees) and replaceable(entry)
     ]
+    hook_files = [*hook_files, *run_later_files]
     hook_links = [
         *hook_links,
-        *(link for link in linked_links if _outside_sealed(link)),
-        *(e for e in dir_way if os.path.islink(e)),
+        *run_later_links,
         *run_later_blocker_links,
         *(e for e in blocker_way if os.path.islink(e)),
     ]
     hook_way_folders = [
         *hook_way_folders,
-        *(f for f in linked_way if _outside_sealed(f)),
-        *(e for e in dir_way if not os.path.islink(e)),
+        *run_later_way,
         *(e for e in blocker_way if not os.path.islink(e)),
     ]
     project_targets = tuple(
