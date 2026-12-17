@@ -108,5 +108,9 @@ def test_a_release_names_only_what_its_own_create_took(tmp_path, monkeypatch, ru
     fab.release_ledger_exempt(state, key, "")
     assert pair not in fab._LEDGER_EXEMPT_USED
     assert ("chat-1", "it_other") in fab._LEDGER_EXEMPT_USED
-    fab.release_ledger_exempt(state, key, "")  # a second release gives back nothing more
+    # A later create of the same item took the pair again: this create's second
+    # release has nothing of its own to give back.
+    monkeypatch.setitem(fab._LEDGER_EXEMPT_USED, pair, None)
+    fab.release_ledger_exempt(state, key, "")
+    assert pair in fab._LEDGER_EXEMPT_USED
     assert ("chat-1", "it_other") in fab._LEDGER_EXEMPT_USED

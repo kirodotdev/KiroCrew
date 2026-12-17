@@ -158,6 +158,10 @@ def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> 
     so a create a cap refused would otherwise use it up and its retry would wait
     in the window like any other create. Called by each caller of
     ``create_session`` that passes a ``ledger_item_id``, on its refusal.
+
+    With an empty ``item_id`` it gives back the pair this context's create took.
+    That rests on one create per task, which the route gives (one task per
+    request); a caller that runs two creates in one task passes the id.
     """
     rate_key = caller_slot_key(state, caller_session_key)
     taken = _EXEMPT_TAKEN.get()  # an empty ``item_id`` names whatever this create took
