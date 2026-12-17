@@ -255,3 +255,9 @@ def test_a_cap_on_the_slice_parent_binds_agent_memory(host):
     )
     assert sa._agents_slice_available_gb() == pytest.approx(1.0)
     assert _probe().decision_posture == rs.POSTURE_CRITICAL
+
+
+def test_work_inside_the_gateway_still_reads_its_own_cap(host):
+    """An in-process model, a recall child, a semantic set: the pod cap bounds them."""
+    assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
+    assert sa._gateway_available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)

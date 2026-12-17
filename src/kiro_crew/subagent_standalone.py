@@ -123,6 +123,11 @@ def _available_memory_gb(**options: Any) -> float:
     return _facade_first(host_memory, "_available_memory_gb")(**options)
 
 
+def _gateway_available_memory_gb() -> float:
+    """Available memory for work inside this process (``subagent._gateway_available_memory_gb``)."""
+    return _facade_first(host_memory, "_gateway_available_memory_gb")()
+
+
 def out_of_view_memory_pressure_file() -> Any:
     """The out-of-view memory cgroup file, or None (``subagent.out_of_view_memory_pressure_file``)."""
     return _facade_first(host_memory, "out_of_view_memory_pressure_file")()

@@ -431,7 +431,9 @@ it, and once its headroom is at or under `min(agent.resource_pressure_gb, limit 
 the `[RESOURCES]` line gains a sentence (remote-workspace turns included) and the bell gets one "Gateway process near its own
 memory limit" note per low spell. It moves no posture: the guard, the spawn floor, the
 work-ledger gate and `admission_check` never read it. Session import admission still reads
-every level, because an import parses inside the gateway. With no slice in view, or a slice
+every level, because an import parses inside the gateway, and so do the STT boot prewarm,
+the recall pool's child and the semantic-scoring cap, through
+`subagent._gateway_available_memory_gb`: each holds memory in the gateway's own cgroup. With no slice in view, or a slice
 outside the mount being walked, every level counts as before.
 
 The tight and critical bell notes also carry one **Reduce memory use** button while a

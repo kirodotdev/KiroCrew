@@ -1003,7 +1003,7 @@ harm than good:
   the native binding, measured at 169 ms.
 - It does not block boot and does not run on the event loop: the delay plus
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
-- It does not run when memory is short: `subagent._available_memory_gb` must report at
+- It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
   "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
@@ -1014,10 +1014,10 @@ harm than good:
   one that matters in a container: `/proc/meminfo` reports the HOST there, so a 1.6 GB
   model clears a host-wide check and is then OOM-killed against the cgroup limit, and
   because this step runs on every boot that is a crash loop no config change escapes.
-  `subagent._available_memory_gb` already takes the minimum of the host reading and the
-  tightest visible cgroup headroom on every platform, so it answers the question this
-  gate is asking; `resource_status` reuses it across modules the same way, which is why
-  this does not add a second implementation.
+  `subagent._gateway_available_memory_gb` takes the minimum of the host reading and the
+  tightest visible headroom of this process's whole cgroup ancestry on every platform
+  (the model loads in-process, so a pod unit's `MemoryMax` counts), so it answers the
+  question this gate is asking without a second implementation.
 - It cannot fail the gateway. Every reason it gives up -- no model, no recognizer, a
   load that timed out -- is a state the gateway is expected to run in, so its
   done-callback consumes the exception rather than re-raising the way the sweep's

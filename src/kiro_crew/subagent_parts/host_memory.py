@@ -285,6 +285,24 @@ def _available_memory_gb(*, measured_only: bool = False) -> float:
     return -1.0
 
 
+def _gateway_available_memory_gb() -> float:
+    """Available memory (GB) for work inside this process, or -1.0 when unreadable.
+
+    :func:`_available_memory_gb` counts only the cgroup levels agent work runs
+    under. Memory this process allocates itself, or hands to a child it starts
+    without the agents-slice wrapper (an in-process model, a recall child, a
+    semantic-scoring set), is bounded by every level of its own cgroup too
+    (``CGROUP_SCOPE_OWN``), such as a pod unit's ``MemoryMax``. So this is the
+    tighter of the two readings.
+    """
+    agents_gb = _available_memory_gb()
+    if not platform_compat.IS_LINUX:
+        return agents_gb
+    own_gb = _container_cgroup_reading(scope=CGROUP_SCOPE_OWN)[1]
+    readings = [gb for gb in (agents_gb, own_gb) if gb >= 0]
+    return min(readings) if readings else -1.0
+
+
 def _host_available_gb() -> float:
     """``platform_compat.host_available_mib`` in GB, or ``-1.0`` when it cannot be read.
 
