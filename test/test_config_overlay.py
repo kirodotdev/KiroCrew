@@ -537,6 +537,32 @@ class TestConfigLocalPath:
             assert config_local_path() == tmp_path / "config.local.json"
 
 
+class TestOverlayPins:
+    """``overlay_pins`` reads ``config.local.json`` as the load reads it."""
+
+    def test_a_short_windows_hold_still_pins_the_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read that loses one Windows sharing-violation window is retried, as the load's is.
+
+        Otherwise a Settings save skips its refusal for a key the overlay sets, and
+        the overlay's value snaps the setting back after a save that reported success.
+        """
+        from windows_sim import read_text_sharing_violation
+
+        from kiro_crew.config.loader import overlay_pins
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        overlay = tmp_path / "config.local.json"
+        overlay.write_text(json.dumps({"dashboard": {"theme_mode": "dark"}}))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+        with read_text_sharing_violation(match=overlay.name) as reads:
+            assert overlay_pins("dashboard", "theme_mode") is True
+        assert reads["n"] >= 2, "the injected sharing violation never fired"
+
+
 class TestDictSetCreate:
     """Tests for _dict_set_create helper in cli_config."""
 
