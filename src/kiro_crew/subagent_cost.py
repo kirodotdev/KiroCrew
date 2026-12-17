@@ -18,7 +18,6 @@ import json
 import logging
 import math
 import os
-import statistics
 import tempfile
 import time
 from collections import deque
@@ -194,6 +193,16 @@ def _percentile(values: list[float], pct: float) -> float:
     return s[lo] + (s[hi] - s[lo]) * (rank - lo)
 
 
+def _median(values: Iterable[float]) -> float:
+    """``statistics.median`` of a non-empty *values*, with the same arithmetic.
+
+    Here so the spawn path never imports :mod:`statistics`, which loads
+    ``fractions`` and ``decimal`` (about 0.5 MB in every core server)."""
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+
+
 def _group_by_agent(
     samples: Iterable[dict],
     key: str,
@@ -358,7 +367,7 @@ def read_cap_costs(
     qualifying = [vals for vals in by_agent.values() if len(vals) >= min_samples]
     if not qualifying:
         return None, None
-    typical = statistics.median(_percentile(vals, 0.5) for vals in qualifying)
+    typical = _median(_percentile(vals, 0.5) for vals in qualifying)
     heavy_peak = max(_percentile(vals, _DEFAULT_PERCENTILE) for vals in qualifying)
     return typical, heavy_peak
 
