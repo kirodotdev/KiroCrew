@@ -444,6 +444,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _bind_positional_parameters,
         _body_stored_in_file,
         _bounded_ssh_reading,
+        _case_pattern_globs,
         _escaped,
         _executed_value_forms,
         _expanded_dollar_offsets,

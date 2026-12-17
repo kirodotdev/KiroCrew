@@ -2314,7 +2314,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   `_reaches_self_over_ssh` reads a message line's double-quoted body only to its own
   `)` (`_double_quoted_substitution_spans`, found on the words as written), and only
   when that `cat -`, `cat --` or `cat -n` rule would cut text from it; it then cuts
-  the body as a bare `cat`'s.
+  the body as a bare `cat`'s. When that pass finds an ssh, it reads the command again with
+  each unquoted `*` and `?` in the patterns of a case as a letter (`_case_pattern_globs`)
+  and refuses only if that reading finds one too. The letters apply when every case in the
+  command is plainly written (`_plain_case_patterns`, on the words as written), the command
+  has no unquoted backslash escape or `#`, `|` joins each pattern list's words, none starts
+  with `esac`, and no here-document's text moves: bash matches a pattern and never runs it.
   A heredoc that a shell reads
   (`bash <<'EOF'`, `cat <<'EOF' | sh`, a `cat` that writes a file), or one with an
   unquoted tag, keeps its text, so it is read as at the top level.
