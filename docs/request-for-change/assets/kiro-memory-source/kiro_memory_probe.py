@@ -34,7 +34,8 @@ from typing import Any
 import hashlib
 
 TEST_PREFIX = "kc-test-"
-METHODS_SENT = ("_kiro/memory/list", "_kiro/memory/get", "_kiro/memory/getSyncStatus")
+#: The read methods. Any other ``_kiro/memory/*`` method a run sends is a write.
+READ_METHODS = frozenset(("_kiro/memory/list", "_kiro/memory/get", "_kiro/memory/getSyncStatus"))
 #: Crew's process-level memory statement (``kas_memory`` / #46180): the same
 #: whatever the switch says.
 CREW_INIT_MEMORY = {"mode": "disabled", "reflection": False}
@@ -125,6 +126,8 @@ class Engine:
         self.next_id = 0
         self.answers: dict[int, "queue.Queue[dict]"] = {}
         self.notices: list[dict[str, Any]] = []
+        #: How many times each method was sent this run, so the file says what it did.
+        self.sent: dict[str, int] = {}
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -154,6 +157,7 @@ class Engine:
         rid = self.next_id
         q: "queue.Queue[dict]" = queue.Queue()
         self.answers[rid] = q
+        self.sent[method] = self.sent.get(method, 0) + 1
         start = time.perf_counter()
         self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         try:
@@ -359,7 +363,7 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
 
 
 def probe(ns: argparse.Namespace) -> dict[str, Any]:
-    result: dict[str, Any] = {"label": ns.label, "init": ns.init, "methods_sent": list(METHODS_SENT), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    result: dict[str, Any] = {"label": ns.label, "init": ns.init, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     engine = Engine(ns.kiro_cli, ns.timeout)
     try:
         ms, msg = engine.call("initialize", init_params(ns.init))
@@ -415,6 +419,10 @@ def probe(ns: argparse.Namespace) -> dict[str, Any]:
         result["notices"] = engine.notices
     finally:
         engine.stop()
+        # Every method this run sent, counted, and the writes among them: a file
+        # from a --seed or --write-pass run says what it did to the account.
+        result["methods_sent"] = dict(sorted(engine.sent.items()))
+        result["write_methods_sent"] = sorted(m for m in engine.sent if m.startswith("_kiro/memory/") and m not in READ_METHODS)
     return result
 
 

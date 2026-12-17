@@ -20,7 +20,10 @@ a home that holds Kiro Crew's own data (exit 1). It talks to no gateway and need
 3. Sends, with no `sessionId`: `_kiro/memory/getSyncStatus`, `_kiro/memory/list` (`limit` 100,
    then every page), and `_kiro/memory/get` on one made-up memory. Each is repeated `--repeat`
    times (default 20) and timed.
-4. Writes one JSON file under `./results/` and prints only its path.
+4. Writes one JSON file under `./results/` and prints only its path. The file's `methods_sent`
+   counts every method the run sent, and `write_methods_sent` lists the writes among them
+   (`import` on a `--seed` run; `create`, `update` and `delete` on a `--write-pass` run), so a
+   file says what the run did to the account.
 
 The file holds answer shapes (field names, types, lengths), totals, counts by type, counts by
 scope, timings (p50, p95, max), the sync status, the error code and text (text only when it is a
@@ -88,6 +91,25 @@ python3 kiro_memory_probe.py --run --label n100
 python3 kiro_memory_probe.py --run --label write-sync-off --write-pass --repeat 10
 python3 kiro_memory_probe.py --run --label write-sync-on --write-pass --repeat 10
 ```
+
+## One run that fills §9
+
+`run_section9.sh` runs the steps above in order and ends with `fill_section9.py`, which prints
+one line per §9 item the kit answers, ready to paste into the RFC. With no flag it only prints
+the steps.
+
+```bash
+./run_section9.sh          # prints the steps, sends nothing
+./run_section9.sh --run    # runs them; stops twice for the two steps that need you
+python3 fill_section9.py results --kiro-cli-version "$(kiro-cli --version)"   # again, any time
+```
+
+Then, on the same machine, Phase 1's route run (§9 items 1 and 9 on Crew's own process, 6 and
+8): with the Phase 1 build, open these in the owner's own dashboard tab, the switch off, then on
+with one new chat started:
+
+- `/api/memory/kiro`, `/api/memory/kiro/items/<an id from that list>`, `/api/memory/kiro/sync`.
+- On main the same three answer 404.
 
 ## Reading the results
 
