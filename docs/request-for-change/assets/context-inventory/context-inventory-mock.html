@@ -4,6 +4,7 @@
   Open as context-inventory-mock.html#pie or context-inventory-mock.html#bar.
   The numbers are illustrative: they follow the shape of a long dashboard chat
   on KAS with global steering, memory and learned corrections switched on.
+  Every size is in characters, the unit Kiro Crew and KAS measure.
 -->
 <html lang="en">
 <head>
@@ -93,20 +94,20 @@
   <div class="pop" id="pop">
     <div class="head">
       <h2>Context sent at the start of turn 14</h2>
-      <span class="sub">~92.4K tokens · 46% of 200K<span class="x">✕</span></span>
+      <span class="sub">332.6K characters<span class="x">✕</span></span>
     </div>
     <div id="chart"></div>
     <div class="totals">
-      <span class="pill">Setup <b>~54.2K</b></span>
-      <span class="pill">Conversation <b>~38.2K</b></span>
-      <span class="pill dup">Sent twice <b>~6.3K</b></span>
+      <span class="pill">Setup <b>195.1K</b></span>
+      <span class="pill">Conversation <b>137.5K</b></span>
+      <span class="pill dup">Sent twice <b>22.7K</b></span>
     </div>
     <table>
-      <thead><tr><th>Name</th><th>Source</th><th class="num">Objects</th><th class="num">Tokens</th><th class="num">Share</th></tr></thead>
+      <thead><tr><th>Name</th><th>Source</th><th class="num">Objects</th><th class="num">Characters</th><th class="num">Share</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <div class="foot">
-      <span>~ estimated from characters (3.6 chars per token). Tool schemas and history are KAS's own counts.</span>
+      <span>Sizes are characters sent to the model. Token counts depend on each model's tokenizer.</span>
       <a href="#">Analyze the context ↗</a>
     </div>
   </div>
@@ -134,27 +135,27 @@
 
 <script>
 const cats = [
-  { name: 'Conversation history', src: 'This chat', n: 27, t: 38.2, c: '#5b8def', growth: true },
-  { name: 'Tool schemas', src: 'KAS, 4 MCP servers', n: 112, t: 14.6, c: '#8a63d2' },
-  { name: 'Memory', src: 'Crew memory store', n: 38, t: 11.8, c: '#e0a43a' },
-  { name: 'Learned corrections', src: 'Crew lessons', n: 61, t: 9.6, c: '#e5534b' },
-  { name: 'Injected by Kiro Crew', src: 'Kiro Crew', n: 14, t: 7.9, c: '#9a9ea8' },
-  { name: 'Steering', src: '~/.kiro/steering', n: 7, t: 5.1, c: '#3fb68b', open: true },
-  { name: 'Agent prompt', src: 'ae-etl-engineer.json', n: 1, t: 3.2, c: '#d46fb0' },
-  { name: 'Skills', src: 'Index + 1 loaded', n: 2, t: 1.6, c: '#4fc1d1' },
-  { name: 'Commands and prompts', src: '.kiro/prompts', n: 2, t: 0.4, c: '#b7c44a' },
+  { name: 'Conversation history', src: 'This chat', n: 27, t: 137.5, c: '#5b8def', growth: true },
+  { name: 'Tool schemas', src: 'KAS, 4 MCP servers', n: 112, t: 52.6, c: '#8a63d2' },
+  { name: 'Memory', src: 'Crew memory store', n: 38, t: 42.5, c: '#e0a43a' },
+  { name: 'Learned corrections', src: 'Crew lessons', n: 61, t: 34.6, c: '#e5534b' },
+  { name: 'Injected by Kiro Crew', src: 'Kiro Crew', n: 14, t: 28.4, c: '#9a9ea8' },
+  { name: 'Steering', src: '~/.kiro/steering', n: 7, t: 18.4, c: '#3fb68b', open: true },
+  { name: 'Agent prompt', src: 'ae-etl-engineer.json', n: 1, t: 11.5, c: '#d46fb0' },
+  { name: 'Skills', src: 'Index + 1 loaded', n: 2, t: 5.8, c: '#4fc1d1' },
+  { name: 'Commands and prompts', src: '.kiro/prompts', n: 2, t: 1.3, c: '#b7c44a' },
 ];
 const steering = [
-  ['how-to-talk.md', '~/.kiro/steering/how-to-talk.md', 'always', 2.4, ''],
-  ['safety.md', '~/.kiro/steering/safety.md', 'always', 1.4, 'Learned corrections #12 · ~0.4K'],
-  ['pr-titles.md', '~/.kiro/steering/pr-titles.md', 'always', 0.6, ''],
-  ['output-style.md', '~/.kiro/steering/output-style.md', 'always', 0.3, ''],
-  ['use-own-docs.md', '~/.kiro/steering/use-own-docs.md', 'always', 0.2, ''],
-  ['temp-files.md', '~/.kiro/steering/temp-files.md', 'always', 0.1, 'Learned corrections #9 · ~0.1K'],
-  ['workspace-instructions.md', '~/.kiro/steering/workspace-instructions.md', 'always', 0.1, ''],
+  ['how-to-talk.md', '~/.kiro/steering/how-to-talk.md', 'always', 8.6, ''],
+  ['safety.md', '~/.kiro/steering/safety.md', 'always', 5.0, 'Learned corrections #12 · 1.5K'],
+  ['pr-titles.md', '~/.kiro/steering/pr-titles.md', 'always', 2.2, ''],
+  ['output-style.md', '~/.kiro/steering/output-style.md', 'always', 1.1, ''],
+  ['use-own-docs.md', '~/.kiro/steering/use-own-docs.md', 'always', 0.7, ''],
+  ['temp-files.md', '~/.kiro/steering/temp-files.md', 'always', 0.4, 'Learned corrections #9 · 0.4K'],
+  ['workspace-instructions.md', '~/.kiro/steering/workspace-instructions.md', 'always', 0.4, ''],
 ];
 const total = cats.reduce((a, c) => a + c.t, 0);
-const k = v => '~' + v.toFixed(1) + 'K';
+const k = v => v.toFixed(1) + 'K';
 const pct = v => v / total < 0.01 ? '<1%' : Math.round(v / total * 100) + '%';
 const variant = location.hash === '#bar' ? 'bar' : 'pie';
 
@@ -169,8 +170,8 @@ function pie() {
       stroke-dasharray="${len - 1.2} ${C - len + 1.2}" stroke-dashoffset="${-off}" transform="rotate(-90 80 80)"/>`;
     off += len; return s; }).join('');
   return `<div class="chart"><svg width="160" height="160" role="img" aria-label="Context by category">${segs}
-    <text x="80" y="77" text-anchor="middle" fill="#e6e7ea" font-size="17" font-weight="600">92.4K</text>
-    <text x="80" y="95" text-anchor="middle" fill="#9a9ea8" font-size="11">tokens</text></svg>${legend()}</div>`;
+    <text x="80" y="77" text-anchor="middle" fill="#e6e7ea" font-size="17" font-weight="600">332.6K</text>
+    <text x="80" y="95" text-anchor="middle" fill="#9a9ea8" font-size="11">characters</text></svg>${legend()}</div>`;
 }
 function bar() {
   const segs = cats.map(c => `<div style="width:${c.t / total * 100}%;background:${c.c}" title="${c.name}"></div>`).join('');
@@ -183,7 +184,7 @@ const rows = cats.map(c => {
     <td class="src">${c.src}</td><td class="num">${c.n}</td><td class="num">${k(c.t)}</td><td class="num">${pct(c.t)}</td></tr>`;
   if (c.open) {
     h += `<tr class="nest"><td colspan="5"><div class="panel"><table>
-      <thead><tr><th>Object and path</th><th>Applies</th><th class="num">Tokens</th><th>Sent twice with</th><th></th></tr></thead><tbody>` +
+      <thead><tr><th>Object and path</th><th>Applies</th><th class="num">Characters</th><th>Sent twice with</th><th></th></tr></thead><tbody>` +
       steering.map(s => `<tr><td>${s[0]}<span class="path">${s[1]}</span></td><td>${s[2]}</td><td class="num">${k(s[3])}</td>
         <td class="${s[4] ? 'dupcell' : 'src'}">${s[4] || '—'}</td><td class="act"><a href="#">Open</a><a href="#">Switch off</a></td></tr>`).join('') +
       `</tbody></table></div></td></tr>`;
