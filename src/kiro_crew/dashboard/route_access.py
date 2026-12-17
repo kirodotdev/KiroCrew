@@ -591,6 +591,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # knowledge:read (crew_api_scopes judges it). Contract test:
     # test_crew_api_knowledge.py.
     ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds memory.read, memory.global,
+    # memory:read and the grant's Global memory switch (crew_api_scopes judges the
+    # first three, crew_api_memory the switch). Contract test: test_crew_api_memory.py.
+    ("POST", "/v1/crew/memory/recall"): RouteAccess("crew_api.memory.recall", PREVIEW),
     # The machine owner, and an app credential that holds notifications.send and
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.

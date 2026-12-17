@@ -363,7 +363,7 @@ export type ChatInstance = {
 };
 
 /**
- * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
  */
 export type ChatItemList = {
     data: Array<MessageItem | McpCallItem>;
@@ -870,7 +870,7 @@ export type Grant = {
      */
     memory?: 'read' | 'read_write' | 'none';
     /**
-     * The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional.
+     * The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. A grant made through local authorization has it on only when the owner turned it on in the decision; it is never on by default, the app cannot set it, and PATCH does not turn it on (amendment, 2026-12-16, proposed).
      */
     memory_global?: boolean;
     monitor?: {
@@ -982,6 +982,10 @@ export type GrantRequest = {
      */
     granted_memory?: 'read' | 'read_write' | 'none';
     /**
+     * Only when approved; whether the owner turned on the Global memory switch (amendment, 2026-12-16, proposed).
+     */
+    granted_memory_global?: boolean;
+    /**
      * Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
      */
     granted_scopes?: Array<string>;
@@ -1000,7 +1004,7 @@ export type GrantRequest = {
      */
     requested_bots?: Array<string>;
     /**
-     * The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07).
+     * The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner turn on the grant's memory_global (proposed amendment, 2026-12-16).
      */
     requested_entitlements?: Array<Entitlement>;
     requested_scopes: Array<string>;
@@ -1009,7 +1013,7 @@ export type GrantRequest = {
      */
     sample_titles?: Array<string>;
     /**
-     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
+     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).
      */
     scope_notices?: {
         [key: string]: string;
@@ -1043,6 +1047,10 @@ export type GrantRequestDecision = {
      * Only with approve: the memory setting of a grant that is given bots:chat. Left out: read. Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).
      */
     memory?: 'read' | 'read_write' | 'none';
+    /**
+     * Only with approve: turn on the grant's Global memory switch, which POST /v1/crew/memory/recall needs with memory:read. Left out: false, because the switch is never on by default. true needs the same decision to give the entitlement memory.global and the scope memory:read, else 400 invalid_request; a value that is not a boolean is 400 invalid_request (amendment, 2026-12-16, proposed).
+     */
+    memory_global?: boolean;
     /**
      * Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
      */
@@ -1247,6 +1255,7 @@ export type McpCallItem = {
      * Summary.
      */
     arguments?: string;
+    crew?: McpCallItemCrew;
     error?: string | null;
     id: string;
     name: string;
@@ -1256,6 +1265,20 @@ export type McpCallItem = {
     output?: string | null;
     server_label: string;
     type: 'mcp_call';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type McpCallItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
+     */
+    tool_call_id?: string | null;
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
@@ -1282,6 +1305,7 @@ export type MessageInput = {
 
 export type MessageItem = {
     content: Array<OutputText | InputText>;
+    crew?: MessageItemCrew;
     id: string;
     /**
      * Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item.
@@ -1289,6 +1313,16 @@ export type MessageItem = {
     role: 'user' | 'assistant' | 'developer' | 'system';
     status: 'in_progress' | 'completed' | 'incomplete';
     type: 'message';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type MessageItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
@@ -1639,6 +1673,31 @@ export type ReasoningItem = {
         type: 'summary_text';
     }>;
     type: 'reasoning';
+};
+
+export type RecallRequest = {
+    limit?: number;
+    /**
+     * Search query.
+     */
+    query: string;
+};
+
+export type RecallResult = {
+    results: Array<{
+        /**
+         * The recall's own score; higher is a better match, 0 when the recall gives none (amendment, 2026-12-16, proposed).
+         */
+        score: number;
+        /**
+         * The kind of memory: fact or episode. It never names where the memory came from (amendment, 2026-12-16, proposed).
+         */
+        source: string;
+        /**
+         * The memory's text, passed through the gateway's memory redaction. A row whose text at any JSON decoding layer holds something the redactor removes comes back as `[REDACTED: withheld memory]`, as does a row whose JSON escapes cannot reach a fixed point within 64 decoding passes. A memory that the recall shortened to fit comes back as `[REDACTED: truncated memory]`, because a cut text cannot be checked for credentials (amendment, 2026-12-16, proposed).
+         */
+        text: string;
+    }>;
 };
 
 /**
@@ -3892,6 +3951,69 @@ export type SearchKnowledgeResponses = {
 };
 
 export type SearchKnowledgeResponse = SearchKnowledgeResponses[keyof SearchKnowledgeResponses];
+
+export type SearchMemoryData = {
+    body: RecallRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/memory/recall';
+};
+
+export type SearchMemoryErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type SearchMemoryError = SearchMemoryErrors[keyof SearchMemoryErrors];
+
+export type SearchMemoryResponses = {
+    /**
+     * Success
+     */
+    200: RecallResult;
+};
+
+export type SearchMemoryResponse = SearchMemoryResponses[keyof SearchMemoryResponses];
 
 export type CreateNotificationData = {
     body: CreateNotificationRequest;
