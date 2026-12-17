@@ -291,8 +291,9 @@ async def test_the_hand_off_waits_until_the_old_turn_has_unwound():
 
 @pytest.mark.asyncio
 async def test_a_request_queued_in_the_step_of_the_engine_s_turn_end_is_handed_off():
-    """Main #54282: the engine's own ``turn_end`` for this session ends a request-opened
-    turn before the quiet poll. A request queued in that step must not be left."""
+    """The engine's own ``turn_end`` for this session ends a request-opened turn before
+    the quiet poll. A request queued in that same step is handed off to the next turn,
+    so no request waits in the queue with no turn to read it."""
     from test_acp_observe_turn import _info
 
     from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START
