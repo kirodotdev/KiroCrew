@@ -1,0 +1,120 @@
+"""Summary fields: a model runs only when a summary's inputs changed."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from kiro_crew.artifact_store import dashboard_package as pkg
+from kiro_crew.artifact_store.model import ArtifactValidationError
+from kiro_crew.dashboard import page_summaries
+
+SRC = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'state': 'green'})\n"
+SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI is healthy."}
+
+
+def _canon(summaries: Any, refresh: Any = None) -> dict[str, Any]:
+    package = {
+        "kind": pkg.DASHBOARD_KIND,
+        "bound_to": "crewmate:ada",
+        "model": {
+            "types": {"ci": {"type": "object", "source": {"fold": "custom", "path": "latest.ci"}}}
+        },
+        "view": {"html": "<p>ci</p>"},
+        "theme": {"tokens": {}},
+        "refresh": (
+            refresh if refresh is not None else [{"type": "ci", "every_min": 10, "script": SRC}]
+        ),
+        "summaries": summaries,
+    }
+    return pkg.parse_package(json.dumps(package))
+
+
+def test_a_summary_is_stored_and_versioned_with_the_page():
+    stored = _canon([SUMMARY])
+    assert stored["summaries"] == [SUMMARY]
+    other = _canon([{**SUMMARY, "prompt": "Say it shorter."}])
+    assert pkg.layout_changed(pkg.dump_package(stored), pkg.dump_package(other))
+
+
+@pytest.mark.parametrize(
+    ("summary", "says"),
+    [
+        ({**SUMMARY, "from": ["tickets"]}, "not refresh types"),
+        ({**SUMMARY, "from": []}, "1 to 4"),
+        ({**SUMMARY, "name": "ci"}, "already a refresh type"),
+        ({**SUMMARY, "prompt": "x" * 401}, "1 to 400"),
+        ({**SUMMARY, "extra": 1}, "unknown key"),
+    ],
+)
+def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
+    with pytest.raises(ArtifactValidationError, match=says):
+        _canon([summary])
+
+
+# ── when a model runs ──
+
+
+@pytest.fixture
+def wired(monkeypatch, tmp_path):
+    """Bot ada's page has one summary over ``ci``; the model and the log are fakes."""
+    world: dict[str, Any] = {
+        "latest": {"ci": {"data": {"state": "green"}}},
+        "calls": [],
+        "now": 1000.0,
+    }
+    monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / page_summaries.BOOK_NAME)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
+    monkeypatch.setattr(page_summaries, "latest_records", lambda _slot: world["latest"])
+    monkeypatch.setattr(page_summaries.time, "time", lambda: world["now"])
+
+    async def summarize(_state, summary, inputs, _slot):
+        world["calls"].append(inputs)
+        return f"CI is {inputs['ci']['state']}."
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    monkeypatch.setattr(
+        page_summaries, "_record", lambda *a: world.setdefault("records", []).append(a[-1]) or True
+    )
+    return world
+
+
+def _tick() -> int:
+    return asyncio.run(page_summaries.run_due(None, "ada-bot", "ada", "slot-1"))
+
+
+def test_unchanged_inputs_run_no_model(wired) -> None:
+    assert _tick() == 1
+    wired["now"] += 3600
+    for _ in range(3):
+        assert _tick() == 0
+    assert len(wired["calls"]) == 1 and wired["records"] == ["CI is green."]
+
+
+def test_a_change_runs_the_model_once(wired) -> None:
+    _tick()
+    wired["now"] += 3600
+    wired["latest"] = {"ci": {"data": {"state": "red"}}}
+    assert _tick() == 1
+    assert _tick() == 0
+    assert wired["records"] == ["CI is green.", "CI is red."]
+
+
+def test_flapping_inputs_cost_one_run_per_window(wired) -> None:
+    _tick()
+    for i in range(6):  # green/red every minute, inside the floor
+        wired["now"] += 60
+        wired["latest"] = {"ci": {"data": {"state": "red" if i % 2 == 0 else "green"}}}
+        _tick()
+    assert len(wired["calls"]) == 1
+    wired["now"] += page_summaries.FLOOR_S
+    wired["latest"] = {"ci": {"data": {"state": "red"}}}
+    assert _tick() == 1 and wired["records"][-1] == "CI is red."
+
+
+def test_no_data_yet_runs_nothing(wired) -> None:
+    wired["latest"] = {}
+    assert _tick() == 0 and wired["calls"] == []

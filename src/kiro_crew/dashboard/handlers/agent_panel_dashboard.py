@@ -775,6 +775,9 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     refresh_sent = "refresh" in args
     if refresh_sent:
         package["refresh"] = args["refresh"]
+    summaries_sent = "summaries" in args
+    if summaries_sent:
+        package["summaries"] = args["summaries"]
     where = _credential_shaped_names(package)
     if where:
         # REFUSED HERE, before anything is written, and by the page's own rule. The
@@ -816,7 +819,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         return art, counts, parsed
 
     def _keep_stored_widgets(content: str, stored: dict[str, Any]) -> str:
-        """*content* with the stored package's ``widgets`` and ``refresh`` carried forward.
+        """*content* with the stored ``widgets``, ``refresh`` and ``summaries`` carried forward.
 
         Each is carried only when this save left its key out.
 
@@ -827,12 +830,14 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         """
         widgets = stored.get("widgets") if not widgets_sent else None
         refresh = stored.get("refresh") if not refresh_sent else None
-        if not widgets and not refresh:
+        summaries = stored.get("summaries") if not summaries_sent else None
+        if not widgets and not refresh and not summaries:
             return content
         merged = {
             **package,
             **({"widgets": widgets} if widgets else {}),
             **({"refresh": refresh} if refresh else {}),
+            **({"summaries": summaries} if summaries else {}),
         }
         try:
             return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
@@ -866,7 +871,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                     f"the dashboard package {existing!r} is not bound to you any more; "
                     "nothing was written -- save again"
                 )
-            if not (widgets_sent and refresh_sent):
+            if not (widgets_sent and refresh_sent and summaries_sent):
                 content = _keep_stored_widgets(content, stored)
             art = store.update(
                 existing,
