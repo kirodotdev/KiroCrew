@@ -5,7 +5,7 @@ author: dma9527
 created: 2026-12-17
 last-audited: 2026-12-17
 audited-at: dc9e7448f8
-doc-pr: null
+doc-pr: 54875
 implementation-prs: []
 tracking-issues: [54442]
 supersedes: []
