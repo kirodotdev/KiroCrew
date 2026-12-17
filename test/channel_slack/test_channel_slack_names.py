@@ -57,6 +57,15 @@ def _missing_scope() -> SlackApiError:
 BOLIN = {"id": "W1", "real_name": "Bolin Chen", "is_bot": False}
 
 
+def _settle(names: Names) -> None:
+    """Wait out every lookup still in flight, so a test's next step starts fresh."""
+    for cache in (names._users, names._convs):
+        with cache.lock:
+            running = list(cache.flight.values())
+        for done in running:
+            assert done.wait(5), "a lookup never finished"
+
+
 def _event(**data: Any) -> dict[str, Any]:
     base = {"conversation_id": "C1", "thread_id": "", "message_id": "m1", "user_id": "W1"}
     return {"data": {**base, "text": "hi", **data}}
@@ -157,6 +166,7 @@ def test_names_are_cached_until_the_ttl_runs_out() -> None:
     assert names.names("W1", "C1") == ("Bolin Chen", "general")
     assert names.names("W1", "C1") == ("Bolin Chen", "general")
     assert len(web.calls) == 2
+    _settle(names)
     clock.now += NAME_TTL_S + 1
     names.names("W1", "C1")
     assert len(web.calls) == 4
@@ -179,6 +189,7 @@ def test_an_error_or_missing_scope_falls_back_to_the_id() -> None:
     # The failure is kept for a short while, so a missing scope is not asked per message.
     names.names("W1", "G1")
     assert len(web.calls) == 2
+    _settle(names)
     clock.now += ERROR_TTL_S + 1
     names.names("W1", "G1")
     assert len(web.calls) == 4
@@ -219,25 +230,57 @@ def test_a_slow_lookup_never_holds_the_message() -> None:
     assert web.calls == [("users.info", "W1")]  # one lookup in flight, never two
 
 
-def test_a_journaled_message_carries_its_names(tmp_path: Path) -> None:
+def test_a_live_event_never_waits_and_the_next_one_is_named(tmp_path: Path) -> None:
+    # The ack follows the journal write, so a live event takes cached names only;
+    # its lookups fill the cache for the next event.
+    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
+    feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
+    gate = threading.Event()
+
+    class _Held(_Web):
+        def users_info(self, user: str) -> dict[str, Any]:
+            assert gate.wait(5), "the test never let the lookup answer"
+            return super().users_info(user)
+
+        def conversations_info(self, channel: str) -> dict[str, Any]:
+            assert gate.wait(5), "the test never let the lookup answer"
+            return super().conversations_info(channel)
+
+    feed.web = _Held({"W1": BOLIN}, {"C1": {"id": "C1", "name": "general"}})  # type: ignore[assignment]
+    client = SimpleNamespace(send_socket_mode_response=lambda r: None)
+    for n in (1, 2):
+        req = SimpleNamespace(
+            type="events_api",
+            envelope_id=f"e{n}",
+            retry_attempt=0,
+            payload={"event": {"type": "message", "channel": "C1", "user": "W1", "ts": f"{n}.0"}},
+        )
+        feed._on_request(client, req)  # type: ignore[arg-type]
+        gate.set()  # the first event is journaled; its lookups may now answer
+        _settle(feed.names)
+    first, second = (r["message"] for r in feed._rows)
+    assert "user_name" not in first and "conversation_name" not in first
+    assert (second["user"], second["user_name"]) == ("W1", "Bolin Chen")
+    assert (second["conversation"], second["conversation_name"]) == ("C1", "general")
+
+
+def test_a_backfilled_message_waits_for_its_names(tmp_path: Path) -> None:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
     feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
     feed.web = _Web({"W1": BOLIN}, {"C1": {"id": "C1", "name": "general"}})  # type: ignore[assignment]
-    client = SimpleNamespace(send_socket_mode_response=lambda r: None)
-    req = SimpleNamespace(
-        type="events_api",
-        envelope_id="e1",
-        retry_attempt=0,
-        payload={"event": {"type": "message", "channel": "C1", "user": "W1", "ts": "5.0"}},
-    )
-    feed._on_request(client, req)  # type: ignore[arg-type]
+    said = {"type": "message", "user": "W1", "text": "hi", "ts": "105.0"}
+    feed._read_pages("history", "C1", "100.0", lambda cur: {"messages": [said]})
     m = feed._rows[0]["message"]
-    assert (m["user"], m["user_name"], m["conversation"], m["conversation_name"]) == (
-        "W1",
-        "Bolin Chen",
-        "C1",
-        "general",
-    )
+    assert (m["user_name"], m["conversation_name"]) == ("Bolin Chen", "general")
+
+
+def test_a_dm_is_named_from_the_name_its_person_was_learned_by() -> None:
+    # No users:read: the DM's person is named from the name a message carried.
+    web = _Web({"W1": _missing_scope()}, {"D1": {"id": "D1", "is_im": True, "user": "W1"}})
+    names = Names(lambda: web)
+    names.learn("W1", "Bolin Chen")
+    assert names.names("W1", "D1") == ("Bolin Chen", "Bolin Chen")
+    assert web.calls == [("conversations.info", "D1")]
 
 
 def test_a_message_that_carries_its_author_profile_needs_no_lookup(tmp_path: Path) -> None:

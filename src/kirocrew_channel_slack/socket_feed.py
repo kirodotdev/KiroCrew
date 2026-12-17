@@ -374,7 +374,8 @@ class SocketFeed:
         elif req.type == "interactive":
             rows = interactive_updates(req.payload)
         for row in rows:
-            new = self.take(row[0], self._with_names(row[1]))
+            # Cached names only: the ack below must not wait on a lookup.
+            new = self.take(row[0], self._with_names(row[1], wait_s=0.0))
             self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
         # Acked only after the journal write: a crash before this line makes Slack retry.
         client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
@@ -614,7 +615,7 @@ class SocketFeed:
             return True  # fail closed: a bot not listed by id is never heard
         return bool(info.get("is_bot")) or user == "USLACKBOT"
 
-    def _with_names(self, msg: dict[str, Any]) -> dict[str, Any]:
+    def _with_names(self, msg: dict[str, Any], wait_s: float | None = None) -> dict[str, Any]:
         """*msg* with the sender's and the conversation's names, when known in time.
 
         For memory and addressing only: every check reads the ids.
@@ -626,7 +627,7 @@ class SocketFeed:
 
             self.names.learn(str(msg.get("user") or ""), display_name(msg["user_name"]))
         user = "" if msg.get("user_name") else str(msg.get("user") or "")
-        who, where = self.names.names(user, str(msg.get("conversation") or ""))
+        who, where = self.names.names(user, str(msg.get("conversation") or ""), wait_s)
         if who:
             msg["user_name"] = who
         if where:

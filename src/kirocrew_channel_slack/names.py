@@ -11,9 +11,11 @@ and that name is learned for the id (:meth:`Names.learn`), so the same person's
 reactions, clicks and profile-less posts are named without ``users:read`` too.
 Both lookups are cached with a TTL; the bot check reuses a successful ``users.info``
 answer and asks Slack again past a cached failure (that backoff is for names only).
-A learned name never answers the bot check. A lookup never holds delivery up: it runs on its own thread, and a message
-whose name is not back within :data:`LOOKUP_WAIT_S` goes out with the id alone (the
-cache fills for the next one). Any error, a missing scope included, answers no name.
+A learned name never answers the bot check. A lookup never holds delivery up: it
+runs on its own thread. A live Socket Mode event takes only the names already cached
+(its ack must not wait), and a backfilled message waits at most
+:data:`LOOKUP_WAIT_S`; either then goes out with the id alone when a name is
+missing, and the cache fills for the next one. Any error, a missing scope included, answers no name.
 """
 
 from __future__ import annotations
@@ -132,8 +134,10 @@ class Names:
             self._convs.put(conv, "", ERROR_TTL_S)
             return ""
         if ch.get("is_im"):
-            info = self.user_info(str(ch.get("user") or ""))
-            name = user_label(info) if info else ""
+            # The person's name as a sender would get it: cached or learned first,
+            # and a failed lookup's backoff holds here too.
+            person = str(ch.get("user") or "")
+            name = self._known_user(person) or (self._user_name(person) if person else "")
         else:
             name = str(ch.get("name") or "")
         self._convs.put(conv, name, NAME_TTL_S if name else ERROR_TTL_S)
@@ -174,9 +178,13 @@ class Names:
         hit, answer = cache.get(key)
         return _shown(answer) if hit else ""
 
-    def names(self, user: str, conv: str) -> tuple[str, str]:
-        """(the sender's name, the conversation's name), each "" when not known in time."""
-        until = time.monotonic() + self.wait_s
+    def names(self, user: str, conv: str, wait_s: float | None = None) -> tuple[str, str]:
+        """(the sender's name, the conversation's name), each "" when not known in time.
+
+        *wait_s* (default :data:`LOOKUP_WAIT_S`) bounds the wait; 0 answers from the
+        caches alone and starts the missing lookups for the next message.
+        """
+        until = time.monotonic() + (self.wait_s if wait_s is None else wait_s)
         known = self._known_user(user) if user else ""
         if known:
             user = ""  # named already: no lookup
