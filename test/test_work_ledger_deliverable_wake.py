@@ -232,7 +232,20 @@ def test_a_waking_report_that_adds_a_deliverable_pushes_once_through_the_window(
 
 @pytest.mark.parametrize(
     "ref",
-    [r"\\fileserver\share\shots\a.png", r"C:\shots\a.png", "/tmp/a.png", "https://x.test/v"],
+    [
+        r"\\fileserver\share\shots\a.png",
+        r"C:\shots\a.png",
+        "/tmp/a.png",
+        "https://x.test/v",
+        # A signed link whose signature the route redacted before the check.
+        "https://b.test/v.mp4?X-Sig=[REDACTED: credential]",
+    ],
 )
 def test_absolute_paths_of_each_platform_and_urls_are_accepted(ref):
     assert work_ledger._require_deliverables([ref]) == [ref]
+
+
+def test_a_url_with_no_host_or_a_space_in_its_host_is_refused():
+    for ref in ["https:///v", "https://", "https://a b/v"]:
+        with pytest.raises(work_ledger.WorkLedgerError):
+            work_ledger._require_deliverables([ref])
