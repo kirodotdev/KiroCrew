@@ -109,7 +109,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
               <ChevronDown size={10} className="shrink-0 opacity-70" />
             </Btn>
           </DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="end" className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))]">
+          <DropdownMenuContent side="top" align="end" className="min-w-[min(240px,calc(100vw-16px))] max-w-[min(420px,calc(100vw-2rem))]">
             {/* A tier runs this call now and saves the allow: each choice says both. */}
             {exact && !notOwner && <TierItem tier="exact" label={i18nT('components.softConfirm.always_exact')} detail={exact} onSelect={() => allow('exact')} />}
             {root && !notOwner && <TierItem tier="root" label={i18nT('components.softConfirm.always_root')} detail={root} onSelect={() => allow('root')} />}

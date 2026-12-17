@@ -418,7 +418,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         {/* The width cap is viewport-aware: a flat max-w overflows a narrow screen
             (measured at 320px, the menu reached 440px and ran off the right edge),
             which hides the very label this menu exists to make readable. */}
-        <DropdownMenuContent side="top" align="end" className="min-w-[220px] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
+        <DropdownMenuContent side="top" align="end" className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
           {/* Every row also runs the pending call, which the open menu covers
               on the approval card (a browser site grant's op and arguments):
               printed first, as the timed menu prints it. Only the card passes

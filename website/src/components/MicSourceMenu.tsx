@@ -219,7 +219,7 @@ export default function MicSourceMenu({ deviceLabel, activeDeviceId, onSelect, r
                 : { top: rect.top + 4, maxHeight: Math.max(160, below) }),
             }
           })()}
-          className="z-[9999] min-w-[246px] max-w-[320px] p-[5px] rounded-lg bg-bg-elevated border border-border-strong shadow-xl overflow-y-auto"
+          className="z-[9999] min-w-[min(246px,calc(100vw-16px))] max-w-[min(320px,calc(100vw-16px))] p-[5px] rounded-lg bg-bg-elevated border border-border-strong shadow-xl overflow-y-auto"
         >
           <div className="px-2 pt-1 pb-1.5 text-[10.5px] font-mono font-semibold tracking-wide text-muted">
             {i18nT('components.micSourceMenu.input_source')}

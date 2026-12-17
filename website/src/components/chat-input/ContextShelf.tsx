@@ -357,7 +357,7 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
         side="top"
         align="end"
         sideOffset={4}
-        className="w-52"
+        className="w-[min(13rem,calc(100vw-16px))]"
         data-testid="context-usage-popover"
       >
                 <div className="flex items-center justify-between mb-2">

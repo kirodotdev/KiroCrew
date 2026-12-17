@@ -467,7 +467,7 @@ export default function OnboardingFlow({
   const completeFlow = useCallback(() => { void finish(false) }, [finish])
 
   const positionFor = useCallback((navId: string) => {
-    // Popover is w-[288px]; keep it fully on-screen with a small margin so the
+    // Popover is at most 288px (w-[min(288px,calc(100vw-24px))]); keep it fully on-screen with a small margin so the
     // controls stay reachable even when the rail is collapsed/unmounted (mobile).
     const POP_W = 288
     const M = 12
@@ -881,7 +881,7 @@ export default function OnboardingFlow({
   const isLastPop = step === LAST_STEP
 
   return <OverlayPortal>
-    <div className="fixed z-[120] w-[288px] animate-rise" style={{ left: coords.left, top: coords.top }}>
+    <div className="fixed z-[120] w-[min(288px,calc(100vw-24px))] max-h-[calc(100dvh-24px)] overflow-y-auto animate-rise" style={{ left: coords.left, top: coords.top }}>
       <div
         className="relative bg-card border border-accent p-5"
         style={{ boxShadow: RING_SHADOW, borderRadius: '0px 24px 24px 24px' }}
@@ -899,7 +899,7 @@ export default function OnboardingFlow({
               : i18nT('components.onboardingFlow.pop_chat_body_sign_in_first'))
             : i18nT(POP_BODY_KEY[pop.navId])}
         </p>
-        <div className="flex items-center mt-[18px]">
+        <div className="flex flex-wrap items-center gap-y-2 mt-[18px]">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (
               <span
