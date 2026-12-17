@@ -339,11 +339,11 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# main b65179159326 value for docs/configuration.md (the other docs below fc7d4e9b58a's; the rest a0c32180523's): sha256 of `git show a0c32180523:src/kiro_crew/<path>`;
-# config/prompt.md is 3b5a03a20bf's; docs/subagents.md is 41bd444e32e's; docs/agent-spec-fields.md,
-# docs/session-control.md, docs/work-ledger.md and
-# builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's; docs/configuration.md is
-# a85b31e8927's.
+# Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md and
+# docs/configuration.md are main 154813024a0c's (their last main commits are 4cc2a9351e3 and
+# 0b9c5b4b0df); config/prompt.md is 3b5a03a20bf's; docs/subagents.md is 41bd444e32e's;
+# docs/session-control.md, docs/work-ledger.md and builtin_skills/goal-conductor/SKILL.md are
+# a3ac3685ab4's; the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "2bd45f40d0ebe6cebc822705bb1e3f421e2ba97ea2160fec30b62ab251846cd5",
@@ -353,8 +353,8 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "5a7f1a6dd07c3ff1cf35ef4598218468b0a5c93dcffbbb5630a66daec5329a12",
-    "docs/configuration.md": "3e99e772bdb951b0f180afbee0997963ce71ec84f8f4cd3c9d2b56e2056b71c2",
+    "docs/agent-spec-fields.md": "5b838dee1f92d56237f9f7f180e24cd392491dd2e2d1c394c7cdda6b17561587",
+    "docs/configuration.md": "e68b93e7d987cb661b57a7f932513ff811d8ff725e6ce122214275146ff0a5ad",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "9cd068fe5d9de241a7a5f63b51ac87922d211dd21ed61530beae264d9fd23304",
     "docs/session-control.md": "8a01c8b03082670eaf545ebf9dc89ad65bf4cc265cee83d6430d744e56174792",

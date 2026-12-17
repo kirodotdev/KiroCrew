@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "5bbdcb95035f"
+MAIN_BASE = "154813024a0c"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -31,6 +31,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.acp.turn_park": "L6b",
     "kiro_crew.agent_budget": "L0",
     "kiro_crew.agent_budget_price": "L3",
+    "kiro_crew.agent_budget_records": "L0",
     "kiro_crew.agent_sdk.kas_mcp_sessions": "L5b-1",
     "kiro_crew.agent_sdk.person_background": "L6b",
     "kiro_crew.automated_mcp_scope": "L5b-2",
@@ -455,7 +456,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew._durable_vouch", "forget_durable_vouch"),
         ("kiro_crew.crew_log.projection_readers", "_read_workers_locked"),
         ("kiro_crew.dashboard.chat_turn.native_cards", "_on_subagent_list"),
-        ("kiro_crew.kiro_prerequisite_identity_tracking", "read_spawn_identity"),
         ("kiro_crew.messaging.dispatch_admission", "person_turn_kwargs"),
         ("kiro_crew.acp.session_provider_mcp_reinject", "_apply_pending_mcp_reinjection"),
         (
@@ -518,7 +518,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.runtime_reader_loop", "_reader_loop"),
         ("kiro_crew.acp.runtime_session_create", "_finish_create_session"),
         ("kiro_crew.acp.runtime_session_create", "create_session"),
-        ("kiro_crew.acp.runtime_session_create", "revoked_on_failed_start.wrapper"),
+        ("kiro_crew.mcp_gateway.manager_http_regrant", "revoked_on_failed_start.wrapper"),
         ("kiro_crew.acp.runtime_session_load", "_wait_managed_mcp"),
         ("kiro_crew.acp.runtime_session_load", "load_session"),
         ("kiro_crew.acp.runtime_session_registry", "evict_session"),
@@ -961,6 +961,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/adaptive/controller.py": "L7b",
     "src/kiro_crew/agent_budget.py": "L0",
     "src/kiro_crew/agent_budget_price.py": "L3",
+    "src/kiro_crew/agent_budget_records.py": "L0",
     "src/kiro_crew/agent_discovery_parts/agent_roster.py": "L4",
     "src/kiro_crew/agent_materialization/conductor_agents.py": "L2",
     "src/kiro_crew/agent_materialization/managed_mcp.py": "L1",
