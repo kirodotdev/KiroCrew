@@ -42,7 +42,7 @@ kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclai
 kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
-kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows); the text form exits 1 when journalctl fails
 kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 

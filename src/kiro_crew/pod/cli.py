@@ -1722,10 +1722,34 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
         # wrapper route stdout/stderr to files and recent_journal tails them.
         print(rt.recent_journal(cfg, name, args.lines))
         return
-    subprocess.run(
-        ["journalctl", "--user", "-u", rt.pod_unit(cfg, name), "-n", str(args.lines), "--no-pager"],
-        env=rt._systemctl_env(),
-    )
+    try:
+        cp = subprocess.run(
+            [
+                "journalctl",
+                "--user",
+                "-u",
+                rt.pod_unit(cfg, name),
+                "-n",
+                str(args.lines),
+                "--no-pager",
+            ],
+            env=rt._systemctl_env(),
+        )
+    except OSError as exc:
+        _die(
+            f"could not run journalctl to read the journal of pod {name!r} ({exc.strerror or exc})"
+        )
+    if cp.returncode == -13:
+        # Killed by SIGPIPE (a literal: Windows has no signal.SIGPIPE): the reader closed
+        # the pipe (`pod logs x | head`) after the tail it wanted arrived.
+        return
+    if cp.returncode < 0:
+        _die(
+            f"journalctl was killed by signal {-cp.returncode} reading the journal of pod {name!r}"
+        )
+    if cp.returncode != 0:
+        # journalctl printed its own reason on stderr; the exit says it failed.
+        _die(f"journalctl exited {cp.returncode} reading the journal of pod {name!r}")
 
 
 def _install(cfg: PodConfig, args: argparse.Namespace) -> None:
