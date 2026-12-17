@@ -358,7 +358,10 @@ async def api_file_raw(request: web.Request) -> web.Response:
         "Content-Disposition": f"inline; filename*=UTF-8''{safe_name}",
     }
     if content_type == "image/svg+xml":
-        headers["Content-Security-Policy"] = "script-src 'none'; style-src 'unsafe-inline'"
+        # `sandbox` and `form-action 'none'` keep a form or link in the markup inert too.
+        headers["Content-Security-Policy"] = (
+            "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
+        )
     return web.Response(body=data, headers=headers)
 
 
