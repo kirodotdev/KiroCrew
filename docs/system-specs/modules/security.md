@@ -491,9 +491,13 @@ gets the glob exception: `--agent-sop-filter foo/*` and `--agent-sop-filter=foo/
 are name patterns. The value must contain an unescaped `*`, `?` or complete bracket
 class and no internal whitespace. Explicit relative roots (`./`, `../` and their
 backslash forms), folder placeholders, and `.` / `..` / `~` still take precedence.
-Positional arguments, other flags' values, command lines and all env values keep the
+Positional arguments, other flags' values, command lines and env values keep the
 usual path rule. For example, `java -cp lib/* com.example.McpServer` stays per chat
-because `lib/*` is relative to the chat's folder. The one command line read word by
+because `lib/*` is relative to the chat's folder. One exception is an arg or env
+value, or the value after a flag's `=`, that is a JSON array or object of at most
+`_JSON_VALUE_MAX_CHARS` characters: it is read by the strings it holds, object keys
+included, each by the usual path rule. Text that does not parse as JSON, or is
+longer, keeps the usual rule. The one command line read word by
 word is `sh` or `dash` running `-c 'exec <fixed path> ...'`, in the exact shape
 `mcp-shareability.md` states.
 A per-server share that restarts the broker resets open chats even with
