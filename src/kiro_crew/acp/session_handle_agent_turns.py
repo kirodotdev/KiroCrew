@@ -78,7 +78,7 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
         #: Whether a child's *frame* is queued here between turns, for a turn its
         #: handle reads; None while unwatched. The runtime asks before routing it,
         #: so a request no turn will read is answered fail-closed instead.
-        self.opens_turn: Callable[[JsonRpcMessage], bool] | None = None
+        self.opens_turn: Callable[..., bool] | None = None
         #: Only a permission request opens a turn (``ACP_BACKENDS_REQUEST_STARTED_TURNS``).
         self.requests_only = requests_only
         #: What a cancelled turn left queued (``note_left``): the next drain answers it,
@@ -195,19 +195,21 @@ def watch_agent_turns(self: AcpSessionHandle, callback: Callable[[], None] | Non
         # child's request queued between turns opens none by itself. Only a wake
         # turn already pending will read it; otherwise the runtime answers it
         # fail-closed, as for any session with no reader.
-        queue.opens_turn = lambda _msg: (
+        queue.opens_turn = lambda _msg=None: (
             self._abandoned_prompt_id is None and self._agent_turn_start is not None
         )
     elif queue.requests_only:
-        queue.opens_turn = lambda msg: (
-            self._abandoned_prompt_id is None and queue.kept_between_turns(msg)
+        queue.opens_turn = lambda msg=None: self._abandoned_prompt_id is None and (
+            msg is None or queue.kept_between_turns(msg)
         )
     else:
-        queue.opens_turn = lambda _msg: self._abandoned_prompt_id is None
+        queue.opens_turn = lambda _msg=None: self._abandoned_prompt_id is None
     return True
 
 
-def new_session_queue(runtime: object, kas_jobs: bool, queue: asyncio.Queue) -> asyncio.Queue:  # type: ignore[type-arg]
+def new_session_queue(
+    runtime: object, kas_jobs: bool, queue: asyncio.Queue  # type: ignore[type-arg]
+) -> asyncio.Queue:  # type: ignore[type-arg]
     """*queue*, :func:`frame_queue_for`'s answer, or a KAS session's ``requests_only`` one.
 
     A :class:`RequestsOnlyTurnQueue` only with the runtime fabric on, for a backend in
@@ -217,7 +219,8 @@ def new_session_queue(runtime: object, kas_jobs: bool, queue: asyncio.Queue) -> 
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_REQUEST_STARTED_TURNS as REQUEST_STARTED
 
-    if kas_jobs or getattr(getattr(runtime, "_harness", None), "per_session_state", False) is True:
+    per_session_state = getattr(getattr(runtime, "_harness", None), "per_session_state", False)
+    if kas_jobs or per_session_state is True:
         return queue
     from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -266,7 +269,7 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
 
 
 def _note_requested_turn(
-    self: AcpSessionHandle, queue: AgentTurnQueue, msg: JsonRpcMessage
+    handle: AcpSessionHandle, queue: AgentTurnQueue, msg: JsonRpcMessage
 ) -> None:
     """:func:`_note_queued_frame` on a ``requests_only`` queue: a permission request opens.
 
@@ -275,19 +278,19 @@ def _note_requested_turn(
     left, so it starts nothing.
     """
     if (
-        self._agent_turn_start is not None
-        or not self._turn_done.is_set()
-        or self._awaited_responses
-        or self._abandoned_prompt_id is not None
-        or not _starts_agent_turn(msg, str(getattr(self._runtime, "acp_backend", "") or ""))
+        handle._agent_turn_start is not None
+        or not handle._turn_done.is_set()
+        or handle._awaited_responses
+        or handle._abandoned_prompt_id is not None
+        or not _starts_agent_turn(msg, str(getattr(handle._runtime, "acp_backend", "") or ""))
         or not queue.opens_turn_on(msg)
     ):
         return
     start = queue.oldest()
     if start is None:
         return
-    self._agent_turn_start = start
-    callback = self._on_agent_turn
+    handle._agent_turn_start = start
+    callback = handle._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
 

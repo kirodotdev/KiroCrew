@@ -37,7 +37,11 @@ from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, ToolCallState
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue
-from kiro_crew.acp.session_handle_agent_turns import AgentTurnQueue, new_session_queue
+from kiro_crew.acp.session_handle_agent_turns import (
+    AgentTurnQueue,
+    frame_queue_for,
+    new_session_queue,
+)
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -92,7 +96,7 @@ def _step_text() -> dict:
 def _kas_parent(*, watched: bool):
     rt, reader, proc = _make_runtime()
     rt._acp_backend = ACP_BACKEND_KAS
-    queue = new_session_queue(rt)
+    queue = new_session_queue(rt, False, frame_queue_for(False, False))
     rt._session_queues[PARENT] = queue
     handle = AcpSessionHandle(PARENT, queue, rt)
     calls: list[str] = []
@@ -104,12 +108,12 @@ def _kas_parent(*, watched: bool):
 def test_a_kas_session_gets_a_requests_only_queue_and_kiro_a_plain_one():
     rt, _reader, _proc = _make_runtime()
     rt._acp_backend = ACP_BACKEND_KAS
-    queue = new_session_queue(rt)
+    queue = new_session_queue(rt, False, frame_queue_for(False, False))
     assert isinstance(queue, AgentTurnQueue) and queue.requests_only
     # Main's parkable frame queue too, so an idle KAS session drops superseded state.
     assert isinstance(queue, SessionFrameQueue)
     rt._acp_backend = ACP_BACKEND_KIRO
-    assert type(new_session_queue(rt)) is SessionFrameQueue
+    assert type(new_session_queue(rt, False, frame_queue_for(False, False))) is SessionFrameQueue
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
@@ -1032,7 +1036,7 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
     idle, want_text, want_completes = _OBSERVED[case]
     bound = _OBSERVE_BOUND_S
     rt, reader, _proc = _kas_runtime()
-    queue = new_session_queue(rt)
+    queue = new_session_queue(rt, False, frame_queue_for(False, False))
     rt._session_queues["sA"] = queue
     handle = AcpSessionHandle("sA", queue, rt)
     task = asyncio.ensure_future(rt._reader_loop())
