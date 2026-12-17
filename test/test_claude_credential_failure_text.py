@@ -1,6 +1,6 @@
 """claude's credential failure, sent as reply text just before the prompt's error.
 
-claude-agent-acp 0.113.0 forwards Claude Code's synthetic API-error message as an
+claude-agent-acp 0.115.0 forwards Claude Code's synthetic API-error message as an
 ``agent_message_chunk`` and 2 ms later fails the prompt
 (``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``). The two live captures are replayed
 through ``AcpClient.stream_events``: the text is no reply, it rides on the error,
