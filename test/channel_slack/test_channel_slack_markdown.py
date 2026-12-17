@@ -130,3 +130,54 @@ def test_a_block_slack_refuses_is_posted_as_its_text(
     monkeypatch.setattr(fake, "api", refuse_blocks)
     _call(mcp, "send_message", conversation="C1", text=TABLE)
     assert _posted(fake)[0]["text"] == TABLE and _posted(fake)[0]["blocks"] is None
+
+
+def test_a_cut_falls_between_paragraphs() -> None:
+    paras = ["p%d " % n + "w" * 40 + "\n\n" for n in range(6)]
+    parts = slack_md.split("".join(paras), limit=100)
+    assert "".join(p for p, _ in parts) == "".join(paras)
+    assert all(p.startswith("p") and p.endswith("\n\n") for p, _ in parts)
+
+
+def test_a_code_fence_is_never_cut() -> None:
+    fence = "```python\n" + "x = 1\n" * 10 + "```\n"
+    text = "intro " + "w" * 60 + "\n\n" + fence + "after\n"
+    parts = slack_md.split(text, limit=100)
+    assert "".join(p for p, _ in parts) == text
+    assert any(p.startswith(fence) for p, _ in parts)
+    assert all(p.count("```") % 2 == 0 for p, _ in parts)
+
+
+def test_a_table_is_never_cut() -> None:
+    table = "| a | b |\n| - | - |\n" + "| 1 | 2 |\n" * 8
+    text = "intro " + "w" * 60 + "\n\n" + table + "\nafter\n"
+    # The table and its blank line are 101 characters, so it goes alone, blank line dropped.
+    assert slack_md.split(text, limit=100) == [
+        ("intro " + "w" * 60 + "\n\n", True),
+        (table, True),
+        ("after\n", True),
+    ]
+
+
+def test_a_fence_past_the_cap_is_closed_and_reopened_in_each_part() -> None:
+    fence = "```sh\n" + "echo hello world\n" * 20 + "```\n"
+    parts = slack_md.split(fence, limit=100)
+    assert len(parts) > 1
+    for part, block in parts:
+        assert block and len(part) <= 100
+        assert part.startswith("```sh\n") and part.endswith("\n```\n")
+    body = "".join(p[len("```sh\n") : -len("```\n")] for p, _ in parts)
+    assert body == "echo hello world\n" * 20
+
+
+def test_a_table_past_the_cap_is_posted_as_text_cut_at_rows(slack) -> None:
+    fake, mcp = slack
+    table = "| a | b |\n| - | - |\n" + ("| " + "v" * 100 + " | 2 |\n") * 150
+    _call(mcp, "send_message", conversation="C1", text="before\n\n" + table + "\nafter")
+    posted = _posted(fake)
+    assert [m["text"] for m in posted][0] == "before\n\n"
+    rows = [m for m in posted if m["text"].startswith("|")]
+    assert len(rows) == 2 and all(m["blocks"] is None for m in rows)
+    assert all(m["text"].endswith("|\n") for m in rows)
+    assert "".join(m["text"] for m in rows) == table
+    assert posted[-1]["text"] == "after" and posted[-1]["blocks"]

@@ -3,8 +3,9 @@
 A ``markdown`` block renders standard Markdown, tables included, where a plain
 ``text`` field is Slack's own mrkdwn (no tables, no headings, ``*bold*``). Slack caps
 all ``markdown`` blocks of one payload at 12,000 characters together, so a longer
-text is cut into several posts, each carrying the same part as its ``text``
-fallback, which notifications, search and clients without blocks read.
+text is cut into several posts between paragraphs, code fences and tables (see
+:func:`split`), each carrying the same part as its ``text`` fallback, which
+notifications, search and clients without blocks read.
 """
 
 from __future__ import annotations
@@ -52,20 +53,112 @@ def to_markdown(text: str) -> str:
     return "".join(out)
 
 
-def split(text: str, limit: int = MARKDOWN_MAX) -> list[str]:
-    """*text* cut into parts of at most *limit* characters, at a line break when one fits.
+#: A fence's opening line: three or more backticks or tildes, then an info string.
+_FENCE = re.compile(r"^\s*(```+|~~~+)")
 
-    shortcut: a cut can fall inside a table or a code fence, which then renders
-    broken in both parts; cut on block boundaries if long tables become common.
+
+def _is_row(line: str) -> bool:
+    return line.lstrip().startswith("|")
+
+
+def _units(text: str) -> list[tuple[str, str]]:
+    """*text* as ``(kind, chunk)`` units a cut may fall between, in order.
+
+    A kind is ``fence`` (a fenced code block, open to its closing fence or the end),
+    ``table`` (consecutive lines that start with ``|``) or ``text`` (a paragraph).
+    The blank lines after a unit belong to it, so the units join back to *text*.
     """
+    lines = text.splitlines(keepends=True)
+    units: list[tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        fence = _FENCE.match(lines[i])
+        j = i + 1
+        if fence:
+            kind = "fence"
+            while j < len(lines) and not lines[j].lstrip().startswith(fence.group(1)):
+                j += 1
+            j = min(j + 1, len(lines))
+        elif _is_row(lines[i]):
+            kind = "table"
+            while j < len(lines) and _is_row(lines[j]):
+                j += 1
+        else:
+            kind = "text"
+            while (
+                j < len(lines)
+                and lines[j].strip()
+                and lines[i].strip()
+                and not _FENCE.match(lines[j])
+                and not _is_row(lines[j])
+            ):
+                j += 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        units.append((kind, "".join(lines[i:j])))
+        i = j
+    return units
+
+
+def _cut(text: str, limit: int) -> list[str]:
+    """*text* cut into parts of at most *limit* characters, at a line break when one fits."""
     parts: list[str] = []
     while len(text) > limit:
         cut = text.rfind("\n", 0, limit)
         cut = cut + 1 if cut > 0 else limit
         parts.append(text[:cut])
         text = text[cut:]
-    if text or not parts:
+    if text:
         parts.append(text)
+    return parts
+
+
+def _refence(fence: str, limit: int) -> list[str]:
+    """A fenced block too long for one part, as several blocks each closed and reopened."""
+    opener, _, body = fence.partition("\n")
+    marker = _FENCE.match(opener).group(1)  # type: ignore[union-attr]
+    opener += "\n"
+    closer = marker + "\n"
+    lines = body.splitlines(keepends=True)
+    while lines and not lines[-1].strip():
+        lines.pop()  # the blank lines after the block
+    if lines and lines[-1].lstrip().startswith(marker):
+        lines.pop()
+    budget = max(1, limit - len(opener) - len(closer) - 1)
+    inner = "".join(lines)
+    return [opener + piece.rstrip("\n") + "\n" + closer for piece in _cut(inner, budget)]
+
+
+def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
+    """*text* as ``(part, as_block)`` posts of at most *limit* characters each.
+
+    A cut falls between paragraphs, code fences and tables, never inside one. A
+    single unit past *limit* is cut on its own: a fence into several fences, a
+    paragraph at line breaks, and a table at row breaks into posts sent as text
+    (``as_block`` false), since a table cut in two has no header in its second half.
+    """
+    parts: list[tuple[str, bool]] = []
+    current = ""
+    for kind, unit in _units(text):
+        if len(current) + len(unit) <= limit:
+            current += unit
+            continue
+        if current:
+            parts.append((current, True))
+            current = ""
+        if len(unit) <= limit:
+            current = unit
+            continue
+        # From here the unit is a post or posts of its own: no blank lines after it.
+        unit = unit.rstrip("\n") + "\n"
+        if len(unit) <= limit:
+            parts.append((unit, True))
+        elif kind == "fence":
+            parts.extend((piece, True) for piece in _refence(unit, limit))
+        else:
+            parts.extend((piece, kind != "table") for piece in _cut(unit, limit))
+    if current or not parts:
+        parts.append((current, True))
     return parts
 
 
@@ -74,8 +167,12 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
     if check_format(fmt) == FORMAT_MRKDWN:
         return [{"text": text}]
     return [
-        {"text": part, "blocks": [{"type": "markdown", "text": part}]}
-        for part in split(to_markdown(text))
+        (
+            {"text": part, "blocks": [{"type": "markdown", "text": part}]}
+            if as_block
+            else {"text": part}
+        )
+        for part, as_block in split(to_markdown(text))
     ]
 
 

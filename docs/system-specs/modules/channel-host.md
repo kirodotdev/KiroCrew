@@ -37,8 +37,11 @@ Kit `markdown` block, so standard Markdown and pipe tables render, with the same
 in `text` for notifications, search and clients without blocks (`markdown.py`). An
 mrkdwn `<url|label>` link becomes `[label](url)` outside code; `<@U…>`, `<#C…>` and
 `<!here>` pass unchanged. Slack caps a payload's `markdown` blocks at 12,000
-characters, so a longer post is cut at line breaks into several messages in the
-same place (`message_ids` lists them), and a longer edit goes out as mrkdwn `text`.
+characters, so a longer post is cut into several messages in the same place
+(`message_ids` lists them), and a longer edit goes out as mrkdwn `text`. A cut falls
+between paragraphs, fenced code blocks and pipe tables, never inside one: a fence
+past the cap is closed and reopened in each part, and a table past it is posted as
+mrkdwn `text`, cut at rows, since its second half would have no header row.
 A block Slack refuses (`invalid_blocks`, `invalid_blocks_format`) is sent again as
 its text alone. `format: "mrkdwn"` on any of the three sends classic text with no
 blocks; an edit sent so drops the message's blocks.
