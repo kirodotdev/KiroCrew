@@ -233,10 +233,11 @@ See [Memory across surfaces and channels](#memory-across-surfaces-and-channels).
 
 Everything above is Kiro Crew's memory. The KAS engine keeps a SEPARATE local
 store of the host's own memories, which Kiro Crew never writes. Two readers reach
-it, both through the engine: a recalling chat, inside its session, and the Memory
-page's Kiro Memory source.
+it, both through the engine: a recalling chat, inside its session, and the three
+owner-only read routes below. No page reads those routes yet; the Memory page's
+Kiro Memory row is a later phase of the RFC.
 
-**The Memory page's Kiro Memory source** (`dashboard/handlers/memory_kiro.py`,
+**The Kiro Memory read routes** (`dashboard/handlers/memory_kiro.py`,
 `dashboard/kiro_memory_engine.py`; design in
 [the RFC in #50392](https://github.com/kirodotdev/KiroCrew/pull/50392)).
 Three owner-only GET routes, `/api/memory/kiro`, `/api/memory/kiro/items/{id}` and
@@ -244,11 +245,12 @@ Three owner-only GET routes, `/api/memory/kiro`, `/api/memory/kiro/items/{id}` a
 and `getSyncStatus`, and no other method. The caller gates run first, so a caller
 who is not the owner at this machine is refused before anything about the source
 is read: the host owner's own dashboard session (`is_host_owner_dashboard_request`,
-never a Shared Crew teammate, an app or an internal caller), and not a caller the
-Kiro relay handed over (`request_principal`, an unreadable principal counting as
-relayed). Then the source gates, each answering `{"available": false, "reason"}`
+never a Shared Crew teammate, an app or an internal caller), and the local operator
+at this machine (`request_principal(...).provenance is Provenance.LOCAL_OPERATOR`):
+never a caller the Kiro relay handed over, a tailnet caller, or one the auth
+middleware did not name, and an unreadable principal is not the local operator. Then the source gates, each answering `{"available": false, "reason"}`
 with no engine call: this switch on (an unreadable config counts as off),
-`crew_reachable_by_others()` false, `kas_route.crew_sign_in_lapsed()` false, and a
+`crew_reachable_by_others()` false, `kas_bundle.crew_sign_in_lapsed()` (through `agent_sdk.kas_bundle`) false, and a
 borrowable runtime. `kiro_memory_engine.borrow` takes a live KAS runtime of the
 owner's own personal chat (a session whose provider stated `read_only`, on an
 owner-minted, non-member key; an idle one first, then the most recent), then the
