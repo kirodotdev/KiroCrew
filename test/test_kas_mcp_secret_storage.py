@@ -672,6 +672,28 @@ async def test_the_handshake_declares_only_when_asked_on_a_sign_in_host(
 
 
 @pytest.mark.asyncio
+async def test_a_fabric_on_handshake_declares_no_secret_storage(monkeypatch, runtime_fabric_on):
+    """The front hands the engine kirocrew-core as an http element, which the engine
+    reads a sign-in for under a key the store refuses; with the switch on none is declared."""
+    monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
+    runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    runtime._tool_search = None
+    caps = await runtime_spawn_launch._handshake_client_capabilities(runtime)
+    assert "secretStorage" not in caps.get("_meta", {}).get("kiro", {})
+    assert runtime._mcp_secret_server is None
+
+
+@pytest.mark.asyncio
+async def test_a_fabric_off_handshake_declares_secret_storage(monkeypatch):
+    monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
+    runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    runtime._tool_search = None
+    caps = await runtime_spawn_launch._handshake_client_capabilities(runtime)
+    assert caps["_meta"]["kiro"]["secretStorage"] is True
+    assert runtime._mcp_secret_server is not None
+
+
+@pytest.mark.asyncio
 async def test_a_handshake_with_the_key_off_drops_an_earlier_server(monkeypatch):
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
     runtime._tool_search = None
