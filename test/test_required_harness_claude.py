@@ -250,7 +250,7 @@ class TestTheEnvelopeSeam:
         src = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "acp"
         sites = {
             "client_start.py": 2,
-            "client_claude_session.py": 1,
+            "client_claude_session_reissue.py": 1,
             "harness/claude.py": 1,
         }
         for name, count in sites.items():
