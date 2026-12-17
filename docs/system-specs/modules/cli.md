@@ -216,6 +216,16 @@ shell startup files. Binary lookup prefers the inherited `PATH`, then
 file; the Homebrew paths are not probed on other platforms. No shell is started,
 and locating mise does not add any directory to the gateway's `PATH`.
 
+Before that, `env_mise._pin_mise_dirs` sets `MISE_DATA_DIR`, `MISE_CONFIG_DIR`
+and `MISE_STATE_DIR` to the values mise derives from the user's home (each `XDG_*`
+fallback honoured), each only when the environment does not already set it, only
+when that data dir has a `shims` folder, and not on Windows. A child that runs with
+another `HOME` then keeps working mise shims: without the pin, mise 2025.x no longer
+sees the shims folder first on `PATH` as its own and a shim (`node`, `npm`,
+`python`) execs itself forever. Such a child shares the user's mise state
+(trusted configs) and global `config.toml`; mise's global config root
+(`~/.tool-versions`, `~/.mise.toml`) still follows its `HOME`.
+
 The selected binary runs `mise env --json` from the user's home with a ten-second
 timeout. Returned string values are merged into the gateway environment for
 later child processes. `KIROCREW_NO_MISE` skips discovery and activation. Missing
