@@ -173,7 +173,14 @@ class Names:
                         cache.flight.pop(key, None)
                     done.set()
 
-            threading.Thread(target=run, name="slack-name-lookup", daemon=True).start()
+            try:
+                threading.Thread(target=run, name="slack-name-lookup", daemon=True).start()
+            except RuntimeError as exc:  # no thread to be had: the id stands alone
+                self.log("name_lookup_not_started", error=type(exc).__name__)
+                with cache.lock:
+                    cache.flight.pop(key, None)
+                done.set()
+                return ""
         done.wait(max(0.0, until - time.monotonic()))
         hit, answer = cache.get(key)
         return _shown(answer) if hit else ""

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
@@ -55,6 +56,9 @@ def _missing_scope() -> SlackApiError:
 
 
 BOLIN = {"id": "W1", "real_name": "Bolin Chen", "is_bot": False}
+#: A wait no lookup in these tests comes near: each wait ends when its lookup's
+#: Event is set, so a verdict never rests on a real deadline.
+NO_DEADLINE_S = 60.0
 
 
 def _settle(names: Names) -> None:
@@ -162,7 +166,7 @@ def test_the_inbox_event_carries_the_names_as_fields(tmp_path: Path) -> None:
 
 def test_names_are_cached_until_the_ttl_runs_out() -> None:
     web, clock = _Web({"W1": BOLIN}, {"C1": {"id": "C1", "name": "general"}}), _Clock()
-    names = Names(lambda: web, clock=clock)
+    names = Names(lambda: web, clock=clock, wait_s=NO_DEADLINE_S)
     assert names.names("W1", "C1") == ("Bolin Chen", "general")
     assert names.names("W1", "C1") == ("Bolin Chen", "general")
     assert len(web.calls) == 2
@@ -174,6 +178,7 @@ def test_names_are_cached_until_the_ttl_runs_out() -> None:
 
 def test_the_bot_check_reuses_the_name_lookup(tmp_path: Path) -> None:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.names.wait_s = NO_DEADLINE_S
     web = _Web({"W1": BOLIN, "B7": {"id": "B7", "name": "helper", "is_bot": True}}, {})
     feed.web = web  # type: ignore[assignment]
     msg = feed._with_names({"user": "W1", "conversation": ""})
@@ -184,7 +189,7 @@ def test_the_bot_check_reuses_the_name_lookup(tmp_path: Path) -> None:
 
 def test_an_error_or_missing_scope_falls_back_to_the_id() -> None:
     web, clock = _Web({"W1": _missing_scope()}, {"G1": _missing_scope()}), _Clock()
-    names = Names(lambda: web, clock=clock)
+    names = Names(lambda: web, clock=clock, wait_s=NO_DEADLINE_S)
     assert names.names("W1", "G1") == ("", "")
     # The failure is kept for a short while, so a missing scope is not asked per message.
     names.names("W1", "G1")
@@ -197,18 +202,22 @@ def test_an_error_or_missing_scope_falls_back_to_the_id() -> None:
 
 def test_a_failed_lookup_still_fails_the_bot_check_closed() -> None:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.names.wait_s = NO_DEADLINE_S
     feed.web = _Web({"W1": _missing_scope()}, {})  # type: ignore[assignment]
     assert feed._is_bot_user("W1") is True
 
 
 def test_a_private_channel_the_bot_can_read_is_named() -> None:
     web = _Web({}, {"G1": {"id": "G1", "name": "secret-room", "is_private": True}})
-    assert Names(lambda: web).names("", "G1") == ("", "secret-room")
+    assert Names(lambda: web, wait_s=NO_DEADLINE_S).names("", "G1") == ("", "secret-room")
 
 
 def test_a_dm_lookup_names_the_person() -> None:
     web = _Web({"W1": BOLIN}, {"D1": {"id": "D1", "is_im": True, "user": "W1"}})
-    assert Names(lambda: web).names("W1", "D1") == ("Bolin Chen", "Bolin Chen")
+    assert Names(lambda: web, wait_s=NO_DEADLINE_S).names("W1", "D1") == (
+        "Bolin Chen",
+        "Bolin Chen",
+    )
 
 
 def test_a_slow_lookup_never_holds_the_message() -> None:
@@ -234,6 +243,7 @@ def test_a_live_event_never_waits_and_the_next_one_is_named(tmp_path: Path) -> N
     # The ack follows the journal write, so a live event takes cached names only;
     # its lookups fill the cache for the next event.
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
+    feed.names.wait_s = NO_DEADLINE_S
     feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
     gate = threading.Event()
 
@@ -266,6 +276,7 @@ def test_a_live_event_never_waits_and_the_next_one_is_named(tmp_path: Path) -> N
 
 def test_a_backfilled_message_waits_for_its_names(tmp_path: Path) -> None:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
+    feed.names.wait_s = NO_DEADLINE_S
     feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
     feed.web = _Web({"W1": BOLIN}, {"C1": {"id": "C1", "name": "general"}})  # type: ignore[assignment]
     said = {"type": "message", "user": "W1", "text": "hi", "ts": "105.0"}
@@ -277,7 +288,7 @@ def test_a_backfilled_message_waits_for_its_names(tmp_path: Path) -> None:
 def test_a_dm_is_named_from_the_name_its_person_was_learned_by() -> None:
     # No users:read: the DM's person is named from the name a message carried.
     web = _Web({"W1": _missing_scope()}, {"D1": {"id": "D1", "is_im": True, "user": "W1"}})
-    names = Names(lambda: web)
+    names = Names(lambda: web, wait_s=NO_DEADLINE_S)
     names.learn("W1", "Bolin Chen")
     assert names.names("W1", "D1") == ("Bolin Chen", "Bolin Chen")
     assert web.calls == [("conversations.info", "D1")]
@@ -305,6 +316,7 @@ def test_a_message_that_carries_its_author_profile_needs_no_lookup(tmp_path: Pat
     )
     assert bot is not None and bot[1]["user_name"] == "helper"
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.names.wait_s = NO_DEADLINE_S
     web = _Web({}, {"C1": {"id": "C1", "name": "general"}})
     feed.web = web  # type: ignore[assignment]
     feed._with_names(got[1])
@@ -316,6 +328,7 @@ def test_a_failed_name_lookup_does_not_make_a_person_a_bot() -> None:
     # classified by asking Slack again, not by the cached failure.
     web = _Web({"W1": _missing_scope()}, {})
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.names.wait_s = NO_DEADLINE_S
     feed.web = web  # type: ignore[assignment]
     assert feed.names.names("W1", "") == ("", "")
     web.users["W1"] = BOLIN
@@ -337,6 +350,7 @@ def test_a_profile_with_only_a_display_name_names_the_sender() -> None:
 
 def test_a_reaction_is_named_only_from_a_person_seen_before(tmp_path: Path) -> None:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
+    feed.names.wait_s = NO_DEADLINE_S
     feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
     # No users:read: every users.info fails, so only a learned name can show.
     feed.web = _Web(  # type: ignore[assignment]
@@ -366,3 +380,24 @@ def test_a_reaction_is_named_only_from_a_person_seen_before(tmp_path: Path) -> N
         )
     got = [(r["message"]["user"], r["message"].get("user_name", "")) for r in feed._rows]
     assert got == [("W1", "Bolin\x1b Chen"), ("W1", "Bolin Chen"), ("W2", "")]
+
+
+def test_a_lookup_that_cannot_start_leaves_the_id_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kirocrew_channel_slack import names as names_mod
+
+    class _NoThread:
+        def __init__(self, **kw: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    web = _Web({"W1": BOLIN}, {})
+    names = Names(lambda: web, wait_s=NO_DEADLINE_S)
+    with monkeypatch.context() as patched:
+        patched.setattr(names_mod.threading, "Thread", _NoThread)
+        assert names.names("W1", "") == ("", "")
+        assert names._users.flight == {}  # nothing left reserved
+    assert names.names("W1", "") == ("Bolin Chen", "")  # the next message tries again
