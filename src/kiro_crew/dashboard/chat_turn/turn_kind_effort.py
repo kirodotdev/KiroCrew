@@ -53,12 +53,9 @@ async def apply_turn_kind_effort(turn: _ChatTurn) -> None:
     """
     if turn.is_slash or turn._agent_started or turn._kas_observe or not is_member_thread(turn.slot):
         return
-    apply = getattr(turn.client, "apply_turn_effort", None)
-    if apply is None:
-        return
     level = "" if turn._directive_user_origin else _background_effort()
     try:
-        if await apply(level) and level:
+        if await turn.client.apply_turn_effort(level) and level:
             turn._applied_turn_effort = level
     except Exception:
         logger.warning(

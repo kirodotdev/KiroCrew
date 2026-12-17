@@ -202,14 +202,17 @@ class TestTheLevelPutBack:
 
 
 @pytest.mark.asyncio
-async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_before_the_prompt(
+async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_routing_before_the_prompt(
     monkeypatch,
 ) -> None:
-    """The fallback restore re-applies a stored level, so the push must come after it."""
+    """The fallback restore and routing can re-apply a stored level; the push comes after both."""
     order: list[str] = []
 
     async def _restore(slot, client) -> None:
         order.append("fallback_restore")
+
+    async def _route(*args, **kwargs) -> None:
+        order.append("route")
 
     async def _turn_kind_effort(turn) -> None:
         order.append("turn_kind_effort")
@@ -219,6 +222,9 @@ async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_before_
         ctx.slot._fallback_candidate_idx = 0
 
     monkeypatch.setattr(chat_runner, "_probe_fallback_restore_for_slot", _restore)
+    # A person's turn in a slot on "Auto (decision model)" is routed.
+    monkeypatch.setattr(chat_runner, "_jev_route_armed", lambda slot: True)
+    monkeypatch.setattr(chat_runner, "_route_model_for_turn", _route)
     monkeypatch.setattr(chat_runner, "apply_turn_kind_effort", _turn_kind_effort)
 
     class _Provider(ScriptedProvider):
@@ -228,7 +234,7 @@ async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_before_
 
     await run_turn(TurnScript(events=[_DONE], provider=_Provider, setup=_setup))
 
-    assert order == ["fallback_restore", "turn_kind_effort", "stream"]
+    assert order == ["fallback_restore", "route", "turn_kind_effort", "stream"]
 
 
 class TestOnlyABotThreadsPromptTurnsAreTouched:
