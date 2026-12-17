@@ -81,8 +81,8 @@ _MAX_TRACKED_ITEMS = 4 * _MAX_ITEMS_PER_CONDUCTOR
 #: Tokens remembered per item. They are the item's SEEN set: :func:`already_woke`
 #: answers from them, and the probe never re-reports a token found there. Derived, not
 #: guessed: every token the probe can still re-read must fit, and that is one per
-#: report in its eight-event tail plus the newest silence and the last delivered
-#: wait's cause (``note_wake``'s *replaces* and *cause* drop the older ones). The hourly budget dominates both that and
+#: report in its eight-event tail plus the newest silence, the newest deliverable and
+#: the last delivered wait's cause (``note_wake``'s *replaces* and *cause* drop the older ones). The hourly budget dominates both that and
 #: everything one window can charge. A smaller bound evicts a token the tail still
 #: holds, and the probe then wakes its conductor again for a report it already
 #: delivered.
@@ -716,6 +716,21 @@ def already_woke(conductor_key: str, item_id: str, token: str, *, watcher: str =
     return token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher)
 
 
+def last_seen_number(conductor_key: str, item_id: str, prefix: str, *, watcher: str = "") -> int:
+    """The number after *prefix* in *watcher*'s seen token for *item_id*, or ``0``.
+
+    For a token family the probe writes with ``replaces=prefix``, so at most one is
+    held. A missing, damaged or non-numeric token reads as ``0``, which costs at most
+    one repeated wake rather than a lost one.
+    """
+    best = 0
+    for token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher):
+        tail = token[len(prefix) :] if token.startswith(prefix) else ""
+        if tail.isdigit():
+            best = max(best, int(tail))
+    return best
+
+
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     """Drop *item_ids*' budgets and seen sets; whether the file is as asked.
 
@@ -930,6 +945,22 @@ def stall_brief(
         minutes = max(0, int(background_launch_secs // 60))
         text = f"{text} background_launched={minutes}m_ago"
     return text
+
+
+def deliverable_brief(*, item_id: str, new: int, first_seq: int, last_seq: int, status: str) -> str:
+    """Text for a wake about files or links the worker reported as asked-for output.
+
+    Any status, ``progress`` included: the person asked for the file, so it must not
+    wait for the worker's next waking report. Counts and ``seq`` numbers only, never
+    the paths, for the reason :func:`wake_brief` gives; the conductor reads the rows
+    with ``work_ledger_read(item_id=<id>)``, where ``seq`` in this range marks the new
+    ones.
+    """
+    rows = f"seq={first_seq}" if first_seq == last_seq else f"seq={first_seq}-{last_seq}"
+    return (
+        f"[work-ledger wake] item={item_id} deliverable new={new} {rows} "
+        f"status={status or '(unset)'}"
+    )
 
 
 def recheck_brief(*, item_id: str) -> str:

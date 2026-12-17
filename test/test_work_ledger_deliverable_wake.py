@@ -1,0 +1,168 @@
+"""A worker's report that names a deliverable wakes its conductor, whatever its status.
+
+docs/decisions/2026-12-17-a-reported-deliverable-wakes-the-conductor.md. These drive
+the real store and the real ``WorkLedgerProbe``; the push half is the rendered-board
+reading ``conductor_wake`` gates on.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from kiro_crew import conductor_wake, work_ledger
+from kiro_crew.validation import WORK_REPORT_SCHEMA, ValidationError, validate_tool_args
+from kiro_crew.work_vocab import WORK_MAX_DELIVERABLES
+
+CONDUCTOR = "chat-conductor"
+WORKER = "chat-worker"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, _floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The store's stamp clock, so two reports never share a second."""
+    from kiro_crew import work_ledger_records
+    from kiro_crew.testing.clock import ManualClock
+
+    manual = ManualClock()
+    manual.install(monkeypatch, work_ledger_records, time=False, datetime=True)
+    return manual
+
+
+class _Job:
+    id = "loop-1"
+
+
+class _Ctx:
+    def __init__(self) -> None:
+        self.message = json.dumps({"conductor": CONDUCTOR})
+        self.job = _Job()
+
+
+def _briefs(item_id: str) -> list[str]:
+    """The report wakes one patrol tick names for *item_id* (stalls left out: no
+    worker session runs here)."""
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    probe = WorkLedgerProbe()
+    ctx = _Ctx()
+    probe.identity(ctx)
+    tick = probe.observe(ctx)
+    return [
+        o.brief
+        for o in tick.observations
+        if f"item={item_id} " in o.brief and "reason=stall" not in o.brief
+    ]
+
+
+def _bound_item() -> str:
+    work_ledger.ensure_conductor(CONDUCTOR, goal="take screenshots")
+    created = work_ledger.apply_conductor_action(
+        CONDUCTOR, "create", title="shots", acceptance={"kind": "human_approval"}
+    )
+    item_id = str(created["item"].item_id)
+    work_ledger.apply_conductor_action(
+        CONDUCTOR, "bind", item_id=item_id, worker_session_key=WORKER
+    )
+    return item_id
+
+
+def _report(item_id: str, clock, **fields) -> None:
+    clock.advance(30)
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, **{"status": "progress", **fields})
+
+
+def test_a_progress_report_with_a_deliverable_wakes_once(clock):
+    item_id = _bound_item()
+    _report(item_id, clock, summary="shots saved", deliverables=["/tmp/shots/a.png"])
+    assert _briefs(item_id) == [
+        f"[work-ledger wake] item={item_id} deliverable new=1 seq=1 status=progress"
+    ]
+    assert _briefs(item_id) == [], "a re-read of the same deliverable is no news"
+
+
+def test_two_deliverable_reports_before_a_tick_fold_into_one_wake(clock):
+    item_id = _bound_item()
+    _report(item_id, clock, summary="first shot", deliverables=["/tmp/shots/a.png"])
+    _report(
+        item_id,
+        clock,
+        summary="video too",
+        deliverables=["https://example.com/v.mp4", "/tmp/shots/b.png"],
+    )
+    assert _briefs(item_id) == [
+        f"[work-ledger wake] item={item_id} deliverable new=3 seq=1-3 status=progress"
+    ]
+    _report(item_id, clock, summary="one more", deliverables=["/tmp/shots/a.png"])
+    assert _briefs(item_id) == [
+        f"[work-ledger wake] item={item_id} deliverable new=1 seq=4 status=progress"
+    ], "a file saved again is a new version"
+
+
+def test_a_plain_progress_report_does_not_wake(clock):
+    item_id = _bound_item()
+    _report(item_id, clock, summary="working")
+    _report(item_id, clock, summary="still working")
+    assert _briefs(item_id) == []
+
+
+def test_the_cap_is_enforced_by_the_schema_and_the_store(clock):
+    item_id = _bound_item()
+    too_many = [f"/tmp/f{n}.png" for n in range(WORK_MAX_DELIVERABLES + 1)]
+    with pytest.raises(ValidationError):
+        validate_tool_args(
+            {"status": "progress", "summary": "x", "deliverables": too_many}, WORK_REPORT_SCHEMA
+        )
+    with pytest.raises(work_ledger.WorkLedgerError) as raised:
+        _report(item_id, clock, summary="x", deliverables=too_many)
+    assert raised.value.code == work_ledger.CODE_FIELD_TOO_LONG
+    with pytest.raises(work_ledger.WorkLedgerError) as raised:
+        _report(item_id, clock, summary="x", deliverables=["shots/a.png"])
+    assert (raised.value.code, raised.value.field) == (
+        work_ledger.CODE_INVALID_VALUE,
+        "deliverables[0]",
+    )
+    # The item keeps at most the cap, newest first.
+    for n in range(WORK_MAX_DELIVERABLES + 3):
+        _report(item_id, clock, summary="x", deliverables=[f"/tmp/f{n}.png"])
+    rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+    assert len(rows) == WORK_MAX_DELIVERABLES
+    assert rows[0] == {
+        "seq": WORK_MAX_DELIVERABLES + 3,
+        "ref": f"/tmp/f{WORK_MAX_DELIVERABLES + 2}.png",
+        "at": rows[0]["at"],
+    }
+
+
+def test_the_paths_show_in_the_ledger_read_and_survive_a_later_report(clock):
+    item_id = _bound_item()
+    _report(item_id, clock, summary="shots", deliverables=["/tmp/shots/a.png"])
+    _report(item_id, clock, summary="no file this time")
+    row = work_ledger.read_work_item(CONDUCTOR, item_id).to_dict()
+    assert [d["ref"] for d in row["deliverables"]] == ["/tmp/shots/a.png"]
+    assert row["deliverables"][0]["seq"] == 1
+
+
+def test_the_push_names_a_report_that_added_a_deliverable():
+    """The rendered board drives the pull-forward; only the newest report's rows count."""
+    stamp = "2026-12-17T00:00:30+00:00"
+    added = {
+        "item_id": "it_1",
+        "status": "progress",
+        "last_report_at": stamp,
+        "deliverables": [{"seq": 1, "ref": "/tmp/a.png", "at": stamp}],
+    }
+    later = {**added, "last_report_at": "2026-12-17T00:01:00+00:00"}
+    done = {**added, "status": "done"}
+    items = conductor_wake._board_items({"items": [added, later, done]})
+    assert [status for _id, _stamp, status in items] == [
+        conductor_wake.DELIVERABLE_PUSH,
+        "progress",
+        "done",
+    ]

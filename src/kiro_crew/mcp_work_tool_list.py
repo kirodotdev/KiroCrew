@@ -23,6 +23,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_CONDUCTOR_RETIRE_REASONS,
+    WORK_MAX_DELIVERABLES,
     worker_statuses,
 )
 
@@ -92,7 +93,10 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                 "own decision is needed (the two differ by who must act). THIS IS THE "
                 "ONLY THING THAT WAKES YOUR CONDUCTOR: 'blocked', 'question' and 'done' "
                 "wake it, 'progress' does not, and a turn that ends without a report "
-                "wakes nobody — so before you stop, say why you stopped. A pause on "
+                "wakes nobody — so before you stop, say why you stopped. A report with "
+                "deliverables wakes it whatever its status: the moment a file or link "
+                "the person asked for exists, report its path in deliverables and keep "
+                "working. A pause on "
                 "something outside your conductor (CI, a time, another PR, a person) is "
                 "a 'progress' report: it records where you stopped and spends your "
                 "conductor no turn. When that pause lasts "
@@ -169,6 +173,17 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                             "On 'progress': when you will resume, an ISO-8601 time with a "
                             "zone, ahead of now by at most 24 hours. Refused with any other "
                             "status. Each report replaces it."
+                        ),
+                    },
+                    "deliverables": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": WORK_MAX_DELIVERABLES,
+                        "description": (
+                            "Absolute paths or http(s) URLs of files the person asked "
+                            "for, as soon as each exists. <= 10, each <= 1024 chars. Any "
+                            "status; wakes your conductor, back-to-back ones once. They "
+                            "add to the item's list rather than replace it."
                         ),
                     },
                     "discussion": {

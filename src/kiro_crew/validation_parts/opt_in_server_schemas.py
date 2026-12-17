@@ -25,6 +25,8 @@ from kiro_crew.work_vocab import (
     WORK_BLOCKED_REASONS,
     WORK_CONDUCTOR_RETIRE_REASONS,
     WORK_ITEM_STATES,
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_REASON_STATUSES,
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
@@ -251,6 +253,15 @@ WORK_REPORT_SCHEMA = ToolSchema(
         # Where a hosted discussion stands. Its parts and their caps are the store's
         # check (``_require_discussion``), which names the part that failed.
         FieldSpec("discussion", dict),
+        # Files or links the person asked for, the moment they exist. Whether each is
+        # an absolute path or a URL is the store's check (``_require_deliverables``).
+        FieldSpec(
+            "deliverables",
+            list,
+            max_items=WORK_MAX_DELIVERABLES,
+            item_type=str,
+            item_max_len=WORK_MAX_DELIVERABLE_CHARS,
+        ),
     ],
     custom_validator=lambda cleaned: _validate_work_report(cleaned),
 )

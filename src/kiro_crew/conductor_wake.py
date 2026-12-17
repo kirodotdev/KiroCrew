@@ -4,8 +4,10 @@ TWO TRIGGERS, AND BOTH ARE A WORKER TRYING TO SPEAK. A conductor is pulled forwa
 the ``work`` fold advances on the crew-log bus -- a worker's ``work/recorded`` report
 landed and was folded -- and only when that report's status is one the conductor must
 act on (:func:`~kiro_crew.work_vocab.wake_statuses`: ``done``, ``blocked``,
-``question``, and ``reply`` while ``work_ledger.remote_dispatch`` is on). And it is pulled forward when a worker's ``work_report`` / ``work_brief``
-call never reached the ledger because the harness could not deliver it
+``question``, and ``reply`` while ``work_ledger.remote_dispatch`` is on) or when the
+report named a ``deliverable``, whatever its status, which always waits out the batch
+window (:func:`_reports_deliverable`). And it is pulled forward when a worker's
+``work_report`` / ``work_brief`` call never reached the ledger because the harness could not deliver it
 (:func:`wake_for_undelivered_report`, :mod:`kiro_crew.work_ledger_undelivered`): the
 worker meant to say something, and the conductor would otherwise hear nothing at all.
 Nothing else here wakes anybody.
@@ -94,7 +96,12 @@ import time
 from typing import Any, Callable
 
 from kiro_crew import ledger_wake, work_preview
-from kiro_crew.work_vocab import WORK_FOLD_NAME, WORK_REMOTE_DISPATCH_STATUSES, wake_statuses
+from kiro_crew.work_vocab import (
+    WORK_FOLD_NAME,
+    WORK_REMOTE_DISPATCH_STATUSES,
+    WORK_WAKE_STATUSES,
+    wake_statuses,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -253,8 +260,30 @@ def _board_items(value: Any) -> "list[_Item]":
         stamp = _report_stamp(item)
         if _repeats_status(item) or not isinstance(status, str):
             status = ""
+        if _reports_deliverable(item) and status not in WORK_WAKE_STATUSES:
+            status = DELIVERABLE_PUSH
         out.append((item_id if isinstance(item_id, str) else "", stamp, status))
     return out
+
+
+#: The status :func:`_board_items` gives an item whose newest report named a
+#: deliverable and carried no waking status of its own. Not a worker status.
+DELIVERABLE_PUSH = "deliverable"
+
+
+def _reports_deliverable(item: "dict[str, Any]") -> bool:
+    """Whether *item*'s newest report added a deliverable.
+
+    The store stamps a report's new rows with that report's ``last_report_at``, so
+    the newest row carrying the item's stamp is that report's. A later report in the
+    same second reads the same; the probe's per-row ``seq`` keeps it from waking twice.
+    """
+    rows = item.get("deliverables")
+    stamp = item.get("last_report_at")
+    if not isinstance(rows, list) or not rows or not isinstance(stamp, str) or not stamp:
+        return False
+    newest = rows[0]
+    return isinstance(newest, dict) and newest.get("at") == stamp
 
 
 def _repeats_status(item: "dict[str, Any]") -> bool:
@@ -320,7 +349,8 @@ def _report_stamp(item: "dict[str, Any]") -> str:
                 event_id = event.get("id")
                 if isinstance(event_id, str):
                     newest = event_id
-    fields = [item.get(name) for name in _REPORT_FIELDS] + [newest]
+    # ``deliverables`` too: a report that only adds a file must still move the stamp.
+    fields = [item.get(name) for name in _REPORT_FIELDS] + [item.get("deliverables"), newest]
     blob = json.dumps(fields, sort_keys=True, default=str, separators=(",", ":"))
     return f"{stamp}|{hashlib.sha256(blob.encode()).hexdigest()[:16]}"
 
@@ -448,6 +478,11 @@ async def _observe_board(
         _first, reported = _registry.observe(board, items)
     remote_dispatch: bool | None = None
     for item_id, status in reported:
+        if status == DELIVERABLE_PUSH:
+            # Always through the window, even for the only item that can still report:
+            # a worker saving several files back to back is then heard once.
+            await _fire(svc, board, item_id, batch=True)
+            continue
         if remote_dispatch is None and status.strip() in WORK_REMOTE_DISPATCH_STATUSES:
             # Only a preview status pays for the config read, and off the loop: it is
             # file I/O, and every other report decides without it.
@@ -940,7 +975,9 @@ def work_ledger_loop_id(svc: Any, conductor_slot_key: str) -> str:
     return str(getattr(loop, "id", "") or "")
 
 
-async def _fire(svc: Any, conductor_slot_key: str, item_id: str = "") -> str:
+async def _fire(
+    svc: Any, conductor_slot_key: str, item_id: str = "", *, batch: bool = False
+) -> str:
     """Fire *conductor_slot_key*'s work-ledger loop for *item_id*. The loop id, or ``""``.
 
     THE BATCH. The first report arms a tick one window ahead (:func:`wake_batch_secs`)
@@ -949,7 +986,9 @@ async def _fire(svc: Any, conductor_slot_key: str, item_id: str = "") -> str:
     of their conductor's turns, and that turn reads every one of their reports, because
     the tick reads the ledger when it runs. With the window at zero no report joins a
     batch: each admitted one calls ``fire_now`` with no delay. A report from the only
-    item that can still report (:meth:`_Registry.reports_alone`) is armed that way too.
+    item that can still report (:meth:`_Registry.reports_alone`) is armed that way too,
+    unless *batch* is set: a deliverable push always waits the window, so a worker that
+    saves files back to back costs one turn.
 
     Refused without calling ``fire_now`` once *item_id* has spent its hourly budget of
     pull-forwards on this loop (:func:`_admit`). The write still landed in the ledger and
@@ -966,7 +1005,7 @@ async def _fire(svc: Any, conductor_slot_key: str, item_id: str = "") -> str:
     if not _admit(svc, loop_id, item_id, time.time()):
         return ""
     window = wake_batch_secs()
-    if _registry.reports_alone(conductor_slot_key, item_id):
+    if not batch and _registry.reports_alone(conductor_slot_key, item_id):
         # Nobody is left to share the turn with, so the window would only be latency.
         # Zero also skips the join below: a window an earlier report opened is replaced
         # by a tick armed now, which reads every report the later one would have.
