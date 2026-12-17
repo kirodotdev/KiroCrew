@@ -99,6 +99,7 @@ def _usage_report(args: argparse.Namespace) -> None:
             as_json=args.json,
             by_effort=getattr(args, "by_effort", False),
             by_kind=getattr(args, "by_kind", False),
+            by_tier=getattr(args, "by_tier", False),
         )
         return
     scan = usage_series.load_rows()
