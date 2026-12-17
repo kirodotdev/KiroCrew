@@ -11448,7 +11448,9 @@
         "events_count_other": "{{n}} события"
       },
       "unreadMark": {
-        "unread": "Не прочитано"
+        "unread": "Не прочитано",
+        "mark_unread_from_here": "Отметить как непрочитанное отсюда",
+        "only_in_this_tab": "Только в этой вкладке"
       },
       "pins": {
         "pinned_messages": "Закреплённые сообщения",

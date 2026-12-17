@@ -10960,7 +10960,9 @@
         "events_count_other": "{{n}} Ereignisse"
       },
       "unreadMark": {
-        "unread": "Ungelesen"
+        "unread": "Ungelesen",
+        "mark_unread_from_here": "Ab hier als ungelesen markieren",
+        "only_in_this_tab": "Nur in diesem Tab"
       },
       "pins": {
         "pinned_messages": "Angeheftete Nachrichten",

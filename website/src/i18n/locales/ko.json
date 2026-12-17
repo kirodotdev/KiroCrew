@@ -10716,7 +10716,9 @@
         "events_count_other": "이벤트 {{n}}개"
       },
       "unreadMark": {
-        "unread": "읽지 않음"
+        "unread": "읽지 않음",
+        "mark_unread_from_here": "여기부터 읽지 않음으로 표시",
+        "only_in_this_tab": "이 탭에서만"
       },
       "pins": {
         "pinned_messages": "Pinned messages",

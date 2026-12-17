@@ -11204,7 +11204,9 @@
         "events_count_other": "{{n}} eventi"
       },
       "unreadMark": {
-        "unread": "Non letto"
+        "unread": "Non letto",
+        "mark_unread_from_here": "Segna come non letto da qui",
+        "only_in_this_tab": "Solo in questa scheda"
       },
       "pins": {
         "pinned_messages": "Messaggi fissati",

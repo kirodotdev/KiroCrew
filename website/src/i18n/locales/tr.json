@@ -11682,7 +11682,9 @@
         "jump_to_this_turn": "Bu tura git"
       },
       "unreadMark": {
-        "unread": "Okunmadı"
+        "unread": "Okunmadı",
+        "mark_unread_from_here": "Buradan itibaren okunmadı olarak işaretle",
+        "only_in_this_tab": "Yalnızca bu sekmede"
       },
       "pins": {
         "assistant": "Asistan",
