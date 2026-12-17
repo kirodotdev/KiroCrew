@@ -594,6 +594,12 @@ Out-of-band lanes that never gate a PR:
   `deferred-finding` issue; it is advisory because a comment event cannot gate a
   PR. `deferred-findings-audit.yml` runs weekly and bumps every open
   `deferred-finding` issue past its due date.
+- **Fixed-finding pin:** the same workflow's `validate-fixed-pin` job runs on a
+  disposition that marks a BLOCKING finding `fixed in <sha>`. It runs
+  `fixed_pin_check.py` (kirocrew-prepare-pr scripts) and replies "fixed but not
+  pinned" when no test changed between the judged head and the fix names the
+  flagged file's module or imports it. Whether that test drives the finding's
+  exact case is left to whoever reads the reply; no review prompt gates on it.
 
 ### Scheduled workflows: failure surfacing
 
@@ -4205,7 +4211,7 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 | Reviewer | Check name | Harness | Reads | Question | Blocks? |
 |---|---|---|---|---|---|
 | Opus 5.5 | `Opus 5.5 Review` | Agentic Opus 5.5 with Sonnet 5.5 as the overload fallback, `--max-turns 180` per stage, **two real invocations** (discovery -> validation) | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff is prefetched to a file, so `Bash(gh pr diff:*)` is not granted -- its prefix match also admits `gh pr diff <n> > <path>`, which a directive in the PR-authored diff could use to overwrite the stage-2 prompt | Line-level correctness, security, AUTOSDE | Yes, fail-closed |
-| GPT 6.1 | `GPT 6.1 Review` | Non-agentic, **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
+| GPT 6.1 | `GPT 6.1 Review` | Non-agentic, runs `openai.gpt-6.2-sol` (the check keeps its name). A one-line preflight call on the same role first fails fast, with the model named, when the id is not invokable (same-repo lane only). Then **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
 | Design Review | `Design Review` | Agentic Opus 5.5, with Sonnet 5.5 as the overload fallback | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to the data files `authentic.patch` and `pr-intent.txt`, so no `Bash(...)` is granted -- every such grant is prefix-matched, so one admits `<verb> ... > <path>`, which a directive in the PR-authored diff could use to overwrite this job's own inputs | Should we build this, and is it the right *shape*? | Advisory; red only on a genuine `BLOCK` |
 | UX Review | `UX Review` | Agentic Opus 5.5, with the same fallback; **two real invocations** on same-repo PRs (blind read -> reconcile) | Pass 1: the PR's screenshots **only** -- the attachments its body links, downloaded, plus any committed image; pass 2: **no shell** (`Read`, `Grep`, `Glob`), reading pass 1's report plus the prefetched `authentic.patch` and `pr-intent.txt` | Can a first-time user who has read nothing tell what each new element is and does, and do state changes stay one continuous element? | Advisory; red only on a genuine `BLOCK` |
 | First Principles | `First Principles Review` | Agentic Opus 5.5, same fallback, `--max-turns 120` (inventorying and counting is grep-heavy) | **The whole repository, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to `authentic.patch` and `pr-intent.txt`, for the same prefix-match reason as the rows above | What is the author trying to do, and does each thing this ships *deserve to exist*, already exist, or only patch a symptom? | Advisory; red only on a genuine `BLOCK` |

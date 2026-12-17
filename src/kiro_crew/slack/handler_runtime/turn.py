@@ -197,6 +197,9 @@ class _SlackTurn:
     # Opened by ``_run_turn`` (native Stop's write fence); ``close_turn_scope`` closes it
     # from ``handle_message``'s ``finally``, after delivery.
     _turn_scope: "_TurnScopeReset | None"
+    # The completion's usage, which the timed-out continuation folds every prompt
+    # of the turn into; read by ``book_success``'s telemetry event.
+    completion_usage: "Any"
 
     # Set by ``_deliver_answer`` before its first await; ``book_success`` and
     # ``book_failure`` read and set it, so the turn books exactly one verdict.
@@ -281,6 +284,7 @@ class _SlackTurn:
         # phase the cancel lands in.
         self._working_ts = None
         self._indicators_cleared = False
+        self.completion_usage = None
 
     if not TYPE_CHECKING:
 
@@ -380,7 +384,12 @@ class _SlackTurn:
         runtime_death.clear_shared_deaths(self.session_key)
         Stats().inc_message_success()
         if self.client is not None:
-            record_interaction_event(self.client, self.session_key, "slack")
+            record_interaction_event(
+                self.client,
+                self.session_key,
+                "slack",
+                usage=self.completion_usage,
+            )
 
     async def book_failure(self) -> None:
         if self._verdict_booked:
@@ -1129,6 +1138,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 answer.take_carried()
                 _stop_reason = event.stop_reason
                 _completion_observed = True
+                turn.completion_usage = getattr(event, "usage", None)
                 if (
                     _stop_reason
                     and _stop_reason != STOP_REASON_END_TURN

@@ -1,10 +1,12 @@
-"""``kirocrew doctor``'s gateway and Discord rows reach the local gateway, not a proxy.
+"""``kirocrew doctor``'s gateway, Discord and auth-check rows reach the gateway, not a proxy.
 
-Both rows dial ``http://127.0.0.1:<port>`` and must reach the gateway even with
+The first two rows dial ``http://127.0.0.1:<port>`` and must reach the gateway even with
 ``http_proxy`` set and ``no_proxy=localhost``, which does not cover the literal
 ``127.0.0.1``: a plain ``urllib.request.urlopen`` would send them to the proxy. The
 sibling ``running:`` row pins the same for its own read
 (``test_cli_doctor_gateway_row.py::test_running_version_ignores_a_configured_proxy``).
+The auth check dials the dashboard's configured host, which may be off loopback, and
+must hear the dashboard itself too: a proxy's refusal is not the dashboard's.
 """
 
 from __future__ import annotations
@@ -84,6 +86,29 @@ def test_the_gateway_row_reads_the_gateway_not_the_proxy(
     assert "gateway:     ✅ running (uptime 1h)" in out, out
     assert proxy_hits == []
     assert "/api/status" in gateway_hits
+
+
+def test_the_auth_check_reads_the_dashboard_not_a_proxy_that_refuses_it(
+    behind_a_proxy, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The public build always reads the dashboard as loopback-only, so only a build that
+    # reads it as reachable beyond loopback runs this row; the binding below stands in.
+    port, _gateway_hits, _proxy_hits = behind_a_proxy
+    refusals: list[str] = []
+    monkeypatch.setattr(services, "_doctor_remote_access_hint", lambda _port: None)
+    monkeypatch.setattr(services, "_doctor_running_version", lambda _port, _issues: None)
+    with _server(refusals, status=403, body=b"forbidden") as refusing_proxy_port:
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{refusing_proxy_port}")
+        binding = DashboardBinding(
+            host="127.0.0.1", port=port, creds={}, has_slack=False, local=False
+        )
+        issues: list[str] = []
+        services._doctor_gateway_reachability(binding, issues)
+    out = capsys.readouterr().out
+
+    assert "auth check:  ❌ external access allowed without token!" in out, out
+    assert "dashboard auth: no token required on external interface" in issues
+    assert refusals == []
 
 
 def test_the_discord_row_reads_the_gateway_not_the_proxy(behind_a_proxy) -> None:

@@ -10,7 +10,7 @@ import { i18nT } from '../../i18n/t'
 import { guidanceDirs } from '../../lib/workerGuidance'
 import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
 import ErrorNotice from '../ErrorNotice'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
+import { Btn } from '../ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
 /** The query key of one conductor chat's worker guidance read. */
@@ -106,20 +106,44 @@ function FoldChevron() {
   )
 }
 
-/** Long text folded behind a small toggle: a real button with aria-expanded and aria-controls (Radix Collapsible).
- *  Colour and type sit on plain wrappers; the primitives carry layout only. */
+/** One fold's open state and the props that tie its toggle to its content:
+ *  a native button with aria-expanded and aria-controls, and `data-state` for
+ *  the chevron. Plain state, not Radix Collapsible: that primitive would put
+ *  its whole package on the dashboard's first load for two toggles. */
+function useFold() {
+  const [open, setOpen] = useState(false)
+  const contentId = useId()
+  const state = open ? 'open' : 'closed'
+  return {
+    open,
+    contentId,
+    trigger: {
+      'aria-expanded': open,
+      'aria-controls': contentId,
+      'data-state': state,
+      onClick: () => setOpen(o => !o),
+    },
+  }
+}
+
+/** Btn's own surface switched off: a fold toggle reads as its text. */
+const FOLD_TOGGLE = 'p-0 gap-0 rounded-none border-0 bg-transparent hover:bg-transparent text-inherit text-[length:inherit] transition-none active:scale-100'
+
+/** Long text folded behind a small toggle.
+ *  Colour and type sit on plain wrappers; the toggle carries layout only. */
 function Fold({ label, testId, className, children }: { label: string; testId: string; className?: string; children: ReactNode }) {
+  const fold = useFold()
   return (
     <div className={`text-muted ${className ?? ''}`}>
-      <Collapsible>
-        <CollapsibleTrigger data-testid={testId} className="group inline-flex items-center cursor-pointer">
-          <FoldChevron />
-          <span className="group-hover:text-text group-focus-visible:underline">{label}</span>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
+      <Btn type="button" {...fold.trigger} data-testid={testId} className={`${FOLD_TOGGLE} group inline-flex items-center cursor-pointer`}>
+        <FoldChevron />
+        <span className="group-hover:text-text group-focus-visible:underline">{label}</span>
+      </Btn>
+      {fold.open && (
+        <div id={fold.contentId}>
           <div className="mt-1 ml-[5px] pl-[11px] border-l border-border">{children}</div>
-        </CollapsibleContent>
-      </Collapsible>
+        </div>
+      )}
     </div>
   )
 }
@@ -129,34 +153,33 @@ function Fold({ label, testId, className, children }: { label: string; testId: s
  *  gateway cannot use) stays visible while folded. */
 function FileRow({ file }: { file: WorkerGuidanceFile }) {
   const hint = file.error && unusableText(file.error, file.name)
+  const fold = useFold()
   return (
     <li data-testid={`worker-guidance-file-${file.name}`} data-layer={file.layer}>
-      <Collapsible>
-        <CollapsibleTrigger data-testid={`worker-guidance-file-toggle-${file.name}`} className="group flex items-center max-w-full cursor-pointer">
-          <span className={`flex items-center ${file.error ? 'opacity-60' : ''}`}>
-            <FoldChevron />
-            <span className="break-all text-left font-medium text-text group-focus-visible:underline">{file.name}</span>
-          </span>
-        </CollapsibleTrigger>
-        <div className="ml-[17px]">
-          {file.hides && (
-            <span className="block text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+      <Btn type="button" {...fold.trigger} data-testid={`worker-guidance-file-toggle-${file.name}`} className={`${FOLD_TOGGLE} group flex items-center max-w-full cursor-pointer`}>
+        <span className={`flex items-center ${file.error ? 'opacity-60' : ''}`}>
+          <FoldChevron />
+          <span className="break-all text-left font-medium text-text group-focus-visible:underline">{file.name}</span>
+        </span>
+      </Btn>
+      <div className="ml-[17px]">
+        {file.hides && (
+          <span className="block text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+        )}
+        {file.error === 'unreadable'
+          ? <ErrorNotice variant="inline" message={hint} askAgent testId={`worker-guidance-file-error-${file.name}`} />
+          : hint && <span className="block text-danger-text">{hint}</span>}
+      </div>
+      {fold.open && <div id={fold.contentId} data-testid={`worker-guidance-file-details-${file.name}`}>
+        <div className="mt-0.5 ml-[5px] pl-[11px] border-l border-border flex flex-col text-[11.5px] leading-snug text-muted">
+          {/* The description exactly as the conductor's turn note carries it. */}
+          {file.description && <span className="text-text">{file.description}</span>}
+          <span className="break-all">{file.path}</span>
+          {file.ignored_keys.length > 0 && (
+            <span>{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
           )}
-          {file.error === 'unreadable'
-            ? <ErrorNotice variant="inline" message={hint} askAgent testId={`worker-guidance-file-error-${file.name}`} />
-            : hint && <span className="block text-danger-text">{hint}</span>}
         </div>
-        <CollapsibleContent data-testid={`worker-guidance-file-details-${file.name}`}>
-          <div className="mt-0.5 ml-[5px] pl-[11px] border-l border-border flex flex-col text-[11.5px] leading-snug text-muted">
-            {/* The description exactly as the conductor's turn note carries it. */}
-            {file.description && <span className="text-text">{file.description}</span>}
-            <span className="break-all">{file.path}</span>
-            {file.ignored_keys.length > 0 && (
-              <span>{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
-            )}
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
+      </div>}
     </li>
   )
 }

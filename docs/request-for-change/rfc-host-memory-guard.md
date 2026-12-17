@@ -23,8 +23,9 @@ shipped in #39289. Every code
 reference below was read at `6bd6d5b3ce` (origin/main, 2026-11-18T18:04Z),
 except §2.3, §4.1 point 4, the `fall` and shared-runtime parts of §4.2, the
 kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09),
-and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10).
-Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
+and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10),
+and the pool in §4.1 point 3, read at `334954e14c` (origin/main, 2026-12-15) with
+the change that adds `guard_executor`. Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
 by symbol and file, as `scripts/docs_lint.py` requires; each was checked by grep
 at that commit.
 
@@ -275,8 +276,9 @@ Three changes make it act before a swapless host thrashes:
    callback schedules a single-flight `pressure_reclaim()` on the cleanup
    watchdog; it does not wait for the watchdog's own tick, which can be up to
    300 s (`MAX_TICK_INTERVAL_SECS`, `session_cleanup.py`). Every `/proc`
-   walk and every signal runs on the maintenance executor, as the leftover
-   path already does (`session_cleanup_leftovers.py`, `_end`). This callback is
+   walk and every signal runs on a one-worker pool of its own
+   (`guard_executor`, `executors.py`), not on the maintenance executor, where
+   the cleanup jobs can hold every worker for minutes. This callback is
    not the `pressure_sink` #37164 removed: it writes no record and wakes nobody.
 
 4. **Watch free memory once a second, off the loop** (§2.3). A daemon

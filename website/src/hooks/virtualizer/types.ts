@@ -206,6 +206,9 @@ export interface UseVirtualChatReturn<T> {
   /** True when the row is near enough to the mounted window for the farm to
    *  measure it now. Rows out of reach wait until the reader comes near. */
   farmInReach: (index: number) => boolean
+  /** The height cache the farm's answers come from: the height scope, which
+   *  moves with the session and the settled width bucket. */
+  farmScope: string
   /**
    * Background write-back from the off-screen measure farm. Identity-checked:
    * the write is dropped (returns false) when the key no longer matches the

@@ -46,7 +46,9 @@ APP_WITH_BOTS = "app with Bots"
 ANONYMOUS = "anonymous"
 #: A Bearer this gateway never signed.
 INVALID = "invalid"
-CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID)
+#: The embed page, holding the embed credential the owner signed it in for.
+EMBED = "embed"
+CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID, EMBED)
 
 #: ``Case.json`` when the request has no body.
 NO_BODY: Any = object()

@@ -308,7 +308,11 @@ def _status(operation: Mapping[str, Any]) -> str:
         return "Available now: owner and apps"
     if callers == {"app"}:
         return "Available now: apps only"
-    raise ValueError(f"x-crew-available-to is {served!r}: expected owner, app, or owner and app")
+    if callers == {"embed"}:
+        return "Available now: the embed page only"
+    raise ValueError(
+        f"x-crew-available-to is {served!r}: expected owner, app, owner and app, or embed"
+    )
 
 
 def _stability(operation: Mapping[str, Any]) -> str:

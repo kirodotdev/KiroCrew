@@ -4917,6 +4917,38 @@ a direct `AcpClient` on a backend in `ACP_BACKENDS_AGENT_STARTED_TURNS`. A sessi
 no dashboard chat turn runs (the messaging driver's channel sessions, a cron job's
 own session, a sub-agent) leaves `on_agent_turn` unset, so its reader never starts.
 
+### KAS background jobs and the turn KAS starts (`AcpSessionHandle`)
+
+KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but its sessions read such a turn
+only while the `kas_background_jobs` Feature Preview is on. Design record:
+`docs/request-for-change/rfc-crew-background-jobs.md` (Revision 2).
+
+- **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
+  `_meta.kiro.settings.universalBackgroundTool` on or off
+  (`acp/kas_background_jobs.jobs_settings`). It is on only for a person's own plain
+  dashboard chat (`is_plain_chat`) on an engine that lists `_kiro/job/cancel`,
+  `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
+  relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **The queue.** Such a session gets a `KasJobsFrameQueue`
+  (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
+  that also tells its handle about each frame. Every other KAS session keeps a plain
+  `SessionFrameQueue`, so `watch_agent_turns` registers nothing there.
+- **Start and end.** Only KAS's own `session_info_update` `turn_start` with no
+  `userMessageTag`, queued while no turn reads, opens a turn
+  (`_opens_agent_turn`, `kas_background_jobs.starts_wake_turn`). The turn ends on
+  KAS's `turn_end` for this session (`_observed_turn_boundary` in
+  `session_handle_dispatch.py`), with its `stopReason`.
+- **Job frames.** The reader loop records `_kiro/job/update` and a
+  `tool_call_update` whose `_meta.kiro.job` names a job into the background-task
+  record (`kas_background_jobs.observe_frame`, `agent_sdk/background_tasks.py`)
+  before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
+  the queue; the pre-turn drain may then discard it, and the record does not depend
+  on it.
+- **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
+  methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
+  so its answer resolves off the session queue and a poll during a turn takes none
+  of that turn's frames.
+
 ## Key APIs
 
 | Method | Purpose |
@@ -5614,7 +5646,7 @@ changes*.
 - `agent_message_chunk` — standard text/content. Detects `type: "thinking"` or `"reasoning"` content blocks for extended thinking (kiro-cli style).
 - `agent_thought_chunk` — dedicated reasoning update emitted by `claude-agent-acp`. Always treated as thinking content.
 
-`_track_usage_update()` tracks context window usage from `usage_update` session events, reconciling the frame via the shared `parse_usage_update()` (flat `update.used`/`update.size` primary, nested `update.usage.*` fallback) so `AcpClient` and `AcpRuntime` read the same shape regardless of which kiro emits. A `KNOWN_SESSION_UPDATES` frozenset in `acp/types.py` suppresses false "unhandled session update" logs for plumbing-only update kinds (`plan`, `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, `user_message_chunk`, `tool_call_update`). Only genuinely unknown kinds are logged. `AcpClient._handle_config_option_update` is the one place that stores a `config_option_update`'s `configOptions` on `AcpClient` (the start and new-conversation drains, which apply no native-child filter, and `_track_usage_update` all call it): its `configOptions` replace `_acp_config_options` only when the frame names this client's own `sessionId`, names none, or arrives before the client has a session id, the same test the other per-session readers on `AcpClient` apply. A frame naming another session changes nothing stored, and the handler answers False for it. On a member of `ACP_BACKEND_FORBIDDEN_MODES` the start and new-conversation drain (`_capture_config_update`) then keeps that update in `_drain_mode_reports`, beside its mode reports, so `_refuse_session_config_drift` still reads it and a permission value it reports off its routed value still stops the session before the first prompt. The in-turn readers keep nothing: their own per-frame tripwire reads each frame. claude-agent-acp sends each subagent's model-only list under the child's sessionId, also while `session/load` replays a transcript, and a `session/load` that failed before its `session/new` fallback leaves buffered frames naming the session that did not load; applying either dropped the parent's `effort` option, so `supports_config_option("effort")` answered False and the saved level was never pushed. The comparison is by session id, so it holds on every backend that runs on `AcpClient`. On the **KAS backend**, four of these are not plumbing-only: `current_mode_update`, `config_option_update`, and `session_info_update` are consumed as display signals, and `available_commands_update` is kept (bounded and scrubbed by `client_transport.bounded_commands`, on `AcpClient` and on the shared runtime's handle) for the slash gate's advertised-prompt forward (`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`). KAS folds signals that kiro-cli sends as separate top-level `_kiro.dev/*` methods (agent switch, per-turn metadata, compaction status) into these `session/update` discriminants, so a KAS-gated branch in `AcpSessionHandle._handle_update` maps `current_mode_update` → agent-switch echo, `config_option_update` → effort-option state, and the `session_info_update` `_meta.kiro` union (`context_usage` → context meter, `turn_completion` → per-turn credits, `summarization_*` → compaction status), and keeps `available_commands_update`'s list on the handle. KAS sends that list after the `session/new` answer and after each prompt's answer, outside any turn, so the init drain and readiness barrier (`_apply_init_notification`) and the pre-turn drain's between-turn-state branch keep it too, through the same `session_handle_kas` writer. kiro-cli never emits these discriminants, so the branch is gated to KAS only and the kiro path is untouched. Every KAS `session/prompt` also carries `_meta.kiro = {contextBreakdown: "summary", ttft: true}` (`acp/kas_profile.py`, `PROMPT_META`; no other backend is sent a `_meta`), so the engine measures the turn: `turn_completion` then carries `contextBreakdown` (the turn's LAST model request split into categories, in characters) and the turn's first displayed `agent_message_chunk` / `agent_thought_chunk` carries `ttft` (four epoch-ms stamps). While a prompt is in flight the handle keeps only their numbers on `AcpPromptStats.kas_profile`, which `carry_over()` drops at the next prompt; a frame outside a turn, one marked `replay: true` (every recorded turn is replayed on `session/load`) and a sub-agent's frame (`agentSubtaskId`) are not kept. Summary mode, not detailed: detailed only adds named items (steering files by path, MCP servers, tools), about 3 KB a frame against 1 KB, and nothing reads them. The dashboard turn's closer writes the profile as `context/measured` (see the crew log emitter spec).
+`_track_usage_update()` tracks context window usage from `usage_update` session events, reconciling the frame via the shared `parse_usage_update()` (flat `update.used`/`update.size` primary, nested `update.usage.*` fallback) so `AcpClient` and `AcpRuntime` read the same shape regardless of which kiro emits. A `KNOWN_SESSION_UPDATES` frozenset in `acp/types.py` suppresses false "unhandled session update" logs for plumbing-only update kinds (`plan`, `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, `user_message_chunk`, `tool_call_update`). Only genuinely unknown kinds are logged. `AcpClient._handle_config_option_update` is the one place that stores a `config_option_update`'s `configOptions` on `AcpClient` (the start and new-conversation drains, which apply no native-child filter, and `_track_usage_update` all call it): its `configOptions` replace `_acp_config_options` only when the frame names this client's own `sessionId`, names none, or arrives before the client has a session id, the same test the other per-session readers on `AcpClient` apply. A frame naming another session changes nothing stored, and the handler answers False for it. On a member of `ACP_BACKEND_FORBIDDEN_MODES` the start and new-conversation drain (`_capture_config_update`) then keeps that update in `_drain_mode_reports`, beside its mode reports, so `_refuse_session_config_drift` still reads it and a permission value it reports off its routed value still stops the session before the first prompt. The in-turn readers keep nothing: their own per-frame tripwire reads each frame. claude-agent-acp sends each subagent's model-only list under the child's sessionId, also while `session/load` replays a transcript, and a `session/load` that failed before its `session/new` fallback leaves buffered frames naming the session that did not load; applying either dropped the parent's `effort` option, so `supports_config_option("effort")` answered False and the saved level was never pushed. The comparison is by session id, so it holds on every backend that runs on `AcpClient`. On the **KAS backend**, four of these are not plumbing-only: `current_mode_update`, `config_option_update`, and `session_info_update` are consumed as display signals, and `available_commands_update` is kept (bounded and scrubbed by `client_transport.bounded_commands`, on `AcpClient` and on the shared runtime's handle) for the slash gate's advertised-prompt forward (`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`). KAS folds signals that kiro-cli sends as separate top-level `_kiro.dev/*` methods (agent switch, per-turn metadata, compaction status) into these `session/update` discriminants, so a KAS-gated branch in `AcpSessionHandle._handle_update` maps `current_mode_update` → agent-switch echo, `config_option_update` → effort-option state, and the `session_info_update` `_meta.kiro` union (`context_usage` → context meter, `turn_completion` → per-turn credits and the turn's backend `requestIds`, both assigned per frame by `kas_wire.turn_credits` / `kas_wire.turn_request_ids` onto `AcpPromptStats.credits` / `.request_ids` (with `.request_ids_dropped` counting the entries left out), `summarization_*` → compaction status), and keeps `available_commands_update`'s list on the handle. KAS sends that list after the `session/new` answer and after each prompt's answer, outside any turn, so the init drain and readiness barrier (`_apply_init_notification`) and the pre-turn drain's between-turn-state branch keep it too, through the same `session_handle_kas` writer. kiro-cli never emits these discriminants, so the branch is gated to KAS only and the kiro path is untouched. Every KAS `session/prompt` also carries `_meta.kiro = {contextBreakdown: "summary", ttft: true}` (`acp/kas_profile.py`, `PROMPT_META`; no other backend is sent a `_meta`), so the engine measures the turn: `turn_completion` then carries `contextBreakdown` (the turn's LAST model request split into categories, in characters) and the turn's first displayed `agent_message_chunk` / `agent_thought_chunk` carries `ttft` (four epoch-ms stamps). While a prompt is in flight the handle keeps only their numbers on `AcpPromptStats.kas_profile`, which `carry_over()` drops at the next prompt; a frame outside a turn, one marked `replay: true` (every recorded turn is replayed on `session/load`) and a sub-agent's frame (`agentSubtaskId`) are not kept. Summary mode, not detailed: detailed only adds named items (steering files by path, MCP servers, tools), about 3 KB a frame against 1 KB, and nothing reads them. The dashboard turn's closer writes the profile as `context/measured` (see the crew log emitter spec).
 
 **Context-window backfill.** kiro 2.10+ metadata may carry only a context-usage *percentage* (no absolute token counts). `_backfill_context_window(pct)` derives the window and used-token counts from the central `model_registry.model_window(self._resolved_model_id or self._model)` authority (gated on `has_known_window` so an unknown model is never backfilled with a guessed window) and the percentage, so the dashboard token text still renders when only a percentage arrives. `_resolved_model_id` begins as `models.currentModelId`, then becomes a successfully dispatched non-default startup override or explicit switch, whether it uses `session/set_model` or `session/set_config_option`; a policy-substitution advisory on the latter records the model actually served for that request only. Automatic and unusable routes retain the backend-reported default.
 
@@ -7235,6 +7267,47 @@ because they describe KAS whatever the default backend is. The KAS harness reads
 `agent.kas_bundle` alone (`harness/kas._bundle_route_selected`): it is KAS whatever
 selected it, and `resolve_spawn` decides the automatic half itself. Pinned by
 `test_kas_bundle_route_predicate.py`.
+
+**Where nothing runs kiro-cli, no reader spawns an installed one.**
+`crewmate_harness.kiro_cli_outside_installation(config=None)` is true when the
+default harness is KAS with `agent.kas_bundle` on, no configured choice runs
+kiro-cli (`kiro_cli_runs_anywhere`: the crewmate backend, a Bot pin, an enabled
+failover member), no chat in this process was created on the Kiro CLI harness
+(`members_parts.member_sessions._SESSION_BACKEND_PICKS`), and this process started
+no session process on kiro-cli (`crewmate_harness.kiro_cli_session_started`, set by
+the Kiro CLI harness's `resolve_spawn`, the KAS relay plan and `AcpClient`'s kiro-cli
+spawn, never cleared: a live chat that inherited a Kiro CLI default records no pick
+and keeps that process after the default moves to KAS); an unreadable config and
+the automatic switch (`agent.kas_bundle` off) answer false, because the relay can
+come back there. It is stricter than `kas_bundle_route()` on purpose: the readers
+it gates also answer the turn gate of a Bot or chat on Kiro CLI. While it holds, an
+installed kiro-cli is never run to describe this installation: the readiness probe
+(`kiro_prerequisite_probe._probe`) of an established install (first-run setup
+complete) treats it as absent, so `GET /api/kiro-prerequisite` answers what a host
+without kiro-cli answers and no `--version`, `whoami`, `acp --help` or
+`agent validate` runs at boot or on a poll; during first-run setup the probe still
+runs, because the harness chooser offers Kiro CLI and shows that choice's real
+install and sign-in state; the Update action
+(`POST /api/kiro-prerequisite/update-cli`) refuses with
+`KAS_BUNDLE_CLI_UPDATE_REFUSAL` and runs no `kiro-cli update` (the engine moves with
+the release pin); `kirocrew doctor`'s kiro-cli sign-in row prints `not checked (no
+selected harness runs kiro-cli)` instead of running `whoami`; `versions.txt`'s
+`kiro_cli_version:` reads `installed, not run` and `kas_engine:` names the engine,
+its Node and the pin; the sign-in card's `GET /api/kas-login/sources` reports
+kiro-cli's stored sign-in by presence and runs no `whoami` for its name (the card
+shows that name only on the Kiro CLI harness); and the registry marker's account
+type (`cloud/login_target.whoami_names_personal_account`) is read from Crew's vault
+(`local_vault_identity`), the sign-in the engine reading the specs runs on; the
+cached verdict's key (`kiro_cli._sign_in_fingerprint`) stamps the vault file, the
+config files and the set of harnesses this process's chats were created on, stat
+and in-memory reads only, so a vault sign-in or a move back to kiro-cli is asked
+again and the on-loop probe parses no config. The
+identity reads (`fetch_local_identity`, `GET /api/cloud/identity`), the credit
+reading, `GET /api/models` (the engine's own list, `models_kas_bundle`) and the
+self-update already answer from the vault, the engine and the pin on the bundle
+route. One read stays: the spec `permissions` gate still asks an installed
+kiro-cli's `--version` (below), because a hand-run kiro-cli reads the same
+`~/.kiro/agents` files. Pinned by `test_kas_bundle_runs_no_kiro_cli.py`.
 
 **Choosing KAS takes Crew's own engine when kiro-cli cannot run** (decision
 [2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).

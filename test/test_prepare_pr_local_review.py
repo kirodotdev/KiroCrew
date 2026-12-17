@@ -526,7 +526,7 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     text = _gpt_text()
     scalars = local_review.block_scalars(text)
     assert "--model us.anthropic.claude-opus-5-5" in text
-    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.1-sol"
+    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-sol"
 
 
 def test_model_pin_is_read_from_config_not_from_prose():

@@ -27,6 +27,7 @@ reverse write could bind to.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shlex
@@ -107,6 +108,13 @@ def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
         return True
     if any(p in low for p in _FOLDER_PLACEHOLDERS):
         return True
+    # A JSON array or object (an argv list, an options map) is not a path. The
+    # strings it holds can be, so each one is read by this same rule. A value
+    # past the size bound is not parsed and keeps the path rule below.
+    if text.startswith(("[", "{")) and len(text) <= _JSON_VALUE_MAX_CHARS:
+        leaves = _json_string_leaves(text)
+        if leaves is not None:
+            return any(_names_the_chat_folder(leaf) for leaf in leaves)
     # A bare relative path (``src``, ``data/db.sqlite``) resolves against the folder.
     # A package spec (``@scope/pkg``, ``pkg@1.2``), a flag, a URL or an absolute path
     # does not.
@@ -126,6 +134,37 @@ def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
         ):
             return False
     return "@" not in text and ("/" in text or low.endswith((".js", ".mjs", ".cjs", ".ts", ".py")))
+
+
+#: The longest arg or env value read as JSON. An argv list or an options map is
+#: far shorter; each string in a parsed value is tested, and this runs where a
+#: card is built, so the work one value can cause is bounded here.
+_JSON_VALUE_MAX_CHARS = 8192
+
+
+def _json_string_leaves(text: str) -> list[str] | None:
+    """The strings a JSON array or object holds, or None when *text* is not JSON.
+
+    Object keys are included: a key can be a path too (a mount map), and a key
+    that is a plain name does not match the path rule. Text nested too deep to
+    parse is not read as JSON: the caller then keeps the path rule for it.
+    """
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    leaves: list[str] = []
+    pending: list[Any] = [parsed]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            leaves.append(item)
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+    return leaves
 
 
 #: An IANA time zone name: one of the fixed top-level areas, then a location, as
@@ -154,6 +193,10 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     passed to a flag whose name contains ``filter`` (case-insensitive) is exempt:
     ``--filter foo/*`` and ``--filter=foo/*``. Explicit relative roots and folder
     placeholders still win. Other arguments and all env values keep the path rule.
+    A value that is a JSON array or object (an argv list such as
+    ``["/usr/bin/python3", "-m", "pkg.helper"]``) is read by the strings it holds,
+    object keys included, each by the same rule, so only a relative path inside
+    it counts. A value too long to be such a list keeps the path rule.
     The one shell script read word by word is ``sh`` or ``dash`` running
     ``-c 'exec <fixed path> ...'`` (:func:`_sh_execs_a_fixed_path`). The server's
     name and package are not read: a name says nothing certain about the folder. A

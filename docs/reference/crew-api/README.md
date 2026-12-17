@@ -33,7 +33,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/events`](public-events.md#get-v1crewevents) | In-instance event stream (conversation stream or instance stream) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals`](public-approvals.md#get-v1crewapprovals) | List approvals (read only) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner and apps | preview |
-| [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Planned | stable |
+| [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Available now: the embed page only | preview |
 | [`GET /v1/crew/bots`](public-bots.md#get-v1crewbots) | List Bots and their status | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Planned | stable |
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
@@ -57,11 +57,11 @@ Endpoints an app calls with a credential the user granted it.
 | [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |
 | [`DELETE /v1/crew/schedules/{schedule_id}`](public-schedules.md#delete-v1crewschedulesschedule_id) | Delete a schedule | Planned | stable |
 | [`POST /v1/crew/schedules/{schedule_id}/run`](public-schedules.md#post-v1crewschedulesschedule_idrun) | Trigger once now | Planned | stable |
-| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Planned | stable |
-| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Planned | stable |
-| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Planned | stable |
-| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Planned | stable |
-| [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Planned | stable |
+| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Available now: owner and apps | preview |
+| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Available now: owner and apps | preview |
+| [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Available now: owner and apps | preview |
 | [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Available now: owner and apps | preview |
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
