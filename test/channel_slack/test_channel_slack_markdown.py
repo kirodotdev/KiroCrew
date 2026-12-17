@@ -181,3 +181,8 @@ def test_a_table_past_the_cap_is_posted_as_text_cut_at_rows(slack) -> None:
     assert all(m["text"].endswith("|\n") for m in rows)
     assert "".join(m["text"] for m in rows) == table
     assert posted[-1]["text"] == "after" and posted[-1]["blocks"]
+
+
+def test_a_fence_whose_opening_line_alone_passes_the_cap_is_kept() -> None:
+    text = "```" + "x" * 150
+    assert "".join(p for p, _ in slack_md.split(text, limit=100)) == text + "\n"

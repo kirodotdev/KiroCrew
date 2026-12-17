@@ -126,7 +126,9 @@ def _refence(fence: str, limit: int) -> list[str]:
         lines.pop()
     budget = max(1, limit - len(opener) - len(closer) - 1)
     inner = "".join(lines)
-    return [opener + piece.rstrip("\n") + "\n" + closer for piece in _cut(inner, budget)]
+    pieces = [opener + piece.rstrip("\n") + "\n" + closer for piece in _cut(inner, budget)]
+    # A fence with no body (its opening line alone past the cap) is cut as plain text.
+    return pieces or _cut(fence, limit)
 
 
 def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
