@@ -481,7 +481,7 @@ def _with_return_gate(self: AcpRuntime, base: dict[str, Any]) -> dict[str, Any]:
     from kiro_crew.learned_throttle_cap import enabled_now  # noqa: PLC0415 -- on only
 
     if (
-        self.acp_backend not in ACP_BACKENDS_HOOKS_LIST
+        getattr(self, "acp_backend", "") not in ACP_BACKENDS_HOOKS_LIST
         or not no_person_waits(self)
         or not enabled_now()
     ):
