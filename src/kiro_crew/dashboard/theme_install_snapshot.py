@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import os
 from pathlib import Path
@@ -17,7 +16,6 @@ from kiro_crew.dashboard.theme_validate import (
     _classify_theme_file,
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.user_json import loads_user_json
 
@@ -27,6 +25,7 @@ def _theme_tree_digests(root: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     total = 0
     total_cap = max(_THEME_TOTAL_BYTES_BY_LEVEL.values())
+    root_str = str(root.resolve())
     # The validator's own entry ceiling, counted before anything is kept: an
     # installed tree that outgrew it (empty files cost no bytes) is refused,
     # not held in memory one path and digest at a time.
@@ -48,29 +47,43 @@ def _theme_tree_digests(root: Path) -> dict[str, str]:
                 raise ValueError(f"theme snapshot contains a linked file at: {rel}")
             category, _level = _classify_theme_file(rel.lower())
             file_cap = _THEME_FILE_CAPS.get(category or "", _THEME_MAX_FILE_BYTES)
-            digest = hashlib.sha256()
             try:
-                with open_regular_nofollow(entry, max_bytes=file_cap) as source:
-                    if total + os.fstat(source.fileno()).st_size > total_cap:
-                        raise ValueError(
-                            f"theme snapshot exceeds the total limit ({total_cap} bytes) at: {rel}"
-                        )
-                    while chunk := source.read(_THEME_MAX_FILE_BYTES):
-                        total += len(chunk)
-                        if total > total_cap:
-                            raise ValueError(
-                                f"theme snapshot exceeds the total limit "
-                                f"({total_cap} bytes) at: {rel}"
-                            )
-                        digest.update(chunk)
-            except OSError as exc:
-                if exc.errno == errno.EFBIG:
+                size = entry.lstat().st_size
+                if size > file_cap:
                     raise ValueError(
                         f"theme snapshot file exceeds the per-file limit "
                         f"({file_cap} bytes) at: {rel}"
-                    ) from None
+                    )
+                if total + size > total_cap:
+                    raise ValueError(
+                        f"theme snapshot exceeds the total limit ({total_cap} bytes) at: {rel}"
+                    )
+                data = safe_read_file_bytes_nolink(
+                    str(entry),
+                    within_root=root_str,
+                    max_bytes=file_cap,
+                    canonical_gate=True,
+                )
+            except FileTooLargeError:
+                raise ValueError(
+                    f"theme snapshot file exceeds the per-file limit "
+                    f"({file_cap} bytes) at: {rel}"
+                ) from None
+            except OSError:
                 raise ValueError(f"theme snapshot cannot read file: {rel}") from None
-            out[rel] = digest.hexdigest()
+            if data is None:
+                raise ValueError(f"theme snapshot cannot read file: {rel}")
+            if len(data) > file_cap:
+                raise ValueError(
+                    f"theme snapshot file exceeds the per-file limit "
+                    f"({file_cap} bytes) at: {rel}"
+                )
+            total += len(data)
+            if total > total_cap:
+                raise ValueError(
+                    f"theme snapshot exceeds the total limit ({total_cap} bytes) at: {rel}"
+                )
+            out[rel] = hashlib.sha256(data).hexdigest()
     return out
 
 

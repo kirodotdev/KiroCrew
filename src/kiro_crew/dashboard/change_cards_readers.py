@@ -38,6 +38,7 @@ from kiro_crew.dashboard.change_cards_settings import (
     read_setting_value,
     resolve_setting,
 )
+from kiro_crew.security import redact_exfiltration_urls_then_credentials
 
 
 def _crewmate_key(name: str) -> str:
@@ -1341,6 +1342,7 @@ def _theme_install_context(params: dict[str, Any], state: Any, slot_key: str) ->
     result = preview_theme_install(params.get("source"))
     error = result.get("error")
     if isinstance(error, str) and error:
+        error = redact_exfiltration_urls_then_credentials(error)
         raise catalog.CardCatalogError("invalid_theme", error)
     selected = ""
     if state is not None and slot_key:

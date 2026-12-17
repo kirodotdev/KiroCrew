@@ -284,7 +284,7 @@ def _screen_local_path(path_str: Any, *, kind: str) -> tuple[Path | None, str | 
         return None, ""
     try:
         p = Path(path_str).expanduser()
-    except ValueError:  # a NUL byte or a lone surrogate in the path
+    except (ValueError, RuntimeError):  # malformed path or unknown ``~user``
         return None, f"not a {kind}: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.

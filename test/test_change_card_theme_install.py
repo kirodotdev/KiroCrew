@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers.themes import api_themes_install
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 KIND = "theme.install"
 SLOT = "chat-1"
@@ -353,6 +355,31 @@ def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
     assert "variables.json" in exc.value.message
 
 
+def test_read_context_redacts_an_invalid_manifest_error(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    bad = _make_theme(tmp_path / "bad")
+    credential = github_classic()
+    _write(
+        bad / "theme.json",
+        {"name": "Bad", "level": credential, "formatVersion": 1},
+    )
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            readers.read_context(
+                KIND,
+                {"source": {"type": "local", "path": str(bad)}, "select": False},
+                {},
+                state=None,
+                app=None,
+            )
+        )
+
+    assert exc.value.code == "invalid_theme"
+    assert credential not in exc.value.message
+    assert "[REDACTED: credential]" in exc.value.message
+
+
 def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeypatch):
     themes_root = _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="LCARS")
@@ -378,6 +405,24 @@ def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeyp
         "theme.json",
         "variables.json",
     ]
+
+
+def test_replacement_preview_refuses_a_hardlinked_installed_file(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    installed = _make_theme(tmp_path / "installed", name="Installed")
+    rename_with_retry(installed, themes_root / "lcars")
+    installed = themes_root / "lcars"
+    secret = tmp_path / "credential.txt"
+    secret.write_text("protected bytes", encoding="utf-8")
+    try:
+        os.link(secret, installed / "planted.bin")
+    except (AttributeError, OSError) as exc:
+        pytest.skip(f"hard links unavailable here: {exc}")
+    src = _make_theme(tmp_path / "src", name="Replacement")
+
+    assert theme_handlers.preview_theme_install({"type": "local", "path": str(src)}) == {
+        "error": "theme snapshot cannot read file: planted.bin"
+    }
 
 
 def test_preview_refuses_an_oversized_installed_file_and_settings_still_replaces_it(
@@ -521,6 +566,25 @@ def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):
     assert theme_handlers.preview_theme_install(
         {"type": "github", "url": "https://evil.example/a/b"}
     ) == {"error": "only https github.com URLs are allowed"}
+
+
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [
+        ({"type": "local", "path": "~missing-user/pack"}, "not a directory: ~missing-user/pack"),
+        ({"type": "zip", "path": "~missing-user/pack.zip"}, "not a file: ~missing-user/pack.zip"),
+    ],
+    ids=["local", "zip"],
+)
+def test_preview_refuses_an_unresolved_home_shorthand(tmp_path, monkeypatch, source, error):
+    _isolate_themes(tmp_path, monkeypatch)
+
+    def _unknown_user(_path):
+        raise RuntimeError("unknown user")
+
+    monkeypatch.setattr(Path, "expanduser", _unknown_user)
+
+    assert theme_handlers.preview_theme_install(source) == {"error": error}
 
 
 # ── the real routes ──
