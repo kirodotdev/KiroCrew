@@ -524,7 +524,9 @@ class TestStrictSshRouteRefusal:
             return argv, None
 
         async def _fake_create(*args, **kwargs):
-            assert "pull" in args
+            # The update re-clones the checked URL; fail it with the
+            # unresolved-host output.
+            assert "clone" in args and _SSH_APP_URL in args
             return _ScriptedGitProc(1, _SSH_NAME_UNRESOLVED)
 
         with (

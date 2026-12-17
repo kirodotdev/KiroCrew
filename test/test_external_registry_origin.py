@@ -75,8 +75,15 @@ class TestStaleCloneOriginVerification:
             captured.setdefault("calls", []).append(list(args))
             # The origin read is sandbox-routed + shim-wrapped, so match on the
             # real argv rather than the raw prefix.
-            if _real_argv(args)[:4] == ["git", "remote", "get-url", "origin"]:
+            real = _real_argv(args)
+            if real[:4] == ["git", "remote", "get-url", "origin"]:
                 return _FakeProc(origin_url.encode() + b"\n")
+            # The reuse path reads the checkout's object format and the transferred
+            # tip with ``rev-parse``; answer each with the shape the import expects.
+            if "--show-object-format" in real:
+                return _FakeProc(b"sha1\n")
+            if "rev-parse" in real:
+                return _FakeProc(b"a" * 40 + b"\n")
             return _FakeProc()
 
         return _fake_exec
@@ -127,7 +134,7 @@ class TestStaleCloneOriginVerification:
         ), argvs
 
     @pytest.mark.asyncio
-    async def test_matching_origin_pulls_in_place(self, tmp_path):
+    async def test_matching_origin_reclones_the_checked_url(self, tmp_path):
         import asyncio as _asyncio
 
         from kiro_crew.apps import registry as reg
@@ -155,16 +162,16 @@ class TestStaleCloneOriginVerification:
             err = await reg._git_clone_or_pull(vetted_url, "main", dest, [], index_originated=False)
 
         assert err is None
-        assert dest.exists()
         argvs = [_real_argv(c) for c in captured["calls"]]
-        # The in-place update is a single ``git pull --ff-only`` against the vetted
-        # URL, with the hooks/fsmonitor neutralizer spliced in after ``git`` -- read
-        # the subcommand slot past the variable ``-c`` pairs.
+        # A reused checkout is never fetched into or pulled: the update clones the
+        # exact checked URL into a fresh directory (the hooks/fsmonitor neutralizer
+        # is spliced in after ``git``, so read the subcommand slot past the ``-c``
+        # pairs). No temp-repo transfer and no local fetch or merge runs.
         subcommands = [a[_git_subcommand_index(a)] for a in argvs if a and a[0] == "git"]
-        assert "pull" in subcommands, argvs
-        assert "clone" not in subcommands, argvs
+        for banned in ("pull", "fetch", "merge", "update-ref", "repack"):
+            assert banned not in subcommands, argvs
         assert any(
-            a[0] == "git" and a[_git_subcommand_index(a)] == "pull" and "--ff-only" in a
+            a[0] == "git" and a[_git_subcommand_index(a)] == "clone" and vetted_url in a
             for a in argvs
         ), argvs
 
@@ -197,7 +204,8 @@ class TestManifestOriginGate:
 
         async def _spawn(*args, **kwargs):
             argv = list(args)
-            if argv[:4] == ["git", "remote", "get-url", "origin"]:
+            # argv[0] is the validated ABSOLUTE git, so match on the subcommand.
+            if argv[1:4] == ["remote", "get-url", "origin"]:
                 captured.setdefault("origin_reads", []).append(argv)
                 if origin_rc != 0:
                     return _Proc(b"", origin_rc)
