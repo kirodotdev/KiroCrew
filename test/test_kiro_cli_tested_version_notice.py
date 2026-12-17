@@ -6,6 +6,7 @@ The chat still runs. The range is ``KIRO_CLI_TESTED_RANGE``, which
 
 from __future__ import annotations
 
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,7 @@ from kiro_crew.acp.client_turn_control import (
     untested_version_issue,
 )
 from kiro_crew.acp.harness import kas as kas_harness
+from kiro_crew.acp.harness import kas_version_floors
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.agent_sdk import kiro_cli_release
@@ -28,6 +30,12 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.acp import AcpProvider
 
 LABEL = "2.27.0 to 3.x"
+
+
+@pytest.fixture(autouse=True)
+def _posix_step(monkeypatch):
+    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
 
 
 def test_the_range_is_the_one_the_label_names():
@@ -54,6 +62,18 @@ def test_an_older_kiro_cli_is_told_to_update(version):
     issue = untested_version_issue(ACP_BACKEND_KIRO, version)
     assert f"kiro-cli {version} is outside the tested range {LABEL}" in issue
     assert "'kiro-cli update'" in issue
+
+
+def test_a_caller_that_knows_the_file_names_it_and_its_step():
+    issue = untested_version_issue(
+        ACP_BACKEND_KIRO, "2.23.1", binary="/opt/kc/kiro-cli", update_step="Run X."
+    )
+    assert issue.startswith("kiro-cli 2.23.1 at /opt/kc/kiro-cli is outside the tested range")
+    assert issue.endswith(" Run X.")
+    newer = untested_version_issue(
+        ACP_BACKEND_KIRO, "4.0.0", binary="/opt/kc/kiro-cli", update_step="Run X."
+    )
+    assert newer.endswith("A Kiro Crew update moves the tested range.")
 
 
 def test_the_range_label_is_the_one_the_notice_words():
@@ -177,6 +197,13 @@ async def test_the_relay_spawn_records_the_notice_for_its_kiro_cli(
     _relay(monkeypatch, tmp_path, version)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert bool(harness.untested_version_notice) is warns
+    if warns:
+        assert f" at {tmp_path / 'kiro-cli'} is outside " in harness.untested_version_notice
+    if version == (2, 21, 4):
+        assert harness.untested_version_notice.endswith(
+            "To update that copy, run this, then start a new chat:\n"
+            f"{shlex.quote(str(tmp_path / 'kiro-cli'))} update"
+        )
     handle = SimpleNamespace()
     harness.record_session_projection(handle, None, "a")
     assert handle.kas_untested_version_notice == harness.untested_version_notice

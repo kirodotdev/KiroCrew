@@ -7,26 +7,96 @@ callers use.
 
 from __future__ import annotations
 
+import os
+import shlex
+import sys
+from collections.abc import Mapping
+
+from kiro_crew.kiro_cli_bundle import is_bundled_kiro_cli, powershell_single_quoted
+
 #: Oldest kiro-cli whose KAS applies a ``customAgents`` prompt: 2.33.1 ships KAS
 #: 0.66.58 (``kas/worker-kit-live.jsonl``, ``kas/markdown-agent-live.jsonl``).
 #: KAS 0.66.43 (kiro-cli 2.32.0) dropped the prompt of every custom agent.
 KAS_AGENT_PROMPT_MIN_KIRO_CLI: tuple[int, int, int] = (2, 33, 1)
 
+#: Whether the notices spell their step for Windows.
+_ON_WINDOWS = sys.platform == "win32"
 
-def kas_agent_prompt_issue(version: tuple[int, int, int] | None) -> str:
-    """The upgrade notice for a relay-route KAS on kiro-cli *version*, or ``""``.
+#: Where Homebrew keeps the kiro-cli cask (Apple silicon, then Intel).
+_KIRO_CLI_CASKROOMS: tuple[str, ...] = (
+    "/opt/homebrew/Caskroom/kiro-cli",
+    "/usr/local/Caskroom/kiro-cli",
+)
 
-    Warn, never refuse: the chat still runs, without the agent's own prompt. An
-    unknown version says nothing, as for the steer floor (``steer_version_issue``).
+
+def kiro_cli_update_step(
+    binary: str,
+    environ: Mapping[str, str],
+    *,
+    windows: bool | None = None,
+    then: str = "restart Kiro Crew",
+) -> str:
+    """The step that updates the kiro-cli at *binary* itself, not the one on ``PATH``.
+
+    Crew pins an install directory ahead of ``PATH`` (``kiro_cli.known_kiro_cli_dirs``),
+    so a bare ``kiro-cli update`` typed in a shell can update another copy. The
+    desktop app's bundled copy changes only with the app. A Homebrew cask or a
+    Toolbox install is updated by its own manager: its self-update would write into
+    the manager's folder. Any other copy updates itself, run by its full path, the
+    command on a line of its own. *windows* defaults to this host; *then* is what the
+    person does after it. Blocking: reads the real path.
     """
-    if version is None or version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI:
+    if windows is None:
+        windows = _ON_WINDOWS
+    if is_bundled_kiro_cli(binary, environ):
+        return "To update that copy, update the Kiro Crew app, then restart it."
+    real = os.path.realpath(binary).replace("\\", "/").lower()
+    # A cask installs ``Kiro CLI.app`` into /Applications, so its real path names no
+    # Caskroom: the cask's own folder says Homebrew owns it.
+    cask_app = ".app/" in real and any(os.path.isdir(room) for room in _KIRO_CLI_CASKROOMS)
+    if "/caskroom/" in real or cask_app:
+        command = "brew upgrade --cask kiro-cli"
+    elif "/.toolbox/" in real:
+        command = "toolbox update kiro-cli"
+    elif windows:
+        # The call operator runs a quoted path in PowerShell; the powershell.exe
+        # wrapper lets the same line run from cmd.exe (``kiro_cli_bundle.login_commands``).
+        command = (
+            f'powershell.exe -NoProfile -Command "& {powershell_single_quoted(binary)} update"'
+        )
+    else:
+        command = f"{shlex.quote(binary)} update"
+        # A copy in a folder the person cannot write (``/usr/local/bin``) updates
+        # only as root.
+        folder = os.path.dirname(os.path.realpath(binary))
+        if os.path.isdir(folder) and not os.access(folder, os.W_OK):
+            command = f"sudo {command}"
+    return f"To update that copy, run this, then {then}:\n{command}"
+
+
+def _below(version: tuple[int, int, int] | None, minimum: tuple[int, int, int], binary: str) -> str:
+    """``kiro-cli <version> at <binary> is older than <minimum>``, or ``""`` when it is not."""
+    if version is None or version >= minimum or not binary:
         return ""
-    installed, minimum = (".".join(map(str, v)) for v in (version, KAS_AGENT_PROMPT_MIN_KIRO_CLI))
-    return (
-        f"kiro-cli {installed} is older than {minimum}, so KAS drops this agent's own "
-        "prompt and the chat runs without it. Update it: run 'kiro-cli update', "
-        "then restart Kiro Crew."
-    )
+    installed, floor = (".".join(map(str, v)) for v in (version, minimum))
+    return f"kiro-cli {installed} at {binary} is older than {floor}"
+
+
+def kas_agent_prompt_issue(
+    version: tuple[int, int, int] | None, binary: str, environ: Mapping[str, str]
+) -> str:
+    """The upgrade notice for a relay-route KAS on the kiro-cli at *binary*, or ``""``.
+
+    *version* is read from that same *binary*, the file the relay spawns. Warn,
+    never refuse: the chat still runs, without the agent's own prompt. An unknown
+    version says nothing, as for the steer floor (``steer_version_issue``).
+    Blocking: :func:`kiro_cli_update_step` reads the real path.
+    """
+    below = _below(version, KAS_AGENT_PROMPT_MIN_KIRO_CLI, binary)
+    if not below:
+        return ""
+    step = kiro_cli_update_step(binary, environ)
+    return f"This chat runs without its agent's own prompt: {below}. {step}"
 
 
 #: Oldest kiro-cli whose bundled KAS names Kiro Crew as the client: 3.4.0 ships KAS
@@ -36,19 +106,16 @@ def kas_agent_prompt_issue(version: tuple[int, int, int] | None) -> str:
 KAS_CLIENT_ORIGIN_MIN_KIRO_CLI: tuple[int, int, int] = (3, 4, 0)
 
 
-def kas_client_origin_issue(version: tuple[int, int, int] | None) -> str:
+def kas_client_origin_issue(
+    version: tuple[int, int, int] | None, binary: str, environ: Mapping[str, str]
+) -> str:
     """The upgrade notice for a relay-route KAS that misnames its client, or ``""``.
 
-    Warn, never refuse, like :func:`kas_agent_prompt_issue`: the chat still runs. An
-    unknown version says nothing.
+    Warn, never refuse, like :func:`kas_agent_prompt_issue`, which reads the same
+    *binary*: the chat still runs. An unknown version says nothing.
     """
-    if version is None or version >= KAS_CLIENT_ORIGIN_MIN_KIRO_CLI:
+    below = _below(version, KAS_CLIENT_ORIGIN_MIN_KIRO_CLI, binary)
+    if not below:
         return ""
-    installed, minimum = (".".join(map(str, v)) for v in (version, KAS_CLIENT_ORIGIN_MIN_KIRO_CLI))
-    return (
-        f"kiro-cli {installed} is older than {minimum}, so its KAS does not tell the "
-        "Kiro service this chat is Kiro Crew, and the service may treat it as another "
-        "client. The chat still runs. Update kiro-cli the way you installed it "
-        "('kiro-cli update', 'toolbox update kiro-cli' or 'brew upgrade --cask kiro-cli'), "
-        "then restart Kiro Crew."
-    )
+    step = kiro_cli_update_step(binary, environ)
+    return f"The Kiro service may not know this chat is Kiro Crew: {below}. {step}"
