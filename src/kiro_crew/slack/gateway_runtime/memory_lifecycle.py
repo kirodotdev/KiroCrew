@@ -373,7 +373,7 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
     if global_store is not None:
         # Global is wired directly onto the gateway rather than into the
         # named-store cache. Prefer that active handle if a malformed cache
-        # ever repeats the reserved identity; repair must never open a store.
+        # ever repeats the reserved identity; repair never opens a store it does not hold.
         entries_by_name[DEFAULT_MEMORY_STORE] = global_store
     from kiro_crew.vector_memory_runtime.embedding_repair import (
         drop_fresh_vectors,
@@ -383,6 +383,15 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
     entries = sorted(entries_by_name.items())
     if not entries:
         return
+    # Every open store, every visit: one whose -wal was deleted loses its commits on close.
+    migration = self._auto_migrate_task
+    for name, store in entries:
+        if name == DEFAULT_MEMORY_STORE and migration is not None and not migration.done():
+            continue  # the boot migration owns Global until it finishes
+        try:
+            store.reopen_if_wal_unlinked()
+        except Exception:  # one store's failure must not stop every store's repair
+            logger.warning("Memory store %s: write-ahead log check failed", name, exc_info=True)
     # A store holding rows just written without a vector (a V2 consolidation)
     # gets every other visit, its own cursor rotating among such stores, so new
     # rows wait about two visits and a busy store cannot starve the rotation.
@@ -666,11 +675,18 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
     recall embeds only through a bound embed_fn and never reaches that lazy
     rebind, and the repair loop binds a store only when it has a row with no
     vector, so a fresh install would rank session-start memory by keyword.
+    Without the file, an Ollama server backend is bound at once too: it uses no
+    model file.
     """
+    from kiro_crew.embeddings import ollama_backend_selected
+
     self.vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present():
         self.vector_memory.embed_fn = make_sync_embed_fn()
         logger.info("In-process embeddings ready (model already present)")
+    elif ollama_backend_selected():
+        # The download below declines this provider and logs that it does.
+        self.vector_memory.embed_fn = make_sync_embed_fn()
     elif embedding_model_is_custom():
         # No download will fix this — the operator has to correct the path.
         # resolve_custom_model() already logged the specific reason.

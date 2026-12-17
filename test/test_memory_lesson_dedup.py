@@ -1,9 +1,11 @@
 """A private store's consolidation lessons fold into stored copies of the same rule.
 
 ``kiro_crew.memory_item_identity.same_item`` is the one rule; ``memory.member_lesson_dedup``
-decides what it changes: nothing under ``off``, a bounded log under ``shadow``,
-under ``enforce`` a skipped textual copy at write time and a retired new near-copy
-when the backfill gives it a vector. A person's lesson is never folded.
+decides what it changes: nothing under ``off``; under ``enforce`` (the default) a
+skipped textual copy at write time and, when the backfill gives a new near-copy its
+vector, a retired copy of a lesson that comes first in leader order (one a person
+taught, or a later one). A near-copy of an older inferred lesson is kept, so a
+correction is not lost. A person's lesson is never folded.
 """
 
 from __future__ import annotations
@@ -21,7 +23,12 @@ from kiro_crew import injection_receipts
 from kiro_crew import memory_item_identity as mii
 from kiro_crew import memory_lesson_dedup as mld
 from kiro_crew.config.section_builders import _build_memory_config
-from kiro_crew.vector_memory import VectorMemoryStore, _lesson_key, open_member_database
+from kiro_crew.vector_memory import (
+    LessonWriteOutcome,
+    VectorMemoryStore,
+    _lesson_key,
+    open_member_database,
+)
 
 _T0 = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 _SIG = "test-space"
@@ -111,9 +118,17 @@ def test_a_user_taught_row_is_always_a_leader() -> None:
 
 @pytest.mark.parametrize(
     "raw, want",
-    [("shadow", "shadow"), ("enforce", "enforce"), ("on", "off"), (None, "off"), (1, "off")],
+    [
+        ("off", "off"),
+        ("shadow", "enforce"),
+        ("enforce", "enforce"),
+        ("on", "enforce"),
+        (None, "enforce"),
+        (1, "enforce"),
+    ],
 )
 def test_unknown_values_read_as_the_default(raw, want) -> None:
+    assert _build_memory_config({}).member_lesson_dedup == "enforce"
     assert _build_memory_config({"member_lesson_dedup": raw}).member_lesson_dedup == want
 
 
@@ -195,29 +210,14 @@ def test_off_writes_the_copy_and_logs_nothing(store) -> None:
     assert _meta(store) == {}
 
 
-def test_shadow_counts_a_textual_copy_once(store, monkeypatch) -> None:
-    _mode(monkeypatch, "shadow")
+def test_enforce_counts_a_textual_copy_once(store, monkeypatch) -> None:
+    _mode(monkeypatch, "enforce")
     _embedder(store, {RULE: _vec(0), RULE_CASE: _vec(0)})
-    _consolidate(store, [{"rule": RULE}], mode="shadow", n=1)
-    _consolidate(store, [{"rule": RULE_CASE}], mode="shadow", n=2)
+    _consolidate(store, [{"rule": RULE}], mode="enforce", n=1)
+    _consolidate(store, [{"rule": RULE_CASE}], mode="enforce", n=2)
     store.backfill_missing_embeddings(pace=False)
-    counts = _counts(store, "shadow")
+    counts = _counts(store, "enforce")
     assert counts["text_folds"] == 1 and "vector_folds" not in counts
-
-
-def test_shadow_writes_the_copy_and_counts_the_fold(store) -> None:
-    _consolidate(store, [{"rule": RULE}], mode="shadow", n=1)
-    receipt = _consolidate(store, [{"rule": RULE_CASE}], mode="shadow", n=2)
-    assert len(_live(store)) == 2
-    assert "lessons_merged" not in receipt
-    assert _counts(store, "shadow")["text_folds"] == 1
-    ids = [v for k, v in _meta(store).items() if k.startswith(mld.IDS_PREFIX)][0]
-    assert [{k: v for k, v in i.items() if k not in ("at", "sk")} for i in ids] == [
-        {"key": _lesson_key(RULE_CASE), "leader": _lesson_key(RULE), "step": "text", "rules": 1}
-    ]
-    assert all("at" in i for i in ids)
-    # Ids and counts only: no lesson text reaches the log.
-    assert "linter" not in json.dumps(_meta(store)).lower()
 
 
 def test_enforce_skips_a_textual_copy(store) -> None:
@@ -265,9 +265,9 @@ def _embedder(store, table: dict[str, list[float] | None]) -> None:
 
 
 def _near_pair(store, *, mode: str, near_angle: float = 0.1) -> tuple[str, str]:
-    """A stored lesson with a vector, then a new near-copy waiting for its vector."""
+    """A lesson a person taught, with a vector, then a new near-copy waiting for its vector."""
     _embedder(store, {RULE: _vec(0), RULE_NEAR: _vec(near_angle)})
-    _consolidate(store, [{"rule": RULE}], mode="off", n=1)
+    store.write_lesson(RULE, source="user_explicit")
     store.backfill_missing_embeddings(pace=False)
     _consolidate(store, [{"rule": RULE_NEAR}], mode=mode, n=2)
     return _lesson_key(RULE), _lesson_key(RULE_NEAR)
@@ -282,6 +282,50 @@ def test_enforce_retires_the_new_near_copy_and_leaves_the_leader(store, monkeypa
     assert _live(store)[old] == leader_before
     assert _counts(store, "enforce")["vector_folds"] == 1
     assert mld._kind_log._loads_list(mld._kind_log._read(store.db, mld.PENDING_KEY)) == []
+
+
+@pytest.mark.parametrize(
+    "older, later",
+    [
+        ("Set the request timeout to 30 seconds", "Set the request timeout to 300 seconds"),
+        ("Always run the linter before committing", "Never run the linter before committing"),
+    ],
+)
+def test_a_later_lesson_that_corrects_an_older_inferred_one_is_kept_and_served(
+    store, monkeypatch, older, later
+) -> None:
+    _mode(monkeypatch, "enforce")
+    _embedder(store, {older: _vec(0), later: _vec(math.acos(0.98))})
+    _consolidate(store, [{"rule": older}], mode="enforce", n=1)
+    store.backfill_missing_embeddings(pace=False)
+    _consolidate(store, [{"rule": later}], mode="enforce", n=2)
+    store.backfill_missing_embeddings(pace=False)
+    assert set(_live(store)) == {_lesson_key(older), _lesson_key(later)}
+    assert _counts(store, "enforce")["kept_newer"] == 1
+    # The rule block's fold visits the newer row first, so the Bot gets the correction.
+    block = store.get_lessons_context(
+        "",
+        background=True,
+        hard_cap=99_000,
+        directive_budget=20_000,
+        experience_budget=500,
+        lesson_fold="enforce",
+    )
+    assert later in block and older not in block
+
+
+def test_a_lesson_a_person_retaught_before_its_vector_is_kept(store, monkeypatch) -> None:
+    _mode(monkeypatch, "enforce")
+    _embedder(store, {RULE: _vec(0)})  # RULE_NEAR has no vector yet
+    _consolidate(store, [{"rule": RULE}], mode="enforce", n=1)
+    store.backfill_missing_embeddings(pace=False)
+    _consolidate(store, [{"rule": RULE_NEAR}], mode="enforce", n=2)
+    store.backfill_missing_embeddings(pace=False)
+    taught = store.write_lesson(RULE_NEAR, source="user_explicit")
+    assert taught.outcome is LessonWriteOutcome.UNCHANGED
+    _embedder(store, {RULE: _vec(0), RULE_NEAR: _vec(math.acos(0.96))})
+    store.backfill_missing_embeddings(pace=False)
+    assert set(_live(store)) == {_lesson_key(RULE), _lesson_key(RULE_NEAR)}
 
 
 def test_turning_the_flag_off_restores_the_retired_row(store, monkeypatch) -> None:
@@ -376,16 +420,6 @@ def test_rollback_skips_a_row_a_later_change_touched(store, monkeypatch) -> None
     assert new not in _live(store)
 
 
-def test_shadow_counts_the_retirement_and_retires_nothing(store, monkeypatch) -> None:
-    _mode(monkeypatch, "shadow")
-    old, new = _near_pair(store, mode="shadow")
-    store.backfill_missing_embeddings(pace=False)
-    assert set(_live(store)) == {old, new}
-    ids = [v for k, v in _meta(store).items() if k.startswith(mld.IDS_PREFIX)][0]
-    bare = [{k: v for k, v in i.items() if k != "at"} for i in ids]
-    assert {"key": new, "leader": old, "step": "vector", "rules": 1} in bare
-
-
 def test_a_vector_below_the_threshold_keeps_the_row(store, monkeypatch) -> None:
     _mode(monkeypatch, "enforce")
     old, new = _near_pair(store, mode="enforce", near_angle=math.acos(0.9))
@@ -463,7 +497,7 @@ def test_a_user_taught_row_is_never_retired(store, monkeypatch) -> None:
 
 
 def test_turning_the_flag_off_drops_the_queue(store, monkeypatch) -> None:
-    old, new = _near_pair(store, mode="shadow")
+    old, new = _near_pair(store, mode="enforce")
     _mode(monkeypatch, "off")
     store.backfill_missing_embeddings(pace=False)
     assert set(_live(store)) == {old, new}
@@ -473,37 +507,24 @@ def test_turning_the_flag_off_drops_the_queue(store, monkeypatch) -> None:
 # Caps
 
 
-def test_ids_stop_at_the_daily_cap(store) -> None:
-    log = mld.DedupLog("shadow")
-    for i in range(mld.IDS_PER_DAY + 30):
-        log.fold("text", f"lesson.{i}", "lesson.x")
-    assert mld.record(store, log, now=_T0)
-    ids = _meta(store)[mld.IDS_PREFIX + _T0.date().isoformat()]
-    assert len(ids) == mld.IDS_PER_DAY
-    assert _meta(store)[mld.COUNTS_PREFIX + _T0.date().isoformat()]["shadow"]["text_folds"] == (
-        mld.IDS_PER_DAY + 30
-    )
-
-
-def test_ids_stop_after_the_shadow_window(store) -> None:
-    first = mld.DedupLog("shadow")
-    first.fold("text", "lesson.a", "lesson.x")
-    mld.record(store, first, now=_T0)
-    late = mld.DedupLog("shadow")
-    late.fold("text", "lesson.b", "lesson.x")
-    mld.record(store, late, now=_T0 + timedelta(seconds=mld._kind_log.SHADOW_SAMPLE_WINDOW_SECS))
-    assert all("lesson.b" not in json.dumps(v) for k, v in _meta(store).items() if "ids" in k)
-
-
-def test_enforce_logs_counts_only(store) -> None:
-    log = mld.DedupLog("enforce")
-    log.fold("vector", "lesson.a", "lesson.x")
-    mld.record(store, log, now=_T0)
-    assert not any(k.startswith(mld.IDS_PREFIX) for k in _meta(store))
+def test_enforce_logs_counts_only(store, monkeypatch) -> None:
+    _mode(monkeypatch, "enforce")
+    _embedder(store, {RULE: _vec(0), RULE_CASE: _vec(0), RULE_NEAR: _vec(0.1)})
+    _consolidate(store, [{"rule": RULE}], mode="enforce", n=1)
+    store.backfill_missing_embeddings(pace=False)
+    _consolidate(store, [{"rule": RULE_CASE}, {"rule": RULE_NEAR}], mode="enforce", n=2)
+    store.backfill_missing_embeddings(pace=False)
+    counts = _counts(store, "enforce")
+    # The near-copy's match is an older inferred lesson: kept, and counted.
+    assert counts["text_folds"] == 1 and counts["kept_newer"] == 1
+    assert "vector_folds" not in counts
+    assert not [k for k in _meta(store) if ":ids:" in k or ":control:" in k], "no id or control row"
+    text = json.dumps(_meta(store)).lower()
+    assert "linter" not in text and "lesson." not in text, "counts only, never text or a key"
 
 
 def test_old_counter_rows_are_pruned(store) -> None:
-    log = mld.DedupLog("shadow")
+    log = mld.DedupLog("enforce")
     log.count("checked")
     mld.record(store, log, now=_T0)
     mld.record(store, log, now=_T0 + timedelta(days=mld._kind_log.COUNTER_DAYS_KEPT + 1))
@@ -547,7 +568,8 @@ def test_default_store_counts_merges_below_the_shared_threshold(
         v1.write_lesson(B_RULE, source="consolidation")
         # The merge itself is unchanged: newest wins at > 0.85.
         assert [json.loads(r["value_json"])["rule"] for r in v1.get_lessons()] == [B_RULE]
-        assert _counts(v1, mode) == {"default_cosine_merges": 1, "default_below_same_item": 1}
+        # A stored ``shadow`` reads as ``enforce``.
+        assert _counts(v1, "enforce") == {"default_cosine_merges": 1, "default_below_same_item": 1}
     finally:
         v1.close()
 
@@ -652,8 +674,8 @@ def test_an_expired_lesson_is_not_a_vector_leader(store, monkeypatch) -> None:
 
 
 def test_the_repair_probe_goes_quiet_once_the_queue_is_settled(store, monkeypatch) -> None:
-    _mode(monkeypatch, "shadow")
-    _near_pair(store, mode="shadow")
+    _mode(monkeypatch, "enforce")
+    _near_pair(store, mode="enforce")
     store.backfill_missing_embeddings(pace=False)
     # Every queued row was checked and every vector is filled: no work is left.
     assert mld._kind_log._read(store.db, mld.PENDING_KEY) is None
@@ -761,29 +783,16 @@ def _member_run(tmp_path, monkeypatch, mode: str):
     return path
 
 
-def test_member_shadow_writes_are_byte_identical_to_off(tmp_path, monkeypatch) -> None:
+def test_a_stored_shadow_writes_exactly_what_enforce_writes(tmp_path, monkeypatch) -> None:
     from kiro_crew import memory_stores
 
     monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "stores")
     monkeypatch.setattr(injection_receipts, "_receipt_dir", lambda: tmp_path / "receipts")
     monkeypatch.setattr(mld, "automatic_writes_off", lambda: False)
+    enforce = _dump(_member_run(tmp_path, monkeypatch, "enforce"))
+    assert _dump(_member_run(tmp_path, monkeypatch, "shadow")) == enforce
     off = _dump(_member_run(tmp_path, monkeypatch, "off"))
-    shadow_path = _member_run(tmp_path, monkeypatch, "shadow")
-    assert _dump(shadow_path) == off
-    # Shadow did decide something: the log holds a text fold and a vector fold.
-    import sqlite3
-
-    db = sqlite3.connect(f"file:{shadow_path}?mode=ro", uri=True)
-    try:
-        logged = " ".join(
-            str(v)
-            for (v,) in db.execute(
-                "SELECT value FROM memory_meta WHERE key GLOB ?", (mld.IDS_PREFIX + "*",)
-            )
-        )
-    finally:
-        db.close()
-    assert '"step": "text"' in logged and '"step": "vector"' in logged
+    assert enforce != off, "enforce skipped the textual copy and retired the near-copy"
 
 
 def _default_run(tmp_path, monkeypatch, mode: str):
@@ -801,11 +810,15 @@ def _default_run(tmp_path, monkeypatch, mode: str):
     return path
 
 
-def test_default_store_shadow_writes_are_byte_identical_to_off(tmp_path, monkeypatch) -> None:
+def test_default_store_enforce_writes_are_byte_identical_to_off(tmp_path, monkeypatch) -> None:
     off = _dump(_default_run(tmp_path, monkeypatch, "off"))
-    shadow_path = _default_run(tmp_path, monkeypatch, "shadow")
-    assert _dump(shadow_path) == off
-    assert _counts(_reopen(shadow_path), "shadow")["default_cosine_merges"] == 1
+    enforce_path = _default_run(tmp_path, monkeypatch, "enforce")
+    assert _dump(enforce_path) == off
+    reopened = _reopen(enforce_path)
+    try:
+        assert _counts(reopened, "enforce")["default_cosine_merges"] == 1
+    finally:
+        reopened.close()
 
 
 def _reopen(path) -> VectorMemoryStore:

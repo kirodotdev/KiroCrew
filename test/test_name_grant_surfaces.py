@@ -831,6 +831,51 @@ class TestGatewayReadsModeSurface:
         assert asyncio.run(approve_fn(ev)) is True  # answered by the prompt stub
         gateway.dashboard_state.request_approval.assert_awaited_once()
 
+    @pytest.mark.parametrize("on_windows", [True, False])
+    @pytest.mark.parametrize(
+        ("title", "is_shell", "params"),
+        [
+            ("head notes.txt", True, {"command": "head //host.invalid/share/notes.txt"}),
+            ("Read notes.txt", False, {"path": "//host.invalid/share/notes.txt"}),
+        ],
+    )
+    def test_a_windows_read_of_an_unfamiliar_share_is_never_a_reads_grant(
+        self, monkeypatch, on_windows, title, is_shell, params
+    ):
+        """On Windows opening a share signs in to its host, so a read naming one the
+        tool gate asks for goes to the prompt, shell or not; elsewhere it is a path."""
+        import ntpath
+        import os
+        import posixpath
+
+        from kiro_crew import hooks as hooks_facade
+        from kiro_crew.slack import gateway as slack_gateway
+
+        class _GatewayOs:
+            """``os`` as a Windows (or other) gateway sees it, whatever the test host."""
+
+            name, sep, altsep, path = (
+                ("nt", "\\", "/", ntpath) if on_windows else ("posix", "/", None, posixpath)
+            )
+
+            def __getattr__(self, attr):
+                return getattr(os, attr)
+
+        # Read and patched leniently: prove.py runs this test against the base too.
+        judge = getattr(hooks_facade, "reads_unfamiliar_share", lambda *a, **k: False)
+
+        def _on_gateway_os(*args, **kwargs):
+            with monkeypatch.context() as nt:
+                nt.setattr(hooks_facade, "os", _GatewayOs())
+                nt.setattr(hooks_facade, "_mapped_drives", dict, raising=False)
+                return judge(*args, **kwargs)
+
+        monkeypatch.setattr(slack_gateway, "reads_unfamiliar_share", _on_gateway_os, raising=False)
+        gateway, approve_fn = self._approve_fn(monkeypatch, None)
+        ev = _shell_permission_event(title=title, is_shell=is_shell, raw_tool_params=params)
+        assert asyncio.run(approve_fn(ev)) is True
+        assert gateway.dashboard_state.request_approval.await_count == (1 if on_windows else 0)
+
     def test_a_platform_scope_decline_warns_once_per_session_and_audits_each(
         self, monkeypatch, caplog
     ):

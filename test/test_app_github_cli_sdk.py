@@ -172,6 +172,34 @@ def test_the_catalog_matches_the_shapes_the_copies_ran() -> None:
         assert (matched[0].id, matched[1]) == (command_id, host)
 
 
+def test_the_issue_list_takes_a_labels_filter_of_encoded_names_only() -> None:
+    issues = "GET repos/{owner}/{repo}/issues"
+    updated = "repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=100"
+    created = "repos/o/r/issues?state=open&sort=created&direction=desc&per_page=30"
+    for args in (
+        ["api", updated + "&labels=bug", "--jq", catalog._ISSUE_LIST_JQ, "--paginate"],
+        ["api", updated + "&labels=tier%3AT1,bug"],
+        ["api", created + "&labels=area%2Fui%20x", "--jq", catalog._ISSUE_POLL_JQ],
+        ["api", updated + "&labels=" + "%E6%A0%87" * 50 + ",bug"],
+    ):
+        matched = catalog.match(args, catalog.COMMAND_IDS)
+        assert matched is not None and matched.command.id == issues, args
+        assert not matched.command.writes
+    for endpoint in (
+        updated + "&labels=",
+        updated + "&labels=tier:T1",
+        updated + "&labels=:owner",
+        updated + "&labels={owner}",
+        updated + "&labels=a+b",
+        updated + "&labels=%2",
+        updated + "&labels=bug&assignee=me",
+        updated + "&labels=bug&per_page=5",
+        updated + "&labels=bug;per_page=5",
+        "repos/o/r/issues?labels=bug&state=open&sort=updated&direction=desc&per_page=100",
+    ):
+        assert catalog.match(["api", endpoint], catalog.COMMAND_IDS) is None, endpoint
+
+
 def test_a_declaration_keeps_only_catalog_ids_once_in_catalog_order() -> None:
     declared = catalog.declared_commands([COMMENT, "gh auth token", USER, 3, USER])
     assert declared == [USER, COMMENT]

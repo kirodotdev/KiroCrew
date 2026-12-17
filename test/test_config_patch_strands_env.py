@@ -16,7 +16,12 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.config.sections import STRANDS_ENV_NAMES, validate_strands_env_patch
+from kiro_crew.config.sections import (
+    STRANDS_ENV_NAMES,
+    STRANDS_ENV_URL_NAMES,
+    strands_base_url_issue,
+    validate_strands_env_patch,
+)
 
 _SEED = {"agent": {"approval_mode": "auto"}}
 
@@ -129,13 +134,17 @@ async def test_anything_else_is_refused_without_echoing_the_value(tmp_config, va
 def test_the_names_are_the_strands_cli_provider_names() -> None:
     # The CLI's PROVIDER_ENVIRONMENT_KEYS, less the two file-path variables and the
     # raw AWS key pair the agent scrub removes, and AWS_PROFILE (the sandbox masks
-    # ~/.aws, so a profile name points at nothing).
+    # ~/.aws, so a profile name points at nothing); plus the two base URLs and the
+    # Bearer token the gate module reads.
     assert STRANDS_ENV_NAMES == {
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
         "AWS_BEARER_TOKEN_BEDROCK",
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "GEMINI_API_KEY",
         "OLLAMA_HOST",
         "OLLAMA_MODEL",
@@ -146,18 +155,110 @@ def test_the_names_are_the_strands_cli_provider_names() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_literal_url_is_refused_with_how_to_map_it(tmp_config) -> None:
-    # The map holds more than keys, so the refusal of a literal must say a URL needs
-    # a reference too and name the card that writes one, naming the key, not the value.
-    status, body = await _patch({"LITELLM_BASE_URL": "http://proxy.example:4000"})
+async def test_a_literal_region_is_refused_with_how_to_map_it(tmp_config) -> None:
+    # The map holds more than keys, so the refusal of a literal must say a region
+    # needs a reference too and name the card that writes one, naming the key, not
+    # the value.
+    status, body = await _patch({"AWS_REGION": "us-west-2"})
     assert status == 400
     error = body["error"]
-    assert "'LITELLM_BASE_URL' holds a literal value" in error
-    assert "including a URL, region or host" in error
+    assert "'AWS_REGION' holds a literal value" in error
+    assert "except a base URL" in error
+    assert "including a region" in error
     assert "Model provider card under Settings > Agent Harness" in error
     assert "Settings > Secrets" in error
+    assert "us-west-2" not in json.dumps(body)
+    assert json.loads(tmp_config.read_text(encoding="utf-8")) == _SEED
+
+
+@pytest.mark.asyncio
+async def test_a_plain_text_base_url_is_saved(tmp_config) -> None:
+    status, _body = await _patch(
+        {"OPENAI_BASE_URL": "https://api.moonshot.cn/v1", "OPENAI_API_KEY": "secret://kimi"}
+    )
+    assert status == 200
+    saved = json.loads(tmp_config.read_text(encoding="utf-8"))["agent"]["strands_env"]
+    assert saved == {
+        "OPENAI_BASE_URL": "https://api.moonshot.cn/v1",
+        "OPENAI_API_KEY": "secret://kimi",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_base_url_the_rule_refuses_is_not_saved(tmp_config) -> None:
+    status, body = await _patch({"LITELLM_BASE_URL": "http://proxy.example:4000"})
+    assert status == 400
+    assert "'LITELLM_BASE_URL' uses http with a host name" in body["error"]
     assert "proxy.example" not in json.dumps(body)
     assert json.loads(tmp_config.read_text(encoding="utf-8")) == _SEED
+
+
+#: ``(name, url, accepted)``: the base URL rule's cases. The gate module carries a
+#: copy of the rule; ``test_strands_gate_module`` runs these same cases on it.
+BASE_URL_CASES = [
+    *[(name, "https://api.example.com/v1", True) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "http://127.0.0.1:11434", True) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "http://localhost:8000/v1", True) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "http://[::1]:8000", True) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "http://example.com/v1", False) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "https://user:pw@example.com/v1", False) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "https://example.com/v1#frag", False) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "ftp://example.com", False) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    *[(name, "https://example.com:notaport", False) for name in sorted(STRANDS_ENV_URL_NAMES)],
+    # LAN ruling: the two self-hosted names take http to a private IP literal only.
+    ("OLLAMA_HOST", "http://192.168.1.5:11434", True),
+    ("LITELLM_BASE_URL", "http://10.0.0.2", True),
+    ("LITELLM_BASE_URL", "http://172.16.4.4:4000", True),
+    ("OLLAMA_HOST", "http://[fd00::1]:11434", True),
+    ("OLLAMA_HOST", "http://ollama.lan:11434", False),
+    ("LITELLM_BASE_URL", "http://8.8.8.8", False),
+    ("LITELLM_BASE_URL", "http://172.32.0.1", False),
+    ("ANTHROPIC_BASE_URL", "http://192.168.1.5", False),
+    ("OPENAI_BASE_URL", "http://10.0.0.2/v1", False),
+    # Ollama's client reads a bare host:port as http.
+    ("OLLAMA_HOST", "127.0.0.1:11434", True),
+    ("OLLAMA_HOST", "192.168.1.5:11434", True),
+    ("OLLAMA_HOST", "ollama.lan:11434", False),
+    ("OPENAI_BASE_URL", "api.example.com/v1", False),
+]
+
+
+@pytest.mark.parametrize("name,url,accepted", BASE_URL_CASES)
+def test_the_base_url_rule(name, url, accepted) -> None:
+    issue = strands_base_url_issue(name, url)
+    assert (issue == "") is accepted, issue
+    assert url not in issue
+
+
+def test_a_lan_host_name_gets_the_ip_address_remedy() -> None:
+    issue = strands_base_url_issue("OLLAMA_HOST", "http://ollama.lan:11434")
+    assert issue == "uses http with a host name; use the server's IP address, or https"
+
+
+def test_a_plain_text_base_url_publishes_and_a_plain_key_still_does_not(tmp_path) -> None:
+    from kiro_crew.config.loader import ConfigWriteRefused
+    from kiro_crew.config.loader_document import _refuse_unpublishable
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(_SEED), encoding="utf-8")
+    _refuse_unpublishable(
+        {"agent": {"strands_env": {"ANTHROPIC_BASE_URL": "https://api.minimax.io/anthropic"}}},
+        path,
+    )
+    with pytest.raises(ConfigWriteRefused) as refused:
+        _refuse_unpublishable(
+            {"agent": {"strands_env": {"ANTHROPIC_AUTH_TOKEN": "sk-plain"}}}, path
+        )
+    assert "'ANTHROPIC_AUTH_TOKEN'" in str(refused.value)
+    assert "sk-plain" not in str(refused.value)
+    # A plain URL the rule refuses (a password in it) never reaches disk either.
+    with pytest.raises(ConfigWriteRefused) as refused:
+        _refuse_unpublishable(
+            {"agent": {"strands_env": {"OPENAI_BASE_URL": "https://u:tok@api.example.com"}}},
+            path,
+        )
+    assert "'OPENAI_BASE_URL'" in str(refused.value)
+    assert "tok@" not in str(refused.value)
 
 
 def test_the_refusal_names_the_key_not_the_value() -> None:

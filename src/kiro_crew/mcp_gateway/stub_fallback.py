@@ -4,7 +4,9 @@ Owner module of :mod:`kiro_crew.mcp_gateway.stub`, which re-exports every name h
 read and patch them there. This module owns:
 
 * :func:`fallback_exec`, which replaces the stub with the target server (on Windows,
-  :func:`_fallback_spawn_child` runs it as a child that inherits the stub's stdio), and
+  :func:`_fallback_spawn_child` runs it as a child that inherits the stub's stdio; for
+  a stub told the tools its spec grants, :func:`_fallback_filtered_child` runs it as a
+  child behind a filter of its ``tools/list`` answers), and
   the checks it makes first: whether a session token may ride along
   (:func:`_fallback_target_is_own_control_plane`) and whether the env names a secret
   only the gateway can resolve (:func:`_refuse_unresolved_secret_references`);
@@ -25,18 +27,22 @@ import errno
 import functools
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
 from kiro_crew import platform_compat
-from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_command
+from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_resolution
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.mcp_gateway.stub_bridge import logger
+from kiro_crew.mcp_gateway.stub_bridge import StubSession, logger
 from kiro_crew.mcp_gateway.stub_register import _crew_home, _parse_env_file, _resolve_target_args
+from kiro_crew.program_resolution import resolution_record
 
 
 def _keep_socket_across_exec(writer: asyncio.StreamWriter) -> None:
@@ -298,7 +304,8 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
     runs no cleanup handlers and flushes nothing, and a ``SystemExit`` raised
     here would have to survive the teardown of the stub's own event loop.
     """
-    resolved = windows_child_command(argv[0], exec_env)
+    resolved, via = windows_child_resolution(argv[0], exec_env)
+    logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
     if resolved is None:
         raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
     # Our own buffers, not the child's: it inherits the same fds, so anything
@@ -323,6 +330,106 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
         with contextlib.suppress(OSError):
             proc.terminate()
         raise
+    os._exit(_child_exit_status(rc))
+
+
+def _fallback_filtered_child(
+    argv: list[str], exec_env: dict[str, str], granted_tools: frozenset[str]
+) -> NoReturn:
+    """Run the backend as a child behind this stub, narrowing its ``tools/list`` answers.
+
+    An exec, and the Windows child of :func:`_fallback_spawn_child`, hand kiro-cli
+    the server itself, which lists every tool it publishes. A spec that grants this
+    server one tool at a time is owed the list a spec-declared server gives it, so
+    here the stub stays between the two, the way the gateway bridge does: each line
+    kiro-cli writes goes to the child as it comes, and each answer comes back through
+    the bridge's own check (:meth:`StubSession.granted_tools_list_line`). The child's
+    stderr is this process's own. Everything else is the exec's: the command is
+    looked up on the child's ``PATH``, a SIGTERM, SIGINT or SIGHUP sent to the stub
+    reaches the server, as it would reach an exec'd one (before the child starts, the
+    defaults end the stub alone), and this process exits with the child's status
+    through ``os._exit``, or of the signal that ended the child. kiro-cli closing stdin
+    closes the child's, which is how an MCP server is told to stop; a stub killed
+    outright closes it too.
+    """
+    command = argv[0]
+    if platform_compat.IS_WINDOWS:
+        resolved, via = windows_child_resolution(argv[0], exec_env)
+        logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
+        if resolved is None:
+            raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
+        command = resolved
+        windows_bind_children_to_self()
+    else:
+        for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+            with contextlib.suppress(OSError, ValueError):
+                signal.signal(getattr(signal, name), signal.SIG_DFL)
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.flush()
+    session = StubSession(granted_tools=granted_tools)
+    # Every call site reaches the fallback with kiro-cli's stdin still unread, so
+    # these are the only readers and writers of the session's pipe.
+    kiro_in = open(_inherited_std_fd(sys.stdin, 0), "rb", closefd=False)
+    kiro_out = open(_inherited_std_fd(sys.stdout, 1), "wb", closefd=False)
+    proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+        [command, *argv[1:]],
+        env=exec_env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=_inherited_std_fd(sys.stderr, 2),
+    )
+    child_in, child_out = proc.stdin, proc.stdout
+    if child_in is None or child_out is None:  # pragma: no cover - PIPE opens both
+        proc.terminate()
+        raise RuntimeError(f"the pipes to {argv[0]!r} did not open")
+    if not platform_compat.IS_WINDOWS:
+
+        def _pass_on(signum: int, _frame: Any) -> None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(signum)
+
+        for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+            with contextlib.suppress(OSError, ValueError):
+                signal.signal(getattr(signal, name), _pass_on)
+
+    def _forward_requests() -> None:
+        try:
+            for line in iter(kiro_in.readline, b""):
+                msg = parse_json_object_line(line)
+                if msg is not None:
+                    with contextlib.suppress(ValueError, TypeError):
+                        session.note_outbound(line, msg)
+                child_in.write(line)
+                child_in.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                child_in.close()
+
+    threading.Thread(target=_forward_requests, name="stub-fallback-stdin", daemon=True).start()
+    try:
+        for line in iter(child_out.readline, b""):
+            msg = parse_json_object_line(line)
+            if msg is not None and "id" in msg and "method" not in msg:
+                with contextlib.suppress(ValueError, TypeError):
+                    line = session.granted_tools_list_line(line, msg)
+            kiro_out.write(line)
+            kiro_out.flush()
+        rc = proc.wait()
+    except BaseException:
+        # As in :func:`_fallback_spawn_child`: never leave the backend running
+        # with nobody relaying its answers.
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        raise
+    if rc < 0 and not platform_compat.IS_WINDOWS:
+        # A server ended by a signal: end the same way, as the exec'd server would have.
+        with contextlib.suppress(OSError, ValueError):  # SIGKILL keeps its default anyway
+            signal.signal(-rc, signal.SIG_DFL)
+        with contextlib.suppress(OSError, ValueError):
+            signal.raise_signal(-rc)
     os._exit(_child_exit_status(rc))
 
 
@@ -534,6 +641,11 @@ def fallback_exec(args: argparse.Namespace) -> None:
         exec_env["PYTHONSAFEPATH"] = "1"
         if not _fallback_user_site_holds_our_package():
             exec_env["PYTHONNOUSERSITE"] = "1"
+    granted_tools = StubSession.read_granted_tools(
+        getattr(args, "granted_tools", None), server=getattr(args, "server", "")
+    )
+    if granted_tools is not None:
+        _fallback_filtered_child(argv, exec_env, granted_tools)
     if platform_compat.IS_WINDOWS:
         _fallback_spawn_child(argv, exec_env)
     # exec IS this fallback stub's whole purpose: when the gateway is

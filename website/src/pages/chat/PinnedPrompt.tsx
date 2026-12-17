@@ -438,9 +438,14 @@ function PinnedPromptCard({
     // `text-sm` sets line-height to 1.25rem (20px), while `.user-bubble` in index.css
     // only sets `background-color`. Reading the box made a line-mode wheel travel short
     // of a line on every notch.
-    const lineHeight = parseFloat(getComputedStyle(textRef.current ?? box).lineHeight) || 24
+    //
+    // Read on the first line-mode wheel, not here: this effect runs when a new
+    // prompt takes the pin mid-scroll, and `getComputedStyle` here forced a
+    // style pass over every row the same frame had just mounted.
+    let lineHeight: number | null = null
+    const lineHeightPx = () => (lineHeight ??= parseFloat(getComputedStyle(textRef.current ?? box).lineHeight) || 24)
     const pixels = (e: WheelEvent) => {
-      if (e.deltaMode === 1) return e.deltaY * lineHeight
+      if (e.deltaMode === 1) return e.deltaY * lineHeightPx()
       if (e.deltaMode === 2) return e.deltaY * (box.ownerDocument.defaultView?.innerHeight ?? 800)
       return e.deltaY
     }
@@ -621,7 +626,9 @@ function PinnedPromptCard({
       // height (this also re-reports once `transitionend` clears it).
       if (box && !box.style.height) onCollapsedHeight?.(box.getBoundingClientRect().height + readBylineH())
     }
-    measure()
+    // No synchronous `measure()`: the observer delivers once for each target
+    // after the browser's own layout, and a read here forced that layout inside
+    // the commit that put a new prompt on the pin.
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     if (box) ro.observe(box)

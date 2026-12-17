@@ -274,6 +274,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
         _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
+        _PROC_SELF_STATUS _SANDBOX_OFF_REMEDY _inherited_seccomp_mode
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -309,6 +310,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
         _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
+        _CHANGED_OCCUPANT_HEAD _CHANGED_OCCUPANT_TAIL published_config_files refused_by_config_save
+        launch_refused_pipe
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure
@@ -381,7 +384,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
-        _retry_interpreter_enoent popen_limited
+        _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
         _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
@@ -1290,6 +1293,7 @@ def test_the_star_import_binds_the_public_names(tmp_path: Path) -> None:
                 "sandbox_mount_sweep",
                 "sandbox_plan",
                 "sandbox_seatbelt",
+                "supervised_tree",
             }
         ),
     )

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew.channels import ChannelReadiness, builtin_channel_descriptors, channel_readiness
 
@@ -254,6 +255,7 @@ class TestRequiredConfig:
         ],
         ids=["config-only", "credential-only", "both"],
     )
+    @pytest.mark.usefixtures("default_data_home")
     def test_doctor_sends_each_missing_value_to_the_file_it_is_read_from(
         self, capsys, token: str, account_id: str, want: list[str]
     ) -> None:

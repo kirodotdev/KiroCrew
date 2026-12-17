@@ -300,6 +300,7 @@ from kiro_crew.hooks import (
     HooksConfig,
     _is_host_read_only_builtin,
     hooks_config_from_config_dict,
+    reads_unfamiliar_share,
 )
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
 from kiro_crew.learn import LessonStore
@@ -920,6 +921,7 @@ class GatewayOrchestrator:
     _mcp_auto_share_task: asyncio.Task[None] | None = None
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
+    _channel_host_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
     _mcp_overlay_refresh_lock: asyncio.Lock | None = None
     _mcp_rewrite_inputs: dict[str, Any] | None = None
@@ -1076,6 +1078,7 @@ class GatewayOrchestrator:
     _announce_cron_quarantine = _cron_fire._announce_cron_quarantine
     _start_cron_after_memory_ready = _cron_fire._start_cron_after_memory_ready
     # gateway_runtime/cron_exec.py
+    _cron_runs_in_flight = _cron_exec._cron_runs_in_flight
     _cron_run_command = _cron_exec._cron_run_command
     _deliver_script_result = _cron_exec._deliver_script_result
     _post_to_launch_channel = _cron_exec._post_to_launch_channel
@@ -1227,6 +1230,7 @@ class GatewayOrchestrator:
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays
+    _replace_mcp_targets = _mcp_broker._replace_mcp_targets
     _wire_mcp_gateway_dashboard = _mcp_broker._wire_mcp_gateway_dashboard
 
     # ------------------------------------------------------------------

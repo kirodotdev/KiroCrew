@@ -95,6 +95,7 @@ import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
 import { appPathname } from '../lib/basePath'
+import { isDesktopAgentPanelPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
@@ -213,7 +214,12 @@ export function useAppShell() {
   // Deliberately a ref (not window.name-based): returnSelfToMain()'s deep-link
   // fallback does a full location.assign to the main view, which is a fresh
   // document load and correctly re-evaluates to false there.
-  const isPopout = useRef(appPathname().startsWith('/popout/')).current
+  // The desktop agent's panel window (`/desktop-agent`) is one more frame of
+  // this kind: a single chat with no dashboard chrome.
+  const isPopout = useRef(isFramedWindowPath(appPathname())).current
+  // That panel answers no dashboard chord: its window holds only the desktop
+  // chat, whose own keys are the panel's.
+  const isDesktopAgentPanel = useRef(isDesktopAgentPanelPath(appPathname())).current
   // The load-time popout URL: App's popout wildcard route re-pins any stray
   // in-window navigation back to this frame instead of escaping to '/'.
   const initialPopoutPath = useRef(appPathname() + window.location.search).current
@@ -968,7 +974,7 @@ export function useAppShell() {
   const discoverInRail = !useAppNavHidden().has(BUILTIN_SURFACE_NAV.apps.navId)
 
   const { shortcutsOpen, setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice } = useShellKeyboard({
-    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut,
+    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut, chordsOff: isDesktopAgentPanel,
   })
 
   const { kiroUsageOpen, setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn } = useKiroUsageReadout()

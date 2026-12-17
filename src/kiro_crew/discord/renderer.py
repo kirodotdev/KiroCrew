@@ -1216,7 +1216,7 @@ class DiscordRenderer(Renderer):
         #   * NOT from ``on_done`` -- finalize seals with its own markers/footer;
         #   * NOT while a table is mid-stream (``_table_pending``) -- that would
         #     sever the table and strand header-less continuation rows, the same
-        #     state ``_stream_live``/``_rotate`` refuse;
+        #     state ``_stream_live`` refuses and ``on_text_chunk`` skips length rotation for;
         #   * NOT when the segment carries a protected local-image ref -- the seal
         #     with ``extract_uploads=False`` would ship the raw absolute path and
         #     lose the upload, the hold every other landing path applies.
@@ -1575,6 +1575,7 @@ class DiscordRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _render_tables_for_delivery = _renderer_live._render_tables_for_delivery
     _convert_tables = _renderer_live._convert_tables
     _take_canonical_options = _renderer_live._take_canonical_options

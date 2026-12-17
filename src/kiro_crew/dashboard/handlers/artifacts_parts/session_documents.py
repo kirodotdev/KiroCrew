@@ -7,6 +7,7 @@ slug collision with an existing record.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Iterator, Mapping
 from datetime import datetime
@@ -21,7 +22,10 @@ from kiro_crew.artifacts import (
     get_default_store,
     is_document_path,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _serialize
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _artifact_source_for_request,
@@ -357,6 +361,9 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     """GET /api/artifacts/session-docs — virtual list of non-code documents
     produced across all chat sessions (the "All" firehose). Read-only; creates
     no artifact records."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_session_docs")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         _audit(
@@ -487,6 +494,6 @@ async def api_artifact_materialize(request: web.Request) -> web.Response:
     # the older text. This response only: the value describes this call, so the
     # artifact record would carry it empty on every GET and LIST, and would keep
     # naming a collision after the artifact that caused it is deleted.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = collided_with
     return _json_response(payload)

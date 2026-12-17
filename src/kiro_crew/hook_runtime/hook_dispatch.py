@@ -87,7 +87,13 @@ def persisted_hook_store() -> ScriptHookStore:
     return store
 
 
-def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict | None:
+def hook_tool_input(
+    raw_params: dict | None,
+    display_input: str | None,
+    *,
+    mcp_server: str = "",
+    tool_identity: str = "",
+) -> dict | None:
     """The ``tool_input`` a PreToolUse hook's stdin payload carries, or ``None``.
 
     The invariant: the hook never sees more than the approval card shows. Built from
@@ -111,6 +117,12 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
     read regardless of ``raw_params_trusted`` as that property reads it: the flag
     gates durable grants, not what a hook is told about the call.
 
+    A Tool Search deferred call's envelope
+    (:func:`kiro_crew.session_directive.deferred_call_arguments`) gives its inner
+    ``arguments``, the object the server receives, taken from the redacted text,
+    only when ``tool_id`` names the call the harness-written *mcp_server* and
+    *tool_identity* resolved to (``server::tool`` or resource-v2 ``tool::server::tool``).
+
     Without structured params the already-redacted *display_input* is parsed;
     text that does not parse is logged, so the gap is visible in the
     log, and yields ``None``.
@@ -119,7 +131,14 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
         # circular import: the agent backend imports kiro_crew.hooks at load time.
         from kiro_crew.agent_sdk import tool_row_text
         from kiro_crew.security.redaction_switch import always_scan
+        from kiro_crew.session_directive import deferred_call_arguments
 
+        call = f"{mcp_server}::{tool_identity}"
+        deferred = (
+            bool(mcp_server and tool_identity)
+            and deferred_call_arguments(raw_params) is not None
+            and raw_params["tool_id"] in (call, f"tool::{call}")
+        )
         try:
             dump = json.dumps(raw_params, indent=2)
         except (TypeError, ValueError, RecursionError):
@@ -138,6 +157,8 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
                 parsed = json.loads(whole)
             except ValueError:
                 return None
+            if deferred and isinstance(parsed, dict):
+                parsed = parsed.get("arguments")
             if not isinstance(parsed, dict):
                 return None
 
@@ -351,7 +372,9 @@ async def permission_pre_tool_block(
         mcp_server=mcp_server,
         harness_tool_id=harness_tool_id,
     )
-    tool_input = hook_tool_input(raw_tool_params, event_tool_input)
+    tool_input = hook_tool_input(
+        raw_tool_params, event_tool_input, mcp_server=mcp_server, tool_identity=tool_identity
+    )
     try:
         results = await hook_store.fire(
             HOOK_EVENT_PRE_TOOL_USE,

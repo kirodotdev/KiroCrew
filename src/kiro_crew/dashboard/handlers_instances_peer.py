@@ -324,7 +324,7 @@ async def api_instances_capabilities(request: web.Request) -> web.Response:
     exactly that control instead of showing an empty menu that looks like the peer
     has no models.
     """
-    denied = _guard(request, "capabilities")
+    denied = await _guard(request, "capabilities")
     if denied is not None:
         return denied
     # Owner-only, same bar as the proxy and the federated search: the reads run
@@ -461,7 +461,7 @@ async def api_instances_approval_state(request: web.Request) -> web.Response:
     a field of ``/capabilities``: the window polls it, and the roster reads must
     not ride every poll. Owner-only, the same bar as the capability read.
     """
-    denied = _guard(request, "approval_state")
+    denied = await _guard(request, "approval_state")
     if denied is not None:
         return denied
     from kiro_crew.dashboard.handlers._shared import _owner_denial_response
@@ -505,7 +505,7 @@ async def api_instances_versions(request: web.Request) -> web.Response:
     Owner-only on top of ``_guard``: the reads run on each peer with the owner's
     manager-held credential.
     """
-    denied = _guard(request, "versions")
+    denied = await _guard(request, "versions")
     if denied is not None:
         return denied
     if not is_owner_dashboard_request(request):
@@ -584,7 +584,7 @@ async def api_instances_bots(request: web.Request) -> web.Response:
     Owner-only through ``_guard``: the reads run on each peer with the owner's
     manager-held credential.
     """
-    denied = _guard(request, "bots")
+    denied = await _guard(request, "bots")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -972,7 +972,7 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
     row it replaces for this read — that row admits the peer's mutating verbs
     too, and nothing here needs them.
     """
-    denied = _guard(request, "chat_slots")
+    denied = await _guard(request, "chat_slots")
     if denied is not None:
         return denied
     # Owner-only, the same bar as the proxy and the capability read: this executes
@@ -1110,7 +1110,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
     browser sees it, because the window renders peer text directly: a JSON
     body as one document, an SSE stream one event at a time.
     """
-    denied = _guard(request, "proxy")
+    denied = await _guard(request, "proxy")
     if denied is not None:
         return denied
     # Owner-only, strictly: `_guard` verifies an authenticated dashboard subject,

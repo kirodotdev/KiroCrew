@@ -26,6 +26,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",
+        # Channel server: the argv is `channel_servers.servers.<name>.command` from
+        # config.json, which the operator writes and the agent cannot (a READONLY
+        # leaf). No shell, stdin DEVNULL, env built from that same entry.
+        "channel_host/host.py::_start",
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
@@ -162,6 +166,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # process-group supervisor and spawns through create_subprocess_limited
         # in a new session. Nothing agent-influenced reaches the argv here.
         "kiro_prerequisite_process.py::spawn_supervised_oneshot",
+        # The spawn primitive for a tree its starter owns (``supervised_tree``): it only
+        # puts the immutable process-group supervisor, in control mode, in front of the
+        # caller's argv, with the caller's whole environment and no shell. Its name is
+        # in the audit's bare-name list, so every caller is a spawn site of its own,
+        # routed or allowlisted there.
+        "supervised_tree.py::spawn_supervised",
         # The Windows off-loop one-shot for provider CLI reads. Its only caller,
         # dashboard/source_providers/runner.py::_run_provider, has already
         # OS-isolated and env-scrubbed the argv (through its own routed sandbox
@@ -431,8 +441,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or the OID the auto-apply already resolved and is about to reset to,
         # the filenames are fixed, and the git binary is whatever the calling
         # update path already uses for its own pull/reset (the trusted pinned
-        # binary on the unattended path). Same read shape and grounds as
-        # npm_preflight._extract above.
+        # binary on the unattended path).
         "dep_sync.py::_git_blob_text",
         # Browser Mode setup/install path, run only from the dashboard settings
         # save (off the event loop) or the `kirocrew browse setup` CLI. Fixed
@@ -466,8 +475,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         #   * ``supervisor.py::_spawn`` starts three children of the gateway: Kiro's
         #     Chromium (the downloaded binary under the sealed prefix, flags from
         #     ``_CHROMIUM_ARGS``, the profile path under the data home), the Harness
-        #     daemon (``<prefix>/bin/python -m browser_harness.daemon``) and the
-        #     helper worker (``<prefix>/bin/python -I helper_worker.py``), each in
+        #     daemon (``<prefix>/bin/python -I daemon_launch.py`` on Linux,
+        #     ``-I -m browser_harness.daemon`` elsewhere) and the helper worker
+        #     (``<prefix>/bin/python -I helper_worker.py``), each in
         #     the fenced environment ``env.daemon_env`` builds. The agent's browser
         #     ops reach these children only through ``HarnessSupervisor.call``'s
         #     helper allowlist, never through argv; the children must reach the
@@ -866,8 +876,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # path when Dev Fleet calls build_and_stage (git= is threaded through);
         # the standalone callers fall back to a PATH `git`, the same resolution
         # the sibling frontend.py::_npm_build_and_stage_locked already uses for
-        # npm. Same trust class as npm_preflight.py::_install_already_proven and
-        # git_divergence.py::count_divergence.
+        # npm. Same trust class as git_divergence.py::count_divergence.
         "frontend.py::_write_build_source_fingerprint",
         # The shared ahead/behind divergence count: a read-only ``git rev-list
         # --count --left-right HEAD...<upstream>`` fixed list-argv (no shell)
@@ -960,6 +969,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # keep serving kiro-cli's existing pipe, which is the whole fix, and a
         # scrubbed env would drop the credentials the sidecar exists to restore.
         "mcp_gateway/stub_fallback.py::_fallback_spawn_child",
+        # The degrade path of a stub told the tools its agent spec grants one at a
+        # time (``--granted-tools``), on every OS. The same target command, args
+        # and sidecar env as the two entries above, from the operator's own agent
+        # spec through the rewriter; nothing agent-supplied. A child rather than an
+        # exec only so the stub can stay between kiro-cli and the server and
+        # narrow the server's ``tools/list`` answers to that grant; it is not
+        # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
+        # already runs in the session's own sandbox, and the server must keep the
+        # sidecar's env.
+        "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot
@@ -1004,11 +1023,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # gating the forced-update floor, and the feature-video manifest. Both
         # verifiers share this one helper, which is where the spawn lives.
         # One fixed argv (`openssl dgst -sha256 -verify …`) whose binary comes
-        # from platform_compat.trusted_system_bin (a vetted absolute path,
+        # from platform_compat.trusted_system_bin or, on Windows, Git for
+        # Windows' copy under its fixed install roots (a vetted absolute path,
         # never PATH — asserted by test_feed_trust's PATH-shim test), no
-        # shell, a 10s timeout, and no cwd. The untrusted document bytes travel
-        # as FILE CONTENT inside a private TemporaryDirectory; the three path
-        # arguments are that directory's own absolute literals, so nothing
+        # shell, a 10s timeout, and a private TemporaryDirectory as cwd. The
+        # untrusted document bytes travel as FILE CONTENT inside it; the three
+        # path arguments are fixed file names in it, so nothing
         # agent- or network-influenced ever reaches argv. Must NOT be
         # sandboxed: the spawn's whole purpose is to REJECT tampered input,
         # and every failure (openssl missing included) already fails safe to
@@ -1315,7 +1335,22 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # and value are size-capped before the spawn. Fixed argv + isolated
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
+        # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
+        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # model-written pattern and the transcript lines travel only as a JSON
+        # stdin body; the child compiles the pattern, runs ``search`` per line and
+        # writes the matching indexes, nothing else. It exists so a backtracking
+        # pattern is KILLED at ``GREP_TIMEOUT_SECS`` instead of holding the GIL on
+        # the gateway loop. Fixed argv + isolated interpreter + stdin-only data +
+        # killed on timeout => benign, not routed.
+        "dashboard/grep_lines.py::grep_line_indexes",
         "voice_reply.py::stitch_mp3s",
+        # Asking a Windows PowerShell for its language mode, before the voice engine
+        # is reported or the headless desktop update arms a night: the binary is the
+        # one ``trusted_system_bin`` resolved, every argument is a module constant,
+        # nothing is written to stdin, and the one output line is compared, never
+        # run. Fixed argv + read-only output => benign, not routed.
+        "powershell_language_mode.py::full_language",
     }
 )
 

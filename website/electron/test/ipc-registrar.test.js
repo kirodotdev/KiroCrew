@@ -210,8 +210,6 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
   h.listeners.get("memory-sample")(event, sample);
   assert.deepEqual(lastCall(h.windowCalls, "diagnostics.memorySample").slice(1), [sender, sample]);
 
-  h.listeners.get("badge:set")(event, 7.9);
-  assert.deepEqual(lastCall(h.appCalls, "setBadgeCount").slice(1), [7]);
   assert.equal(h.handlers.get("local-gateway:get")(event), true);
   assert.equal(h.handlers.get("local-gateway:set")(event, false), false);
   assert.equal(h.store.data.runLocalGateway, false);
@@ -918,8 +916,8 @@ test("dashboard:pick-folder returns the chosen folder and ignores renderer-suppl
   );
   assert.equal(result, chosen);
   // The dialog is parented to the sender's own window and takes ONLY the fixed
-  // options: the renderer chooses no default path, properties or filters.
-  assert.deepEqual(h.dialogCalls, [[owner, { properties: ["openDirectory"] }]]);
+  // options: an object in place of a start folder opens in the home folder.
+  assert.deepEqual(h.dialogCalls, [[owner, { properties: ["openDirectory"], defaultPath: os.homedir() }]]);
   assert.deepEqual(
     lastCall(h.windowCalls, "windowForWebContents").slice(1),
     [event.sender],
@@ -929,6 +927,15 @@ test("dashboard:pick-folder returns the chosen folder and ignores renderer-suppl
     false,
     "the chosen folder must never be logged",
   );
+});
+
+test("dashboard:pick-folder starts the dialog in the page's folder when it is a directory", async () => {
+  const startFolder = __dirname;
+  const h = harness({ dialogResult: { canceled: true, filePaths: [] } });
+  h.registrar.registerShell();
+  assert.equal(await h.handlers.get("dashboard:pick-folder")(wslEvent(), startFolder), null);
+  assert.equal(h.dialogCalls.length, 1);
+  assert.deepEqual(h.dialogCalls[0].at(-1), { properties: ["openDirectory"], defaultPath: startFolder });
 });
 
 test("dashboard:pick-folder opens one dialog at a time", async () => {
@@ -1597,6 +1604,8 @@ const MAIN_WINDOW_SETTING_CHANNELS = [
   ["tray-icon:set", [false]],
   ["minimize-to-tray:get", []],
   ["minimize-to-tray:set", [true]],
+  ["pet-content-protection:get", []],
+  ["pet-content-protection:set", [false]],
 ];
 const MAIN_WINDOW_ONLY = (channel) => ({
   message: `${channel} is restricted to the main window's dashboard`,
@@ -1621,7 +1630,7 @@ function mainFrameEvent(url = "http://localhost:5476/settings") {
 
 function assertCloseActionRefused(h, channel) {
   assert.equal(
-    h.windowCalls.some(([name]) => name.startsWith("closeAction.") || name.startsWith("trayIcon.")),
+    h.windowCalls.some(([name]) => ["closeAction.", "trayIcon.", "petContentProtection."].some((p) => name.startsWith(p))),
     false,
     `${channel}: a refused sender must not read or write the setting`,
   );

@@ -4,20 +4,16 @@ import { settingsPath } from '../../../components/settingsPath'
 import { stageToMainComposer } from '../../../store/chatSlice'
 import { takeHeldText, useHeldText } from '../../../utils/composerRestore'
 import type { ComposerHandle, ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
-import { createComposerDraftStore, useComposerDraftSelector, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
+import { createComposerDraftStore, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
 import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setDraft } from '../../../utils/chatDrafts'
 import { focusComposer } from '../composerFocus'
 import { deliverCrewWindowTranscript } from '../crew-window/crewWindowStore'
 import { hasUrlToken } from '../../../lib/urlToken'
 
-/** Draft facts ChatPage renders from; each re-renders the page only when it flips. */
-const isNonBlank = (text: string) => text.trim() !== ''
-
 /**
  * The per-commit side of the composer draft: mirrors the committed text into
  * ChatPage's `inputRef` during render and
- * hands each committed change to `onCommit` (persist the slot draft, feed the
- * history suggestions). A child of ChatPage, so its effect runs before the
+ * hands each committed change to `onCommit` (persist the slot draft). A child of ChatPage, so its effect runs before the
  * page's own effects in the same commit. Renders nothing, and it is the only
  * part of the page that re-renders on a keystroke.
  */
@@ -77,7 +73,7 @@ export function useComposerDraftState({
   // keystroke re-renders the composer that subscribes to it (`ChatInput` under
   // `<Composer draft>`), not this page. `setInput` keeps the `useState` setter
   // shape; code that acts on the text reads `inputRef`, and render-time facts
-  // (blank or not, staged `@dir/` tokens) are selected below so the page
+  // (staged `@dir/` tokens) are selected where they are needed so the page
   // re-renders only when that fact changes.
   const composerDraft = useState(() => createComposerDraftStore(activeSlot ? drafts.current[activeSlot] ?? '' : ''))[0]
   const setInput = composerDraft.set
@@ -87,7 +83,6 @@ export function useComposerDraftState({
     setInput(prev => mergeReplyIntoDraft(prev, text))
     focusComposer()
   }, [setInput])
-  const inputNonBlank = useComposerDraftSelector(composerDraft, isNonBlank)
   // The composer text as of the last committed draft render. `ComposerDraftSync`
   // (rendered by ChatPage) advances it; the mid-switch guards below write it
   // directly, and the next draft commit overwrites them.
@@ -95,7 +90,7 @@ export function useComposerDraftState({
 
   const sendingRef = useRef(false)
   return {
-    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputNonBlank, inputRef, sendingRef,
+    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputRef, sendingRef,
   }
 }
 

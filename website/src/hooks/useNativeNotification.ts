@@ -54,6 +54,7 @@ import { isWindowAway } from './windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
  *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
@@ -95,13 +96,19 @@ export function useNativeNotification(botName: string, avatar: string) {
       // attention, and must not depend on where the window is.
       if (nativeNotificationPermitted() && isWindowAway()) {
         const delta = unseen.length
-        const title = latestNotif?.title || botName
+        // A Crew API app's note is titled with the app's name, so its own title
+        // cannot pose as Kiro Crew under the bot's avatar; its title leads the body.
+        const fromApp = latestNotif ? crewApiAppOf(latestNotif) : ''
+        const title = fromApp
+          ? i18nT('components.notifications.notificationCard.from_app', { name: fromApp })
+          : latestNotif?.title || botName
         // stripMd only on the note's own markdown body; the generic fallback
         // and the title are plain text already (the feed renders the title
         // verbatim, never as markdown).
         const noteBody = latestNotif?.body ? stripMd(latestNotif.body) : ''
+        const text = fromApp ? [latestNotif?.title, noteBody].filter(Boolean).join('\n') : noteBody
         const body =
-          noteBody || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
+          text || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
         // Best-effort: Android Chrome throws "Illegal constructor" for a
         // page-context Notification even with permission granted; the helper
         // swallows it and the in-app notification center still shows the event.

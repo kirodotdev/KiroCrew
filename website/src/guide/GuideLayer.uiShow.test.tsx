@@ -11,7 +11,7 @@
  * freezeClock's fake timers only in a file whose afterEach restores real
  * timers.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -28,6 +28,7 @@ import { GUIDE_PENDING_QUERY_KEY, type Guide, type GuideAction } from '../api/gu
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import { dropSelection, reportSelection, useGuideGate, useGuidePredicate, useGuideSelection } from './guidePredicates'
 import GuideLayer, { openModalDialog, pickAlternativeRects, coveredByModal, onlyPickName, namedPickShown } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
@@ -90,6 +91,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })

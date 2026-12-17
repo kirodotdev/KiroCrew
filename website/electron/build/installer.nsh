@@ -271,9 +271,10 @@ Function .onGUIEnd
 FunctionEnd
 
 ; electron-builder's generated uninstaller removes $INSTDIR recursively. A
-; fresh install must therefore own a directory that did not exist beforehand.
-; Normalize a /D override to a product-name leaf and keep nesting past any
-; collision. Registered updates retain their existing install root.
+; fresh install must therefore own a directory that did not exist beforehand,
+; or one that already holds this app's executable. Normalize a /D override to a
+; product-name leaf and keep nesting past any other collision. Registered
+; updates retain their existing install root.
 ;
 ; AN UPDATE NEVER RELOCATES THE INSTALL, and that is checked FIRST -- before the
 ; registry-derived guards below, not through them. electron-updater re-runs this
@@ -391,6 +392,14 @@ Function KiroEnsureAppInstallDir
   ${EndIf}
 
   KiroCheckFreshInstallDir:
+  ; A product-name folder holding this app's executable is one of our install
+  ; roots (the update bypass's proof), not a collision: an update interrupted
+  ; after the old uninstaller removed the registration leaves one, and
+  ; installing over it repairs it instead of nesting a second copy below it.
+  ${If} $KiroAppExeName != ""
+  ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
+    Goto KiroFreshInstallDirReady
+  ${EndIf}
   IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirExists 0
   IfFileExists "$KiroInstallDir" KiroFreshInstallDirExists KiroFreshInstallDirReady
 
@@ -444,8 +453,9 @@ FunctionEnd
 ; this passes moves whatever number the uninstaller draws.
 ;
 ; Deleting from the install is safe because KiroClearUnmovableRoot walks only a
-; root holding this app's executable, and the uninstaller that follows deletes
-; every file in it anyway.
+; root holding this app's executable, and every file it deletes is a bytecode
+; cache Python rebuilds from source or a Node distribution file the engine never
+; runs.
 ;
 ; $R0 = the directory to measure, relative to $KiroWalkRoot ("" or "\a\b").
 Function KiroClearUnmovableFiles

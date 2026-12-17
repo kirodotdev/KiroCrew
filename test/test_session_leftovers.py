@@ -15,6 +15,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,7 +27,7 @@ from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew import session_cleanup_leftovers as leftovers_mod
 from kiro_crew import session_pid
 from kiro_crew.session_pid_rss import Leftover, SessionLeftovers
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 def _write_stat(root, pid: int, ppid: int, pgrp: int, sid: int, state: str = "S") -> None:
@@ -44,6 +45,34 @@ class TestSessionMembers:
         members = proctable.linux_session_members(100, proc_root=tmp_path)
         assert members is not None
         assert sorted(members) == [100, 300, 301]
+
+    def test_one_pass_reads_the_members_and_the_parent_map(self, tmp_path) -> None:
+        _write_stat(tmp_path, 100, 1, 100, 100)
+        _write_stat(tmp_path, 200, 100, 100, 100)  # in the tree
+        _write_stat(tmp_path, 210, 200, 210, 210)  # in the tree, its own session
+        _write_stat(tmp_path, 300, 1, 100, 100)  # leftover
+        _write_stat(tmp_path, 302, 100, 100, 100, state="Z")  # finished
+        _write_stat(tmp_path, 400, 1, 400, 400)  # another session
+        snapshot = proctable.linux_session_snapshot(100, proc_root=tmp_path)
+        assert snapshot is not None
+        members, children = snapshot
+        assert members == proctable.linux_session_members(100, proc_root=tmp_path)
+        assert {k: sorted(v) for k, v in children.items()} == {
+            k: sorted(v) for k, v in (proctable.proc_child_map(proc_root=tmp_path) or {}).items()
+        }
+        assert sorted(children[100]) == [200, 302] and children[200] == [210]
+
+    def test_an_unlistable_table_is_unknown_not_empty(self, tmp_path) -> None:
+        assert proctable.linux_session_snapshot(100, proc_root=tmp_path / "missing") is None
+
+    def test_a_file_longer_than_one_read_comes_back_whole(self, tmp_path) -> None:
+        body = b"x" * (3 * proctable._PROC_READ_CHUNK + 17)
+        (tmp_path / "stat").write_bytes(body)
+        assert proctable._read_proc_file(str(tmp_path / "stat")) == body
+        (tmp_path / "exact").write_bytes(body[: proctable._PROC_READ_CHUNK])
+        assert (
+            proctable._read_proc_file(str(tmp_path / "exact")) == body[: proctable._PROC_READ_CHUNK]
+        )
 
     def test_macos_filters_every_process_by_getsid(self, monkeypatch) -> None:
         rows = [
@@ -77,12 +106,13 @@ class TestFindSessionLeftovers:
         monkeypatch.setattr(pc, "IS_MACOS", False)
         monkeypatch.setattr(pc, "get_process_start_id", lambda pid: f"s{pid}")
         monkeypatch.setattr(
-            pc, "linux_session_members", lambda sid: {100: 1, 200: 1, 300: 1, 301: 1}
+            pc,
+            "linux_session_snapshot",
+            lambda sid: ({100: 1, 200: 1, 300: 1, 301: 1}, {100: [200]}),
         )
         monkeypatch.setattr(
             pc, "linux_process_name", lambda pid: "py\x1b[31m](x)" if pid == 300 else "sleep"
         )
-        monkeypatch.setattr(session_pid, "_build_child_map", lambda *a, **k: {100: [200]})
         monkeypatch.setattr(session_pid, "_read_rss_pages", lambda pid, proc_root=None: 0)
         return pc
 
@@ -106,6 +136,83 @@ class TestFindSessionLeftovers:
         import os
 
         assert session_pid.find_session_leftovers(os.getpid()) is None
+
+    def test_leftovers_are_confirmed_by_a_second_pass(self, linux, monkeypatch) -> None:
+        reads: list[int] = []
+        # 301 left the session before the second reading, so it is not ended.
+        answers = iter(
+            [
+                ({100: 1, 200: 1, 300: 1, 301: 1}, {100: [200]}),
+                ({100: 1, 200: 1, 300: 1}, {100: [200]}),
+            ]
+        )
+        monkeypatch.setattr(
+            linux, "linux_session_snapshot", lambda sid: reads.append(sid) or next(answers)
+        )
+        found = session_pid.find_session_leftovers(100)
+        assert found is not None and [item.pid for item in found.items] == [300]
+        assert reads == [100, 100]
+
+    def test_a_session_with_nothing_outside_its_tree_is_read_once(self, linux, monkeypatch) -> None:
+        reads: list[int] = []
+        monkeypatch.setattr(
+            linux,
+            "linux_session_snapshot",
+            lambda sid: reads.append(sid) or ({100: 1, 200: 1}, {100: [200]}),
+        )
+        assert session_pid.find_session_leftovers(100) == SessionLeftovers("s100", [])
+        assert reads == [100]
+
+    def test_nothing_outside_and_a_changed_root_reads_nothing(self, linux, monkeypatch) -> None:
+        starts = iter(["s100", "other"])
+        monkeypatch.setattr(
+            linux, "get_process_start_id", lambda pid: next(starts) if pid == 100 else f"s{pid}"
+        )
+        monkeypatch.setattr(linux, "linux_session_snapshot", lambda sid: ({100: 1}, {}))
+        assert session_pid.find_session_leftovers(100) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the Linux process table")
+@pytest.mark.xdist_group(name="session_leftovers_real_children")
+def test_a_real_session_with_nothing_outside_its_tree_lists_proc_once(monkeypatch) -> None:
+    """A runtime kill reads its root's session before its SIGTERM.
+
+    Every file of a pass over ``/proc`` waits to retake the GIL on a gateway whose
+    other threads keep it busy, so a pass takes seconds there. The usual root has
+    nothing outside its tree, and its session and tree come from one pass.
+
+    Only this thread's listings are counted, through the compatibility layer's ``os``
+    name and never the stdlib module: another thread of the worker may list ``/proc``
+    at the same time.
+    """
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        listings: list[str] = []
+        reader = threading.get_ident()
+        real_os = os
+
+        class _CountingOs:
+            def listdir(self, path: str | os.PathLike[str] = ".") -> list[str]:
+                if threading.get_ident() == reader and os.fspath(path) == "/proc":
+                    listings.append("/proc")
+                return real_os.listdir(path)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_os, name)
+
+        monkeypatch.setattr(platform_compat, "os", _CountingOs())
+        found = session_pid.find_session_leftovers(child.pid)
+        passes = len(listings)
+        assert found is not None and found.items == []
+        assert passes == 1, f"{passes} passes over /proc for one session read"
+    finally:
+        assert child.stdin is not None
+        child.stdin.close()
+        child.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 class TestEndSessionLeftovers:

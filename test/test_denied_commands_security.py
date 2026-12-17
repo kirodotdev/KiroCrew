@@ -1329,7 +1329,7 @@ class TestS3TransferDirection:
         real = security.s3_direction._s3_download_only
         monkeypatch.setattr(
             "kiro_crew.security.s3_direction._s3_download_only",
-            lambda view, raw="": calls.append(view) or real(view, raw),
+            lambda view, raw="", **kw: calls.append(view) or real(view, raw, **kw),
         )
         cmd = "aws s3 cp --recursive --exclude '" + ";aws s3 cp x s3://b" * 50 + "' s3://p/k ./d"
         assert is_denied(cmd) is None
@@ -1600,10 +1600,10 @@ class TestUserPatternExactSemantics:
     The forward-only fragment matcher commits to each fragment's first match and
     cannot backtrack across a ``.*`` gap, so a pattern with an ambiguous group
     before a gap (``(ab|a).*b``) — or any backtracking-dependent construct — would
-    UNDER-match and let a denied command run. All user patterns therefore route
-    to the bounded whole-regex engine (exact semantics, ReDoS-safe via
-    ``is_safe_user_regex``); only the RE2-authored, parity-tested built-ins use
-    the fast fragment path.
+    UNDER-match and let a denied command run. Such a user pattern routes to the
+    bounded whole-regex engine (exact semantics, ReDoS-safe via
+    ``is_safe_user_regex``); the parity-tested built-ins, and a user pattern with
+    fixed text before each gap, use the fast fragment path.
     """
 
     def test_alternation_before_gap_matches(self):
@@ -1626,15 +1626,15 @@ class TestUserPatternExactSemantics:
         assert is_denied("ab", denied_regexes=[pattern]) is not None
         assert is_denied("xyz", denied_regexes=[pattern]) is None
 
-    def test_user_pattern_always_bounded_even_if_fragmentable(self):
-        # Even a pattern the fragment splitter COULD handle is routed to the
-        # exact engine when it is not a built-in — no reliance on the splitter's
-        # fidelity for user input.
+    def test_user_pattern_with_fixed_text_gaps_takes_the_exact_walk(self):
+        # Fixed-width text before the gap makes the walk exact, so the user
+        # pattern is matched over the whole input and still matches its example.
         from kiro_crew.security import _DenyMatcher
 
-        m = _DenyMatcher(r"curl.*evil")  # simple, fragmentable, but user-supplied
-        assert m._bounded is True
+        m = _DenyMatcher(r"curl.*evil")
+        assert m._bounded is False
         assert m.match("curl http://evil") is True
+        assert m.match("evil curl") is False
 
     def test_builtins_keep_fragment_fast_path(self):
         # A representative non-alternation built-in stays on the linear fragment

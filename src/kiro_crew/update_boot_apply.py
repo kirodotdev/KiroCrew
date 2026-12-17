@@ -462,6 +462,14 @@ async def _apply_armed_update_at_boot() -> bool:
                 )
             )
             return False
+        # The exec runs no atexit handler, so the queued gateway.log lines, the
+        # apply's output among them, are written first; the listener keeps
+        # running for the error below if the exec fails. Looked up, not imported:
+        # the apply may have removed the install tree this image imports from,
+        # and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         try:
             _reexec(launcher, exe)
         except OSError as exc:

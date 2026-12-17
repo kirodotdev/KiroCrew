@@ -785,6 +785,9 @@ def annotate_landed(merged: list[dict], repo_dir: str | None, default_branch: st
 #: contain a fence, a quote or a backtick span and must not be parsed as one.
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+#: A line that opens a fence: at most three spaces, then a run of three or more
+#: backticks with no backtick after it, or of three or more tildes.
+_FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
 #: Paired backtick RUNS of equal length, not single backticks. Markdown lets an
 #: author write ``this can be closed`` with doubled delimiters, and the
 #: single-backtick pattern consumed each `` pair as an empty span, leaving the
@@ -808,6 +811,59 @@ _QUOTED_RE = re.compile('["\u201c\u201d][^"\u201c\u201d\n]*["\u201c\u201d]')
 #: quote can hide a REAL closure request, which costs one dispatch, where the
 #: other reading withholds one and asks a human to read a citation.
 _UNCLOSED_QUOTE_RE = re.compile('["\u201c\u201d].*$', re.DOTALL)
+
+
+# shortcut: a fence indented four spaces or more in a list item reads as any
+# other run does; read list items if a template cited in one is seen withheld.
+def _long_fences(text: str) -> list[tuple[int, int]]:
+    """Where each fence of four or more backticks or tildes starts and ends.
+
+    Fences are read line by line, as the forge draws them. One opens on a line
+    ``_FENCE_OPEN_RE`` matches and closes on a line of at most three spaces, a
+    run of its character at least as long and nothing but spaces or tabs; one
+    that never closes, even one opened on the last line, runs to the end. A long
+    run inside a ``` fence, or closing one, opens nothing.
+    """
+    spans: list[tuple[int, int]] = []
+    start = offset = 0
+    run = ""  # the run that opened the fence this line is in, "" outside one
+    for line in text.split("\n"):
+        end = offset + len(line)
+        if not run:
+            opener = _FENCE_OPEN_RE.fullmatch(line)
+            if opener:
+                run, start = opener.group(1) or opener.group(2), offset
+        else:
+            closer = line.rstrip(" \t\r").lstrip(" ")
+            if (
+                len(line) - len(line.lstrip(" ")) <= 3
+                and len(closer) >= len(run)
+                and closer == run[0] * len(closer)
+            ):
+                if len(run) > 3:
+                    spans.append((start, end))
+                run = ""
+        offset = end + 1
+    if len(run) > 3:
+        spans.append((start, len(text)))
+    return spans
+
+
+def _without_fences(text: str) -> str:
+    """``text`` with each span ``_FENCE_RE`` matches and each long fence a space.
+
+    Spans that overlap make one space, so a ```` block that holds a ``` one goes
+    whole and every span the three-backtick rule removes goes too: this strips
+    more than that rule alone, never less.
+    """
+    kept: list[str] = []
+    end = 0
+    spans = [match.span() for match in _FENCE_RE.finditer(text)] + _long_fences(text)
+    for start, stop in sorted(spans):
+        if start >= end:
+            kept += [text[end:start], " "]
+        end = max(end, stop)
+    return "".join(kept) + text[end:]
 
 
 def plain_prose(text: str) -> str:
@@ -839,7 +895,7 @@ def plain_prose(text: str) -> str:
     a sentence the author was only citing.
     """
     text = _HTML_COMMENT_RE.sub(" ", text)
-    text = _FENCE_RE.sub(" ", text)
+    text = _without_fences(text)
     text = _BLOCKQUOTE_RE.sub(" ", text)
     text = re.sub(r"\s+", " ", text)
     text = _INLINE_CODE_RE.sub(" ", text)

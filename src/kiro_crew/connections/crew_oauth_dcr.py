@@ -841,7 +841,7 @@ async def listen(state: str, handler: Handler, *, slug: str = "", loopback: bool
                     exc.errno,
                 )
                 await runner.cleanup()
-                raise CrewOAuthError("callback_port_busy") from None
+                raise CrewOAuthError("callback_port_busy", port=DCR_CALLBACK_PORT) from None
             _listener["runner"] = runner
         _pending[state] = (handler, slug)
         return int(_listener["runner"].addresses[0][1])

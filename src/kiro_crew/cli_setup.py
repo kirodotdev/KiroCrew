@@ -744,10 +744,12 @@ def _verify_slack_secret(key: str, token: str) -> tuple[bool | None, str]:
     vault secret it names; one that cannot be resolved is rejected without a
     call to Slack.
     """
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     token = resolve_env_credential(key, token)
     if not token:
         return False, "the secret:// reference cannot be resolved from the vault"
-    client = WebClient(token=token, timeout=_SLACK_VERIFY_TIMEOUT)
+    client = WebClient(token=token, **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT))
     try:
         if key == CRED_SLACK_APP_TOKEN:
             client.apps_connections_open(app_token=token)
@@ -781,9 +783,11 @@ def _verify_slack_owner_id(bot_token: str, owner_id: str) -> tuple[bool | None, 
             "not a member ID — 'C…' is a channel and 'B…' is a bot; yours starts "
             "with U (or W on Enterprise Grid), from your profile → ⋯ More → Copy member ID"
         )
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     client = WebClient(
         token=resolve_env_credential(CRED_SLACK_BOT_TOKEN, bot_token),
-        timeout=_SLACK_VERIFY_TIMEOUT,
+        **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT),
     )
     try:
         resp = client.users_info(user=owner_id)
@@ -1105,7 +1109,11 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("── WhatsApp ──\n")
     print("  WhatsApp links as a device on your OWN account. There is no bot")
@@ -1127,7 +1135,8 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
-    if store.exists():
+    # The gateway's own reading (`session_exists`): a store it cannot read counts.
+    if store.exists() and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
@@ -1869,8 +1878,8 @@ def _maybe_setup_custom_domain() -> None:
         if "mesh.claw" in Path("/etc/hosts").read_text(encoding="utf-8"):
             print("  ⚠  Legacy mesh.claw entry found in /etc/hosts.")
             print(
-                "  To remove it: sudo grep -v 'mesh\\.claw' /etc/hosts > /tmp/hosts.clean"
-                " && sudo mv /tmp/hosts.clean /etc/hosts\n"
+                "  To remove it: sudo sed -i.bak '/mesh\\.claw/d' /etc/hosts\n"
+                "  (the original is kept as /etc/hosts.bak)\n"
             )
     except Exception:
         # An unreadable /etc/hosts only skips this hint.

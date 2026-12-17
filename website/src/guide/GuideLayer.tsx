@@ -33,6 +33,7 @@ import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { memberSlugOfSlot } from '../hooks/unreadOnAttention'
 import { membersRosterQuery } from '../api/membersQuery'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
@@ -1434,7 +1435,7 @@ export default function GuideLayer() {
   // finished chip waits until it closes instead of sitting on top of it.
   if (!body && showFinished && finished && !modalOpen) {
     announced = finishedText
-    const back = guideReturnFor(finished.slot_key, roster.data, roster.isError)
+    const back = guideReturnFor(finished.slot_key, roster.data, queryReadFailed(roster))
     const backLabel = t('components.meetCrewmatesFlow.back_to_chat')
     body = (
       <PillHead

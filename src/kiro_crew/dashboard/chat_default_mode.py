@@ -20,6 +20,11 @@ an agent's internal call, a crewmate's chat (its Profile seeds it at the first t
 and a seed never replaces a posture the slot already holds) and every create the
 route reports as not plain keep how they start today. See
 ``docs/request-for-change/rfc-default-approval-mode.md`` section 3.2.
+
+A create may also name its own start mode (``start_mode``: ``trust_reads`` or ``trust``),
+which ``kirocrew chat --headless --approval-mode trust`` sends. It takes the same gate, clamp
+and seed in place of the stored mode, and, being the caller's choice for this one chat,
+it also reaches a crewmate's chat.
 """
 
 from __future__ import annotations
@@ -54,26 +59,31 @@ def _owner_browser_request(request: Any) -> bool:
     )
 
 
-async def seed_new_chat(state: Any, request: Any, slot: Any, cfg: Any, execution: Any) -> str:
+async def seed_new_chat(
+    state: Any, request: Any, slot: Any, cfg: Any, execution: Any, requested: Any = None
+) -> str:
     """Put the owner's just-created plain chat *slot* on the stored start mode.
 
-    *execution* is the selection the create just recorded. Returns ``"policy"`` when
-    the ``approval_modes`` ceiling holds the chat below the stored mode, else ``""``.
-    Never raises: a failed seed leaves the chat on Normal and the create stands.
+    *execution* is the selection the create just recorded. *requested* is the create's
+    own ``start_mode`` as sent; when set it replaces the stored mode, and a value that
+    is not ``trust_reads`` or ``trust`` seeds nothing. Returns ``"policy"`` when the
+    ``approval_modes`` ceiling holds the chat below the mode, else ``""``. Never
+    raises: a failed seed leaves the chat on Normal and the create stands.
     """
-    mode = configured_mode(cfg)
-    if mode == "normal" or not _owner_browser_request(request):
+    mode = requested if requested else configured_mode(cfg)
+    if mode not in ("trust_reads", "trust") or not _owner_browser_request(request):
         return ""
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
-    if mode == "trust" and relayed_by_pane(request):
+    if relayed_by_pane(request) and (requested or mode == "trust"):
         # A pane relayed for a capability holder may give no standing grant
-        # (instance_pane_marker), and a Trust start is one: the chat stays on Normal.
+        # (instance_pane_marker), and a Trust start is one; nor does a pane ever name a
+        # start mode of its own (it cannot pick one): the chat stays on Normal.
         return ""
     try:
         from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
 
-        if crewmate_name_for(cfg, execution):
+        if not requested and crewmate_name_for(cfg, execution):
             return ""
         from kiro_crew.approval_mode_policy import (
             clamp_session_mode,

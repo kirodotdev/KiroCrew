@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Trans } from 'react-i18next'
+import { settingsPath } from '../../components/settingsPath'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, ExternalLink } from 'lucide-react'
 
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { FeaturePreviewIntroButton, type FeaturePreviewIntro } from '../../components/FeaturePreviewIntroDialog'
 import { usePreviewFlag, useRemoteCrewChat } from '../../hooks/usePreviewFlag'
-import { clearPreviewFlagWriteError, usePreviewFlagWriteError } from '../../hooks/usePreviewFlagServerSync'
+import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSaved } from '../../hooks/usePreviewFlagServerSync'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import { api } from '../../api/client'
@@ -14,7 +16,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { CHANNEL_SERVERS_DOC, PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHANNEL_SERVERS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_BACKGROUND_JOBS, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -25,6 +27,7 @@ import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
+import { RestartRequiredBadge } from '../../components/settingRef/RestartRequiredBadge'
 
 
 /**
@@ -135,12 +138,17 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_DASHBOARD_STALE_FIELDS: return i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields')
     case PREVIEW_DASHBOARD_STALE_WAKE: return i18nT('pages.developer.featurePreviewsTab.dashboard_stale_wake')
     case PREVIEW_BRIDGE_APPROVALS: return i18nT('pages.developer.featurePreviewsTab.bridge_approvals')
+    case PREVIEW_CHANNEL_SERVERS: return i18nT('pages.developer.featurePreviewsTab.channel_servers')
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
+    case PREVIEW_KAS_BACKGROUND_JOBS: return i18nT('pages.developer.featurePreviewsTab.kas_background_jobs')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
     case PREVIEW_WORKER_GRILL: return i18nT('pages.developer.featurePreviewsTab.worker_grill')
+    case PREVIEW_USAGE_LIMIT_WINDOWS: return i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')
+    case PREVIEW_USAGE_LIMIT_PAUSE: return i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')
     case PREVIEW_CONDUCTOR_WORKER_GUIDANCE: return i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
+    case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
     case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
@@ -191,6 +199,26 @@ function PreviewGroup({ title, children }: { title?: string; children: ReactNode
 }
 
 /** The text-link look shared by the in-app ingress buttons under a row. */
+/**
+ * The Channel servers switch as the gateway applies it: the value it reports it
+ * started with (`/api/status` `channel_servers_at_start`), or the value a restart
+ * from this row applied. Until the gateway answers, what this page load first read.
+ * Module scope, so a switch to another Settings tab and back (which remounts this
+ * section) keeps an unapplied flip showing its restart controls.
+ */
+let channelServersAtLoad: boolean | undefined
+/**
+ * When this row's restart was accepted: a status read from before then still names
+ * the old gateway, so the applied value stands until a later read replaces it.
+ */
+let channelServersRestartAt = 0
+
+/** Tests only: forget what this page load first read, as a fresh load would. */
+export function resetChannelServersAtLoadForTests(): void {
+  channelServersAtLoad = undefined
+  channelServersRestartAt = 0
+}
+
 const INGRESS_BUTTON_CLASS =
   'inline-flex items-center gap-1.5 text-[13px] font-medium text-accent bg-transparent border-none cursor-pointer px-0 py-1 hover:underline'
 
@@ -203,12 +231,40 @@ export function FeaturePreviewsSection() {
   const dashboardStaleFields = usePreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
   const dashboardStaleWake = usePreviewFlag(PREVIEW_DASHBOARD_STALE_WAKE)
   const bridgeApprovals = usePreviewFlag(PREVIEW_BRIDGE_APPROVALS)
+  const channelServers = usePreviewFlag(PREVIEW_CHANNEL_SERVERS)
+  // The gateway reads this switch only at start, so a saved flip it has not applied
+  // still needs a restart after a reload; the baseline is what it started with.
+  const channelServersStatusQuery = useQuery({
+    queryKey: ['channel-servers-at-start'],
+    queryFn: async () => (await api.status()) as { channel_servers_at_start?: unknown; channel_servers_configured?: unknown },
+    // Re-read on a timer too: a restart from outside this row keeps the page, and
+    // the new gateway's start value replaces the baseline.
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  })
+  const channelServersStatus = channelServersStatusQuery.data
+  const channelServersAtStart = channelServersStatus?.channel_servers_at_start
+  // Until config names a server a restart starts none, so turning on offers no
+  // restart; turning off still does, since servers may be running. Unknown (the
+  // status read failed or is pending) is not "none": the restart stays offered.
+  const channelServersConfigured = channelServersStatus?.channel_servers_configured !== false
+  if (typeof channelServersAtStart === 'boolean' && channelServersStatusQuery.dataUpdatedAt > channelServersRestartAt) {
+    channelServersAtLoad = channelServersAtStart
+  }
+  if (channelServersAtLoad === undefined) channelServersAtLoad = channelServers
+  const channelServersNeedsRestart = channelServers !== channelServersAtLoad
+    && (channelServersConfigured || !channelServers)
+  const restartBadge = <RestartRequiredBadge />
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
+  const kasBackgroundJobs = usePreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const workerGrill = usePreviewFlag(PREVIEW_WORKER_GRILL)
+  const usageLimitWindows = usePreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS)
+  const usageLimitPause = usePreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE)
   const workerGuidance = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
+  const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const crewClient = usePreviewFlag(PREVIEW_CREW_CLIENT)
   // Kiro Managed Environments needs sign-in values a plain install does not hold, so
   // its row shows where the gateway says they are set (`managed_env_available`) OR
@@ -245,6 +301,60 @@ export function FeaturePreviewsSection() {
   const restartRefusal = useRestartRefusal(() => {
     setGatewayRestarting(false)
     setRestartFailed(true)
+  })
+  // The Channel servers row's own restart: the Shared Crew restart above settles by
+  // reading the Shared Crew setting back, which says nothing about this switch.
+  const [channelRestartFailed, setChannelRestartFailed] = useState(false)
+  // No answer at all (a dropped connection): the restart may or may not have run.
+  const [channelRestartUnanswered, setChannelRestartUnanswered] = useState(false)
+  const [, setChannelServersApplied] = useState(0)
+  // A restart this row started and the gateway accepted: confirmed until the next flip.
+  const [channelRestarted, setChannelRestarted] = useState(false)
+  const applyChannelServers = (saved: boolean) => {
+    // shortcut: an accepted restart counts as applied, since the gateway reads the
+    // switch at start; upgrade when the gateway reports the value it started with.
+    channelServersAtLoad = saved
+    channelServersRestartAt = Date.now()
+    setChannelRestarted(true)
+    setChannelServersApplied(n => n + 1)
+  }
+  // What the gateway started with before this restart, put back if the restart's
+  // worker refuses it after the request was answered.
+  const channelServersBeforeRestart = useRef<boolean | undefined>(undefined)
+  const channelRestartRefusal = useRestartRefusal(() => {
+    channelServersAtLoad = channelServersBeforeRestart.current
+    channelServersRestartAt = 0
+    setChannelRestarted(false)
+    setChannelRestartFailed(true)
+    setChannelServersApplied(n => n + 1)
+  })
+  const restartForChannelServers = useMutation({
+    // The switch's queued saves land first, so the gateway starts with the value
+    // the page shows; a refused save has already put the switch back, so the
+    // value read after them is the one the restart applies.
+    mutationFn: async () => {
+      await whenPreviewFlagSaved(PREVIEW_CHANNEL_SERVERS)
+      const saved = readPreviewFlag(PREVIEW_CHANNEL_SERVERS)
+      await api.restartGateway()
+      return saved
+    },
+    onMutate: () => {
+      setChannelRestartFailed(false)
+      setChannelRestarted(false)
+      setChannelRestartUnanswered(false)
+      channelServersBeforeRestart.current = channelServersAtLoad
+      channelRestartRefusal.begin()
+    },
+    onSuccess: applyChannelServers,
+    onError: (e: unknown) => {
+      channelRestartRefusal.end()
+      // Declined at the "work is running" confirmation: nothing failed or restarted.
+      if (e instanceof WorkConfirmDeclined) return
+      // A refusal says so. A request that never got an answer proves nothing, so
+      // the flip stays waiting, the button stays, and the notice says it is unsure.
+      if (e instanceof ApiError) setChannelRestartFailed(true)
+      else setChannelRestartUnanswered(true)
+    },
   })
   const restartGateway = useMutation({
     mutationFn: () => api.restartGateway(),
@@ -429,6 +539,17 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_CREW_REPLY_STATUS, v)}
           />
         )}
+        {/* Artifacts via Crew API (`crew_api_data`): dashboard-only.
+            NO ingress button: a covered page reads its Owner route, the rest is unchanged. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.crew_api_data')}
+            hint={i18nT('pages.developer.featurePreviewsTab.crew_api_data_desc')}
+            checked={crewApiData}
+            onChange={v => setPreviewFlag(PREVIEW_CREW_API_DATA, v)}
+          />
+        )}
         {/* Kiro Managed Environments (`crew_client`): a gateway switch read by the
             launch lane and at each sign-in (`managed_env/`, `auth/login/endpoints.py`).
             NO ingress button: the lane appears in the existing launch form. */}
@@ -494,6 +615,53 @@ export function FeaturePreviewsSection() {
             checked={bridgeApprovals}
             onChange={v => setPreviewFlag(PREVIEW_BRIDGE_APPROVALS, v)}
           />
+        )}
+        {/* Channel servers, Slack v2 (`channel_servers`): a gateway switch read once
+            at start (`channel_host/boot.py`). Once flipped, the row shows the restart pill
+            and, under it, the restart button with what a restart stops; the switch itself
+            stops nothing, so it carries no warning.
+            NO ingress button: what to run is `channel_servers.servers` in config. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.channel_servers')}
+            descriptionBadge={channelServersNeedsRestart ? restartBadge : undefined}
+            hint={i18nT('pages.developer.featurePreviewsTab.channel_servers_desc')}
+            description={
+              <>
+                {/* One string with both links inside, so a translator can move them
+                    (two keys side by side would lock English clause order). */}
+                <Trans
+                  i18nKey="pages.developer.featurePreviewsTab.channel_servers_setup"
+                  components={{
+                    config: <Link to={settingsPath({ tab: 'developer', sub: 'config' })} className="text-accent hover:underline" data-testid="channel-servers-setup-link" />,
+                    // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                    docs: <a href={CHANNEL_SERVERS_DOC} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline" />,
+                  }}
+                />
+                {channelServersStatusQuery.isError && (
+                  <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.channel_servers_status_failed')} testId="channel-servers-status-error" />
+                )}
+                {!channelServersNeedsRestart && channelRestarted && (
+                  <span className="block text-muted" role="status" data-testid="channel-servers-restarted">
+                    {i18nT('pages.developer.featurePreviewsTab.channel_servers_restarted')}
+                  </span>
+                )}
+              </>
+            }
+            checked={channelServers}
+            onChange={v => setPreviewFlag(PREVIEW_CHANNEL_SERVERS, v)}
+          />
+        )}
+        {!previewsOff && channelServersNeedsRestart && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1" data-testid="channel-servers-restart">
+            <span className="text-[12px] text-warn">{channelServers ? i18nT('pages.developer.featurePreviewsTab.channel_servers_restart_notice') : i18nT('pages.developer.featurePreviewsTab.channel_servers_restart_notice_off')}</span>
+            <Btn onClick={() => restartForChannelServers.mutate()} disabled={restartForChannelServers.isPending} data-testid="channel-servers-restart-button">
+              {restartForChannelServers.isPending ? i18nT('sharedCrew.preview_restarting') : i18nT('pages.developer.featurePreviewsTab.channel_servers_restart_button')}
+            </Btn>
+            {channelRestartFailed && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.channel_servers_restart_failed')} testId="channel-servers-restart-error" />}
+            {channelRestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.channel_servers_restart_unanswered')} testId="channel-servers-restart-unanswered" />}
+          </div>
         )}
         {/* App browser SDK (`app_browser_sdk`): a gateway switch read per call
             (`apps/browser_sdk.py`). Off, no app gets `ctx.browser` and an approved
@@ -591,6 +759,43 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc')}
             checked={kasSubagents}
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
+          />
+        )}
+        {/* KAS background jobs (`kas_background_jobs`): a gateway switch read at each
+            KAS session start (`agent_sdk/background_tasks.preview_on`). The cost line
+            stays visible: each job that ends starts a turn. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs')}
+            description={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_cost')}
+            hint={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_desc')}
+            checked={kasBackgroundJobs}
+            onChange={v => setPreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS, v)}
+          />
+        )}
+        {/* Usage limit windows (`usage_limit_windows`): a gateway switch
+            (`usage_limit_contract.usage_limit_windows_on`). NO ingress button: the
+            windows show on a limit's error card and in the usage readout. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')}
+            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
+            checked={usageLimitWindows}
+            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS, v)}
+          />
+        )}
+        {/* Pause agent work until your usage limit resets (`usage_limit_pause`): a gateway switch
+            (`usage_limit_pause.usage_limit_pause_on`). NO ingress button: the wait shows
+            on the sub-agent's row, the job's tab and one notice. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')}
+            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause_desc')}
+            checked={usageLimitPause}
+            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE, v)}
           />
         )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at

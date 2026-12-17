@@ -10,8 +10,9 @@ source workflow. Three properties are pinned rather than assumed:
   added without a line in the watcher's list is exactly the silent failure this
   watcher exists to close, and a workflow that is both watched and self-reporting
   would file every red run twice.
-* GATING -- the job runs only for a scheduled run that failed, timed out or was
-  cancelled, and a cancelled one is filed only when a job's check-run carries
+* GATING -- the job runs only for a scheduled run (or a run a workflow
+  dispatched with GITHUB_TOKEN) that failed, timed out or was cancelled, and a
+  cancelled one is filed only when a job's check-run carries
   GitHub's time-limit annotation (the watched workflows also cancel their own
   scheduled runs by design), with ``issues: write`` and ``checks: read`` as its
   only permissions and no checkout.
@@ -129,9 +130,10 @@ def test_the_watcher_fires_only_on_completion() -> None:
 
 
 def test_the_trigger_is_filtered_to_the_default_branch() -> None:
-    """The job admits only `workflow_run.event == 'schedule'`, and a scheduled
-    run always runs on the default branch, so a dispatch from any other branch
-    can only evaluate that gate as false. Dropping the filter silently restores
+    """The job admits only `workflow_run.event == 'schedule'`, which always
+    runs on the default branch, and a `github-actions[bot]` dispatch, which the
+    readiness sweep makes on main, so a run from any other branch would only
+    be skipped. Dropping the filter silently restores
     a dispatch on every PULL-REQUEST run of a watched workflow -- CodeQL and
     Fork PR Label fire on each one -- which is thousands of runs a day that
     exist only to skip. Pinned because the gate it depends on sits elsewhere in
@@ -155,6 +157,12 @@ def test_the_job_is_gated_on_a_red_timed_out_or_cancelled_scheduled_run() -> Non
     (job,) = _load(WATCHER)["jobs"].values()
     condition = " ".join(str(job["if"]).split())
     assert "github.event.workflow_run.event == 'schedule'" in condition
+    # A run a workflow dispatched with GITHUB_TOKEN is as unattended as a
+    # scheduled one; the readiness sweep starts its next run that way.
+    assert (
+        "(github.event.workflow_run.event == 'workflow_dispatch' && "
+        "github.event.workflow_run.triggering_actor.login == 'github-actions[bot]')"
+    ) in condition
     assert "github.event.workflow_run.conclusion == 'failure'" in condition
     # `timed_out` is a run conclusion GitHub can report; a gate that names only
     # `failure` would let such a run stay silent.

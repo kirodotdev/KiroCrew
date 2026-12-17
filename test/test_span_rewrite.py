@@ -32,6 +32,7 @@ _READERS = {
     "discord/renderer.py::DiscordRenderer._flush_thinking": "asks whether any span exists",
     "discord/renderer_text.py::_transform_buries_refs": "compares span counts",
     "telegram/renderer.py::TelegramRenderer._rotate_on_length": "reads where the first span starts",
+    "acp/prompt_blocks.py::_wrapped_destinations": "keeps no wrap that starts inside one already kept",
     "image_artifacts.py::register_images": "registers each reference's own path",
     "image_refs.py::mask_literal_spans": "masks characters span by span, which overlap cannot move",
     "messaging/outbound_files.py::iter_local_refs": "is the scan",

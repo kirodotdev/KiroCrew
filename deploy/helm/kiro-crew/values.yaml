@@ -9,9 +9,9 @@ image:
   # Used only when digest is empty. Empty uses the chart's appVersion.
   tag: ""
   # A digest wins over the tag. The default is the multi-arch (amd64, arm64)
-  # index of ghcr.io/kirodotdev/kirocrew:0.14.0, the chart's appVersion and
-  # the first release with the workload identity (KIROCREW_WORKLOAD_IDENTITY).
-  digest: sha256:92d83f74263d1ccec7d7eb4742920c60654c5ba1bf46fee8a01f75d61aaacabc
+  # index of ghcr.io/kirodotdev/kirocrew:0.15.0, the chart's appVersion. The
+  # workload identity (KIROCREW_WORKLOAD_IDENTITY) needs 0.14.0 or later.
+  digest: sha256:61f623458cef3193fb9810af8db0d089a87ed102489da456aacc9be3b5fe9464
   pullPolicy: IfNotPresent
 
 # The namespace and service account are the Crew's identity boundary: one

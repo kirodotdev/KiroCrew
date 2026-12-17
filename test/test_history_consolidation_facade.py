@@ -1,7 +1,7 @@
 """``history_consolidation.py`` keeps its BASE surface while the stages of a pass live in owners.
 
 Method bodies live in the owners ``history_consolidation_span``, ``_lease``, ``_memory``,
-``_skills`` and ``_pass``. The checks pin what callers and ``patch.object`` rely on: names,
+``_skills`` and ``_pass``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
 member kinds and signatures, one object per mirrored name, the owners' import order, and
 logging on ``kiro_crew.history``. Each structural check has a self-test that can fail.
 """
@@ -131,6 +131,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
+    "_count_in_flight": ("function", False, False, "(self, key: 'str') -> 'bool'"),
     "_count_off_loop": (
         "function",
         True,
@@ -181,6 +182,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', claim: '_CountClaim', now: 'float', stamp: 'tuple[CacheIdentity, int] | None') -> 'None'",
     ),
+    "_idle_sweep": (
+        "function",
+        True,
+        False,
+        "(self, keys: 'list[str]', now: 'float') -> 'None'",
+    ),
     "_inside_retry_deadline": (
         "function",
         False,
@@ -216,7 +223,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_next_charge_abandons": (
         "function",
-        False,
+        True,
         False,
         "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
     ),
@@ -276,7 +283,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, key: 'str') -> 'tuple[int, int, bool]'",
+        "(self, key: 'str') -> 'tuple[int, int, bool] | None'",
     ),
     "_session_end_pass": (
         "function",
@@ -320,7 +327,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, result: 'dict', key: 'str', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, snapshot: 'dict | None' = None, visible_keys: 'frozenset[str] | None' = None, messages: 'list[dict] | None' = None, commit_state: '_RunCommitState | None' = None, changes_out: 'dict[str, int] | None' = None) -> 'None'",
     ),
-    "check_idle_sessions": ("function", False, False, "(self) -> 'None'"),
+    "check_idle_sessions": (
+        "function",
+        False,
+        False,
+        "(self, *, persistence_disabled: 'bool | None' = None) -> 'None'",
+    ),
     "consolidate_now": ("function", True, False, "(self, key: 'str') -> 'bool'"),
     "consolidate_session": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "maybe_consolidate": ("function", False, False, "(self, key: 'str') -> 'None'"),
@@ -571,7 +583,7 @@ def test_a_moved_exception_keeps_the_facade_module_and_other_moved_classes_name_
         line = traceback.format_exception_only(exc, exc("x"))[-1]
         assert line.startswith(f"{_FACADE}.{name}: x"), line
     owned = {
-        "_BoundedTable": "memory",
+        "_BoundedTable": "selection",
         "_EmbedBudget": "memory",
         "_InheritGlobal": "memory",
         "_LessonDeleteDecision": "memory",

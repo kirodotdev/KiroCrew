@@ -729,4 +729,4 @@ async def api_artifact_relocate(request: web.Request) -> web.Response:
     )
     # A source_path swap changes what live reads return.
     _notify_artifact_update(state, slug, art.version)
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))

@@ -7,17 +7,20 @@ which rows it takes, which it spares, and that only the person may call it.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import store_unlistable
 
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_folder_cleanup import api_chat_folders_cleanup, removable_folder_ids
 from kiro_crew.dashboard.folder_repository import FolderRepository
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.history import ConversationLog
 from kiro_crew.loop_lock import LoopBoundLock
 
 OWNER = "U0OWNER"
@@ -153,7 +156,7 @@ def _state(
     state._slots = {s.key: s for s in slots}
     state.push_slots_update = MagicMock()
     state.conversation_log = MagicMock()
-    state.conversation_log.list_sessions_indexed.return_value = archived or []
+    state.conversation_log.list_sessions_status.return_value = (archived or [], True)
     repo = FolderRepository(lambda: MagicMock())
     lock = LoopBoundLock()
 
@@ -971,7 +974,10 @@ class TestCleanupOfBotSubfolders:
                 await client.post("/api/chat/folders/cleanup", json={"dry_run": True})
             ).json()
             assert dry["ids"] == ["sub"]
-            state.conversation_log.list_sessions_indexed.return_value = [{"folder_id": "sub"}]
+            state.conversation_log.list_sessions_status.return_value = (
+                [{"folder_id": "sub"}],
+                True,
+            )
             real = await (
                 await client.post("/api/chat/folders/cleanup", json={"ids": ["sub"]})
             ).json()
@@ -996,3 +1002,47 @@ class TestCleanupOfBotSubfolders:
         assert dry["ids"] == []
         assert real["deleted"] == []
         assert "sub" in _ids(state)
+
+
+async def _bot_state_with_a_closed_chat(tmp_path: Any) -> DashboardState:
+    """The Bot's sub-folder holds one closed chat, read by a fresh log (as after a restart)."""
+    state = _bot_state()
+    log = ConversationLog(base_dir=tmp_path)
+    await asyncio.to_thread(
+        log.update_metadata,
+        "dashboard:chat-9-900",
+        {"title": "Review #12", "folder_id": "sub", "closed": True},
+    )
+    state.conversation_log = ConversationLog(base_dir=tmp_path)
+    return state
+
+
+class TestAStoreThatCannotBeListedDeletesNothing:
+    """While the session store cannot be listed in full, the closed chats that keep
+    a folder inside a Bot's home are unknown, so the cleanup deletes nothing and
+    says why (503 ``history_unreadable``), as for an unreadable cron store."""
+
+    @pytest.mark.asyncio
+    async def test_a_listed_store_keeps_the_folder_its_closed_chat_names(
+        self, tmp_path: Any
+    ) -> None:
+        state = await _bot_state_with_a_closed_chat(tmp_path)
+        async with TestClient(TestServer(_app(state))) as client:
+            dry = await (
+                await client.post("/api/chat/folders/cleanup", json={"dry_run": True})
+            ).json()
+        assert dry["ids"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{"dry_run": True}, {"ids": ["sub"]}])
+    async def test_the_folder_and_its_chats_stay(self, tmp_path: Any, body: dict) -> None:
+        state = await _bot_state_with_a_closed_chat(tmp_path)
+        async with TestClient(TestServer(_app(state))) as client:
+            with store_unlistable(state.conversation_log) as refused:
+                resp = await client.post("/api/chat/folders/cleanup", json=body)
+                answer = (resp.status, (await resp.json())["code"])
+        assert refused, "the cleanup never listed the session store"
+        assert answer == (503, "history_unreadable")
+        assert {"radar", "sub"} <= _ids(state)
+        filed = [r["folder_id"] for r in state.conversation_log.list_sessions_indexed()]
+        assert filed == ["sub"]

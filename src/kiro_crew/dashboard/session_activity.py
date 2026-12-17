@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, session_key_for
 from kiro_crew.dashboard.slot_preparing import is_preparing
 
@@ -86,8 +87,13 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
     # deferred: stop_report_hold loads the queue drain.
     from kiro_crew.dashboard import stop_report_hold
 
-    # Armed while a person's Stop holds the tab, it starts nothing until the next turn.
-    if bool(getattr(slot, "_pending_synthesis", False)) and not stop_report_hold.holds(slot):
+    # Armed while a person's Stop holds the tab, it starts nothing until the next turn;
+    # armed while a Pause all holds the session, nothing until Resume all or its Continue.
+    if (
+        bool(getattr(slot, "_pending_synthesis", False))
+        and not stop_report_hold.holds(slot)
+        and not (getattr(slot, "key", "") and crew_pause.holds_slot(slot))
+    ):
         _add(activity, "synthesis")
 
     key = (

@@ -177,27 +177,28 @@ def test_a_request_that_did_not_resolve_says_a_yes_gives_nothing():
 
 
 @pytest.mark.asyncio
-async def test_the_card_on_a_host_that_is_not_served_asks_for_no_sign_in(fake_aws, monkeypatch):
-    """A sign-in changes nothing there: the card gives the reason whole and the other step."""
+async def test_a_host_that_is_not_served_holds_no_call_and_raises_no_card(fake_aws, monkeypatch):
+    """Nothing is handed out there, so a card could only grant nothing, once per call."""
     unresolved = access_event(profile="missing")
-    await hold.first_use(unresolved)
-    monkeypatch.setattr(resolve, "host_is_served", lambda: False)
-    not_served = access_event(task="another made-up task")
-    await hold.first_use(not_served)
-    bad_name = access_event(profile="not a profile name", task="a third made-up task")
-    await hold.first_use(bad_name)
-    unreadable = access_event(task="x" * 4000)
-    await hold.first_use(unreadable)
-
-    assert state.call_arguments(unreadable) is None
-    for never_resolved in (bad_name, unreadable):
-        assert identity.SIGN_IN_STEP not in never_resolved.tool_input
-        assert identity.OTHER_WAY_STEP in never_resolved.tool_input
+    assert await hold.first_use(unresolved) == hold.TERM
     assert identity.SIGN_IN_STEP in unresolved.tool_input
-    assert identity.OTHER_WAY_STEP not in unresolved.tool_input
-    assert identity.SIGN_IN_STEP not in not_served.tool_input
-    assert identity.OTHER_WAY_STEP in not_served.tool_input
-    assert resolve.NOT_SERVED in not_served.tool_input
+    monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+    calls = [
+        access_event(call_id="call-a", task="another made-up task"),
+        access_event(call_id="call-b", task="another made-up task"),
+        access_event(call_id="call-c", profile="not a profile name", task="a third task"),
+        access_event(call_id="call-d", task="x" * 4000),
+    ]
+    shown = [call.tool_input for call in calls]
+
+    held = [await hold.first_use(call) for call in calls]
+
+    assert held == ["", "", "", ""]
+    assert [call.tool_input for call in calls] == shown
+    assert state.call_arguments(calls[3]) is None
+    # The asks are still recorded, so the tool's refusal names the reason.
+    ask = state.unresolved({"profile": "", "task": "another made-up task"})
+    assert ask is not None and ask.served is False and ask.detail == resolve.NOT_SERVED
 
 
 # -- the resolver -------------------------------------------------------------

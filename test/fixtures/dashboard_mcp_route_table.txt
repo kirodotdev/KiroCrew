@@ -56,6 +56,7 @@ POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
+POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
@@ -171,6 +172,7 @@ GET /api/crons/{job_id} api_cron_get
 DELETE /api/crons/{job_id} api_cron_delete
 PATCH /api/crons/{job_id} api_cron_update
 PUT /api/crons/{job_id}/secrets api_cron_secret_grant
+PUT /api/crons/{job_id}/deny-rules api_cron_deny_rules
 POST /api/crons/{job_id}/enable api_cron_enable
 POST /api/crons/{job_id}/run api_cron_run
 POST /api/crons/{job_id}/cancel api_cron_cancel

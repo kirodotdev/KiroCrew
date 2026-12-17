@@ -56,6 +56,13 @@ is not live. Before a turn waits to write its line, ``_recipients``
 marks its streams too, in case the background task has not run. A grant made later
 gets its marker as it is made. The next gateway finds those markers and answers
 those readers ``410 resync_required``.
+
+A line a turn or a chat list change writes, the open marker before it and a loss
+marker reach a grant's stream only while the grant works, judged under
+``RETENTION_LOCK`` as each is written (:func:`_working`): a grant revoked since its
+readers were read gets nothing, so the revoke's removal of its stream stays done,
+and one whose record cannot be read then is marked lost. The startup preparation
+is not judged so; the removal of ended grants' streams right after it is its check.
 """
 
 from __future__ import annotations
@@ -111,6 +118,7 @@ def _recipients(owner_id: str, row: dict[str, Any], slot: Any) -> _Recipients | 
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
     from kiro_crew.dashboard.crew_api_chats import owner_test
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
     from kiro_crew.dashboard.token_secret import _get_secret
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
@@ -131,8 +139,26 @@ def _recipients(owner_id: str, row: dict[str, Any], slot: Any) -> _Recipients | 
     keys = (instance_events.OWNER_STREAM, *grants)
     # shortcut: a crash before either preparation path marks a stream is not detected;
     # prepare before the turn starts if that earlier window must also be covered.
-    instance_events.gateway_instance_log().prepare_if_open(keys)
+    with RETENTION_LOCK:
+        instance_events.gateway_instance_log().prepare_if_open(_working(keys))
     return chat, keys
+
+
+def _working(keys: tuple[str, ...]) -> tuple[str, ...]:
+    """*keys* without each grant that has ended. A grant whose record cannot be read
+    has its stream marked lost and is left out too. Call it with ``RETENTION_LOCK``
+    held through the write (``crew_api_bot_wake._grant_stream_open``). Blocks."""
+    from kiro_crew.dashboard import crew_api_bot_wake
+    from kiro_crew.dashboard import crew_api_instance_events as instance_events
+
+    kept = []
+    for key in keys:
+        works = crew_api_bot_wake._grant_stream_open(key)
+        if works is None:
+            instance_events.gateway_instance_log().lost(key)
+        elif works:
+            kept.append(key)
+    return tuple(kept)
 
 
 def _announce(recipients: _Recipients | None, turn: int, result: str) -> bool:
@@ -143,11 +169,9 @@ def _announce(recipients: _Recipients | None, turn: int, result: str) -> bool:
     if recipients is None:
         return False
     chat, keys = recipients
-    # shortcut: readers read before a revoke can recreate the revoked grant's stream
-    # file here; its credential is refused, and the next startup sweep removes it.
-    # Upgrade if that file must go at once.
     log = instance_events.gateway_instance_log()
     with RETENTION_LOCK:
+        keys = _working(keys)
         # Under the lock ``closed_cleanly`` takes, so the shutdown step either runs
         # after this line or this line sees the log closed.
         if log.closed:
@@ -219,6 +243,12 @@ def publish_chat_turn_end(
             with contextlib.suppress(TypeError):  # a slot with no weak reference holds nothing
                 _DETACHED_ENDS[slot] = (state, turn, result)
             return None
+        from kiro_crew.dashboard import crew_api_chat_list_events
+
+        # A chat the list events have not opened (new, held by a partial list, or
+        # closed by a list taken while a failed close had it out) is opened first, on
+        # the same chain, so its chat.created is queued before this end.
+        crew_api_chat_list_events.ensure_opened(state, slot)
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
         loop = asyncio.get_running_loop()
@@ -268,6 +298,7 @@ def _lose_unwritten() -> None:
     """
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
     # Recipient reads may still be pending, so include paused chat-list grants too.
     try:
@@ -277,8 +308,9 @@ def _lose_unwritten() -> None:
         _missed()
         grants = []
     log = instance_events.gateway_instance_log()
-    for key in (instance_events.OWNER_STREAM, *grants):
-        log.lost(key)
+    with RETENTION_LOCK:
+        for key in _working((instance_events.OWNER_STREAM, *grants)):
+            log.lost(key)
 
 
 def lose_missed_grant_lines() -> bool:
@@ -294,6 +326,7 @@ def lose_missed_grant_lines() -> bool:
     """
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
     if not _GRANTS_MISSED.is_set():
         return True
@@ -311,8 +344,9 @@ def lose_missed_grant_lines() -> bool:
             )
             return False
         log = instance_events.gateway_instance_log()
-        for key in grants:
-            log.lost(key)
+        with RETENTION_LOCK:
+            for key in _working(tuple(grants)):
+                log.lost(key)
         _GRANTS_MISSED.clear()
     return True
 
@@ -377,6 +411,12 @@ async def open_chat_turn_streams(_app: Any) -> None:
     task = asyncio.create_task(asyncio.to_thread(_open_streams))
     _OPEN_TASKS.add(task)
     task.add_done_callback(_opened)
+    from kiro_crew.dashboard import crew_api_chat_list_events
+
+    # The chat list's events start with the streams they are written to.
+    state = _app.get("state") if hasattr(_app, "get") else None
+    if state is not None:
+        crew_api_chat_list_events.serve(state)
 
 
 __all__ = [

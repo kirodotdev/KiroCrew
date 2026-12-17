@@ -896,9 +896,12 @@ class KasWorkflowRouter:
         elif mode == MODE_TRUST_READS:
             # The read is the identity event's command, read as the chat turn
             # reads it (``extract_bash_command`` over the call's own input); a
-            # request naming any other command is not that read.
+            # request naming any other command is not that read. A Windows read of
+            # a share the gate asks for waits for a person, as on a chat turn.
             read = _r_gate._event_command(event)
             if not read or (command and command != read) or not self._read_only(read):
+                return False
+            if await self._reads_unfamiliar_share(read, workflow_id, claim):
                 return False
             reason = MODE_TRUST_READS
         else:
@@ -1603,6 +1606,7 @@ class KasWorkflowRouter:
     runs = _r_reads.runs
     _forget_deleted = _r_reads._forget_deleted
     _run_project = _r_reads._run_project
+    _reads_unfamiliar_share = _r_reads._reads_unfamiliar_share
     step_transcript = _r_reads.step_transcript
     chat_runs = _r_reads.chat_runs
     run = _r_reads.run
