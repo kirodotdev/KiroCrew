@@ -26,16 +26,19 @@ BLOCK_REFUSALS = frozenset({"invalid_blocks", "invalid_blocks_format"})
 # channel. The block renders each as Slack does, so the text goes in unchanged.
 _SLACK_TOKEN = re.compile(r"<[^<>\s][^<>\n]*>")
 # A Markdown ``[label](url)`` link and a heading line, for the mrkdwn fallback.
+# A bare destination may hold one level of balanced parentheses, as in
+# ``Draft_(2026).pdf``.
 _MD_LINK = re.compile(
-    r"\[((?:\\.|[^\]\\\n])+)\]\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):[^()\s]+))\)"
+    r"\[((?:\\.|[^\]\\\n])+)\]"
+    r"\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):(?:[^()\s]|\([^()\s]*\))+))\)"
 )
-_HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
+_HEADING = re.compile(r"#{1,6}[ \t]+(.+)")
 # A bare URL, held out of the fallback's emphasis rewrite like a link.
 # It stops before a ``**`` or ``~~`` that ends a word (the close of emphasis around
 # it); one inside the URL, as in ``src/**/x``, stays part of it.
-_BARE_URL = re.compile(
-    r"(?:https?|mailto):(?:(?!(?:\*\*|~~)(?:[\s.,;:!?)]|$))[^\s<>\0])+", re.MULTILINE
-)
+_BARE_URL = re.compile(r"(?:https?|mailto):(?:(?!(?:\*\*|~~)(?:[\s.,;:!?)]|$))[^\s<>])+")
+# What the fallback keeps whole: a Markdown link (converted), a Slack token, a URL.
+_TOKEN = re.compile(f"(?P<md>{_MD_LINK.pattern})|{_SLACK_TOKEN.pattern}|{_BARE_URL.pattern}")
 
 
 def check_format(fmt: str) -> str:
@@ -118,26 +121,35 @@ def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     return "".join(out)
 
 
+def _mrkdwn_line(line: str) -> str:
+    """One line of prose as mrkdwn: emphasis rewritten between the kept tokens."""
+    heading = _HEADING.fullmatch(line)
+    body = heading.group(1) if heading else line
+
+    def emphasis(text: str) -> str:
+        # A heading is one bold line: its own bold markers go, other characters stay.
+        text = text.replace("**", "") if heading else text.replace("**", "*")
+        return text.replace("~~", "~")
+
+    out: list[str] = []
+    last = 0
+    for token in _TOKEN.finditer(body):
+        out.append(emphasis(body[last : token.start()]))
+        link = _MD_LINK.fullmatch(token.group("md") or "")
+        if link:
+            label = re.sub(r"\\([\[\]])", r"\1", link.group(1))
+            out.append("<{}|{}>".format(link.group(2) or link.group(3), label))
+        else:
+            out.append(token.group(0))
+        last = token.end()
+    out.append(emphasis(body[last:]))
+    joined = "".join(out)
+    return f"*{joined}*" if heading else joined
+
+
 def _mrkdwn_prose(span: str) -> str:
-    links: list[str] = []
-
-    def keep(token: str) -> str:
-        links.append(token)
-        return f"\0{len(links) - 1}\0"
-
-    def hold(m: re.Match[str]) -> str:
-        label = re.sub(r"\\([\[\]])", r"\1", m.group(1))
-        return keep("<{}|{}>".format(m.group(2) or m.group(3), label))
-
-    # Links and Slack tokens are held out first, so the emphasis rewrite never
-    # reaches a URL.
-    span = _MD_LINK.sub(hold, span)
-    span = _SLACK_TOKEN.sub(lambda m: keep(m.group(0)), span)
-    span = _BARE_URL.sub(lambda m: keep(m.group(0)), span)
-    # A heading is one bold line: its own bold markers go, other characters stay.
-    span = _HEADING.sub(lambda m: "*" + m.group(1).replace("**", "") + "*", span)
-    span = span.replace("**", "*").replace("~~", "~")
-    return re.sub("\0(\\d+)\0", lambda m: links[int(m.group(1))], span)
+    # Each line on its own: tokens and headings never cross a line.
+    return "\n".join(_mrkdwn_line(line) for line in span.split("\n"))
 
 
 def to_mrkdwn(md: str) -> str:
@@ -202,7 +214,7 @@ def _cut(text: str, limit: int) -> list[str]:
     parts: list[str] = []
     while len(text) > limit:
         cut = text.rfind("\n", 0, limit)
-        cut = cut + 1 if cut > 0 else limit
+        cut = cut + 1 if cut >= 0 else limit
         parts.append(text[:cut])
         text = text[cut:]
     if text:
@@ -304,7 +316,9 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
         (
             {"text": to_mrkdwn(part), "blocks": [{"type": "markdown", "text": part}]}
             if as_block
-            else {"text": to_mrkdwn(part)}
+            # A text-only part is a cut table or fence: sent exactly as cut, since
+            # the prose rewrite would change code it can no longer see as code.
+            else {"text": part}
         )
         for part, as_block in split(text)
     ]

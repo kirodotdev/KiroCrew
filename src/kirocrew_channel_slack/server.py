@@ -421,7 +421,10 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         """Kiro Crew's grant and conversation policy, asked again before a further write."""
         if bot not in posting.allowed:
             return False
-        return posting.conversation_ok is None or await posting.conversation_ok(conversation)
+        if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
+            return False
+        # Asked again: set_posting(False) may have landed during the await above.
+        return bot in posting.allowed
 
     async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
         """One post or edit; a block Slack refuses is sent again as its text alone."""

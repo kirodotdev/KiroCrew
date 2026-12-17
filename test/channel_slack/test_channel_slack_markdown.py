@@ -377,3 +377,41 @@ def test_a_refused_block_is_not_retried_once_posting_is_revoked(
     with pytest.raises(Exception, match="does not let this bot use this channel now"):
         _call(mcp, "send_message", conversation="C1", text=TABLE)
     assert _posted(fake) == []
+
+
+def test_a_cut_fence_goes_out_exactly_as_cut_with_no_prose_rewrite(slack) -> None:
+    fake, mcp = slack
+    fence = '```json\n{"k": "' + "v" * 13000 + '"}\n**kw** ~~x~~ [a](https://a.example)\n```\n'
+    _call(mcp, "send_message", conversation="C1", text=fence)
+    posted = _posted(fake)
+    assert all(m["blocks"] is None for m in posted)
+    assert "".join(m["text"] for m in posted) == fence
+
+
+@pytest.mark.parametrize("text", ["a\0" + "1\0b **c**", "\0" + "99\0 **x**"])
+def test_nul_bytes_in_the_text_are_ordinary_characters(text: str) -> None:
+    assert slack_md.to_mrkdwn(text) == text.replace("**", "*")
+
+
+def test_a_markdown_link_with_balanced_parentheses_becomes_a_slack_link() -> None:
+    assert slack_md.to_mrkdwn("[Draft](https://e.example/Draft_(2026).pdf)") == (
+        "<https://e.example/Draft_(2026).pdf|Draft>"
+    )
+
+
+def test_a_grant_revoked_during_the_conversation_check_stops_the_next_part(
+    slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kirocrew_channel_slack.guard import Guard
+
+    fake, mcp = slack
+    posting = next(m for m in mcp.middleware if isinstance(m, Guard)).posting
+
+    async def revoke_while_checking(conversation: str) -> bool:
+        posting.allowed.discard("momo")
+        return True
+
+    monkeypatch.setattr(posting, "conversation_ok", revoke_while_checking)
+    with pytest.raises(Exception, match=r"does not let this bot.*parts 1-1 of 3"):
+        _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
+    assert len(_posted(fake)) == 1
