@@ -300,6 +300,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
         "agent.role_efforts.background",
+        "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",

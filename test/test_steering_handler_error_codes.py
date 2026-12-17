@@ -118,6 +118,16 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         "content_too_large",
     ),
     (
+        "create-not-encodable",
+        "post",
+        "/api/steering",
+        {"json": {"name": "b.md", "content": "hi \ud83d"}},
+        None,
+        400,
+        "content is not valid UTF-8 text",
+        "content_not_encodable",
+    ),
+    (
         "create-bad-source",
         "post",
         "/api/steering",
@@ -278,6 +288,16 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         "content_too_large",
     ),
     (
+        "update-not-encodable",
+        "put",
+        "/api/steering/user/a.md",
+        {"json": {"content": "hi \ud83d"}},
+        None,
+        400,
+        "content is not valid UTF-8 text",
+        "content_not_encodable",
+    ),
+    (
         "update-unresolved",
         "put",
         "/api/steering/user/a.md",
@@ -331,8 +351,8 @@ async def test_error_reply_keeps_status_and_text_and_adds_code(
         setup(monkeypatch)
     async with TestClient(TestServer(_app())) as client:
         resp = await getattr(client, method)(path, **kwargs)
+        assert resp.status == status
         body = await resp.json()
-    assert resp.status == status
     assert body == {"error": error, "code": code}
 
 

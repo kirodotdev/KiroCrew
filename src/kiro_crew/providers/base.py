@@ -1328,6 +1328,12 @@ class LLMProvider(ABC):
         False when effort is unsupported. Default False."""
         return False
 
+    async def apply_turn_effort(self, level: str) -> bool:
+        """Run the next turn at *level* live and store nothing; ``""`` puts the session's
+        own level back. Returns True when that ran, False when the session cannot take a
+        turn's level. Default False."""
+        return False
+
     async def clear_effort(self) -> bool | None:
         """Clear the slot's reasoning-effort override for the current model.
 
