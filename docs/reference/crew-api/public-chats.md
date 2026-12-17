@@ -74,7 +74,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 ## GET /v1/crew/chats/{chat_id}/items
 
-Read one chat's messages, paged.
+Read one chat's messages and tool calls, paged.
 
 | About | This endpoint |
 |---|---|
@@ -83,7 +83,7 @@ Read one chat's messages, paged.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. The chat's tool calls and approvals (function_call, mcp_call and mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the transcript does not record which rows a finished turn wrote, so none is listed while a turn may still be writing. Once the chat is idle every message is listed. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow.
+Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284).
 
 Path parameters:
 
@@ -120,7 +120,7 @@ Response body fields (`application/json`), [ChatItemList](schemas.md#chatitemlis
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `object` | `list` | yes |  |
-| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) or [McpCallItem](schemas.md#mcpcallitem) | yes |  |
 | `first_id` | string or null | no |  |
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
@@ -133,7 +133,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `owner_only` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. |
 | 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
-| 409 | `chat_busy` | 409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue. Read again after chat.turn.completed, or after Retry-After seconds. |
+| 409 | `chat_busy` | 409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the running turn cannot be told apart: a run holds the chat's linked cron session, a turn started or ended during the read, or the row the running turn opened at is not in the transcript. Read again after chat.turn.completed, or after Retry-After seconds. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |

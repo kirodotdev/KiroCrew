@@ -484,7 +484,10 @@ components:
       - server_label
       - name
       description: Arguments and output are summaries only, as in the crew log. A delegated credential sees only
-        its own connector's tool names; built-in tools show as "internal tool".
+        its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed
+        - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the
+        dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own
+        tools.
       properties:
         type:
           const: mcp_call
@@ -1679,7 +1682,8 @@ components:
             items:
               $ref: '#/components/schemas/ChatInstance'
     ChatItemList:
-      description: One page of a chat's message items. Amendment, 2026-12-15, proposed.
+      description: One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls
+        amended 2026-12-16, proposed.
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
       - type: object
@@ -1687,7 +1691,14 @@ components:
           data:
             type: array
             items:
-              $ref: '#/components/schemas/MessageItem'
+              oneOf:
+              - $ref: '#/components/schemas/MessageItem'
+              - $ref: '#/components/schemas/McpCallItem'
+              discriminator:
+                propertyName: type
+                mapping:
+                  message: '#/components/schemas/MessageItem'
+                  mcp_call: '#/components/schemas/McpCallItem'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'

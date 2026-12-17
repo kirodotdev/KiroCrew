@@ -2420,7 +2420,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   `_reaches_self_over_ssh` reads a message line's double-quoted body only to its own
   `)` (`_double_quoted_substitution_spans`, found on the words as written), and only
   when that `cat -`, `cat --` or `cat -n` rule would cut text from it; it then cuts
-  the body as a bare `cat`'s.
+  the body as a bare `cat`'s. When that pass finds an ssh, it reads the command again with
+  each unquoted `*` and `?` in the patterns of a case as a letter (`_case_pattern_globs`)
+  and refuses only if that reading finds one too. The letters apply when every case in the
+  command is plainly written (`_plain_case_patterns`, on the words as written), the command
+  has no unquoted backslash escape or `#`, `|` joins each pattern list's words, none starts
+  with `esac`, and no here-document's text moves: bash matches a pattern and never runs it.
   A heredoc that a shell reads
   (`bash <<'EOF'`, `cat <<'EOF' | sh`, a `cat` that writes a file), or one with an
   unquoted tag, keeps its text, so it is read as at the top level.
@@ -3536,7 +3541,8 @@ sweeps of their leftover temps; `sandbox_workspace` the voice-runtime paths, dec
 temp paths and the bound agent workspace; `sandbox_argv` gathering the host
 (`_live_plan_host`), writing the launcher program and the Seatbelt profile
 (`_build_launcher_script` / `_build_seatbelt_profile`), building the argv
-(`namespace_argv`, `sandbox_exec_argv`) and sweeping the run directory;
+(`namespace_argv`, `sandbox_exec_argv`); `sandbox_artifact_sweep` sweeping the run
+directory (`cleanup_stale_sandbox_profiles`);
 `sandbox_delegation` handing a `kiro-cli` spawn to its internal sandbox;
 `sandbox_probe` the user-namespace and Seatbelt probes, their remedies and the WSL and
 container detection; `sandbox_unavailable` the consent, guidance and refusal when no

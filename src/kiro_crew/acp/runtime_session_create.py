@@ -606,6 +606,14 @@ async def create_session(
     # and activated (via set_mode after session/new); the kiro default is
     # already active from the --agent spawn.
     active_agent = agent or self._agent
+    # Background jobs: stated on or off on every KAS start, so a session that is
+    # not a plain dashboard chat never inherits a process-wide ``true``. Read once,
+    # before the agent batch and the session head are rendered (their contract
+    # follows it, ``contract_jobs_on``); the session's queue
+    # (``_finish_create_session``) follows what was stated.
+    kas_jobs = bool(self._harness.client_meta_settings) and await kas_jobs_on(
+        self, session_key or "", active_agent
+    )
     # Adapter-only seam: _kas_custom_agents returns None on the kiro backend,
     # so the kiro construction path gains no conditional, no new required
     # argument, and no new failure mode (harness-parity H13).
@@ -745,12 +753,6 @@ async def create_session(
         # A chat's start states the setting, on or off: KAS saves it on the
         # session record and keeps it on any later load that states none.
         params = with_client_meta_settings(params, kas_workflow_settings(kas_workflows_on))
-    # Background jobs: stated on or off on every KAS start, so a session that is
-    # not a plain dashboard chat never inherits a process-wide ``true``. Read once:
-    # the session's queue (``_finish_create_session``) follows what was stated.
-    kas_jobs = bool(self._harness.client_meta_settings) and await kas_jobs_on(
-        self, session_key or "", active_agent
-    )
     if self._harness.client_meta_settings:
         params = with_client_meta_settings(params, jobs_settings(kas_jobs))
     # The host's last word on the request and on the agent it activates

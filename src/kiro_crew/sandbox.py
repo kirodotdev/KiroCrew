@@ -142,6 +142,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
     "kiro_crew.sandbox_argv",
+    "kiro_crew.sandbox_artifact_sweep",
     "kiro_crew.sandbox_delegation",
     "kiro_crew.sandbox_probe",
     "kiro_crew.sandbox_unavailable",
@@ -327,12 +328,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
-        cleanup_stale_sandbox_profiles,
         namespace_argv,
         namespace_launcher_script_dir,
         sandbox_exec_argv,
         session_services_kept,
     )
+    from kiro_crew.sandbox_artifact_sweep import cleanup_stale_sandbox_profiles  # noqa: F401
     from kiro_crew.sandbox_cgroup import (  # noqa: F401
         _CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT,
         _CGROUP_DEFAULT_CPU_WEIGHT,

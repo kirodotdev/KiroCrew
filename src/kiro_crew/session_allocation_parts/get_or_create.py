@@ -1102,6 +1102,9 @@ async def _get_or_create_impl(
     starting_pid: int | None = None
     if pooled is not None:
         provider = pooled
+        # A pooled session started for no key, so it stated jobs off: this key's
+        # contract must not keep an earlier session's jobs text.
+        background_tasks.record_session_jobs(key, False)
         launch_pin = False
         # A warm-pool claim owns a LIVE process from this line on -- the pool
         # path's spawn door. Marked exactly like a cold start past its

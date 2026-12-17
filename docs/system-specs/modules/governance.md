@@ -53,13 +53,21 @@ While a scheduled turn streams, it notes that agent for its key
 to that agent decides the turn's `capabilities.spawn` ahead of the `cron`
 surface profile, as it decides the turn's other calls, and it may allow or
 refuse. The note is read by key alone, so every spawn under that key while the
-turn streams is judged this way. The note ends with the turn. A spawn under a
-`cron:` key with no scheduled turn streaming, such as one from a person's turn
-on the job's tab or from the turn that hands a finished child's report back to
-the job's session, is judged by the `cron` surface profile alone. So is a
-re-check that runs after the turn has ended: the one the gate makes when a
-child that waited in the queue drains, and the one at the start of a child
-that inherits its agent.
+turn streams is judged this way. The note ends with the turn. A child that
+registers while a note is held records that agent (`SubagentInfo.parent_agent`),
+and the turn that hands the child's report back to the job's session is judged
+as it and notes it while it streams, as a scheduled turn does, so the profile
+bound to that agent stands in for the `cron` surface profile for that turn too,
+and may allow or refuse. A spawn under a `cron:` key with no noted turn
+streaming, such as one from a person's turn on the job's tab, is judged by the
+`cron` surface profile alone. A re-check that runs after the turn has ended (the
+one the gate makes when a child that waited in the queue drains, and the one at
+the start of a child that inherits its agent) reads the note of whatever turn
+then streams on the key (another scheduled turn, or another child's report
+turn), usually none, so it is usually judged by the `cron` surface profile
+alone. A child that drains after its turn ended records the note held on the
+key when it is registered at its drain, usually none, so its report turn is
+usually judged by the `cron` surface profile alone too.
 
 ## The four archetypes (one composition algebra each)
 
@@ -2226,8 +2234,8 @@ with no app or surface fallback (an unloaded store denies). A caller that alread
 resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
-(`kas_workflows/policy.py`); the messaging and browse asks below also call it, to
-find the agents that have a `task` profile.
+(`kas_workflows/policy.py`); the messaging, browse and memory-writes asks below also
+call it, to find the agents that have a `task` profile.
 
 `capabilities.messaging` at the gateway's send and edit routes combines the two
 differently. The first ask resolves the caller's app or surface profile as above;
@@ -2242,7 +2250,11 @@ thread's with no tab open, gets no second ask. `capabilities.browse` at the star
 every browser op (`browser_ops.run_browser_op`) asks the same agents the same way
 (`browser_harness.governance.agents_deny_browse`, fail-closed like every gateway
 browse check); a refusal there ends that op only, and the browser goes on serving other
-chats.
+chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
+`pinned_memory`'s `remember_and_pin` asks the same agents the same way
+(`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
+degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
+`dashboard:ui` key) is not asked.
 
 **Any non-empty session key outside the `unproven` set counts as proven** (`resolve_active_scope`:
 `""`, `_bg`, `_hb` and `consolidation_gate.CONSOLIDATE_KEYS`), so an unattended
@@ -2264,10 +2276,14 @@ member. The template the alias collapses to is used only to acquire the session
 and build the message. Cron, heartbeat and
 Slack-thread nudge turns pass `stream_and_collect(unattended=True)`. A
 sub-agent's report turn in its parent's channel or `cron:` session
-(`_inject_with_retry`) hands the gate the parent's session key and no agent
-name, so the profile bound to the parent's surface judges it, the same identity
-the spawn gate gives that turn's spawns; it passes the marker only under the
-opt-in below. A
+(`_inject_with_retry`) hands the gate the parent's session key, so the profile
+bound to the parent's surface judges it, the same identity the spawn gate gives
+that turn's spawns. It also hands the gate the agent the child recorded when it
+registered while a cron turn streamed on its parent key; a `task` profile bound
+to that name then judges the turn in place of the surface profile, as on the
+cron turn itself. A child that registered with no noted turn names none, and a
+wave's flush-only record names the agent a held member of its wave recorded. It
+passes the marker only under the opt-in below. A
 structured monitor wake runs its gate call under the same marker on every
 surface: `build_tool_gate(unattended=True)` for a Slack thread and for a
 messaging channel's `drive_turn` with a `MonitorWake`, and the wrapped gate call
@@ -2851,7 +2867,9 @@ read-your-writes should add it deliberately, with its own tests.
   deny must DROP that client, not just skip a start call, so nothing can reconnect
   it later);
   durable memory writes in
-  `mcp_core._vet_memory_writes_governance` (at `learn_add`); script-hook
+  `mcp_core._vet_memory_writes_governance` (at `learn_add`, `learn_update` and
+  `pinned_memory`'s `remember_and_pin`; an agent's own `task` profile at the gateway,
+  see "Profile resolution + binding"); script-hook
   execution in `hooks._script_hooks_capability_denied` (at `run_script_hook`,
   asking `events:<event>` so the row's inner `events` list can name the trigger
   events a hook may fire on; an unnamed list permits every event; then
