@@ -14,4 +14,4 @@ A `work_report` may carry `deliverables`, up to 10 absolute paths or http(s) URL
 
 ## Evidence
 
-- The pull request that adds this entry, where the maintainer restates the decision.
+- [Issue #54545](https://github.com/kirodotdev/KiroCrew/issues/54545), whose "Agreed fix" states this decision.
