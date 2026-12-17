@@ -35,5 +35,11 @@ export function LazyOfficeDocPreview(props: ComponentProps<typeof OfficeDocPrevi
       <div className="relative flex-1 min-h-0"><OfficeDocLoading kind={props.kind} /></div>
     </div>
   )
-  return <OfficeDocPreview loading={loading} keepOnFailure={props.fallback} {...props} />
+  // A failed load draws its notice beside the kept preview: the column puts the
+  // notice on top and lets the preview fill the rest, so the notice stays in view.
+  return (
+    <div className="h-full flex flex-col">
+      <OfficeDocPreview loading={loading} keepOnFailure={<div className="order-last flex-1 min-h-0">{props.fallback}</div>} {...props} />
+    </div>
+  )
 }

@@ -42,7 +42,7 @@ export function LazyWrappedHost() {
   // The host draws in its own overlay; this frame holds only a failure notice.
   return (
     <OverlayPortal>
-      <div className="fixed left-1/2 top-safe-offset-[56px] z-[60] -translate-x-1/2 max-w-[90vw] empty:hidden">
+      <div className="fixed left-1/2 top-safe-offset-[56px] z-[60] -translate-x-1/2 max-w-[90vw] rounded-md bg-card shadow-lg empty:hidden">
         <WrappedHost initial={initial} />
       </div>
     </OverlayPortal>

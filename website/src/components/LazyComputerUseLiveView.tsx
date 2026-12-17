@@ -11,10 +11,11 @@ import { lazyRetry } from './lazyRetry'
 import { loadComputerUseLiveView } from './unpromptedChunkLoads'
 
 // An agent's frame mounts it, not a click, so its load never reloads the page
-// (unpromptedChunkLoads.ts): a chunk that fails to load shows its notice here,
-// with Try Again, and the rest of the dashboard stays up.
+// (unpromptedChunkLoads.ts): a chunk that fails to load shows one line with
+// Try Again where the view would float, so nothing on the page moves.
+// No hand-off: the chat composer may hold an unsent draft.
 const ComputerUseLiveView = lazyRetry<{ seed?: ComputerUseFrameDetail | null }>(loadComputerUseLiveView, {
-  layout: 'block',
+  layout: 'inline',
   title: () => i18nT('components.linkPreview.load_failed'),
   scope: 'computer-use-live-view',
 })
@@ -41,5 +42,11 @@ export default function LazyComputerUseLiveView() {
     }
   }, [needed])
   if (!needed) return null
-  return <ComputerUseLiveView seed={seed} />
+  // The view draws its own fixed panel; this frame holds only a failure notice,
+  // in the view's bottom-left corner.
+  return (
+    <div className="fixed z-[60] bottom-safe-offset-4 left-safe-offset-4 max-w-[90vw] rounded-md bg-card shadow-lg empty:hidden">
+      <ComputerUseLiveView seed={seed} />
+    </div>
+  )
 }
