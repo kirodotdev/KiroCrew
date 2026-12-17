@@ -357,6 +357,8 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
     if (
         not isinstance(queue, AgentTurnQueue)
         or queue.on_frame is None
+        # A requests_only queue is re-read by its own request hand-off, not by a rearm.
+        or queue.requests_only
         or self._agent_turn_start is not None
         # A turn whose reader left early: its own frames are still arriving, and
         # the next prompt closes it (``_close_abandoned_turn``).
