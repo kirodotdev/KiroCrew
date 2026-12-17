@@ -1,0 +1,161 @@
+"""A request queued unread when a turn ends on a ``requests_only`` queue is handed off.
+
+A KAS session's queue is ``requests_only`` with the runtime fabric on and background
+jobs off. A request queued while a turn runs opens nothing (the turn is trusted to read
+it); a turn that ends without reading it must not leave it with nothing pending. Every
+turn end sets ``_turn_done``, which re-shows the queue to the request hand-off
+(``fabric_session_handle_reshow``). A request a cancelled turn left stays out of it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+from test_kas_step_request_between_turns import (
+    _kas_parent,
+    _outcomes,
+    _parent_request,
+    _read_and_decide,
+    _step_tool_call,
+)
+
+from kiro_crew.acp.elicitation import ELICITATION_METHODS
+from kiro_crew.acp.fabric_session_handle_reshow import install_reshow
+from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+
+def _end_turn_over(handle, *frames) -> None:
+    """A turn that ends having read none of *frames*, which landed while it ran."""
+    install_reshow(handle)  # what ``_run_turn`` does as each turn starts
+    handle._turn_done.clear()
+    for frame in frames:
+        handle._queue.put_nowait(frame)
+    handle._turn_done.set()
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_in_the_step_of_a_prompt_terminal_is_handed_off():
+    rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
+
+    async def answered(*_args, **_kwargs) -> int:
+        queue.put_nowait(JsonRpcMessage(id=9, result={"stopReason": "end_turn"}))
+        queue.put_nowait(_parent_request(71))
+        return 9
+
+    rt.send_request = AsyncMock(side_effect=answered)
+    async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
+        pass
+    await asyncio.sleep(0)
+    assert calls == ["turn"] and handle._agent_turn_start.id == 71
+    events = handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+    assert await _read_and_decide(rt, handle, events, "yolo") == [71]
+    assert (71, "allow_once") in _outcomes(proc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale_kind", ["permission", "elicitation"])
+async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_off(stale_kind):
+    """The pre-turn drain is cancelled on a stale frame: it puts the frame back and the
+    turn never starts (``session_handle_turn``: permission, then elicitation)."""
+    rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    stale = (
+        _parent_request(61)
+        if stale_kind == "permission"
+        else JsonRpcMessage(id=61, method=sorted(ELICITATION_METHODS)[0], params={})
+    )
+    callback, handle._on_agent_turn = handle._on_agent_turn, None
+    _end_turn_over(handle, stale)  # no hand-off yet: nothing is watching
+    handle._on_agent_turn = callback
+    assert calls == [] and not handle.agent_turn_pending()
+
+    async def cancelled(*_args, **_kwargs):
+        queue.put_nowait(_parent_request(62))  # lands while this turn starts
+        raise asyncio.CancelledError
+
+    handle.reject_tool = cancelled  # type: ignore[method-assign]
+    rt.send_response = cancelled  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+    await asyncio.sleep(0)
+    assert calls == ["turn"] and handle.agent_turn_pending()
+    assert sorted(m.id for m in queue._queue) == [61, 62]  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_two_requests_queued_unread_are_one_hand_off_and_both_stay_queued():
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    _end_turn_over(handle, _parent_request(71), _parent_request(72))
+    await asyncio.sleep(0)
+    assert calls == ["turn"] and handle._agent_turn_start.id == 71
+    assert [m.id for m in queue._queue] == [71, 72]  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_request_behind_tool_call_frames_starts_the_turn_at_the_first_call():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    call = JsonRpcMessage.from_dict(_step_tool_call())
+    _end_turn_over(handle, call, _parent_request(71))
+    await asyncio.sleep(0)
+    assert calls == ["turn"] and handle._agent_turn_start is call
+
+
+@pytest.mark.asyncio
+async def test_a_turn_end_with_no_request_queued_hands_off_nothing():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    _end_turn_over(handle, JsonRpcMessage.from_dict(_step_tool_call()))
+    _end_turn_over(handle)
+    await asyncio.sleep(0)
+    assert calls == [] and not handle.agent_turn_pending()
+
+
+@pytest.mark.asyncio
+async def test_the_death_sentinel_alone_hands_off_nothing():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    _end_turn_over(handle, _parent_request(71))  # installs the seam; hands 71 off
+    await asyncio.sleep(0)
+    handle._agent_turn_start = None
+    calls.clear()
+    handle._queue._queue.clear()  # type: ignore[attr-defined]
+    _end_turn_over(handle, None)
+    await asyncio.sleep(0)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_second_turn_end_while_a_turn_is_pending_adds_no_hand_off():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    _end_turn_over(handle, _parent_request(71))
+    handle._turn_done.clear()
+    handle._turn_done.set()
+    await asyncio.sleep(0)
+    assert calls == ["turn"]
+
+
+@pytest.mark.asyncio
+async def test_no_hand_off_while_a_response_is_awaited_or_the_prompt_reader_left():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    handle._awaited_responses.add(5)
+    _end_turn_over(handle, _parent_request(71))
+    handle._awaited_responses.clear()
+    handle._abandoned_prompt_id = 4
+    handle._turn_done.clear()
+    handle._turn_done.set()
+    await asyncio.sleep(0)
+    assert calls == [] and not handle.agent_turn_pending()
+
+
+@pytest.mark.asyncio
+async def test_a_watcher_that_stopped_gets_no_hand_off():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    handle._turn_done.clear()
+    handle._queue.put_nowait(_parent_request(71))
+    handle.watch_agent_turns(None)
+    handle._turn_done.set()
+    await asyncio.sleep(0)
+    assert calls == [] and not handle.agent_turn_pending()
