@@ -106,6 +106,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bounded_json_error_as_exception,
         bounded_json_error_code,
         message_required_error,
+        next_part,
         open_multipart,
         read_bounded_json,
         read_capped_body,
