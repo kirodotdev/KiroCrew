@@ -27,20 +27,41 @@ function timeoutReason(): Error {
   return e
 }
 
+/** The count of one running deadline: `hold` stops it, `restart` starts it over at the full `ms`. */
+export interface DeadlineClock { hold(): void; restart(): void }
+/** The clocks of the deadlines a caller can hold and restart together. `held` set
+ *  means a deadline that starts now starts held. */
+export type DeadlineClocks = Set<DeadlineClock> & { held?: boolean }
+
 /** Run `attempt` under a deadline, rejecting with TimeoutError if it has not
  *  settled in `ms`. Relays `outer` (react-query's unmount/cancel signal) and
  *  releases both the timer and the relay listener once settled.
  *
  *  Not `AbortSignal.timeout` + `AbortSignal.any`: the former exposes no handle
  *  so its timer cannot be released, and the latter's browser floor sits well
- *  above the rest of this codebase's. See the CR description. */
+ *  above the rest of this codebase's. See the CR description.
+ *
+ *  `clocks`, when given, holds this deadline's clock while the attempt runs, so a
+ *  caller can hold the count and start it over (an older page waits out a socket
+ *  outage, then gets its full `ms` once the read is sent again). */
 export function withDeadline<T>(
   ms: number,
   outer: AbortSignal | undefined,
   attempt: (signal: AbortSignal) => Promise<T>,
+  clocks?: DeadlineClocks,
 ): Promise<T> {
   const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(timeoutReason()), ms)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const clock: DeadlineClock = {
+    hold: () => clearTimeout(timer),
+    restart: () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => ac.abort(timeoutReason()), ms)
+    },
+  }
+  clocks?.add(clock)
+  if (clocks?.held) clock.hold()
+  else clock.restart()
   const relay = () => ac.abort(outer?.reason)
   // A listener added to an already-aborted signal never fires, so we would
   // otherwise sit out the full deadline on an abandoned request.
@@ -49,6 +70,7 @@ export function withDeadline<T>(
 
   const release = () => {
     clearTimeout(timer)
+    clocks?.delete(clock)
     outer?.removeEventListener('abort', relay)
   }
   try {

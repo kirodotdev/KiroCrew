@@ -4,8 +4,9 @@
 under ``tmp_path``, and ``_make_consolidator`` builds a ``HistoryConsolidator`` over a log
 with a mocked memory store. ``_total`` reads the transcript's message total, ``_span``
 builds the ``AttemptedSpan`` a turn over the current transcript would attempt,
-``_FakeRequest`` stands in for the manual consolidate handler's request, and
-``_off_loop`` runs a transcript mutation the way an ``async def`` test must.
+``_FakeRequest`` stands in for the manual consolidate handler's request,
+``_off_loop`` runs a transcript mutation the way an ``async def`` test must, and
+``_drain`` waits out a consolidator's tasks.
 """
 
 import asyncio
@@ -40,6 +41,12 @@ async def _off_loop(write: Callable[[], _T]) -> _T:
     the sanctioned path and the guard agree.
     """
     return await asyncio.to_thread(write)
+
+
+async def _drain(c: HistoryConsolidator) -> None:
+    """Wait out *c*'s tracked tasks, and the counts its idle sweep's stat thread starts."""
+    while pending := [t for t in c._tasks if not t.done()]:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=30)
 
 
 def _seed_log(tmp_path, key: str = KEY, count: int = 3, *, human: bool = False) -> ConversationLog:

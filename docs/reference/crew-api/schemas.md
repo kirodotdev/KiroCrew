@@ -290,12 +290,12 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 
 ## ChatItemList
 
-One page of a chat's message items. Amendment, 2026-12-15, proposed.
+One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `object` | `list` | yes |  |
-| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) or [McpCallItem](schemas.md#mcpcallitem) | yes |  |
 | `first_id` | string or null | no |  |
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
@@ -935,7 +935,7 @@ The user's own credential (Owner) only. A delegated credential and the embed cre
 
 ## McpCallItem
 
-Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1111,6 +1111,56 @@ The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/v
 |---|---|---|---|
 | `slug` | string | yes |  |
 | `versions` | array of integer | yes |  |
+
+## OwnerBotGoals
+
+A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | no |  |
+| `slug` | string | yes |  |
+| `member` | string | yes |  |
+| `goals` | array of object | yes |  |
+| `key_results` | array of object | yes |  |
+| `schedules` | object | yes |  |
+| `reports` | array of object | yes |  |
+| `removed_key_result` | object or null | yes |  |
+| `removed_goal` | object or null | yes |  |
+| `goal_id` | string | no |  |
+| `dropped_characters` | array of string | no |  |
+| `spend` | object or null | no |  |
+| `limits` | object | yes |  |
+
+## OwnerGoalMember
+
+The Bot's exact name, as an undo of the Goals tab sends it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+
+## OwnerGoalWrite
+
+One goal's new text (PUT /api/members/{slug}/goals/long-term).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+| `long_term` | string | yes |  |
+| `goal_id` | string | no |  |
+| `expected` | string | no |  |
+| `heartbeat_offer` | `accepted`, `declined` | no |  |
+
+## OwnerKeyResultsWrite
+
+The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+| `items` | array of object | yes |  |
+| `expected` | array of object | no |  |
 
 ## Quota
 

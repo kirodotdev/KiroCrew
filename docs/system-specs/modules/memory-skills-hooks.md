@@ -1285,9 +1285,9 @@ The prefs path does NOT advance the persisted `last_consolidated` marker — onl
 
 Idle detection: `_last_activity[key]` updated on every `maybe_consolidate()` call. `check_idle_sessions()` called every heartbeat tick (60s), fires history consolidation when `now - last_activity > history_idle_secs` and there are unconsolidated messages.
 
-A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken on the loop before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
+A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken in a worker thread before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
 
-After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
+After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. The sweep stats no file on the loop: it stats the keys it examines (their stamp, and their retry deadline when the stamp moved) in one worker thread (`_idle_sweep`), then starts their counts with the answers the loop would have given; while that thread runs, a later sweep examines only seeds. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
 
 **Both paths write to the session's captured store.** `_consolidate` captures the
 canonical execution context before its first await and refuses incognito or
@@ -7465,7 +7465,9 @@ where it is off is not told to pin anything.
   A record's text is shown (listing, unpin row) only while its incarnation matches the
   pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
   can give (mode, chat, transcript, store, memory writes off, room on the metadata
-  line for one more pin) before anything is written. A fact or an episode is then saved through Crew's own
+  line for one more pin) before anything is written, as well as the refusal for memory
+  writes the `task` profile of an agent the caller's session runs as turns off (see
+  [governance](governance.md), "Profile resolution + binding"). A fact or an episode is then saved through Crew's own
   merge-only writer (`memory_provider.builtin`) and pinned; for a directive the route
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
@@ -8053,7 +8055,7 @@ spawned before a switch keeps what it was sent until it restarts.
 | Dashboard editors, records, bulk, promote, retired restore, seed | 409 `memory_provider_active` (Crew's memory stays readable) |
 | Change-card history line, built-in app episode import | skipped with a log line (`resolver.note_skip`) |
 | Task-runner lessons, onboarding import | provider `put` |
-| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. A call the gateway does not answer within 30 s is exit 2 too, reported busy rather than down (`loopback_http.deadline_expired`), and an add or remove names `learn list` before a retry. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
+| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. A call the gateway does not answer within 30 s is exit 2 too, reported busy rather than down (`loopback_http.deadline_expired`), and an add or remove names `learn list` before a retry. An add the provider declines as covered (`deduped`) prints Crew's own `Not saved` line and the stored lesson the route names as `winner`, exit 0. `learn list` reads the route's windows back to its `total` and prints them oldest first, reading them again when a lesson changes between two calls and saying so on stderr when it still differs after three walks; an answer with no lesson list prints its reason on stderr, exit 1. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
 | Embedding repair, Dreaming, migration and backfill, V1 history prune | paused (`builtin_background_allowed`); embedding repair and Dreaming ask per store, so a store pinned to `provider_mode: builtin` keeps both |
 | Backups, snapshot, portability | Crew's own data only; the UI says the provider backs up its own |
 
@@ -10104,7 +10106,10 @@ The dashboard's structured skill editor owns five frontmatter fields (`name`,
 `description`, `always`, `triggers`, `tags`) and must leave every other byte of the
 block alone. It does that by parsing the block with a real YAML parser (the `yaml`
 package, `parseDocument`), replacing the **source range** of each field it owns, and
-copying every other byte through unchanged.
+copying every other byte through unchanged. The block is parsed with the line break
+before the closing fence, as the skill loader reads it: under keep chomping (`|+`) that
+break is part of the last value, so without it a keep-chomped last description read one
+break short of the loader and the reader rule below sent the skill to the raw editor.
 
 Two properties of that design are load-bearing:
 
@@ -10159,12 +10164,20 @@ A block is also refused when **clearing managed fields would change a field the 
 did not clear**. Clearing a field removes its line and copies the bytes around it, so
 the lines below it now follow the field above. Under keep chomping (`|+`) a block
 scalar's trailing blank lines are content, so a blank line below a removed
-`always: true` would join the description above it. The rule does not list such
+`tags: [a]` would join the description above it. The rule does not list such
 layouts: it runs the splice with every clearable field cleared except one, in turn,
 reads each result back with the newline that ends the block's last line (it sits before
 the closing fence, and under `|+` it is content too), and compares the parsed value of
 every top-level field it did not clear. Clearing more lines only brings more of them up
 against a value, so those passes cover every combination a user can clear.
+
+Turning Always off does not hit that rule. When removing `always: true` would change
+another field's value, the splice writes `always: false` in its place, which keeps every
+author byte, and every reader of the flag takes only `true` as on. It decides on the
+finished splice, after a value written `|+` has dropped the blank lines below it, so
+where that already makes the removal safe the line still goes. `triggers` and `tags`
+have no empty spelling both readers take as absent, so a `|+` value directly above one
+of them with a blank line below it still opens in the raw editor.
 
 One more refusal comes from the FORM's own representation rather than from YAML:
 `triggers` and `tags` are a single-line input holding a comma-separated list, and YAML
@@ -10252,7 +10265,9 @@ findings rather than foresight:
   dropping one deletes the following line. Appending a field likewise inserts
   before any trailing whitespace, so a blank line before the closing fence
   survives. Dropping the block's last field takes the line break before it, since
-  none follows it, so the closing fence gains no blank line either.
+  none follows it, so the closing fence gains no blank line either. A block value
+  that ends the block reports an end one past it, because the block is parsed with
+  the line break before the fence, so the end is clamped to the block first.
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.

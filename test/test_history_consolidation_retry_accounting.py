@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from history_consolidation_retry_helpers import (
     KEY,
+    _drain,
     _FakeRequest,
     _make_consolidator,
     _seed_log,
@@ -99,8 +100,7 @@ class TestFailureAfterTheBilledCall:
         ):
             c.check_idle_sessions()
             assert c._tasks, "idle sweep did not schedule a consolidation"
-            # flake-ok: pre-existing unbounded gather of scheduled tasks, moved verbatim
-            await asyncio.gather(*list(c._tasks), return_exceptions=True)
+            await _drain(c)
 
         attempts, retry_at = log.consolidation_retry_state(KEY)
         assert attempts == 1
@@ -110,9 +110,10 @@ class TestFailureAfterTheBilledCall:
         assert log.unconsolidated_count(KEY) == 3
         assert KEY not in c._history_consolidated
 
-        c._tasks.clear()
-        c.check_idle_sessions()
-        assert not c._tasks, "consolidation re-fired while inside the backoff window"
+        with patch.object(c, "_consolidate", new_callable=AsyncMock) as run:
+            c.check_idle_sessions()
+            await _drain(c)
+        assert not run.await_count, "consolidation re-fired while inside the backoff window"
 
     @pytest.mark.asyncio
     async def test_a_failure_before_the_llm_call_does_not_consume_budget(self, tmp_path):
@@ -320,8 +321,10 @@ class TestAccountingSurvivesARestart:
         assert not fresh._history_consolidated
 
         assert fresh.retry_eligible(KEY) is False
-        fresh.check_idle_sessions()
-        assert not fresh._tasks, "restart re-billed a turn for a backed-off span"
+        with patch.object(fresh, "_consolidate", new_callable=AsyncMock) as run:
+            fresh.check_idle_sessions()
+            await _drain(fresh)
+        assert not run.await_count, "restart re-billed a turn for a backed-off span"
 
 
 class TestTheAccountingIsReadUncached:
@@ -393,8 +396,10 @@ class TestTheAccountingIsReadUncached:
             other.record_consolidation_failure, KEY, 900.0, 86400.0, _span(other)
         )
 
-        c.check_idle_sessions()
-        assert not c._tasks, (
+        with patch.object(c, "_consolidate", new_callable=AsyncMock) as run:
+            c.check_idle_sessions()
+            await _drain(c)
+        assert not run.await_count, (
             "the sweep billed an LLM turn for a span another process had just " "put into backoff"
         )
 

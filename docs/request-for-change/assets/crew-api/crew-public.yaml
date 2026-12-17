@@ -210,7 +210,6 @@ paths:
       x-crew-not-served-yet:
         request-body:
         - background
-        - input[].content[].type=input_file
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
@@ -274,7 +273,19 @@ paths:
         kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
         a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
         Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
-        still apply, and the app still never answers an approval.'
+        still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An
+        `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field;
+        any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file''s
+        UTF-8 text as context ahead of the conversation, headed by its file id and filename, with
+        `[file: <file_id>]` in the part''s place. Neither a file''s name nor its text attaches anything.
+        The text counts toward the input limit of one turn (413 payload_too_large past it). The stored
+        response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line
+        alone, never the file''s name or content; the owner''s History of the turn''s session shows the turn
+        as the agent read it, file text included. (3) A file the caller did not
+        upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
+        app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
+        an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
       requestBody:
         required: true
         content:
@@ -2281,6 +2292,12 @@ paths:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
             X-Crew-Quota-Reset:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+            X-Crew-RateLimit-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Limit
+            X-Crew-RateLimit-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Remaining
+            X-Crew-RateLimit-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Reset
           content:
             application/json:
               schema:
@@ -2306,8 +2323,12 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
-          $ref: ./components.yaml#/components/responses/TooManyRequests
+          $ref: ./components.yaml#/components/responses/WakeTooManyRequests
         '500':
           $ref: ./components.yaml#/components/responses/InternalError
         '503':
@@ -2320,8 +2341,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2354,7 +2373,7 @@ paths:
         queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5)
         The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The
         429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake
-        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.'
+        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it. Amendment, 2026-12-16, proposed: (8) Idempotency-Key is honoured after the caller, body and Bot checks above, which answer a retry as they answer any request. A retry with the same key, Bot and ref answers the first 202 again, with its id, status and usage; it is not counted against either limit and starts no turn. The same key with another Bot or ref is 422 idempotency_key_reused. A 429 is not kept, so the same key runs again once the limit allows. A caller that holds the most keys the gateway keeps gets 429 rate_limited with retry_after and no limit field, as on every route that reads the key. A restart drops a waiting ref and a running turn, as (5) says, while a kept key survives it: a retry after a restart answers the first 202 again and runs no turn, and the caller''s instance stream requires resync. Each 202 and each 429 of this route carries X-Crew-RateLimit-Limit, X-Crew-RateLimit-Remaining and X-Crew-RateLimit-Reset for the limit with fewer wakes left; a replayed 202 carries the current numbers.'
       x-crew-stability: preview
   /v1/crew/chats:
     get:
@@ -2567,7 +2586,7 @@ paths:
   /v1/crew/chats/{chat_id}/items:
     get:
       operationId: get_v1_crew_chats_chat_id_items
-      summary: Read one chat's messages, paged
+      summary: Read one chat's messages and tool calls, paged
       tags:
       - chats
       security:
@@ -2625,8 +2644,9 @@ paths:
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
         '409':
-          description: '409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is
-            reserved, a run holds its linked cron session, or a send waits in its queue. Read again after
+          description: '409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the
+            running turn cannot be told apart: a run holds the chat''s linked cron session, a turn started or ended
+            during the read, or the row the running turn opened at is not in the transcript. Read again after
             chat.turn.completed, or after Retry-After seconds.'
           headers:
             X-Request-Id:
@@ -2668,21 +2688,28 @@ paths:
       - src/kiro_crew/dashboard/crew_api_chat_rows.py (listed and chat_id, the chat list's own rule and ids)
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Amendment, 2026-12-15, proposed: (1) The machine owner reads one chat''s messages as message
-        items, the user''s and the assistant''s text, oldest first in asc and newest first in desc, the default.
-        No scope serves it to an app yet. The chat''s tool calls and approvals (function_call, mcp_call and
-        mcp_approval_request) are not listed yet; a later amendment adds them (#53322). (2) The chat ids are
-        exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary
-        chat''s included, is 404 not_found, the same answer as an id nobody made. (3) While work holds the chat
-        (a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue) the
-        answer is 409 chat_busy with Retry-After: 5, and the reader reads again after chat.turn.completed: the
-        transcript does not record which rows a finished turn wrote, so none is listed while a turn may still
-        be writing. Once the chat is idle every message is listed. (4) The texts are the chat''s full texts,
-        redacted as the dashboard sends them. Only the rows the chat draws as speech are listed: system
-        notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a
-        cron tab''s display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after
-        is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what
-        the parameters allow.'
+      description: 'Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed: (1)
+        The machine owner reads one chat''s messages as message items, the user''s and the assistant''s text, and
+        its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope
+        serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now;
+        any other id, an incognito or temporary chat''s included, is 404 not_found, the same answer as an id
+        nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and
+        including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads
+        again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the
+        chat''s linked cron session, a turn started or ended during the read, or the row the turn opened at is
+        not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat''s
+        full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as
+        messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the
+        rows behind a cron tab''s display floor, and the variants other than the shown one are left out. (5) An
+        item id stays the same across reads. after is an item id of this chat; any other value is 400
+        invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one
+        mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the
+        MCP server that served the tool, or builtin for the agent''s own tools; name is the tool''s name, or its
+        title when the agent sent none; arguments and output are the full texts the dashboard shows the owner,
+        redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in
+        error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an
+        mcp_approval_request item: that item''s id is the instance-wide apr_ id, and the transcript keeps no link
+        from a finished prompt to it (#53284).'
   /v1/crew/chats/{chat_id}/stream:
     get:
       operationId: get_v1_crew_chats_chat_id_stream
@@ -2826,7 +2853,17 @@ paths:
         items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
         turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
         reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
-        streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).'
+        streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
+        Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one
+        mcp_call item per tool call and one mcp_approval_request item per approval the turn raises. A call that
+        starts ends the open message item; its mcp_call is added in_progress and done completed with its output
+        when its final result arrives, or incomplete when the turn ends first. server_label, name and arguments
+        follow the chat''s items (GET /v1/crew/chats/{chat_id}/items): the full texts the dashboard shows the owner,
+        redacted as it redacts them, server_label builtin for the agent''s own tools. error stays null on the
+        stream; a refusal is on the call in the chat''s items once the turn ends. An mcp_approval_request is added
+        and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the
+        approval ended arrives as its call''s result. An approval that ended before a reader reached it, or whose
+        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts

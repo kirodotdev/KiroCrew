@@ -140,6 +140,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
+    # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
+    # a Bot's chat app connections, behind the channel_servers preview.
+    ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
+    ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when
@@ -259,6 +266,30 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.owner_artifacts.comments.list", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
+    # Goals tab's /api/members/{slug}/goals routes, same handlers.
+    # Contract test: test_crew_api_owner_goals.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/goals"): RouteAccess(
+        "crew_api.owner_bots.goals.read", PREVIEW
+    ),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): RouteAccess(
+        "crew_api.owner_bots.goals.write", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): RouteAccess(
+        "crew_api.owner_bots.goals.remove", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore"): RouteAccess(
+        "crew_api.owner_bots.goals.restore", PREVIEW
+    ),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"): RouteAccess(
+        "crew_api.owner_bots.key_results.write", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}"): RouteAccess(
+        "crew_api.owner_bots.key_results.remove", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore"): RouteAccess(
+        "crew_api.owner_bots.key_results.restore", PREVIEW
     ),
     # Managed-environment lane (managed_env/routes.py): owner dashboard, 403 for a
     # teammate (teammate_access), 404 while the crew_client preview is off. The list

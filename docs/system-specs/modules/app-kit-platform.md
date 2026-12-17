@@ -4457,7 +4457,12 @@ app with no repository remains grantable with no proof and records its grant kin
 in `agent.apps_trusted_local`; this prevents a pre-binding name-only grant from
 silently becoming local consent after a same-name takeover. The stored repository
 uses the same normalization as catalog supersession (scheme/host case-folded,
-trailing slash and `.git` removed, path case preserved). HTTP(S) userinfo is
+trailing slash and `.git` removed, path case preserved), then puts the `.git`
+back when the reviewed target ended in it (`_grant_repository`): a server may
+serve different repositories at `/repo` and `/repo.git`, so the spelling the
+operator reviewed is part of the consent. A clone target that differs from the
+grant only in that suffix is covered only when it is the installed app's own
+recorded `sourceUrl` (the same text apart from credentials). HTTP(S) userinfo is
 removed in full. Username-only SSH/git+ssh userinfo and scp-style
 `user@host:path` are retained because they select transport routing. Git passes
 colon-bearing SSH userinfo to OpenSSH as the complete username rather than
@@ -4831,14 +4836,22 @@ Four properties keep the tier from becoming a hole, and none is optional:
 
 - **It cannot widen the reachable host set.** Every clone still passes
   `is_clone_host_trusted` first. The tier only decides whether credentials are
-  offered to a host that gate already allows. Git LFS stays on that host too:
-  every registry git spawn carries `-c lfs.url=<endpoint derived from the clone
-  URL>` (`git_targets._lfs_endpoint_pin_argv`), which outranks a repository's
-  committed `.lfsconfig`, so its `lfs.url` or `remote.<name>.lfsurl` cannot send
-  the checkout's smudge step to another address. That includes the rollback of a
-  refused checkout (`_unpoison_rejected_checkout`): its `git reset --keep` and
-  manifest `git checkout` carry the hooks/fsmonitor neutralizer and the pin for
-  the URL the checkout came from.
+  offered to a host that gate already allows. The Git LFS API request stays on
+  that host too: every registry git spawn carries `-c lfs.url=<endpoint derived
+  from the clone URL>` (`git_targets._lfs_endpoint_pin_argv`), which outranks a
+  repository's committed `.lfsconfig`, so its `lfs.url` or
+  `remote.<name>.lfsurl` cannot send that request to another address. That
+  includes the rollback of a refused checkout (`_unpoison_rejected_checkout`):
+  its `git reset --keep` and manifest `git checkout` carry the hooks/fsmonitor
+  neutralizer and the pin for the URL the checkout came from. The pin does not
+  cover the download URLs and headers the LFS API answer names, so the
+  checkouts made before any install run with `GIT_LFS_SKIP_SMUDGE=1` in their
+  `minimal_env`: the registry index fetch, the owner-designated app manifest
+  fetch (the install-time manifest read included) and the owner-designated
+  store-page blob fetch (`anonymous_git_env` reads no system or global git config,
+  so its fetches run no Git LFS at all). An LFS-tracked file there stays a pointer
+  and Git LFS sends no request. Only the install and update checkouts run Git LFS,
+  and their downloads go to the URLs the LFS server names.
 - **It is never index-supplied.** `_registry_trust_tier` reads the
   build-pinned registry row. A `trust` key on an index ENTRY
   is ignored — otherwise a hostile index would grant itself credentials. The
@@ -6251,7 +6264,11 @@ The boundary:
   own `pointerType`) never hovers: a tap (one finger lifted within 500 ms and 10 px
   of its press, and no scroll of what holds the span from 100 ms before it) on a span
   shows that card at once, a second tap while it shows unpinned or a tap elsewhere
-  ends it, and a tap on a link stays a click.
+  ends it, and a quick tap on a link stays a click. A finger held on a link for the
+  300 ms hover delay (within 10 px, no second finger, no `pointercancel`, no scroll
+  of what holds the link from 100 ms before the press) shows its card like a tapped
+  span's: the lift neither ends it nor follows the link (that one click is swallowed).
+  The browser's long-press menu is left alone.
 - **What the frame gets.** Only `postMessage` traffic: the hovered URL or text, the
   anchor rect, the theme, the modifier keys, and plain key presses while a card
   shows (`linkPreviewProtocol.ts`). Never the chat DOM, a cookie (its requests are
@@ -7587,7 +7604,7 @@ change lands in its owner.
 
 | Module under `src/kiro_crew/apps/` | Owns |
 |---|---|
-| `registry.py` | The facade: the only import path and patch surface, plus the build step (`_run_app_build`) and the two index-entry name gates (`_admit_cached_index_entries`, `_admit_fetched_index_entries`) |
+| `registry.py` | The facade: the only import path and patch surface, plus the build step (`_run_app_build`, with `_gateway_dependency_ranges` and `_write_gateway_ranges`, which write the pip constraints file it passes from the ranges the gateway's own dependencies declare) and the two index-entry name gates (`_admit_cached_index_entries`, `_admit_fetched_index_entries`) |
 | `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails. It also carries `HOMEDRIVE` and `HOMEPATH`: with `HOME` unset, Git for Windows takes its home (global config, `~/.ssh`) from them before `USERPROFILE`, so an owner clone reads the same home as the operator's own git. Masking system and global git config drops a user's `core.longpaths=true`, so on Windows `_with_windows_longpaths` appends it as a command-scope `GIT_CONFIG_*` entry to `anonymous_git_env` (index installs, manifest and blob-proxy clones) and to the store-art prewarm's `mask_local_git_config` steps in `checkout.py`; the key names no program, so the masking keeps its purpose, and a checkout of a path past 260 characters works (the env is pinned by `test_registry_git_hooks_neutralized.py`) |
 | `registry_pipeline/git_targets.py` | Clone-target text: the target an entry names, host and SSH parsing, the unsupported query, fragment and ambiguous SSH/SCP forms, userinfo stripping, normalization and comparison, the one-shot credential environment, the fixed classes credentialed git output is reduced to, and the fixed cause a failed registry index fetch is classified into (`_classify_registry_fetch_failure`). ssh's `Permission denied (<methods>)` is matched by `kiro_crew/ssh_auth_refusal.py`, which the remote crew token mint shares. This owner binds its names (`_is_ssh_auth_refusal`, `_ssh_method_list_closes`, `_SSH_REFUSAL_PREFIX`, `_SSH_METHOD_CHARS`) for the facade and `manifests.py` |
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it. Store art retries through it too: the blob proxy (`routes_art._fetch_git_blob`) for an owner-designated, credential-free URL, and the owner-tier prewarm (`store_art._fetch_owner_tier_store_assets`) for a row whose clone URL is the configured registry repo itself |

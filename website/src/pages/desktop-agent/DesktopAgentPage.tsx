@@ -248,6 +248,7 @@ export default function DesktopAgentPage() {
     live,
     steps: feed.steps,
     reply: feed.reply,
+    request: feed.request ?? '',
     reason: state?.run.reason ?? '',
     alert,
     cardUp,

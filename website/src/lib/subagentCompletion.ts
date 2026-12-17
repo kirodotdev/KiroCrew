@@ -221,6 +221,9 @@ export interface ParsedSingleCompletion {
   /** Agent template the sub-agent ran as; empty when none was pinned. */
   agentName: string
   outcome: SubagentOutcome
+  /** True for an `ok` run that ended without a final reply. Mirrors the backend
+   *  `partial` meta key; absent on rows saved before it. */
+  partial?: boolean
   task: string
   /** Model the spawn requested (pinned), '' when none was pinned. Mirrors the
    *  backend `requestedModel` meta key (#3582). */
@@ -258,6 +261,9 @@ export interface ParsedBatchCompletion {
   ok: number
   failed: number
   stopped: number
+  /** Completed members that ended without a final reply, not counted in `ok`.
+   *  Mirrors the backend `partial` meta key; absent when none. */
+  partial?: number
   /** Wave size. Digests are only composed for waves of more than one agent. */
   total: number
   /** Results delivered so far (equals `total` on the final chunk). */
@@ -375,6 +381,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       agentId: d.agentId,
       agentName: isStr(d.agentName) ? d.agentName : '',
       outcome: d.outcome as SubagentOutcome,
+      ...(d.partial === true ? { partial: true } : {}),
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
@@ -401,6 +408,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         ok: d.ok,
         failed: d.failed,
         stopped: d.stopped,
+        ...(isInt(d.partial) && d.partial > 0 ? { partial: d.partial } : {}),
         total: d.total,
         delivered: d.total,
         running: 0,

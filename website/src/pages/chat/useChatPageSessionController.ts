@@ -4,6 +4,7 @@ import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { matchPath } from 'react-router-dom'
 
 import { api } from '../../api/client'
@@ -129,12 +130,16 @@ export function useChatPageSessionController({
   // gateway can drop between renders.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
-  const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
+  // One subscription for both: every mounted selector runs on every dispatch.
+  const { lastCreatedActivation, lastOwnTabOpen } = useAppSelector(s => ({
+    lastCreatedActivation: s.chat.lastCreatedActivation,
+    lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
+  }), shallowEqual)
   // A create, fork or resume started here that will open its own chat when it lands.
   // A resume past the lease is hung: its entry stays until another resume
   // starts, and it must not hold the page empty for another lease.
   const openPending = useAppSelector(s => s.chat.foregroundCreateId != null || (s.chat.pendingForkOpens ?? 0) > 0 || resumeStillOpening(s.chat, Date.now()))
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline

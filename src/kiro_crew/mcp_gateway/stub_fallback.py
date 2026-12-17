@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
-from kiro_crew import platform_compat
+from kiro_crew import inherited_signal_ignores, platform_compat
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_resolution
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
@@ -648,6 +648,7 @@ def fallback_exec(args: argparse.Namespace) -> None:
         _fallback_filtered_child(argv, exec_env, granted_tools)
     if platform_compat.IS_WINDOWS:
         _fallback_spawn_child(argv, exec_env)
+    inherited_signal_ignores.default_interpreter_ignores()
     # exec IS this fallback stub's whole purpose: when the gateway is
     # unavailable, replace this process with the operator's real MCP backend.
     # argv (target_command / target_args) and exec_env (the server's declared

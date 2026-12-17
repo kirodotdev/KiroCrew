@@ -3,6 +3,8 @@ import type { ChatMessage } from '../../../types'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import { parseBackgroundTask } from './backgroundTasksData'
 import { pendingWakeApproval, promptBeforeTool, turnIsWake, wakeTurnStartingAt } from './wakeTurns'
+import { liveWakeStart } from './wakeRows'
+import { opensRunTurn } from '../groupDisplayItems'
 
 const row = (role: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ role, content: '', cls: '', ...over })
 const agent = (meta: Record<string, unknown> = {}) => row('assistant', { content: 'Tests failed', meta: { origin: { kind: 'agent', reason: 'job_end', task_id: 't1' }, ...meta } })
@@ -119,6 +121,79 @@ describe('system notices inside an agent-started turn', () => {
     expect(wakeTurnStartingAt(msgs, 2)).toMatchObject({ credits: 0.4 })
     expect(wakeTurnStartingAt(msgs, 3)).toBeNull()
     expect(wakeTurnStartingAt(msgs, 4)).toBeNull()
+  })
+})
+
+describe('a wake turn announced before its first reply', () => {
+  const origin = { reason: 'job_end' as const, taskId: 't1', credits: null }
+  // The announcement came after the first two rows.
+  const live = { origin, afterTs: 'r2' }
+  it('counts once background_wake_turn names it, for the rows after it', () => {
+    const msgs = [row('user', { ts: 'r1' }), row('assistant', { ts: 'r2', meta: { turn_stats: {} } }), row('tool', { ts: 'r3' })]
+    expect(turnIsWake(msgs)).toBe(false)
+    expect(turnIsWake(msgs, live)).toBe(true)
+  })
+  it('counts before the previous reply has its footer', () => {
+    // The person's turn ended and its stats are not stamped yet.
+    const msgs = [row('user', { ts: 'r1' }), row('assistant', { ts: 'r2' }), row('tool', { ts: 'r3' })]
+    expect(turnIsWake(msgs, live)).toBe(true)
+  })
+  it('finds its point again after a reload changed the rows before it', () => {
+    const msgs = [row('assistant', { ts: 'r0' }), row('user', { ts: 'r1' }), row('assistant', { ts: 'r2' }), row('tool', { ts: 'r3' })]
+    expect(turnIsWake(msgs, live)).toBe(true)
+  })
+  it('counts when it came before the chat\'s history loaded', () => {
+    // Announced with no rows held; the history then lands with the prompt, its
+    // reply (no footer yet) and the wake turn's tool row.
+    const cold = { origin, afterTs: null }
+    const msgs = [row('user', { ts: 'r1' }), row('assistant', { ts: 'r2' }), row('tool', { ts: 'r3' })]
+    expect(turnIsWake(msgs, cold)).toBe(true)
+    expect(turnIsWake([row('user', { ts: 'r1' }), row('tool', { ts: 'r2' })], cold)).toBe(false)
+  })
+  it('stops counting once a reply after it ended a turn', () => {
+    // A send parked during the wake turn drained into the next turn with no
+    // `chat_done`: the wake turn's last reply ended it, the person's turn runs.
+    const msgs = [
+      row('user', { ts: 'r1' }), row('assistant', { ts: 'r2', meta: { turn_stats: {} } }), row('tool', { ts: 'r3' }),
+      row('user', { ts: 'r4', meta: { queuedEntryId: 'q1' } }),
+      row('assistant', { ts: 'r5', meta: { origin: { kind: 'agent', reason: 'job_end', task_id: 't1' }, turn_stats: {} } }),
+      row('tool', { ts: 'r6' }),
+    ]
+    expect(turnIsWake(msgs, live)).toBe(false)
+  })
+  it('stops counting once it ended, when it came before the history loaded and a parked send took over', () => {
+    // Announced with no rows; the wake turn then replied and ended, and a send
+    // parked behind it drained into the next turn with no `chat_done`.
+    const cold = { origin, afterTs: null }
+    const msgs = [
+      row('user', { ts: 'r1' }), row('assistant', { ts: 'r2', meta: { turn_stats: {} } }),
+      row('tool', { ts: 'r3' }),
+      row('assistant', { ts: 'r4', meta: { origin: { kind: 'agent', reason: 'job_end', task_id: 't1' }, turn_stats: {} } }),
+      row('user', { ts: 'r5', meta: { queuedEntryId: 'q1' } }),
+      row('tool', { ts: 'r6' }),
+      row('assistant', { ts: 'r7' }),
+    ]
+    expect(liveWakeStart(msgs, cold, opensRunTurn)).toBe(-1)
+    expect(turnIsWake(msgs, cold)).toBe(false)
+  })
+  it('counts the task\'s end turn announced before the history loaded, after an earlier check-in for it', () => {
+    const cold = { origin, afterTs: null }
+    const msgs = [
+      row('user', { ts: 'r1' }), row('assistant', { ts: 'r2', meta: { turn_stats: {} } }),
+      row('assistant', { ts: 'r3', meta: { origin: { kind: 'agent', reason: 'check_in', task_id: 't1' }, turn_stats: {} } }),
+      row('tool', { ts: 'r4' }),
+    ]
+    expect(turnIsWake(msgs, cold)).toBe(true)
+  })
+  it('keeps counting when a steer joins it, also before the chat\'s history loaded', () => {
+    const cold = { origin, afterTs: null }
+    const msgs = [row('user', { ts: 'r1' }), row('assistant', { ts: 'r2' }), row('tool', { ts: 'r3' }), row('user', { ts: 'r4', meta: { steer: true } })]
+    expect(turnIsWake(msgs, cold)).toBe(true)
+    expect(turnIsWake(msgs, live)).toBe(true)
+  })
+  it('never claims a turn a prompt opened after it', () => {
+    const msgs = [row('user', { ts: 'r1' }), row('assistant', { ts: 'r2' }), row('user', { ts: 'r3' }), row('tool', { ts: 'r4' })]
+    expect(turnIsWake(msgs, live)).toBe(false)
   })
 })
 

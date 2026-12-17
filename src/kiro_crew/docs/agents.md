@@ -252,7 +252,9 @@ loads, so the agent is told to use Kiro Crew's own list instead. On Linux, the s
 starts.
 
 A server in a folder's project MCP file starts only after you allow that
-launch in that folder. A server you have not allowed there, or whose launch
+launch in that folder. A Claude Code chat also reads the `.mcp.json` of each
+folder above the chat's folder (your home folder's excepted), so a server there
+asks too and is allowed in its own folder. A server you have not allowed there, or whose launch
 changed, is held back when a chat starts, and the chat shows a card with the
 file, the launch and what changed. **Allow** the server **in this folder**
 records it and restarts the open chats; **Skip for this chat** keeps it held,

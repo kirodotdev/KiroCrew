@@ -59,7 +59,7 @@ default mode, whose snapshot lists the default mode's tools, not the probe's. Th
 snapshot of each kind wins.
 
 The report states which source carried the MCP tools (`carried_by`: `didChange`,
-`status`, `both` or `neither`). On 0.66.117, 0.66.127, 0.66.157, 0.66.173 and 0.66.177 every capture reads `both`. Captured 2.22.0
+`status`, `both` or `neither`). On 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177 and 0.66.178 every capture reads `both`. Captured 2.22.0
 (KAS 0.66.0) put MCP tools only in the catalog, so a version that reads `status` is
 measured on the catalog alone.
 
@@ -209,7 +209,7 @@ linux-arm64) and 2026-12-07 on engine 0.66.157 (`KAS_PIN_VERSION`
 `0.66.157-node22.23.4`, linux-arm64), each with the same verdict, sent entry, offered
 tools and calls on every row, and 2026-12-15 on engine 0.66.173 (`KAS_PIN_VERSION`
 `0.66.173-node22.23.4`, linux-x64, an Identity Center sign-in) with the same verdict,
-sent entry, offered tools and calls on every row, and 2026-12-16 on engine 0.66.177 (`KAS_PIN_VERSION` `0.66.177-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row; the committed fixtures are the 0.66.177 captures. On 0.66.173 the `subagent` row's `semantic_reviewer` lists
+sent entry, offered tools and calls on every row, and 2026-12-16 on engine 0.66.177 (`KAS_PIN_VERSION` `0.66.177-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row, and 2026-12-17 on engine 0.66.178 (`KAS_PIN_VERSION` `0.66.178-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row; the committed fixtures are the 0.66.178 captures. On 0.66.173 the `subagent` row's `semantic_reviewer` lists
 `file_search`, `grep_search` and `user_input` as deferred tools, and the
 `kas-subagents-chat` row's `kirocrew-helper` lists `user_input` and the probe as
 deferred.
@@ -278,7 +278,7 @@ placeholder key. No account and no real model call: every reply is the script's.
 
 ```bash
 LAB=$(mktemp -d /tmp/tools-capture-claude.XXXXXXXX)
-npm install --prefix "$LAB/adapter" @agentclientprotocol/claude-agent-acp@0.113.0
+npm install --prefix "$LAB/adapter" @agentclientprotocol/claude-agent-acp@0.115.0
 env -i PATH="$PATH" HOME="$LAB/home" KIROCREW_HOME="$LAB/crew" KIRO_HOME="$LAB/home/.kiro" \
   TMPDIR="$LAB/tmp" KIROCREW_PROFILE=standalone \
   CLAUDE_AGENT_ACP_BIN="$LAB/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js" \
@@ -297,8 +297,8 @@ is not. The exit codes are the KAS script's.
 The projected set is `claude_agent_builtin_tools(spec.tools)` plus `mcp__<server>__*`
 for each `@server` row (`mcp__<server>__<tool>` for an `@server/<tool>` row).
 
-All rows: claude-agent-acp 0.113.0, Claude Code 2.1.331 (the binary its agent SDK
-bundles), 2026-12-08, Linux.
+All rows: claude-agent-acp 0.115.0, Claude Code 2.1.333 (the binary its agent SDK
+bundles), 2026-12-11, Linux.
 
 | Variant | Fixture | Sent (`tools`, `strictMcpConfig`, array) | Offered | Scripted calls | Verdict |
 |---|---|---|---|---|---|
@@ -334,7 +334,12 @@ What the table says, read with the RFC's rules:
 Re-capture rule: the claim's floor and ceiling equal `CLAUDE_ACP_TESTED_RANGE`, and
 `CLAUDE_ACP_TESTED_VERSION` must have a capture (`test/test_harness_guarantees.py`). A
 PR that moves the tested adapter re-runs this script on it and commits the new
-captures.
+captures. The move raises the claim's floor with it: a required run on an adapter
+below the new tested line is refused (`no_enforcing_harness`, "below the
+tools_allowlist floor"), because no capture ran its engine. A Crew upgrade does not
+move an installed adapter, so the owner runs
+`npm i -g @agentclientprotocol/claude-agent-acp@<tested version>`, the command the
+untested-version notice names.
 
 Risk R1, the engine build, is closed by a pin. The `tools` and `strictMcpConfig`
 limits are enforced by Claude Code, not by the adapter, and Crew normally hands the
@@ -342,8 +347,8 @@ adapter the owner's `claude` (`CLAUDE_CODE_EXECUTABLE`, then mise, then PATH), w
 capture ran. A required run does not use it. Its launch names the Claude Code build
 the adapter ships (`harness.claude.required_run_claude_code`): the agent SDK's native
 package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`) whose version equals the
-exact SDK version the adapter's own manifest names. claude-agent-acp 0.113.0 pins SDK
-0.3.331, whose native build is Claude Code 2.1.331, the build every capture above ran.
+exact SDK version the adapter's own manifest names. claude-agent-acp 0.115.0 pins SDK
+0.3.333, whose native build is Claude Code 2.1.333, the build every capture above ran.
 The adapter version, which the claim gates, therefore fixes the engine version, with
 no `claude --version` run. The pin replaces any `CLAUDE_CODE_EXECUTABLE` the owner or
 the environment sets, and only for a required run: every other Claude Code session
@@ -361,9 +366,9 @@ runtime) is refused at session start, both with `no_enforcing_harness`.
   `include-mcp-json-absent`, `include-mcp-json-true` and `wildcard`. Their no-run rows
   stand on the sent entry and both offered sources.
 - `powers` with a real Power installed in the scratch home.
-- Any engine other than 0.66.117, 0.66.127, 0.66.157, 0.66.173 and 0.66.177, and the 0.66.177 AL2 pin
-  `0.66.177-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
+- Any engine other than 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177 and 0.66.178, and the 0.66.178 AL2 pin
+  `0.66.178-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.
 - Claude Code: a local plugin serving an MCP server (no offline plugin set up) and any
-  adapter other than 0.113.0. A `claude` binary other than the one the agent SDK
+  adapter other than 0.115.0. A `claude` binary other than the one the agent SDK
   bundles is not captured and never runs a required run (Risk R1 above).

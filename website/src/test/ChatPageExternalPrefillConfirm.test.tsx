@@ -476,6 +476,21 @@ describe('useExternalPrefillReviewDialog', () => {
     expect(run).not.toHaveBeenCalled()
     expect(within(screen.getByRole('dialog')).getByText('held text')).toBeInTheDocument()
   })
+
+  it.each([
+    ['the other page mounted first', ['other', 'chat']],
+    ['the other page mounted last', ['chat', 'other']],
+  ])('opens the dialog of the page showing the marked slot while a page showing another slot stays mounted (%s)', (_name, order) => {
+    markExternalPrefill('slot-1')
+    function Dialog({ slot }: { slot: string }) { return <>{useExternalPrefillReviewDialog(slot)}</> }
+    for (const name of order) render(<Dialog slot={name === 'chat' ? 'slot-1' : 'slot-9'} />)
+    const run = vi.fn()
+    let passed = true
+    act(() => { passed = passExternalPrefillReview(['slot-1'], run, 'held text') })
+    expect(passed).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+    expect(within(screen.getByRole('dialog')).getByText('held text')).toBeInTheDocument()
+  })
 })
 
 describe('useExternalPrefillReviewDialog: Submit is not ready right after the dialog comes up', () => {
@@ -506,6 +521,34 @@ describe('useExternalPrefillReviewDialog: Submit is not ready right after the di
       expect(footerButton('Submit')).not.toHaveAttribute('aria-disabled')
       submit()
       expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('asks again, with a new delay, when the text changed under the open dialog', () => {
+    vi.useFakeTimers()
+    try {
+      let text = 'reviewed text'
+      const run = vi.fn()
+      function Live() {
+        const reviewDialog = useExternalPrefillReviewDialog('slot-1')
+        const press = () => { if (passExternalPrefillReview(['slot-1'], press, text)) run(text) }
+        return <><button onClick={press}>press live</button>{reviewDialog}</>
+      }
+      render(<Live />)
+      act(() => { fireEvent.click(screen.getByText('press live')) })
+      wait(EXTERNAL_PREFILL_ARM_MS)
+      // Dictation or a widget adds words while the dialog shows the old text.
+      text = 'reviewed text plus words nobody saw'
+      submit()
+      expect(run).not.toHaveBeenCalled()
+      expect(within(screen.getByRole('dialog')).getByText(text)).toBeInTheDocument()
+      expect(footerButton('Submit')).toHaveAttribute('aria-disabled', 'true')
+      wait(EXTERNAL_PREFILL_ARM_MS)
+      submit()
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(run).toHaveBeenCalledWith(text)
     } finally {
       vi.useRealTimers()
     }

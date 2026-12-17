@@ -222,7 +222,14 @@ def _segment_row_meta(
         return meta
     out = dict(meta) if meta else {}
     if agent_started:
-        out[AGENT_ORIGIN_META_KEY] = agent_origin_meta()
+        # A turn KAS started for a background job also names why and which job.
+        wake_sid = getattr(slot, "_turn_kas_wake_sid", "") or ""
+        wake = None
+        if wake_sid:
+            from kiro_crew.agent_sdk.background_tasks import STORE as _bg_store
+
+            wake = _bg_store.wake_origin(wake_sid)
+        out[AGENT_ORIGIN_META_KEY] = agent_origin_meta(wake)
     if notice_only:
         out["kind"] = "compaction"
         out["notice"] = REGENERATE_NOTICE_ONLY

@@ -1395,6 +1395,18 @@ egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort
 (exceptions swallowed, no fsync). Aggregated for the dashboard by
 `_parse_token_history` (30-day window, shard-fingerprint + 120s-TTL cache).
+The Wrapped year totals (`usage_wrapped.year_totals`) read each shard once:
+its rows are summed into fixed 15-minute UTC buckets, kept in memory under the
+shard's (size, mtime_ns), and past days' buckets are kept in
+`<data home>/usage/wrapped-YYYY.json` (`CACHE_VERSION` in the file; a
+different version is a miss), so a restarted gateway reads only the shards that
+changed. A bucket keeps only the rows' own fields (slot, agent, model, provider,
+a `bg:` surface), so nothing on disk depends on the local zone, the model
+aliases or the channel rules: each ask folds the buckets into local days and
+weeks and derives model names and channels then. Slot classes are also kept in
+`<data home>/usage/wrapped-classes.json` for the release that wrote them. The
+dashboard asks for the totals only while the
+Wrapped banner shows or Wrapped is open.
 
 Each row (`_build_token_record`) carries:
 
@@ -1423,6 +1435,7 @@ Each row (`_build_token_record`) carries:
 | `acp_session_id` | str | the ACP session the turn ran in (`crew_log.emit_state.session_id_of(model_source)`): one per conversation, where a cron job, a heartbeat or a channel thread reuses one `slot` for every run. Session Activity keys a row-counted session by it first (`usage_sessions._shard_sessions`). Written by every writer that passes `model_source`; a provider with no session yet, a writer that passes none, and rows written before the field leave the key off |
 | `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`, which `AcpClient` fills and, on a shared runtime, `AcpSessionHandle`; the handle counts each call the session's own `tool_call` frames open once, so a frame repeating an id the turn counted, a native child's call, an ownerless fan-out copy and a sub-agent spawn the chat shows as the child's card add none). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
 | `reasoning_effort` | str | the reasoning effort the turn's caller asked its session for, under the name the chat slot and the sub-agent run record keep it. A dashboard chat turn writes the level its allocation carried at admission (`turn_stats._turn_effort`), so a level picked while the reply streams, which the session takes at the next turn, is on the next turn's row; a sub-agent run writes its per-spawn level when it is one the gateway knows (`get_reasoning_effort_values`). It is what was asked: a level a model does not offer is not what ran, and a level that comes from configuration alone (a crew's own, the `agent.role_efforts` pin, a workspace default) is not on the row. Every other writer, a turn that named no level, and rows written before the field leave the key off. Read by `kirocrew usage --by effort` (`usage_series._row_from`), which groups a row by it only when it has a level's shape (`chat_persistence._SAFE_EFFORT_RE`); any other value is unattributed |
+| `task_kind` | str | the kind of work a sub-agent's spawn named (`spawn_run` `task_kind`), written by the sub-agent usage row only when it is on the closed list `config.sections.TASK_KINDS`. Every other writer, a spawn that named no kind, and rows written before the field leave the key off. Read by `kirocrew usage models --by-kind` (`usage_model_outcomes._kind_of`), which reads any other value as blank |
 
 The `surface` / `agent` / `context_used` / `context_window` / `context_sum` fields and
 `stop_reason` are all **additive** — every field defaults (`""` / `0`) so existing
