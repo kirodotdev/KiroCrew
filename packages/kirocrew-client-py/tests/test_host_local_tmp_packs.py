@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import time
 import types
 from pathlib import Path
@@ -187,6 +188,38 @@ class TestReapStaleTmpPacks:
         (clone / ".git").write_text("gitdir: ./real-gitdir\n", encoding="utf-8")
         old = _plant(pack_dir, "tmp_pack_rel", age_s=_OLD)
         assert reap_stale_tmp_packs(clone) == [str(old)]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows drops a trailing space")
+    def test_a_gitdir_name_ending_in_a_space_keeps_its_space(self, tmp_path: Path) -> None:
+        # Git trims only the line terminator, so the gitdir is "real-gitdir ", and the
+        # unspaced sibling's object store is another repository's, never touched.
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        (clone / ".git").write_text("gitdir: real-gitdir \n", encoding="utf-8")
+        own = _plant(clone / "real-gitdir " / "objects" / "pack", "tmp_pack_own", age_s=_OLD)
+        other = _plant(clone / "real-gitdir" / "objects" / "pack", "tmp_pack_other", age_s=_OLD)
+        assert reap_stale_tmp_packs(clone) == [str(own)]
+        assert other.exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows drops a trailing space")
+    def test_a_commondir_ending_in_a_space_keeps_its_space(self, tmp_path: Path) -> None:
+        wt_gitdir = tmp_path / "main" / ".git" / "worktrees" / "wt"
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {wt_gitdir}\r\n", encoding="utf-8")
+        wt_gitdir.mkdir(parents=True)
+        (wt_gitdir / "commondir").write_text(f"{tmp_path / 'common '}\n", encoding="utf-8")
+        own = _plant(tmp_path / "common " / "objects" / "pack", "tmp_pack_own", age_s=_OLD)
+        other = _plant(tmp_path / "common" / "objects" / "pack", "tmp_pack_other", age_s=_OLD)
+        assert reap_stale_tmp_packs(wt) == [str(own)]
+        assert other.exists()
+
+    def test_a_gitfile_without_gits_exact_prefix_names_no_gitdir(self, tmp_path: Path) -> None:
+        # Git refuses "gitdir:<path>" with no space as an invalid gitfile.
+        clone = tmp_path / "clone"
+        _plant(clone / "real-gitdir" / "objects" / "pack", "tmp_pack_x", age_s=_OLD)
+        (clone / ".git").write_text("gitdir:real-gitdir\n", encoding="utf-8")
+        assert reap_stale_tmp_packs(clone) == []
 
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

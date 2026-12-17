@@ -44,15 +44,56 @@ _ENV = {
 }
 
 
+#: The variables that point git at a repository, an index or an object store (``git
+#: rev-parse --local-env-vars``). A suite started from a git hook inherits them, and a
+#: fixture's ``git init``, ``add`` or ``commit`` would then write the developer's real
+#: repository whatever its working directory.
+_GIT_LOCATION_VARS = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_git_config(tmp_path, monkeypatch):
-    """No host global/system config: only the hooks a test plants exist."""
+    """No host global/system config and no inherited repository: only the hooks a test
+    plants exist, and every git call reaches the test's own repository."""
     _floor_monkeypatch = monkeypatch
+    for name in _GIT_LOCATION_VARS:
+        _floor_monkeypatch.delenv(name, raising=False)
     _floor_monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     _floor_monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     _floor_monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     for key, value in _ENV.items():
         _floor_monkeypatch.setenv(key, value)
+
+
+def test_no_inherited_git_location_variable_reaches_a_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list above is git's own: a name git adds later is a name this guard misses.
+    listed = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout.decode()
+    assert set(listed.split()) <= set(_GIT_LOCATION_VARS)
+    assert not any(name in os.environ for name in _GIT_LOCATION_VARS)
 
 
 def _git(cwd: Path, *args: str) -> None:

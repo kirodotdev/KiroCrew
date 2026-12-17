@@ -71,10 +71,16 @@ def test_a_start_identity_of_another_kind_is_unknown_not_different(
     assert pid_identity_alive(os.getpid(), None, "Mon Dec 14 10:00:00 2026") is True
 
 
+def _no_kernel32(*_args: Any, **_kwargs: Any) -> Any:
+    raise OSError("no kernel32 here")
+
+
 def test_windows_never_calls_os_kill(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``os.kill(pid, 0)`` TERMINATES the target on Windows. With no kernel32 to ask (this
-    host), the Windows probe answers "unknown", which reads as existing."""
+    """``os.kill(pid, 0)`` TERMINATES the target on Windows. With no kernel32 to ask (a
+    stub, on every host, so a real Windows probe never sees the made-up pid), the
+    Windows probe answers "unknown", which reads as existing."""
     monkeypatch.setattr(liveness, "IS_POSIX", False)
+    monkeypatch.setattr(liveness.ctypes, "WinDLL", _no_kernel32, raising=False)
     monkeypatch.setattr(liveness.os, "kill", lambda *a: pytest.fail("os.kill on Windows"))
     monkeypatch.setattr(liveness, "_is_exec_supervisor_of_this_process", lambda pid: False)
     assert liveness.pid_exists(4242) is True

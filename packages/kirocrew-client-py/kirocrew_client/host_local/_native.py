@@ -25,10 +25,18 @@ WINDOWS_PID_MAX = (1 << 32) - 1
 SIGKILL: int = getattr(signal, "SIGKILL", 9)
 SIGTERM: int = getattr(signal, "SIGTERM", 15)
 
-#: This process's own group, read at import (0 on Windows, which has no ``getpgid``).
-#: The broadcast guard of :func:`~kirocrew_client.host_local.kill_process_tree`
-#: refuses to signal it.
-OWN_PGID: int = os.getpgid(0) if hasattr(os, "getpgid") else 0
+
+def own_pgid() -> int:
+    """This process's own group, read at each call (0 on Windows, which has none).
+
+    The broadcast guard of :func:`~kirocrew_client.host_local.kill_process_tree`
+    refuses to signal it. Read live, not at import, because an app may start a new
+    session (``setsid``, a daemonizing fork) after it imports these helpers, and a
+    child it spawns then shares the new group, not the one the import saw.
+    """
+    getpgrp = getattr(os, "getpgrp", None)
+    return int(getpgrp()) if getpgrp is not None else 0
+
 
 #: ``CREATE_NO_WINDOW``, so a Windows helper child opens no console window.
 SUBPROCESS_NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)

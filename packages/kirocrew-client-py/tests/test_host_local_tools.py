@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import sys
 import types
 from pathlib import Path
 
@@ -58,6 +59,9 @@ def test_a_tool_in_the_fixed_folder_is_found_whatever_path_says(
     assert trusted_system_bin("ps") == str(real)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows has no execute bit: os.access(X_OK) is existence"
+)
 def test_a_file_that_is_not_executable_is_no_tool(fixed: Path) -> None:
     _tool(fixed, "taskkill", executable=False)
     assert trusted_system_bin("taskkill") is None

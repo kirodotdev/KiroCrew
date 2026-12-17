@@ -11,10 +11,12 @@ folder with POSIX-shaped errors, and descendants read BEFORE the kill.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 import sys
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -52,7 +54,9 @@ def _gone(pid: int) -> bool:
 @pytest.mark.parametrize("pid", [0, 1, -1, True, "12"])
 def test_a_reserved_or_non_int_pid_is_refused(pid: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processes, "IS_POSIX", True)
-    monkeypatch.setattr(processes.os, "killpg", lambda *a: pytest.fail("signalled a group"))
+    monkeypatch.setattr(
+        processes.os, "killpg", lambda *a: pytest.fail("signalled a group"), raising=False
+    )
     with pytest.raises(ValueError):
         kill_process_tree(pid)
 
@@ -62,13 +66,52 @@ def test_a_broadcast_or_own_group_degrades_to_a_pid_kill(
     pgid: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(processes, "IS_POSIX", True)
-    group = processes.OWN_PGID if pgid == "own" else pgid
-    monkeypatch.setattr(processes.os, "getpgid", lambda pid: group)
-    monkeypatch.setattr(processes.os, "killpg", lambda *a: pytest.fail("signalled a group"))
+    group = 777 if pgid == "own" else pgid
+    # POSIX-only attributes, installed even where they are absent (a Windows run).
+    monkeypatch.setattr(processes.os, "getpgrp", lambda: 777, raising=False)
+    monkeypatch.setattr(processes.os, "getpgid", lambda pid: group, raising=False)
+    monkeypatch.setattr(
+        processes.os, "killpg", lambda *a: pytest.fail("signalled a group"), raising=False
+    )
     killed: list[tuple[int, int]] = []
     monkeypatch.setattr(processes.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     assert kill_process_tree(4242, 15) is True
     assert killed == [(4242, 15)]
+
+
+def test_the_own_group_is_read_when_the_guard_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that starts a new session after importing these helpers shares its new group
+    with the children it spawns then: every guard compares against the group it is in now."""
+    monkeypatch.setattr(processes, "IS_POSIX", True)
+    own = [500]
+    monkeypatch.setattr(processes.os, "getpgrp", lambda: own[0], raising=False)
+    monkeypatch.setattr(processes.os, "getpgid", lambda pid: 777, raising=False)
+    groups: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        processes.os, "killpg", lambda pgid, sig: groups.append((pgid, sig)), raising=False
+    )
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(processes.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    class Child:
+        pid = 777
+        returncode = None
+
+        def kill(self) -> None:
+            killed.append((self.pid, 9))
+
+    assert kill_process_tree(4242, 15) is True
+    assert processes._shares_own_process_group(4242) is False
+    processes.kill_popen_tree(Child())  # type: ignore[arg-type]
+    assert groups == [(777, 15), (777, processes.SIGKILL)]
+    own[0] = 777  # setsid: the child's group is now this process's own
+    groups.clear()
+    killed.clear()
+    assert kill_process_tree(4242, 15) is True
+    assert processes._shares_own_process_group(4242) is True
+    processes.kill_popen_tree(Child())  # type: ignore[arg-type]
+    assert groups == []
+    assert killed == [(4242, 15), (777, 9)]
 
 
 # ── Windows: taskkill from the fixed folder ──
@@ -120,7 +163,15 @@ async def test_kill_and_reap_ends_the_whole_group() -> None:
         start_new_session=True,
     )
     assert proc.stdout is not None
-    grandchild = int((await finished(proc.stdout.readline(), "the pid line")).strip())
+    try:
+        grandchild = int((await finished(proc.stdout.readline(), "the pid line")).strip())
+    except BaseException:
+        # No pid line (a readiness deadline, a bad line): end the group the test
+        # started, so neither the shell nor its sleeper outlives the test.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, processes.SIGKILL)
+        await finished(proc.wait(), "the cleanup reap")
+        raise
     await finished(kill_and_reap(proc, timeout=default_timeout()), "the kill")
     assert proc.returncode is not None
     wait_until(lambda: _gone(grandchild), describe=lambda: f"grandchild {grandchild} survived")
@@ -325,16 +376,33 @@ def test_real_descendants_are_found_before_the_kill() -> None:
 
 
 @posix_only
-def test_a_timed_out_run_in_its_own_session_kills_its_group() -> None:
-    with pytest.raises(subprocess.TimeoutExpired) as raised:
+def test_a_timed_out_run_in_its_own_session_kills_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The deadline passes only once the child has started its grandchild: the run's
+    # first timed wait waits for the child's ready file, then times out. No wall-clock
+    # deadline decides whether the grandchild exists yet.
+    ready = tmp_path / "grandchild.pid"
+
+    class ReadyThenTimedOut(subprocess.Popen):  # type: ignore[type-arg]
+        timed_waits = 0
+
+        def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
+            if timeout is not None and ReadyThenTimedOut.timed_waits == 0:
+                ReadyThenTimedOut.timed_waits += 1
+                wait_until(ready.exists, describe=lambda: "the child never started")
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(processes.subprocess, "Popen", ReadyThenTimedOut)
+    with pytest.raises(subprocess.TimeoutExpired):
         run_killing_tree_on_timeout(
-            ["/bin/sh", "-c", "sleep 60 & echo $!; wait"],
+            ["/bin/sh", "-c", 'sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait', ready],
             capture_output=True,
-            timeout=0.5,
+            timeout=default_timeout(),
             start_new_session=True,
         )
-    out = raised.value.stdout or b""
-    grandchild = int(out.split()[0])
+    grandchild = int(ready.read_text().strip())
     wait_until(lambda: _gone(grandchild), describe=lambda: f"grandchild {grandchild} survived")
 
 

@@ -30,11 +30,11 @@ from typing import Any, Coroutine
 from ._native import (
     IS_POSIX,
     IS_WINDOWS,
-    OWN_PGID,
     SIGKILL,
     SIGTERM,
     SUBPROCESS_NO_WINDOW,
     ProcessEntry32,
+    own_pgid,
     windows_last_error,
 )
 from .tools import trusted_system_bin
@@ -226,7 +226,7 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
         if type(pid) is not int or pid <= 1:
             raise ValueError(f"kill_process_tree: refusing non-int/reserved pid {pid!r}")
         pgid = os.getpgid(pid)
-        if pgid <= 1 or pgid == OWN_PGID:
+        if pgid <= 1 or pgid == own_pgid():
             logger.error(
                 "kill_process_tree: refusing broadcast/self pgid %d for pid %d; "
                 "falling back to pid-scoped kill",
@@ -273,7 +273,7 @@ def _shares_own_process_group(pid: int) -> bool:
     if not IS_POSIX:
         return False
     try:
-        return os.getpgid(pid) == OWN_PGID
+        return os.getpgid(pid) == own_pgid()
     except Exception:
         return False
 
@@ -350,7 +350,7 @@ def kill_popen_tree(proc: subprocess.Popen[Any]) -> None:
     if proc.returncode is None:
         if IS_POSIX:
             pgid = proc.pid
-            if type(pgid) is int and pgid > 1 and pgid != OWN_PGID:
+            if type(pgid) is int and pgid > 1 and pgid != own_pgid():
                 with contextlib.suppress(OSError):
                     os.killpg(pgid, SIGKILL)
         else:

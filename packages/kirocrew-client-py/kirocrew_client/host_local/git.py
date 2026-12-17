@@ -433,6 +433,10 @@ def _pack_dirs(clone: Path) -> list[Path]:
     return unique
 
 
+#: What a ``.git`` file starts with, space included, as git requires it.
+_GITFILE_PREFIX = "gitdir: "
+
+
 def _looks_bare(repo: Path) -> bool:
     """True when *repo* holds a bare repo's own files: ``HEAD``, ``config``, ``refs/``, ``objects/``."""
     try:
@@ -446,15 +450,25 @@ def _looks_bare(repo: Path) -> bool:
         return False
 
 
-def _gitfile_target(dot_git: Path, clone: Path) -> Path | None:
-    """The gitdir a ``.git`` FILE points at (``gitdir: <path>``), or None."""
+def _git_pointer_text(path: Path) -> str | None:
+    """A ``.git`` file's or a ``commondir`` file's text as git reads it, or None.
+
+    Git trims only the trailing line terminators, never other whitespace: a directory
+    whose name starts or ends with a space is named with that space, and stripping it
+    would point the reaper at another directory.
+    """
     try:
-        first = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+        return path.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
     except OSError:
         return None
-    if not first.startswith("gitdir:"):
+
+
+def _gitfile_target(dot_git: Path, clone: Path) -> Path | None:
+    """The gitdir a ``.git`` FILE points at (``gitdir: <path>``, git's exact prefix), or None."""
+    text = _git_pointer_text(dot_git)
+    if text is None or not text.startswith(_GITFILE_PREFIX):
         return None
-    target = Path(first[len("gitdir:") :].strip())
+    target = Path(text[len(_GITFILE_PREFIX) :])
     if not target.is_absolute():
         target = clone / target
     return target
@@ -462,10 +476,7 @@ def _gitfile_target(dot_git: Path, clone: Path) -> Path | None:
 
 def _commondir_target(gitdir: Path) -> Path | None:
     """The common dir a linked worktree's ``commondir`` file names, or None."""
-    try:
-        common = (gitdir / "commondir").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return None
+    common = _git_pointer_text(gitdir / "commondir")
     if not common:
         return None
     target = Path(common)
