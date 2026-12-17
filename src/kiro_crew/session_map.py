@@ -1524,6 +1524,7 @@ class SessionMap:
 
     # The map's critical section and its file: ``kiro_crew.session_map_store``.
     batched_save = _store.batched_save
+    lock_if_free = _store.lock_if_free
     _load = _store._load
     _reread_after_failed_load = _store._reread_after_failed_load
     _save = _store._save

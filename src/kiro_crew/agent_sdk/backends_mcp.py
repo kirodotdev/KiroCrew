@@ -464,6 +464,16 @@ ACP_BACKENDS_HONOR_ZERO_TOOL_BAN = (
     - ACP_BACKENDS_UNASKED_NATIVE_TOOLS
 )
 
+# The background backends a writing-style rewrite runs on
+# (``member_writing_style_turn``). KAS keeps a failed delete in
+# ``released_sessions`` until it succeeds. Claude Code writes no transcript for the
+# rewrite's session. Both members also honour a spec with no tools. Every other
+# backend is refused. Kiro CLI and OpenCode are examples because their delete can
+# fail with nothing to retry it.
+ACP_BACKENDS_WRITING_STYLE = (
+    frozenset({ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE}) & ACP_BACKENDS_HONOR_ZERO_TOOL_BAN
+)
+
 # Backends that honour a remote MCP entry's ``oauth`` block (the pre-registered
 # client id, redirect URI and scopes a Connections provider writes). Only kiro-cli
 # reads it: it loads the entry from the agent file it was launched with. KAS takes

@@ -79,6 +79,35 @@ def _reset_roster_goal_facts():
 
 
 @per_test_guard
+def _reset_writing_style_unemptied():
+    """Each test starts with no writing-style process state.
+
+    ``member_writing_style_turn._unemptied`` holds, per session key, the conversation a
+    rewrite could not empty, and the next rewrite on that key empties it first or
+    refuses. ``member_writing_style._WRITING_STYLE_REVISIONS`` and
+    ``_WRITING_STYLE_CHANGES`` hold the per-Bot record revisions prompt gates compare
+    and the changes in flight. Either state leaking across tests changes a later
+    rewrite's answer.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.member_writing_style_turn")
+        if module is not None:
+            module._unemptied.clear()
+        style = sys.modules.get("kiro_crew.member_writing_style")
+        if style is not None:
+            with style._REVISION_LOCK:
+                style._WRITING_STYLE_REVISIONS.clear()
+                style._WRITING_STYLE_CHANGES.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_bound_harness_bell():
     """Each test starts and ends with no bell bound in ``crewmate_harness_notice``.
 

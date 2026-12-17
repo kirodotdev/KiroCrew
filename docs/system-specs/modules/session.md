@@ -1087,6 +1087,60 @@ per-store `memory-consolidation:` session and cleanup path; one consolidation
 pass reuses that session for all of its calls on the store and retires it when
 the pass ends.
 
+The rewrite behind `restyle_as_owner` (`member_writing_style_turn`) has its own
+stateless `WRITING_STYLE_KEY = "_writing_style"`, created lazily with
+`kirocrew-lite`, and every turn on it runs with `fresh_conversation`.
+`stream_and_collect(..., single_dispatch=True, prompt_gate=...)` runs the deciding
+admission check synchronously under the ACP write lock immediately before the prompt
+frame is written. The route captures the Bot's in-process writing-style revision before
+its first record read. Each asynchronous admission reads the record off the event loop
+and refuses when that revision or the record changed, and it ends with the prompt
+gate's own synchronous checks after its last await; the route awaits nothing between
+the post-answer checks and its response. The route
+redacts the draft and the saved profile and example lines with
+`platform.redact_via_context` before the turn, so the background provider gets no
+credential they held; a redaction that fails, or falls back to its baseline because the
+active adapter failed (the per-thread degrade count moved), refuses with
+`writing_style_failed`. The prompt gate reads no file: it
+compares the captured revision with the in-memory counter and checks the current turn,
+sharing, audience and memory-mode state from process memory. The audience check compares
+the session map's mutation counter read before the channel probe; any chat's change moves
+it, so a moved counter reads this chat's own link again, through
+`SessionManager.map_lock_if_free`, and refuses when another thread holds the map's lock
+or a link is there. Every save and delete moves the style revision
+when it starts and when it ends, and while one is in flight the record has no revision,
+so every check refuses; the owner routes and the Bot delete step mark the change on the
+event loop around their thread hop. A
+record write by another process does not move this process's style revision. The post-answer
+record read catches that write and withholds the answer, but it cannot undo the prompt
+send. Earlier checks only refuse sooner, and the turn sends one prompt without retrying
+it or sending a continuation; a turn that ends with any stop reason but a normal end of
+turn, `max_tokens` included, or with a completion Kiro Crew synthesized after a stall or
+an interrupt, raises instead of returning its partial text.
+It runs only
+on background backends in `ACP_BACKENDS_WRITING_STYLE`: KAS, whose delete waits in
+`released_sessions` until it succeeds, and Claude Code, whose session writes no
+transcript (`persistSession: false`, see
+[claude-code-provider](claude-code-provider.md), "The writing style rewrite"). Before a
+KAS prompt, the gateway writes a delayed retirement entry that outlives the rewrite
+budget, so a gateway crash still leaves the native record in the deletion sweep. That
+sweep acts only on the main backend's entries, so while this process's sweep serves
+another one (`released_sessions.swept_elsewhere`) a KAS rewrite is refused with
+`writing_style_unavailable` before it sends anything. Every
+other background backend is refused with `writing_style_backend` before the turn
+starts. While the key's conversation could not be
+emptied, every rewrite is refused (`writing_style_unavailable`) before it sends
+anything. `repair_lite_spec` resets the key with `_bg` and `_consolidate`. Before its
+provider starts, each rewrite binds the key as a temporary session of the Global
+store (`_bind_temporary`, live only), so the transport records none of its frames
+and the harness record of a session that ends goes with it. Rewrites run one at a
+time: each holds `_REWRITE_LOCK` from before it takes the key's session until its
+conversation is settled, because `background_turn` releases the session first. A whole
+rewrite, from the wait for the key's session to the answer, has
+`RESTYLE_BUDGET_SECS` (`member_writing_style`): the 120 s an MCP call lives
+(`KIRO_CLI_MCP_TIMEOUT_MS`) less two 10 s margins. The tool waits one margin longer,
+so a finished rewrite reaches the Bot, and a stopped one still has its record deleted.
+
 `recycle_background()` is called after every background task completes.
 It checks context usage and **recycles** (kill + fresh spawn) the session
 if needed — no compaction, since background tasks are stateless:
@@ -7972,6 +8026,7 @@ Tests: `test/test_session_health.py`, `test/test_sessions_health_cache.py`,
 | Cron job | `cron:{job_id}` | One-shot (reset after) | Own kiro-cli (from warm pool) |
 | Background | `_bg` | Entire runtime (recycled at 70%) | Shared kiro-cli |
 | History extraction | `_consolidate` | Lazy; idle timeout; context recycling | Own provider; replacement can briefly overlap |
+| Writing style rewrite | `_writing_style` | Lazy; idle timeout; a fresh conversation after every turn | Own provider |
 | Heartbeat | `_hb` | Entire runtime | Own persistent session |
 | Lesson extract | `_bg` | Shared | Shared kiro-cli |
 | Subagent | `subagent:{uuid}` | Task duration | Own kiro-cli |

@@ -579,6 +579,7 @@ def _handle_agent(args: argparse.Namespace) -> None:
 #: How a failed teardown step names what it could not remove.
 _LEFTOVER_FAILED = {
     "avatar": "the avatar",
+    "writing style": "the writing style",
     "goal check-in": "the goal check-ins",
     "worktree": "the worktrees",
     "private template copy": "the private template copy",
@@ -589,8 +590,8 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     """Run the dashboard delete's teardown for a crew the CLI just deleted.
 
     The same ``_remove_member_leftovers`` the ``DELETE /api/agents/{name}`` route
-    runs, so both deletes take the avatar, goal check-ins, worktrees and private
-    template copy. Prints one line per thing removed or kept and one stderr line
+    runs, so both deletes take the avatar, writing style, goal check-ins, worktrees
+    and private template copy. Prints one line per thing removed or kept and one stderr line
     per step that failed; every step runs either way. Returns False when any
     step failed, so the caller exits non-zero over a delete that has committed.
     """

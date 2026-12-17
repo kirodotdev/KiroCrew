@@ -32,6 +32,7 @@ DELETE /api/members/{slug}/dashboard/template
 DELETE /api/members/{slug}/goals/items/{goal_id}
 DELETE /api/members/{slug}/goals/key-results/{kr_id}
 DELETE /api/members/{slug}/import-files
+DELETE /api/members/{slug}/writing-style
 DELETE /api/memory/provider/bench/evalsets/{id}
 DELETE /api/memory/provider/bench/runs/{id}
 DELETE /api/memory/provider/items/{id}
@@ -205,6 +206,7 @@ GET /api/managed-environments/ssh-config
 GET /api/members/{slug}/panel
 GET /api/members/{slug}/rules
 GET /api/members/{slug}/usage
+GET /api/members/{slug}/writing-style
 GET /api/memory/graph
 GET /api/memory/kiro
 GET /api/memory/kiro/items/{id}
@@ -508,6 +510,7 @@ POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
 POST /api/member/self/update
+POST /api/member/self/writing-style/restyle
 POST /api/members/{slug}/dashboard/page-offer
 POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore
@@ -668,6 +671,7 @@ PUT /api/members/{slug}/goals/key-results
 PUT /api/members/{slug}/goals/long-term
 PUT /api/members/{slug}/goals/schedules
 PUT /api/members/{slug}/rules
+PUT /api/members/{slug}/writing-style
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps

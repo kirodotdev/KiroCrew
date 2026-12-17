@@ -235,6 +235,14 @@ def batched_save(self: SessionManager) -> AbstractContextManager[None]:
     return self._session_map.batched_save()
 
 
+def map_lock_if_free(self: SessionManager) -> AbstractContextManager[bool]:
+    """Hold the session map's lock only when no other thread holds it; whether it does.
+
+    See :meth:`SessionMap.lock_if_free`.
+    """
+    return self._session_map.lock_if_free()
+
+
 def set_origin_link(self: SessionManager, key: str, link: ChannelLink) -> None:
     """Record the channel conversation this session was started from.
 

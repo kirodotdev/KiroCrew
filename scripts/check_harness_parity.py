@@ -535,6 +535,9 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
         "Crew-side: which servers Crew puts in the standard session/new array"
     ),
+    "ACP_BACKENDS_WRITING_STYLE": (
+        "Crew-side: KAS retries record deletion; Claude Code writes no transcript"
+    ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
         "standard ACP: available_commands_update and a /name session/prompt; "

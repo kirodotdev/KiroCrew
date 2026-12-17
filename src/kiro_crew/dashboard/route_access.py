@@ -154,6 +154,22 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE
     ),
+    # The machine owner only (is_host_owner_dashboard_request in
+    # handlers/members_writing_style.py): a Bot's writing style, from the Bot editor.
+    ("GET", "/api/members/{slug}/writing-style"): RouteAccess(
+        "members.writing_style.read", UNSTABLE
+    ),
+    ("PUT", "/api/members/{slug}/writing-style"): RouteAccess(
+        "members.writing_style.write", UNSTABLE
+    ),
+    ("DELETE", "/api/members/{slug}/writing-style"): RouteAccess(
+        "members.writing_style.delete", UNSTABLE
+    ),
+    # Internal secret plus an attested turn the owner sent in the Bot's own thread
+    # (handlers/member_restyle.py); returns the draft rewritten, writes nothing.
+    ("POST", "/api/member/self/writing-style/restyle"): RouteAccess(
+        "member.writing_style.restyle", UNSTABLE
+    ),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when

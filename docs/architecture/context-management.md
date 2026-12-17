@@ -1017,6 +1017,18 @@ The exception: layer 3's own header claims precedence over the whole section,
 protocol included, so the user's safety boundary is never formally outranked by
 product prose.
 
+The owner's writing style (`<data home>/member-records/member-writing-style/<slug>.json`,
+`member_writing_style`) is not a layer: no part of it reaches the section or any
+other prompt. While its switch is on and a profile is saved, and the member has the
+`kirocrew-mate` tools, layer 1 at the desk gains one sentence,
+`conductor.writing_style_line`, which names `restyle_as_owner` and says to use it
+only for text the owner sends under their own name. The tool itself is listed in
+every Bot's own chat, because a pooled backend keeps a session's tool policy for its
+life, and it answers `writing_style_off` until the style is in use; a save that
+changes that flags the chat to re-inject its member section, so only this line
+follows the record. The rewrite runs in a separate turn with no tools, and only its
+answer reaches the member.
+
 Layers 2 and 4 are the member's **desk**: they describe how the member runs its
 own DM thread. The desk follows the SURFACE, not the store and not the selection.
 `_desk_withheld(execution_context, desk_member)` is the one predicate, every

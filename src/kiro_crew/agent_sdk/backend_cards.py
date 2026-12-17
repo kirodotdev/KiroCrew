@@ -958,6 +958,16 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "admits a backend whose native tools stay live under a spec that meant to "
         "deny them, which is a defect"
     ),
+    "ACP_BACKENDS_WRITING_STYLE": (
+        "which background backend a Bot's writing-style rewrite (`restyle_as_owner`) "
+        "runs on: KAS, whose released-session sweep retries deletion until it "
+        "succeeds, and Claude Code, whose rewrite session writes no transcript. "
+        "Both honour the zero-tool ban. The rewrite is off unless a Bot's owner "
+        "turns it on, and on any other backend the Bot's own answer names the "
+        "`writing_style_backend` refusal, so a card line would repeat it; a wrong "
+        "membership keeps the owner's text in a record or leaves tools live, which "
+        "is a defect"
+    ),
     "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": (
         "whether some of the harness's own tools run with no permission request "
         "under the asking posture Crew seeds. An input to the zero-tool-ban rule "

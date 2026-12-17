@@ -476,6 +476,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
+    _reset_writing_style_unemptied,
 )
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_cron_turn_agents,

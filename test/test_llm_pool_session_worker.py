@@ -526,7 +526,7 @@ class TestZeroTools:
     @pytest.mark.asyncio
     async def test_the_repair_is_counted_and_resets_the_background_sessions(self, monkeypatch):
         # The background turns' own repair: a turn whose pre-spawn read raced it sees
-        # the rewrite count move, and _bg/_consolidate are reset off the old file.
+        # the rewrite count move, and the fixed background keys are reset off the old file.
         from kiro_crew.llm_helpers_parts import background_turns
 
         answers = iter([False, True])
@@ -542,7 +542,7 @@ class TestZeroTools:
         assert await session_mod._lite_spec_toolless(FakeSessions(KAS), KAS) is True
         assert background_turns._lite_rewrites["begun"] == begun + 1
         assert background_turns._lite_rewrites["running"] == 0
-        assert reset == [("_bg", "_consolidate")]
+        assert reset == [("_bg", "_consolidate", "_writing_style")]
 
     @pytest.mark.parametrize(
         ("entry", "expected"),

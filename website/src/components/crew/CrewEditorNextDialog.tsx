@@ -50,9 +50,10 @@ import { parseErrorField, reportForError } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
 import CrewSoulCard from './CrewSoulCard'
+import CrewWritingStyleCard from './CrewWritingStyleCard'
 import { uiLocation } from '../../uiLocations/uiLocation'
 
-export type NextSection = 'general' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
+export type NextSection = 'general' | 'soul' | 'writingStyle' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
 
 /** The sentence under the Abilities pane's load error, never the code. A read
@@ -749,6 +750,7 @@ export default function CrewEditorNextDialog({
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
     { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
+    { key: 'writingStyle', label: i18nT('crewEditorNext.section_writing_style') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
     { key: 'schedules', label: i18nT('crewEditorNext.tab_schedules') },
@@ -1245,6 +1247,15 @@ export default function CrewEditorNextDialog({
 
               {effectiveSection === 'soul' && (
                 <CrewSoulCard key={editing} member={editing} onDirtyChange={childDirtyHandlers.soul} />
+              )}
+
+              {effectiveSection === 'writingStyle' && (
+                <CrewWritingStyleCard
+                  key={editing}
+                  member={editing}
+                  onDirtyChange={childDirtyHandlers['writing-style']}
+                  onBusyChange={setCapabilityBusy}
+                />
               )}
 
               {effectiveSection === 'memory' && (

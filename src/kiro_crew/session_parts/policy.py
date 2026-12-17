@@ -146,9 +146,13 @@ _STATELESS_PREFIXES = (
 # cannot hold the semaphore used by lightweight background jobs.
 BACKGROUND_KEY = "_bg"
 CONSOLIDATE_KEY = "_consolidate"
-# Singleton stateless keys, matched exactly: the extraction session mints no
-# suffixed keys, so a prefix would only claim names it never uses.
-_STATELESS_KEYS = frozenset({CONSOLIDATE_KEY})
+# The rewrite of a Bot's draft in its owner's writing style
+# (``member_writing_style_turn``): a key of its own, so the profile and a draft are
+# never in a conversation another job continues.
+WRITING_STYLE_KEY = "_writing_style"
+# Singleton stateless keys, matched exactly: neither session mints suffixed keys,
+# so a prefix would only claim names they never use.
+_STATELESS_KEYS = frozenset({CONSOLIDATE_KEY, WRITING_STYLE_KEY})
 
 # Kiro agent the background session runs as. Both the provider factory call and
 # the ``_Session`` record need it, or readers of ``sess.agent`` (``runtime_pids``)

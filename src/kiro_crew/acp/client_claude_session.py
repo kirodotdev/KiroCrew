@@ -1136,6 +1136,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     applies after the user, project and local tiers' ``env``, so none of those
     can set the switch back.
 
+    The writing style rewrite's session (``WRITING_STYLE_KEY``) also gets
+    ``persistSession: false``, so Claude Code writes no transcript of its prompt.
+
     Every session's ``settings`` turn the adapter's own idle compaction off
     (:data:`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY`): Crew's ``session.idle_compaction``
     is the one idle compaction a claude chat runs.
@@ -1362,6 +1365,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         flag = dict(options.get("settings") or {})
         flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
         options["settings"] = flag
+    from kiro_crew.session_parts.policy import WRITING_STYLE_KEY
+
+    if getattr(self, "_session_key", None) == WRITING_STYLE_KEY:
+        # The rewrite's prompt holds the owner's writing style. A transcript of it
+        # would sit under ``<config dir>/projects/``, which Crew's docs tell an agent
+        # to read, until the gateway deletes it by id, and for good after a crash.
+        options["persistSession"] = False
     # The adapter's idle timer fires ``/compact`` on its own, whatever
     # ``session.idle_compaction`` says, as a turn Crew never started. The flag tier
     # outranks every settings file, so no file can turn it back on.

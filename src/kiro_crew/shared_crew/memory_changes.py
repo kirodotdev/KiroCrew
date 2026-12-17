@@ -158,32 +158,53 @@ def crew_is_shared(state: Any, writer: Principal) -> bool:
 
     True when the writer reached the Crew over a network path, a network
     sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone
-    other than the operator has been seen. A personal Crew answers False.
+    other than the operator has been seen. A personal Crew answers False, and so
+    does a mode that cannot be read (:func:`crew_is_shared_strict` raises instead).
     """
+    try:
+        return _read_sharing(state, writer)
+    except Exception:  # noqa: BLE001 -- unreadable mode posts no notice
+        logger.debug("shared crew mode unreadable for memory notice", exc_info=True)
+        return False
+
+
+def crew_is_shared_strict(state: Any, writer: Principal) -> bool:
+    """:func:`crew_is_shared`, raising when the mode or the team configuration cannot be read.
+
+    For a check whose error must refuse (``handlers.member_restyle``), not read as
+    a personal Crew. Only this read consults ``team_config_problem()``. While the
+    allowlist is unreadable, :func:`crew_is_shared` still answers from the sharing
+    paths and the people seen.
+    """
+    from kiro_crew.shared_crew.crew_mode import team_config_problem
+
+    if team_config_problem() is not None:
+        raise RuntimeError("the shared Crew team configuration is unreadable")
+    return _read_sharing(state, writer)
+
+
+def _read_sharing(state: Any, writer: Principal) -> bool:
+    """The read behind both answers. It raises when the mode cannot be read."""
     from kiro_crew.shared_crew.contracts import Provenance
 
     if writer.kind is PrincipalKind.HUMAN and writer.provenance is not Provenance.LOCAL_OPERATOR:
         return True
-    try:
-        from kiro_crew.shared_crew.access import setup_paths_dict
-        from kiro_crew.shared_crew.crew_mode import network_configured, others_observed
-        from kiro_crew.shared_crew.people import registry as people_registry
+    from kiro_crew.shared_crew.access import setup_paths_dict
+    from kiro_crew.shared_crew.crew_mode import network_configured, others_observed
+    from kiro_crew.shared_crew.people import registry as people_registry
 
-        if network_configured(setup_paths_dict()):
-            return True
-        # A team Crew on the Kiro relay is a sharing path too, as the People
-        # page counts it (``crew_mode.resolve_mode``), and so is the relay on but
-        # not bound yet, while the Crew's kind is still unknown.
-        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+    if network_configured(setup_paths_dict()):
+        return True
+    # A team Crew on the Kiro relay is a sharing path too, as the People
+    # page counts it (``crew_mode.resolve_mode``), and so is the relay on but
+    # not bound yet, while the Crew's kind is still unknown.
+    from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
 
-        if relay_team_may_reach():
-            return True
-        observed = [obs.principal for obs in people_registry().snapshot()]
-        owner_id = str(getattr(state, "owner_id", "") or "")
-        return others_observed(writer, observed, owner_id=owner_id)
-    except Exception:  # noqa: BLE001 -- unreadable mode posts no notice
-        logger.debug("shared crew mode unreadable for memory notice", exc_info=True)
-        return False
+    if relay_team_may_reach():
+        return True
+    observed = [obs.principal for obs in people_registry().snapshot()]
+    owner_id = str(getattr(state, "owner_id", "") or "")
+    return others_observed(writer, observed, owner_id=owner_id)
 
 
 @dataclass(frozen=True)

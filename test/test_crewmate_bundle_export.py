@@ -1233,6 +1233,27 @@ def test_the_owner_downloads_a_file_and_nothing_is_written_on_the_server(seeded:
     assert _tree(config_dir()) == before
 
 
+def test_the_file_never_carries_the_owners_writing_style(seeded: str) -> None:
+    """The writing style holds text the owner wrote, so no part of a ``.kirobot``
+    file, its preview included, reads it (synthetic profile and example)."""
+    from kiro_crew import member_writing_style as ws
+
+    profile = "Writes WS-PROFILE-SENTINEL notes: short, warm, the ask first."
+    example = "Hi Sam, WS-EXAMPLE-SENTINEL: can we move the review to Thursday morning?"
+    ws.write_writing_style(
+        seeded,
+        member=MEMBER,
+        style=ws.WritingStyle(enabled=True, profile=profile, examples=(example,)),
+    )
+    status, _h, preview = _call(seeded, {"member": MEMBER, "preview": True}, "owner")
+    assert status == 200
+    status, _h, body = _call(seeded, {"member": MEMBER}, "owner")
+    assert status == 200
+    for carried in (preview, _all_bytes(_zip(body))):
+        assert b"WS-PROFILE-SENTINEL" not in carried
+        assert b"WS-EXAMPLE-SENTINEL" not in carried
+
+
 def test_a_download_bound_to_a_preview_is_refused_when_a_file_changed(seeded: str) -> None:
     skills = _member_skills()
     skills.mkdir(parents=True, exist_ok=True)

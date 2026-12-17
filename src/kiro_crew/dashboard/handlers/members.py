@@ -41,6 +41,7 @@ from kiro_crew import _facade_mirror
 #   ``members_drawer`` -- one member's projections, activity and notes
 #   ``members_rules`` -- reading and writing a crewmate's permanent rules
 #   ``members_soul`` -- reading and writing a Bot's own Soul
+#   ``members_writing_style`` -- reading, writing and deleting a Bot's writing style
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.handlers.members_access",
@@ -51,12 +52,32 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.members_drawer",
     "kiro_crew.dashboard.handlers.members_rules",
     "kiro_crew.dashboard.handlers.members_soul",
+    "kiro_crew.dashboard.handlers.members_writing_style",
 )  # the loop below imports them in this order
+#: Owners loaded on the first read or write of one of their names, each with every name
+#: it binds. The writing style routes run only when the owner opens or saves a Bot's
+#: writing style, so a gateway start loads neither them nor their record module
+#: (``no-new-work-on-gateway-boot-path``). The install checks a loaded owner against its
+#: list, and ``test_members_handler_facade.py`` loads it first to hold the list true.
+_LAZY_OWNERS = {
+    "kiro_crew.dashboard.handlers.members_writing_style": (
+        "Any Callable DEGRADED_WHOLE_CONFIG KiroCrewConfig Literal MemberSlugError _BotChanged"
+        " _agents_are_readable _answer _audit _change_refused _crew_is_shared_for"
+        " _delete_for_member _deny_app_caller _gate _in_use _logger _member_after_write"
+        " _member_names_for_slug _refresh_desk_line _refusal _require_bot _resolve_member"
+        " _sel _slug _write_for_existing_member api_member_writing_style_delete"
+        " api_member_writing_style_get api_member_writing_style_put asyncio logging"
+        " members_mod require_owner_dashboard_request style_mod web"
+    ).split(),
+}
 for _owner in _OWNERS:
-    _importlib.import_module(_owner)
+    if _owner not in _LAZY_OWNERS:
+        _importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
-_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_EXPORTS.update(
+    _facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
+)
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
@@ -160,15 +181,39 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_fresh_start,
         api_member_greet,
     )
+    from kiro_crew.dashboard.handlers.members_writing_style import (  # noqa: F401
+        _agents_are_readable,
+        _answer,
+        _audit,
+        _BotChanged,
+        _change_refused,
+        _crew_is_shared_for,
+        _delete_for_member,
+        _gate,
+        _in_use,
+        _logger,
+        _member_after_write,
+        _refresh_desk_line,
+        _refusal,
+        _require_bot,
+        _resolve_member,
+        _slug,
+        _write_for_existing_member,
+        api_member_writing_style_delete,
+        api_member_writing_style_get,
+        api_member_writing_style_put,
+    )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import kiro_crew.dashboard.handlers as _h  # noqa: F401
     from kiro_crew import member_goals  # noqa: F401
+    from kiro_crew import member_writing_style as style_mod  # noqa: F401
     from kiro_crew import members as members_mod  # noqa: F401
     from kiro_crew.apps.bot_grants import (  # noqa: F401
         BOT_SCOPE_READ,
         BOT_SCOPE_WAKE,
     )
     from kiro_crew.config.loader import (  # noqa: F401
+        DEGRADED_WHOLE_CONFIG,
         KiroCrewConfig,
         default_project_dir,
         load_config_with_content_stamp,

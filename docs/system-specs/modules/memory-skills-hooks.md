@@ -229,6 +229,14 @@ SQLite authority with no JSONL fallback. Global V1 and each configured named
 store are separate destinations selected by the owning execution context.
 See [Memory across surfaces and channels](#memory-across-surfaces-and-channels).
 
+A Bot's writing style is not one of these layers. It is the owner's own notes on
+how they write, kept in `<data home>/member-records/member-writing-style/<slug>.json`
+(`member_writing_style`), where no sandboxed process reaches it. No memory write,
+consolidation pass or recall reads or writes it, and no prompt carries its text:
+only the rewrite turn behind `restyle_as_owner` reads it
+(`member_writing_style_turn`), so recall cannot carry the owner's words into a turn
+the rewrite rules keep them out of.
+
 ### The engine's own memory store (`agent.orchestrator_memory`)
 
 Everything above is Kiro Crew's memory. The KAS engine keeps a SEPARATE local

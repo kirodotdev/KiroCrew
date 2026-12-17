@@ -293,6 +293,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "mark_first_turn_history_owed": ("function", False, "1eda252b53bd", "session"),
     "mark_lifecycle_lease": ("function", False, "1eda252b53bd", "claims"),
     "mark_mcp_config_changed": ("function", False, "b60c5fea256e", "runtimes"),
+    "map_lock_if_free": ("function", False, "23cfb06cc4e1", "links"),
     "mark_needs_reinjection": ("function", False, "958babeb61c8", "turn_context"),
     "mark_provider_switch_replay": ("function", False, "1eda252b53bd", "turn_context"),
     "max_generation": ("function", False, "507f0cfc2b1b", "links"),
@@ -463,6 +464,7 @@ _SERVED = frozenset(
     {
         "CONSOLIDATE_KEY",
         "StopOutcome",
+        "WRITING_STYLE_KEY",
         "_CHANNEL_PREFIX",
         "_COMPACT_RESULT_WAIT_FLOOR_SECS",
         "_CompactCallback",
@@ -989,7 +991,7 @@ _STAR_EXPORTS = frozenset("""
     SessionLifecycleService SessionLifecycleState SessionManager SessionMap
     SessionRegistryState SessionWatchdog SpeculativeResumeRefused StartPriority Stats
     StopOutcome TYPE_CHECKING TornDown UNBIND_REASON_SESSION_DESTROYED
-    UNBIND_REASON_UNSPECIFIED UnbindListener WarmPoolDeps WarmSessionPool
+    UNBIND_REASON_UNSPECIFIED UnbindListener WRITING_STYLE_KEY WarmPoolDeps WarmSessionPool
     advertised_model_ids annotations asyncio auto build_provider_factory
     cached_cold_start_concurrency canonical_key cast child_process_helpers
     cleanup_orphaned_session_roots cleanup_orphaned_sessions cleanup_stale_sandbox_profiles

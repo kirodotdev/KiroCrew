@@ -13,8 +13,9 @@ trees patch through it reaches every module holding it; the owners are exactly t
 ``members_*.py`` siblings, loaded lowest layer first, and only the family imports them;
 the facade keeps no code of its own and serves every route the handlers package
 re-exports; the names it serves from the rest of ``kiro_crew`` stay visible to type
-checkers; the family logs under the facade's name; and the facade still runs as
-``python -m``.
+checkers; the family logs under the facade's name; the facade still runs as
+``python -m``; and the lazy writing style owner declares every name it binds and stays
+unloaded through the gateway's route registration.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import ast
 import functools
 import importlib
 import inspect
+import json
 import os
 import subprocess
 import sys
@@ -39,6 +41,7 @@ import kiro_crew
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers import members
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_members_handler_facade")
 
@@ -69,7 +72,7 @@ _KNOWN_SEAMS = frozenset(
     }
 )
 
-#: Every route the module served before its split; the handlers package re-exports each.
+#: Every route the facade serves; the handlers package re-exports each.
 _ROUTES = frozenset(
     {
         "api_member_activity",
@@ -83,6 +86,9 @@ _ROUTES = frozenset(
         "api_member_soul_put",
         "api_member_thread",
         "api_member_wake",
+        "api_member_writing_style_delete",
+        "api_member_writing_style_get",
+        "api_member_writing_style_put",
         "api_members",
     }
 )
@@ -100,7 +106,8 @@ def _owner_paths() -> dict[str, Path]:
 
 
 def _family() -> list[ModuleType]:
-    return [members, *(sys.modules[name] for name in _index().owners)]
+    # A lazy owner may not be loaded yet; the family is every owner, so load it.
+    return [members, *(importlib.import_module(name) for name in _index().owners)]
 
 
 def _test_tree_files() -> list[Path]:
@@ -153,7 +160,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
 
 
 def test_a_shared_seam_is_held_by_every_owner_that_reads_it() -> None:
-    """``_member_names_for_slug`` is defined once and read by five route owners; each
+    """``_member_names_for_slug`` is defined once and read by six route owners; each
     holds it, so a facade patch of it reaches every route that asks the question."""
     holders = sorted(m.__name__ for m in _family() if "_member_names_for_slug" in vars(m))
     assert holders == [
@@ -163,6 +170,7 @@ def test_a_shared_seam_is_held_by_every_owner_that_reads_it() -> None:
         f"{OWNER_PREFIX}rules",
         f"{OWNER_PREFIX}soul",
         f"{OWNER_PREFIX}thread",
+        f"{OWNER_PREFIX}writing_style",
     ]
 
 
@@ -346,3 +354,49 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_member_fresh_start.py" in walked
+
+
+_WRITING_STYLE_OWNER = f"{OWNER_PREFIX}writing_style"
+
+#: Registers every dashboard route, as the gateway does before its socket binds, then
+#: prints which of the modules named on the command line are loaded.
+_BOOT_PROBE = """\
+import json, sys
+from aiohttp import web
+from kiro_crew.dashboard import routes
+routes.register_all(web.Application())
+print(json.dumps({name: name in sys.modules for name in sys.argv[1:]}))
+"""
+
+
+def test_the_lazy_writing_style_owner_declares_every_name_it_binds() -> None:
+    """The install compares the declaration only with an owner it finds loaded, so this
+    loads the owner and compares, as for ``kiro_crew.cli``'s lazy owner."""
+    owner = importlib.import_module(_WRITING_STYLE_OWNER)
+    bound = {name for name, value in vars(owner).items() if _facade_mirror._indexable(name, value)}
+    assert set(members._LAZY_OWNERS[_WRITING_STYLE_OWNER]) == bound
+
+
+def test_route_registration_leaves_the_writing_style_modules_unloaded(tmp_path: Path) -> None:
+    """The handler and its record module load on the first writing style request."""
+    env = dict(os.environ)
+    src = str(Path(members.__file__).resolve().parents[3])
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH", "")) if p)
+    env["KIROCREW_HOME"] = str(tmp_path / "crew")
+    env["KIROCREW_PROFILE"] = "standalone"
+    names = [FACADE, _WRITING_STYLE_OWNER, "kiro_crew.member_writing_style"]
+    out = subprocess.run(
+        [sys.executable, "-c", _BOOT_PROBE, *names],
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        **UTF8_TEXT,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {
+        FACADE: True,
+        _WRITING_STYLE_OWNER: False,
+        "kiro_crew.member_writing_style": False,
+    }

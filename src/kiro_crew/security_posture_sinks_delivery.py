@@ -926,4 +926,10 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Bot's stdio facade before it reaches the server, the scrub the built-in "
         "channel posts get.",
     ),
+    (
+        "Writing-style rewrite responses",
+        "dashboard/handlers/member_restyle.py",
+        "The rewritten draft passes the context-aware credential redactor after the "
+        "post-answer admission check and before the route returns JSON.",
+    ),
 )

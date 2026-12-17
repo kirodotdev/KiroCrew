@@ -335,6 +335,23 @@ reply style like every other chat. Only you can write a Bot's Focus; empty
 text removes it. (This section was called Soul before; what you saved there
 is kept.)
 
+Each Bot can also keep your **writing style**, in the crew editor's Writing style
+section: a short description of how you write, up to 2,000 characters, and up to
+three example lines you wrote, 40 to 280 characters each (put placeholders in
+place of names, numbers and links). Nothing is read from your messages; you write
+it yourself. With **Use my writing style** on, when the Bot drafts an email or a
+message you will send under your own name, it passes the draft to its
+`restyle_as_owner` tool, and you get the draft back in your style. The rewrite
+runs in a separate step with no tools, which sends the description, the examples
+and the draft to the model; the Bot sees only the rewritten text. It works only
+in the Bot's own chat, on a message you sent there, while no channel is linked to
+that chat and no one else wrote in it, on a Crew only you use. Anywhere else, the
+Bot keeps its own draft. Off, the description is kept and not used; **Delete**
+removes it, and deleting the Bot removes it too. Only the owner of the computer
+the gateway runs on can see or change a Bot's writing style, and it is never
+exported with the Bot. A Bot's chat that is already open picks up the switch
+change on its next turn.
+
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes
 back to showing the agent name. A name another Bot already shows is
