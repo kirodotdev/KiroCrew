@@ -22521,6 +22521,8 @@
   },
   "desktopAgent": {
     "ask": "问问 {{productName}}",
+    "open_ask_app": "打开",
+    "open_ask_app_failed": "无法打开“问问 {{productName}}”",
     "turn_on": "开启",
     "panel": {
       "steps": "步骤",

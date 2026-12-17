@@ -23048,6 +23048,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} से पूछो",
+    "open_ask_app": "खोलो",
+    "open_ask_app_failed": "“{{productName}} से पूछो” नहीं खुल सका",
     "turn_on": "चालू करो",
     "panel": {
       "steps": "चरण",

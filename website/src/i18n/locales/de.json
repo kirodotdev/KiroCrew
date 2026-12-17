@@ -23048,6 +23048,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} fragen",
+    "open_ask_app": "Öffnen",
+    "open_ask_app_failed": "„{{productName}} fragen“ konnte nicht geöffnet werden",
     "turn_on": "Einschalten",
     "panel": {
       "steps": "Schritte",

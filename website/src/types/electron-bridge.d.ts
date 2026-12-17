@@ -267,8 +267,14 @@ declare global {
   interface DesktopAgentAPI {
     getConfig: () => Promise<DesktopAgentConfig>
     setConfig: (cfg: { enabled?: boolean; hotkey?: string }) => Promise<{ ok: boolean; error: DesktopAgentConfigError }>
+    /** Start the Ask app nested in this app, as a Dock click does. Resolves
+     *  whether it opened. Absent in an app that predates it. */
+    openAskApp?: () => Promise<boolean>
     /** The shortcut was pressed; the panel decides what it means. */
     onShortcut: (cb: () => void) => () => void
+    /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
+     *  stop. Absent in an app that predates it. */
+    onSummon?: (cb: () => void) => () => void
     /** What the panel is doing, for the tray Stop item and the shortcut.
      *  Resolves true once the app has applied it, false when it refused it
      *  (the panel's document went away while it waited, or the app's gate

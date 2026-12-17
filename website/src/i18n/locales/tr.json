@@ -23048,6 +23048,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} uygulamasına sorun",
+    "open_ask_app": "Aç",
+    "open_ask_app_failed": "“{{productName}} uygulamasına sorun” açılamadı",
     "turn_on": "Aç",
     "panel": {
       "steps": "Adımlar",

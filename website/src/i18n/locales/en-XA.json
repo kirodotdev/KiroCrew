@@ -21485,6 +21485,8 @@
   },
   "desktopAgent": {
     "ask": "[Àşķ {{productName}} ······]",
+    "open_ask_app": "[Øþèñ ······]",
+    "open_ask_app_failed": "[Çøùĺð ñøţ øþèñ Àşķ {{productName}} ·················]",
     "turn_on": "[Ţùŕñ øñ ···········]",
     "panel": {
       "steps": "[Şţèþş ········]",

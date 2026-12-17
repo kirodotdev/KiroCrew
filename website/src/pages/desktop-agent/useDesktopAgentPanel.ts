@@ -724,6 +724,13 @@ export function useDesktopAgentPanel() {
     void startListening()
   }, [focusField, startListening, setVoiceSetupOpen])
 
+  /** What `startInput` does in typing mode, in either mode: the field. */
+  const focusRequest = useCallback(() => {
+    setError('')
+    setVoiceSetupOpen(false)
+    focusField()
+  }, [focusField, setVoiceSetupOpen])
+
   const setMode = useCallback((next: DesktopAgentInputMode) => {
     setModeState(next)
     safeSetItem(INPUT_MODE_STORAGE_KEY, next)
@@ -762,8 +769,22 @@ export function useDesktopAgentPanel() {
     startInput()
   }, [stop, stopVoice, startInput, summonNow])
 
-  // The app's shortcut, and a stop the shell sent.
+  // The Ask app's click (`kirocrew://ask`, which the shell sends on its own
+  // channel, never as the shortcut). Any program on the Mac can open that
+  // link, so it records the summon and puts the keys in the field, in either
+  // input mode: it never opens the microphone, whose endpointing would send
+  // what it heard, and never sends or stops. While listening or during a run
+  // the panel only shows, which the shell already did.
+  const onSummon = useCallback(() => {
+    if (liveRef.current || listeningRef.current) return
+    void summonNow()
+    setSummons(n => n + 1)
+    focusRequest()
+  }, [focusRequest, summonNow])
+
+  // The app's shortcut, the Ask app's summon, and a stop the shell sent.
   useEffect(() => bridge?.onShortcut(onShortcut), [bridge, onShortcut])
+  useEffect(() => bridge?.onSummon?.(onSummon), [bridge, onSummon])
   useEffect(() => bridge?.onShellStop(stopLocally), [bridge, stopLocally])
 
   // What the panel is doing, for the tray Stop item and the shortcut's meaning.

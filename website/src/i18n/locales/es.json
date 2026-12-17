@@ -23575,6 +23575,8 @@
   },
   "desktopAgent": {
     "ask": "Pregúntale a {{productName}}",
+    "open_ask_app": "Abrir",
+    "open_ask_app_failed": "No se pudo abrir «Pregúntale a {{productName}}»",
     "turn_on": "Activar",
     "panel": {
       "steps": "Pasos",

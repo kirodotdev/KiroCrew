@@ -22521,6 +22521,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}}에게 질문",
+    "open_ask_app": "열기",
+    "open_ask_app_failed": "‘{{productName}}에게 질문’을 열 수 없습니다",
     "turn_on": "켜기",
     "panel": {
       "steps": "단계",
