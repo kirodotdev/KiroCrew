@@ -512,6 +512,9 @@ async def _observe_board(
         await _fire(svc, board, item_id, batch=True)
     remote_dispatch: bool | None = None
     for item_id, status in reported:
+        if item_id in risen:
+            # Pushed once above, through the window; a second push would cut it short.
+            continue
         if remote_dispatch is None and status.strip() in WORK_REMOTE_DISPATCH_STATUSES:
             # Only a preview status pays for the config read, and off the loop: it is
             # file I/O, and every other report decides without it.

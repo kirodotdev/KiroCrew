@@ -266,6 +266,8 @@ to back cost one wake. The wake names counts and numbers, never the paths:
 The rows are on the item as `deliverables` (`{seq, ref, at}`, newest first, at most
 10) in `work_ledger_read` with `item_id=<id>` (not in `compact`); a row whose `seq`
 is in the wake's range is new, and a lower one was named by an earlier wake. A
+`not_held=<n>` on the line counts new numbers missing from the item's rows: a path
+reported again under a newer `seq`, or rows past the 10-row cap. A
 report adds rows and never clears them; a path reported again moves to the front
 under a new `seq`. More than 10 entries, an empty one, or one that is neither an
 absolute path nor a URL is refused whole (`field_too_long` or `invalid_value`),

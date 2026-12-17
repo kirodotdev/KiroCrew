@@ -968,18 +968,22 @@ def stall_brief(
     return text
 
 
-def deliverable_brief(*, item_id: str, new: int, first_seq: int, last_seq: int, status: str) -> str:
+def deliverable_brief(
+    *, item_id: str, new: int, first_seq: int, last_seq: int, status: str, not_held: int = 0
+) -> str:
     """Text for a wake about files or links the worker reported as asked-for output.
 
     Any status, ``progress`` included: the person asked for the file, so it must not
     wait for the worker's next waking report. Counts and ``seq`` numbers only, never
     the paths, for the reason :func:`wake_brief` gives; the conductor reads the rows
     with ``work_ledger_read(item_id=<id>)``, where ``seq`` in this range marks the new
-    ones.
+    ones. *not_held* counts unseen ``seq`` numbers missing from the item's rows (a path
+    reported again, or rows past the item's cap), so a conductor knows a gap is there.
     """
     rows = f"seq={first_seq}" if first_seq == last_seq else f"seq={first_seq}-{last_seq}"
+    gap = f" not_held={not_held}" if not_held > 0 else ""
     return (
-        f"[work-ledger wake] item={item_id} deliverable new={new} {rows} "
+        f"[work-ledger wake] item={item_id} deliverable new={new} {rows}{gap} "
         f"status={status or '(unset)'}"
     )
 

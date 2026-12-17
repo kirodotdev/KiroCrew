@@ -124,6 +124,17 @@ def test_later_wakes_on_the_item_never_re_announce_old_deliverables(clock, monke
     ]
 
 
+def test_rows_past_the_cap_before_a_tick_are_counted_on_the_wake(clock):
+    item_id = _bound_item()
+    many = [f"/tmp/shots/{n}.png" for n in range(WORK_MAX_DELIVERABLES)]
+    _report(item_id, clock, summary="ten shots", deliverables=many)
+    _report(item_id, clock, summary="one more", deliverables=["/tmp/shots/x.png"])
+    assert _briefs(item_id) == [
+        f"[work-ledger wake] item={item_id} deliverable new=10 seq=2-11 not_held=1 "
+        "status=progress"
+    ]
+
+
 def test_a_plain_progress_report_does_not_wake(clock):
     item_id = _bound_item()
     _report(item_id, clock, summary="working")
@@ -194,3 +205,26 @@ def test_the_push_names_an_item_whose_deliverable_seq_rose():
     # A delta carrying only it_0, whose row rose; it_1 is held.
     assert risen(board(3), order=["it_0", "it_1"]) == ["it_0"]
     assert registry.seqs["b"] == {"it_0": 3, "it_1": 2}
+
+
+def test_a_waking_report_that_adds_a_deliverable_pushes_once_through_the_window(monkeypatch):
+    """The risen ``seq`` push is the item's only push, so the window is not cut short."""
+    import asyncio
+
+    fired: list[tuple[str, bool]] = []
+
+    async def _fake_fire(svc, board, item_id="", *, batch=False):
+        fired.append((item_id, batch))
+        return "loop-1"
+
+    monkeypatch.setattr(conductor_wake, "_fire", _fake_fire)
+    monkeypatch.setattr(conductor_wake, "work_ledger_loop_id", lambda svc, board: "loop-1")
+    conductor_wake.reset_for_tests()
+    row = {"item_id": "it_1", "status": "progress", "last_report_at": "t1", "deliverables": []}
+    first = [("it_1", "t1", "progress")]
+    asyncio.run(conductor_wake._observe_board(None, "b", first, None, None, {"it_1": 0}))
+    moved = {**row, "status": "question", "last_report_at": "t2"}
+    items = conductor_wake._board_items({"items": [moved]})
+    asyncio.run(conductor_wake._observe_board(None, "b", items, None, None, {"it_1": 1}))
+    conductor_wake.reset_for_tests()
+    assert fired == [("it_1", True)]

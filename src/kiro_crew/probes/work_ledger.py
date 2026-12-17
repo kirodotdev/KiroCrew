@@ -657,6 +657,7 @@ class WorkLedgerProbe(irq.Probe):
                     item_id=item.item_id,
                     new=len(fresh),
                     first_seq=min(fresh),
+                    not_held=(newest - last) - len(fresh),
                     last_seq=newest,
                     status=item.status or "",
                 ),
