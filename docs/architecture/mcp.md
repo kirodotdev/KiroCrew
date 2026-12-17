@@ -6852,7 +6852,7 @@ is remembered for the life of the process (`kiro_cli.note_tools_list_refusal`), 
 later spawn keeps the servers resident, a warm-pool process started before it is
 discarded at claim, and the dashboard's one-shot rebuild of the refused conversation
 therefore starts its process with the full list. One case is not covered: with the
-Runtime Fabric on (off by default; chat runtime sharing follows it), the rebuilt conversation can be
+chat runtime sharing on (the Runtime Fabric preview, or the ACP runtime sharing preview with Runtime Fabric off; both off by default), the rebuilt conversation can be
 placed on a shared process that started before the refusal and still defers. On Crew's
 own KAS engine bundle (a spawn whose program sits under `<data home>/engines/kas` or the desktop app's
 staged engine copy),

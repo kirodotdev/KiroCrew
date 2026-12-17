@@ -598,7 +598,7 @@ length are bucket attributes, because the preset takes no histograms.
 | `kirocrew.voice.tts.replies` | `provider`, `outcome` (`ok` / `cancelled` / `busy` / `invalid` / `unavailable` / `sandbox_refused` / `error`), `first_audio` (`lt_500ms` … `gt_5s` / `none`) |
 
 The chat runtime sharing group (`src/kiro_crew/metrics/chat_runtime_share.py`)
-answers whether the `runtime_fabric` preview, which chat runtime sharing follows, is ready to be on by default:
+answers whether chat runtime sharing (the `runtime_fabric` preview, or the `chat_runtime_sharing` preview with Runtime Fabric off) is ready to be on by default:
 who changed the setting (it takes effect at the next gateway start), what it saved, whether a shared chat's turn starts later, and
 how many chats one crash takes down. Adoption is
 `kirocrew.inventory.config.toggle{key=preview_chat_runtime_sharing}`. `tenants` is
