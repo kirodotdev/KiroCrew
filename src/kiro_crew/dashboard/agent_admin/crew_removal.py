@@ -168,6 +168,7 @@ async def _remove_goal_check_ins(
     Returns the names of the jobs removed, or ``None`` when the removal failed.
     """
     removed: list[str] = []
+    removed_ids: list[str] = []
     try:
         from kiro_crew.dashboard import goal_reminder
         from kiro_crew.members import member_slug
@@ -191,6 +192,11 @@ async def _remove_goal_check_ins(
                 crons.remove_job, job.id, actor=actor, source="agent.delete"
             ):
                 removed.append(job.name or job.id)
+                removed_ids.append(job.id)
+        # A run still going is stopped, as a Schedule delete stops it, before its file goes.
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, removed_ids)
         # The files those jobs ran are the gateway's own copies of the page's scripts.
         await asyncio.to_thread(page_refresh.remove_scripts, slug)
         return removed

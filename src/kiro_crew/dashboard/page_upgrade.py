@@ -37,6 +37,19 @@ def _book_path() -> Path:
     return data_home() / BOOK_NAME
 
 
+def _read_book_strict() -> dict[str, int]:
+    """The book for a rewrite: a missing file reads as empty, any other failure raises,
+    so a transient read error never publishes an empty book over the real one."""
+    try:
+        text = _book_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{BOOK_NAME} does not hold an object")
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int)}
+
+
 def _read_book() -> dict[str, int]:
     try:
         raw = json.loads(_book_path().read_text(encoding="utf-8"))
@@ -106,7 +119,7 @@ def mark_noted(slug: str, version: int) -> None:
 
     try:
         with _BOOK_LOCK:
-            book = _read_book()
+            book = _read_book_strict()
             book[slug] = int(version)
             atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")
     except Exception:

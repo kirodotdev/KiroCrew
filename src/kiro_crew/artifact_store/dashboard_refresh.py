@@ -15,7 +15,7 @@ The rules enforced here, every one a refusal in :func:`_refuse`'s shape:
 * ``every_min`` is an integer from :data:`MIN_EVERY_MIN` to :data:`MAX_EVERY_MIN`;
 * ``script`` is Python source of at most :data:`MAX_SCRIPT_BYTES` bytes that defines
   ``def refresh(ctx)``, and passes the same body scan a ``cron_add`` script gets
-  (``mcp_cron_vet._vet_script_contents``).
+  (``mcp_cron._vet_script_contents``).
 
 A package with no ``refresh`` (or an empty list) is stored without the key, so it
 canonicalizes to exactly the bytes it did before refresh scripts existed.
@@ -74,7 +74,7 @@ def _takes_ctx_alone(args: ast.arguments) -> bool:
 def validate_refresh(raw: Any) -> list[dict[str, Any]]:
     """The canonical ``refresh`` list (sorted by ``type``), or raise saying why not."""
     from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
-    from kiro_crew.mcp_cron_vet import _vet_script_contents
+    from kiro_crew.mcp_cron import _vet_script_contents
 
     if not isinstance(raw, list):
         raise _refuse(REFRESH_KEY, f"must be a list, got {type(raw).__name__}")

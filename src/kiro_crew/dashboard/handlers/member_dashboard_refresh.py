@@ -58,6 +58,13 @@ def _wait_s(presses: dict[str, float], slug: str, now: float) -> int:
     return max(0, int(PRESS_FLOOR_S - (now - last) + 0.999))
 
 
+def _scrub(text: str) -> str:
+    """*text* with credentials and exfiltration URLs masked."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+
 def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Each refresh entry of the page in force, with its latest record's times.
 
@@ -114,12 +121,13 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
         out.append(
             {
                 "type": entry["type"],
-                "label": labels.get(entry["type"]) or entry["type"],
+                # The label is the Bot's own text: scrubbed like any value it wrote.
+                "label": _scrub(labels.get(entry["type"]) or entry["type"]),
                 "every_min": entry["every_min"],
                 "at": row.get("at") or None,
                 "stale_after": row.get("stale_after") or None,
                 "failed_at": row.get("failed_at") or None,
-                "last_error": row.get("last_error") or None,
+                "last_error": _scrub(str(row["last_error"])) if row.get("last_error") else None,
             }
         )
     return out

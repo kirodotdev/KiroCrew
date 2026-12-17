@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from kiro_crew.dashboard import page_refresh
 
@@ -91,6 +94,9 @@ class _Store:
         self.n = 0
         self.removed: list[str] = []
 
+    def raise_if_store_unreadable(self) -> None:
+        return None
+
     async def list_jobs_async(self, include_disabled: bool = False) -> list[_StoredJob]:
         return list(self.jobs)
 
@@ -112,8 +118,10 @@ class _Store:
             f"j{self.n}",
             managed_by,
             kw["script"],
-            kw["member_id"],
+            # The store keeps its own resolved id for the Bot, never the name it was given.
+            f"id-{kw['member_id']}",
             _Schedule(every_secs=kw["every_secs"]),
+            enabled=kw.get("enabled", True),
         )
         self.jobs.append(job)
         return job
@@ -141,7 +149,7 @@ def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch,
     assert job.managed_by == page_refresh.managed_key("ada-bot", "ci")
     assert job.schedule.every_secs == 600
     path = job.script.rsplit(":", 1)[0]
-    assert path.rsplit("/", 1)[-1].startswith("ci_") and open(path).read() == _SRC
+    assert Path(path).name.startswith("ci_") and open(path).read() == _SRC
     # A restart (or a second apply of the same version) changes nothing.
     assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
         "kept": 1,
@@ -175,7 +183,7 @@ def test_a_new_version_keeps_an_unchanged_script_and_replaces_a_changed_one(
     (job,) = store.jobs
     assert job.schedule.every_secs == 1800
     left = list((tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir())
-    assert [p.name for p in left] == [job.script.rsplit(":", 1)[0].rsplit("/", 1)[-1]]
+    assert [p.name for p in left] == [Path(job.script.rsplit(":", 1)[0]).name]
     assert left[0].read_text() == _SRC + "# v5\n"
 
 
@@ -261,3 +269,21 @@ def test_two_syncs_install_the_newer_version_whatever_order_they_resume_in(
 
     asyncio.run(both())
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "tickets")]
+
+
+def test_an_unreadable_store_stops_the_sync_before_any_file_goes(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    folder = tmp_path / "crons" / "dashboard-refresh" / "ada-bot"
+    before = sorted(p.name for p in folder.iterdir())
+
+    def unreadable() -> None:
+        raise OSError("crons.json does not parse")
+
+    store.raise_if_store_unreadable = unreadable  # type: ignore[method-assign]
+    _applied(monkeypatch, tmp_path, 4, [])  # a template adopted
+    with pytest.raises(OSError):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert sorted(p.name for p in folder.iterdir()) == before
+    assert len(store.jobs) == 1

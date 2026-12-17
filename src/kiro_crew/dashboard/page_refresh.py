@@ -261,6 +261,9 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     }
     prefix = f"{MANAGED_PREFIX}{slug}:"
     jobs = await refresh_jobs(crons, slug)
+    # An unreadable store lists as empty: that is a failure, not "no jobs", and going
+    # on would drop files that jobs still in the store run.
+    crons.raise_if_store_unreadable()
     kept: set[str] = set()
     paused: set[str] = set()
     removed: list[str] = []
@@ -287,7 +290,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     for type_name, (script, every_secs) in sorted(wanted.items()):
         if type_name in kept:
             continue
-        job = await crons.add_managed_job_async(
+        await crons.add_managed_job_async(
             managed_key(slug, type_name),
             name=f"Dashboard refresh: {label or slug} {type_name}"[:200],
             message=f"Refresh the {type_name} data on {label or slug}'s Dashboard page.",
@@ -298,9 +301,10 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             hide_in_chat=True,
             persistent_session=False,
             minimal_context=True,
+            # Stored paused from its first write, so no press or Heartbeat can run it
+            # between an add and a separate pause.
+            enabled=type_name not in paused,
         )
-        if type_name in paused:
-            await crons.enable_job_async(job.id, False)
         counts["added"] += 1
     # Last, so a sync that fails above leaves every file a remaining job still runs.
     await asyncio.to_thread(_drop_unused_scripts, slug, entries)
@@ -311,10 +315,9 @@ def _bot_slugs() -> dict[str, str]:
     """``{slug: member}`` for every Bot with a DM binding. Blocking file IO."""
     from kiro_crew import member_records
     from kiro_crew import members as members_mod
-    from kiro_crew.members_parts.member_space import DM_BINDINGS_DIR_NAME
 
     out: dict[str, str] = {}
-    root = member_records.records_dir(DM_BINDINGS_DIR_NAME)
+    root = member_records.records_dir(members_mod.DM_BINDINGS_DIR_NAME)
     if not root.is_dir():
         return out
     for entry in sorted(root.glob("*.json")):
@@ -338,7 +341,10 @@ async def sync_all(crons: Any) -> None:
     if crons is None:
         return
     bots = await asyncio.to_thread(_bot_slugs)
-    for job in await crons.list_jobs_async(include_disabled=True):
+    jobs = await crons.list_jobs_async(include_disabled=True)
+    # An unreadable store lists as empty; going on would decide from nothing.
+    crons.raise_if_store_unreadable()
+    for job in jobs:
         managed = getattr(job, "managed_by", "")
         if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
             continue

@@ -38,10 +38,13 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   })
   const [waitUntil, setWaitUntil] = useState(0)
   const [now, setNow] = useState(() => Date.now())
+  // From the time the answer arrived, and cleared by a fresh answer of 0: a cached
+  // wait from before the tab was left must not hold the button past the server's.
   useEffect(() => {
     const wait = state.data?.wait_s ?? 0
-    if (wait > 0) setWaitUntil(Date.now() + wait * 1000)
-  }, [state.data?.wait_s])
+    setWaitUntil(wait > 0 ? state.dataUpdatedAt + wait * 1000 : 0)
+    setNow(Date.now())
+  }, [state.data?.wait_s, state.dataUpdatedAt])
   useEffect(() => {
     if (waitUntil <= now) return
     const id = window.setTimeout(() => setNow(Date.now()), Math.min(1000, waitUntil - now))

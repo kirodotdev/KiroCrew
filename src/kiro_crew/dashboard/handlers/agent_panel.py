@@ -149,6 +149,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_check,
         _record_refusal,
         _resolve_dashboard_caller,
+        _sync_refresh,
         _template_matches,
         _template_on_screen,
         _templates_for_agent,
