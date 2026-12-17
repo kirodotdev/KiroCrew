@@ -20,8 +20,9 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping, NamedTuple
 
+from kiro_crew.kas_workflows import asks
 from kiro_crew.kas_workflows import router_answers as _r_answers
-from kiro_crew.kas_workflows import asks, router_base, wire
+from kiro_crew.kas_workflows import router_base, wire
 from kiro_crew.kas_workflows.router_base import PendingApproval
 from kiro_crew.kas_workflows.step_identity import with_chat_session_rules
 
@@ -637,8 +638,11 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     _note_turn_boundary(self, session_id, slot_key, update)
     kind, call_id = update.get("sessionUpdate"), update.get("toolCallId")
     # An id over the cap keys nothing, as a call with no id: a cut prefix could be another's.
-    kept = isinstance(call_id, str) and len(call_id) <= asks.MAX_ID_CHARS
-    key = (session_id, call_id) if kept else None
+    key = (
+        (session_id, call_id)
+        if isinstance(call_id, str) and len(call_id) <= asks.MAX_ID_CHARS
+        else None
+    )
     ended = kind == "tool_call_update" and update.get("status") in ("completed", "failed")
     # Every end of the call leaves the record: a failed or refused call, a replayed one.
     turn = self._person_calls.pop(key, None) if ended and key is not None else None
