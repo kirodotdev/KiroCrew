@@ -436,7 +436,7 @@ no-answer reply (`router_gate._run_refusal`).
    that cannot be undone unless a live YOLO reaches the chat for the run (never
    for a run step 8 judges as Normal) or
    nobody drives the chat (an app's chat no person has opened, `slot.unattended`,
-   read when the step asks) or a monitor's self-wake turn started the run
+   read when the mode is, as step 8 says) or a monitor's self-wake turn started the run
    (`_directive_self_wake`, read when the turn's `run_workflow` call is read, or
    when the run is first seen if its call was not, and kept in memory until Kiro
    Crew restarts: a step of such a run reattached after a restart, or of an ended
@@ -452,7 +452,12 @@ no-answer reply (`router_gate._run_refusal`).
    per step and 512 step sessions) allows it once.
 8. The chat's approval mode decides the rest: Trust (or a process-wide override)
    allows, Trust reads allows only a read-only shell command that runs no git, and
-   Normal holds. An unknown chat or an unreadable mode holds. The `gateway
+   Normal holds. An unknown chat or an unreadable mode holds. The mode is read
+   once per request, after step 6's PreToolUse hooks have run
+   (`router_gate._step_refusal`), and that one reading decides the question
+   before a cloud command that cannot be undone, whether step 7's grant applies,
+   and this step's approval: a mode changed while the hooks run, either way,
+   applies to that request. The `gateway
    --approval yolo` grant reaches a step only as it reaches its chat's turns
    (`yolo_reaches`, [cli.md](cli.md)), with the run's own origin in place of the
    turn's: the router keeps, from the run's first notification, whether a channel

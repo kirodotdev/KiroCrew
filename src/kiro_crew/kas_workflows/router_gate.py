@@ -144,8 +144,8 @@ async def _step_refusal(
     event: Any = None,
     fire_hooks: bool = True,
     identity: tuple[Any, str | None] | None = None,
-) -> tuple[str | None, bool, Any, bool]:
-    """Judge a step's request: ``(refusal, held, identity event, soft only)``.
+) -> tuple[str | None, bool, Any, bool, tuple[str, str] | None]:
+    """Judge a step's request: ``(refusal, held, identity event, soft only, mode)``.
 
     A step of a run a Dashboard card's turn started, and any step while the switch
     is off, is refused before anything else (:func:`_run_refusal`). Then the
@@ -154,24 +154,26 @@ async def _step_refusal(
     screen, then the tool gate. A refusal rejects the request; ``held`` keeps it for
     a person, and ``soft only`` says only the question before a cloud command that
     cannot be undone holds it (``policy.StepGate.soft_only``). A check that raises
-    refuses.
+    refuses. ``mode`` is the chat's mode (:func:`_run_mode`), read once after the
+    gate's hooks have run: it decides whether that question holds the request
+    (:func:`_soft_confirm_asks`), and the caller's grant and approval use it too.
     """
     refused = await _run_refusal(self, owner[0])
     if refused:
-        return refused, False, event, False
+        return refused, False, event, False, None
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", False, None, False
+            return "identity: the step's request was not kept", False, None, False, None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", False, None, False
+            return f"identity: {why}", False, None, False, None
     try:
         reason = await asyncio.to_thread(self._input_screen, event, params)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
         reason = "the tool-input screen could not run"
     if reason:
-        return f"input screen: {reason}", False, event, False
+        return f"input screen: {reason}", False, event, False, None
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -191,25 +193,29 @@ async def _step_refusal(
             chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
-            soft_confirm_asks=_soft_confirm_asks(self, owner[0]),
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", False, event, False
+        return "tool gate: the tool gate could not run", False, event, False, None
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", False, event, False
-    return None, verdict.held, event, verdict.held and verdict.soft_only
+        return f"tool gate: {verdict.refusal}", False, event, False, None
+    mode = _run_mode(self, owner[0])
+    held = verdict.held and not (verdict.soft_only and not _soft_confirm_asks(self, owner[0], mode))
+    return None, held, event, held and verdict.soft_only, mode
 
 
-def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
+def _soft_confirm_asks(
+    self: KasWorkflowRouter, workflow_id: str, mode: tuple[str, str] | None
+) -> bool:
     """Whether a step of *workflow_id* asks its person before a cloud command that cannot be undone.
 
     As the turn that started the run would ask (``tool_approval``'s soft confirm): yes
     unless nobody drives the chat (its unattended reader, an app's chat no person has
     opened), a monitor's self-wake turn started the run (kept with the run until
-    Kiro Crew restarts, :class:`RunStart`), or a live YOLO reaches this run's steps
-    (:func:`_yolo_reaches_run`, never for a run a job's wake turn with no YOLO
-    started). A chat with no mode reader, or a reader that raises, asks.
+    Kiro Crew restarts, :class:`RunStart`), or *mode*, the request's one reading of
+    :func:`_run_mode`, says a live YOLO reaches this run's steps (never for a run a
+    job's wake turn with no YOLO started). A chat with no mode reader, or a reader
+    that raises, asks.
     """
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
@@ -224,7 +230,7 @@ def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
     except Exception:  # noqa: BLE001 -- an unreadable reader asks
         logger.debug("chat unattended state unreadable for %s", slot_key, exc_info=True)
         return True
-    return not _yolo_reaches_run(self, workflow_id)
+    return mode is None or mode[1] != "yolo"
 
 
 def _yolo_reaches_run(self: KasWorkflowRouter, workflow_id: str) -> bool:
@@ -260,16 +266,17 @@ def _run_mode(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, str] | No
 
 async def _recheck_refusal(
     self: KasWorkflowRouter, approval: PendingApproval
-) -> tuple[str | None, bool]:
+) -> tuple[str | None, bool, tuple[str, str] | None]:
     """Every admission check again on a held step, before the sweep or a person allows it.
 
     The operator's rules may have changed since it was held. The identity event
     admission built is judged again (its caches may be gone by now); the
     PreToolUse hooks are not fired a second time. A held step that kept no event
-    cannot be judged, and refuses.
+    cannot be judged, and refuses. Returns ``(refusal, held, mode)``, *mode* the
+    chat's mode read once after the checks (:func:`_step_refusal`).
     """
     if approval.gate_event is None:
-        return "identity: the step's identity was not kept", False
+        return "identity: the step's identity was not kept", False, None
     command = approval.raw_command
     if command is not None:
         try:
@@ -278,15 +285,15 @@ async def _recheck_refusal(
             logger.warning("workflow step screen failed; rejecting", exc_info=True)
             reason = "the deny-rule screen could not run"
         if reason:
-            return f"deny rule: {reason}", False
-    refusal, held, _event, _soft_only = await self._step_refusal(
+            return f"deny rule: {reason}", False, None
+    refusal, held, _event, _soft_only, mode = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
         plan=approval.is_plan,
         event=approval.gate_event,
         fire_hooks=False,
     )
-    return refusal, held
+    return refusal, held, mode
 
 
 _event_command = router_base._event_command
@@ -889,7 +896,8 @@ async def recheck_pending(
         if not approve and mode == self._decided_under.get(key):
             continue  # nothing changed since this one was last judged
         self._decided_under[key] = mode
-        refusal, held = await self._recheck_refusal(approval)
+        # ``judged``, the mode read once after the checks, decides the rest.
+        refusal, held, judged = await self._recheck_refusal(approval)
         if self._pending.get(key) is not approval or key in self._answering:
             # Answered, or a person began answering it, meanwhile: not
             # decided here, so a later sweep may still decide it.
@@ -910,9 +918,9 @@ async def recheck_pending(
                 approval.raw_command,
             )
             continue
-        if not approve or mode != router_base.MODE_TRUST:
+        if not approve or judged is None or judged[0] != router_base.MODE_TRUST:
             continue  # held: only a change that approved its chat's held calls approves it
-        if approval.gate_held and not _yolo_reaches_run(self, approval.workflow_id):
+        if approval.gate_held and judged[1] != "yolo":
             continue  # YOLO went off while it was judged: it still waits for the person
         self._pending.pop(key, None)
         self._sweeping[key] = approval
@@ -925,6 +933,7 @@ async def recheck_pending(
                 approval.raw_command,
                 approval.options,
                 approval.title,  # redacted before its cap, as every audit's is
+                judged,
                 approval.gate_event,
             )
         finally:

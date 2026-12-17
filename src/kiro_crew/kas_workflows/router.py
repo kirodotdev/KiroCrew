@@ -819,8 +819,9 @@ class KasWorkflowRouter:
             return
         # The chat turn's identity and checks, once, before the request can be
         # granted, auto-approved or held: every allow path starts here, a plan
-        # handoff's included (router_gate).
-        refusal, gate_held, gate_event, soft_held = await self._step_refusal(
+        # handoff's included (router_gate). ``judged`` is the chat's mode read once
+        # after its hooks: the hold, the grant and the approval all follow it.
+        refusal, gate_held, gate_event, soft_held, judged = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
         # The switch read again: the gate's hooks can run for seconds.
@@ -851,7 +852,7 @@ class KasWorkflowRouter:
             not hold
             and not gate_held
             and await self._auto_approve(
-                claim, owner, command, options, _redact(full_title), gate_event
+                claim, owner, command, options, _redact(full_title), judged, gate_event
             )
         ):
             return
@@ -886,7 +887,7 @@ class KasWorkflowRouter:
             claim=claim,
         )
         self._pending[approval.key] = approval
-        self._decided_under[approval.key] = self._current_mode(owner[0])
+        self._decided_under[approval.key] = judged[0] if judged is not None else None
         self.revision += 1
         self._announce(approval.key, "plan" if is_plan else "approval", owner[0], owner[1])
 
@@ -914,19 +915,21 @@ class KasWorkflowRouter:
         command: str | None,
         options: tuple[Mapping[str, str], ...],
         title: str,
+        judged: tuple[str, str] | None,
         event: Any = None,
     ) -> bool:
         """Answer a screened step under its chat's approval mode, if that mode allows it.
 
-        True when the request was answered here; False leaves it for a person.
+        *judged* is the mode the request's judgement read once after its hooks
+        (``router_gate._step_refusal``), never read again here. True when the
+        request was answered here; False leaves it for a person.
         Every doubt -- an unknown chat, a reader that raises, no allow-once
         option, a command the name-grant check refuses, a log write that fails
         -- lands on False, so the cost of a wrong guess is one more prompt.
         """
         workflow_id, node_id = owner
         slot_key = self.slot_of(workflow_id)
-        judged = _r_gate._run_mode(self, workflow_id)
-        if judged is None:
+        if judged is None or slot_key is None:
             return False
         mode, reason = judged
         if mode == MODE_TRUST:
@@ -950,7 +953,6 @@ class KasWorkflowRouter:
         if not await _r_gate._names_granted(self, command, event):
             logger.info("workflow step not auto-approved: the name-grant check refused it")
             return False
-        assert slot_key is not None  # a reader was found under it
         if claim is None or not claim.owed():
             return False  # stopped meanwhile: no approval row for it
         try:
@@ -1064,7 +1066,7 @@ class KasWorkflowRouter:
         if allowed:
             # A person's allow meets every admission check again, as the sweep
             # does: a rule added while the step waited still refuses it.
-            refusal, _held = await self._recheck_refusal(approval)
+            refusal, _held, _mode = await self._recheck_refusal(approval)
             if self._pending.get(key) is not approval:
                 raise KasWorkflowError("That approval is no longer waiting.")
             if refusal:
