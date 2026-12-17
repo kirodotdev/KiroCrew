@@ -30,7 +30,6 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import time
 from copy import copy
@@ -110,6 +109,7 @@ from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_sess
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
+from kiro_crew.mcp_gateway.manager_http_regrant import revoked_on_failed_start
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -267,34 +267,6 @@ def _close_abandoned_new(
     _ABANDONED_NEW_CLOSES.add(task)
     task.add_done_callback(_ABANDONED_NEW_CLOSES.discard)
     task.add_done_callback(lambda _t: finish(session_id))
-
-
-def revoked_on_failed_start(start: Any) -> Any:
-    """*start* as it is, or with the switch on inside the fabric's grant revoke.
-
-    The HTTP front's grants exist only with the runtime fabric on
-    (``mcp_gateway.http_session.revoke_on_failed_start``); off, the start runs as on
-    main. Read per call, so a start never chooses at import.
-    """
-
-    @functools.wraps(start)
-    async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
-        if runtime_fabric_on():
-            from kiro_crew.mcp_gateway.http_session import (  # noqa: PLC0415 -- on only
-                revoke_on_failed_start,
-            )
-
-            return await revoke_on_failed_start(start)(runtime, *args, **kwargs)
-        return await start(runtime, *args, **kwargs)
-
-    # Name the wrapper's code after the method, as the start's other wrappers do
-    # (``mcp_reattempt.retried_over_loopback``): a coroutine's repr prints it.
-    code = wrapper.__code__  # type: ignore[attr-defined]
-    if hasattr(code, "co_qualname"):
-        wrapper.__code__ = code.replace(  # type: ignore[attr-defined]
-            co_name=start.__name__, co_qualname=start.__code__.co_qualname
-        )
-    return wrapper
 
 
 @runtime_session_start
@@ -549,11 +521,9 @@ async def create_session(
             # of exactly the session token; stamp them when the priority can
             # reach the stub without a second env pair.
             if runtime_fabric_on():
-                from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
-                    placed_pooled_servers,
-                )
+                from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
 
-                spec_side, pooled = await placed_pooled_servers(
+                spec_side, pooled = await fabric.placed_pooled_servers(
                     self, pooled, agent or self._agent, start_priority, session_key or ""
                 )
                 turn_timing.lap("prep", "stamp_session_origin")
@@ -710,11 +680,9 @@ async def create_session(
         registry_pointers=kas_extras.hoist_registry_pointers,
     )
     if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
-        # KAS shares a stdio server two sessions declare identically: each session's own
-        # differ (``kas_mcp_session_scope``) and carry its lists now (``kas_mcp_list_ask``).
-        from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415 -- on only
+        from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
 
-        kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
+        kas_agents, mcp_servers = await fabric.scoped_kas(kas_agents, mcp_servers, session_key)
         turn_timing.lap("prep", "scoped_current")
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
@@ -886,8 +854,6 @@ async def create_session(
         # right after the answer (the rest of session setup is not what the
         # gate protects), on a timeout by the collector that now owns the
         # request, on any other failure here.
-        # With the runtime fabric off, the loop's one gate, as before the
-        # per-runtime gate existed (``runtime_start.session_start_gate``).
         if bg_runtime_start:
             gate = await runtime_start.bg_runtime_session_start_gate()
         elif runtime_fabric_on():

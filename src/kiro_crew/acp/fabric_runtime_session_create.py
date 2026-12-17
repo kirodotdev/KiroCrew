@@ -36,3 +36,16 @@ async def placed_pooled_servers(
     pooled = drop_crew_spec_side(pooled, spec_side)
     pooled = await stamp_session_origin(pooled, agent, start_priority, session_key)
     return spec_side, pooled
+
+
+async def scoped_kas(
+    kas_agents: list[dict[str, Any]] | None, mcp_servers: list[Any], session_key: str
+) -> tuple[list[dict[str, Any]] | None, list[Any]]:
+    """KAS's custom agents and the array, each session's own lists carried now.
+
+    KAS shares a stdio server two sessions declare identically: each session's own
+    differ (``kas_mcp_session_scope``) and carry its lists now (``kas_mcp_list_ask``).
+    """
+    from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415 -- patch seam
+
+    return await scoped_current(kas_agents, mcp_servers, session_key)

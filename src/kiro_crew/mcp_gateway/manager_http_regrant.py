@@ -4,12 +4,14 @@
 bound to :func:`reconcile_http_grants` and :func:`replay_bindings_when_ready` in the
 class body; this owner holds the bodies. With the runtime fabric off the replay is
 main's body and nothing here loads an HTTP front module; on, the replay and the
-spawn carry the loopback front (``http_session``, ``http_listener``).
+spawn carry the loopback front (``http_session``, ``http_listener``). The ACP
+session starts take :func:`revoked_on_failed_start` from here, under the same switch.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -130,3 +132,31 @@ def note_spawned(socket_path: str, process: Any) -> None:
         from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
 
         http_listener.note_spawned(socket_path, process.pid)
+
+
+def revoked_on_failed_start(start: Any) -> Any:
+    """*start* as it is, or with the switch on inside the fabric's grant revoke.
+
+    The HTTP front's grants exist only with the runtime fabric on
+    (``mcp_gateway.http_session.revoke_on_failed_start``); off, the start runs as on
+    main. Read per call, so a start never chooses at import.
+    """
+
+    @functools.wraps(start)
+    async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway.http_session import (  # noqa: PLC0415 -- on only
+                revoke_on_failed_start,
+            )
+
+            return await revoke_on_failed_start(start)(runtime, *args, **kwargs)
+        return await start(runtime, *args, **kwargs)
+
+    # Name the wrapper's code after the method, as the start's other wrappers do
+    # (``mcp_reattempt.retried_over_loopback``): a coroutine's repr prints it.
+    code = wrapper.__code__  # type: ignore[attr-defined]
+    if hasattr(code, "co_qualname"):
+        wrapper.__code__ = code.replace(  # type: ignore[attr-defined]
+            co_name=start.__name__, co_qualname=start.__code__.co_qualname
+        )
+    return wrapper
