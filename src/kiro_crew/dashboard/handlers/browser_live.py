@@ -129,36 +129,47 @@ def _owned_session_key(request: web.Request, body: dict[str, Any]) -> str | None
     return key if owns_live_key(request.app["state"], key) else None
 
 
-def owns_live_key(state: Any, key: str) -> bool:
-    """Whether *key*, a normalized hub key, is a slot of *state* or a sub-agent one started.
+def live_key_slot(state: Any, key: str) -> str:
+    """The slot of *state* that owns *key*, a normalized hub key, or "".
 
-    A sub-agent browses under its own key, ``subagent_<id>`` (``live_session_key`` of
-    ``subagent:<id>``), so its card is drawn in the chat that started it, and the
-    person answers its asks and takes over there. The chat is the run's spawn-tree
-    root, read from the run the manager holds in memory, never on disk, and mapped
-    to the tab that shows it (a cron chat's is ``cron-<id>``).
+    A slot owns its own key. A sub-agent browses under its own key, ``subagent_<id>``
+    (``live_session_key`` of ``subagent:<id>``), so its card is drawn in the chat
+    that started it, and the person answers its asks and takes over there. That
+    chat is the run's spawn-tree root, read from the run the manager holds in
+    memory, never on disk, and mapped to the tab that shows it (a cron chat's is
+    ``cron-<id>``).
     """
     slots = getattr(state, "_slots", None) or {}
     if key in slots:
-        return True
+        return key
     if not key.startswith(_SUBAGENT_LIVE_PREFIX):
-        return False
+        return ""
     agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
     info = agents.get(key[len(_SUBAGENT_LIVE_PREFIX) :])
     root = getattr(info, "root_session_key", "") or getattr(info, "parent_session_key", "")
     if not isinstance(root, str) or not root:
-        return False
+        return ""
     slot = dashboard_slot_key(root)
-    return bool(slot) and slot in slots
+    return slot if slot and slot in slots else ""
+
+
+def owns_live_key(state: Any, key: str) -> bool:
+    """Whether *key* is a slot of *state* or a sub-agent one started (:func:`live_key_slot`)."""
+    return bool(live_key_slot(state, key))
 
 
 Action = Callable[[LiveHub, str, dict[str, Any]], Awaitable[dict[str, Any] | web.Response]]
 
 
 def _slot_app(request: web.Request, key: str) -> str:
-    """The app that owns *key*'s slot, or "" for a person's own chat."""
-    slots = getattr(request.app["state"], "_slots", None) or {}
-    return str(getattr(slots.get(key), "_app", "") or "")
+    """The app that owns *key*'s slot, or "" for a person's own chat.
+
+    A sub-agent's key answers for the slot that started it, so its view is
+    refused while that app is off, as the slot's own is.
+    """
+    state = request.app["state"]
+    slots = getattr(state, "_slots", None) or {}
+    return str(getattr(slots.get(live_key_slot(state, key)), "_app", "") or "")
 
 
 def _turned_off_app(app: str) -> str:
@@ -194,11 +205,19 @@ async def end_live_view(hub: LiveHub, key: str) -> None:
 
 
 async def end_app_browser_views(state: Any, app: str) -> None:
-    """End the live view of every slot *app* owns, as the app is turned off."""
+    """End the live view of every slot *app* owns, and of the sub-agents they started."""
     hub = get_live_hub()
     slots = getattr(state, "_slots", None) or {}
     for key, slot in list(slots.items()):
         if str(getattr(slot, "_app", "") or "") == app:
+            await end_live_view(hub, key)
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    for run_id in list(agents):
+        key = f"{_SUBAGENT_LIVE_PREFIX}{run_id}"
+        if hub.get(key) is None:
+            continue  # it never browsed
+        owner = slots.get(live_key_slot(state, key))
+        if str(getattr(owner, "_app", "") or "") == app:
             await end_live_view(hub, key)
 
 

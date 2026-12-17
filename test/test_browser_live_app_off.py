@@ -278,3 +278,45 @@ async def test_a_refused_route_also_clears_every_tabs_mark(app_on: dict[str, boo
         )
     assert status == 403
     assert hub.get(APP_SLOT).visible_tabs == set() and not hub.get(APP_SLOT).visible
+
+
+def _child_of_app_slot(app: web.Application) -> str:
+    """A sub-agent run the app's slot started; answers its hub key."""
+    run = SimpleNamespace(parent_session_key=f"dashboard:{APP_SLOT}", root_session_key="")
+    app["state"].subagents = SimpleNamespace(_agents={"a1": run})
+    return "subagent_a1"
+
+
+async def test_a_sub_agent_of_an_off_apps_slot_is_refused_as_the_slot_is(
+    app_on: dict[str, bool],
+) -> None:
+    app = _app()
+    child = _child_of_app_slot(app)
+    await _live(child)
+    hub = lh.get_live_hub()
+    app_on["bvtest"] = True
+    async with TestClient(TestServer(app)) as client:
+        status, _ = await _post(client, "/api/browser/input/claim", {"session_key": child})
+        assert status == 200 and hub.in_control(child)
+        app_on["bvtest"] = False
+        status, body = await _post(
+            client, "/api/browser/live/ack", {"session_key": child, "seq": 1}
+        )
+    assert status == 403 and body["code"] == "app_disabled"
+    assert not hub.in_control(child)
+
+
+async def test_turning_the_app_off_ends_the_views_of_the_sub_agents_its_slots_started() -> None:
+    app = _app()
+    child = _child_of_app_slot(app)
+    own_run = SimpleNamespace(parent_session_key=f"dashboard:{OWN_CHAT}", root_session_key="")
+    app["state"].subagents._agents["b2"] = own_run
+    app["state"].subagents._agents["c3"] = own_run  # never browsed
+    await _live(child)
+    await _live("subagent_b2")
+    hub = lh.get_live_hub()
+    assert await hub.claim(child) and await hub.claim("subagent_b2")
+    await mod.end_app_browser_views(app["state"], "bvtest")
+    assert not hub.in_control(child)
+    assert hub.in_control("subagent_b2")  # a person's own chat's run is untouched
+    assert hub.get("subagent_c3") is None

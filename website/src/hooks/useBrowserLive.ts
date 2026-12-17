@@ -342,6 +342,8 @@ class BrowserLiveStore {
   private handBackDrains = new Map<string, Set<() => Promise<unknown> | null>>()
   /** A hand-back note or choice whose release failed, so the bar that comes back shows it again. */
   private handBackDrafts = new Map<string, { turnId: string; said: BrowserHandbackSaid }>()
+  /** A sub-agent's key -> the chat slot that started it, where its hand-back notes go. */
+  private noteSlots = new Map<string, string>()
   /** Injected for tests; production uses the facade's methods. */
   private writes = {
     ack: (k: string, seq: number, stream: string) => api.browserLiveAck(k, seq, stream) as Promise<unknown>,
@@ -762,10 +764,12 @@ class BrowserLiveStore {
   private async sendNote(sessionKey: string, text: string): Promise<void> {
     let status = 'unknown'
     let reason = ''
+    // A sub-agent's note goes to the chat that started it, never to a chat of its own key.
+    const slot = this.noteSlots.get(sessionKey) ?? sessionKey
     // Spoken at the send, as the composer's own send is.
-    announceSentIn(sessionKey, text)
+    announceSentIn(slot, text)
     try {
-      const receipt = (await this.writes.chat(sessionKey, text)) as { status?: unknown; reason?: unknown } | null
+      const receipt = (await this.writes.chat(slot, text)) as { status?: unknown; reason?: unknown } | null
       status = typeof receipt?.status === 'string' ? receipt.status : 'unknown'
       reason = typeof receipt?.reason === 'string' ? receipt.reason : ''
     } catch (e) {
@@ -775,7 +779,7 @@ class BrowserLiveStore {
     // Kept where the person will find it: the composer on screen for this slot,
     // else a mounted composer's drafts, else the stored drafts (a direct write to
     // storage under a mounted chat page would be overwritten by its own copy).
-    const saved = keepInComposer(sessionKey, text) !== 'lost'
+    const saved = keepInComposer(slot, text) !== 'lost'
     // Only a refusal proves nothing ran: a transport error can follow a request the
     // gateway already took (the connection reset before the answer came back).
     // A draft the browser would not store (storage full) leaves the notice as the
@@ -785,6 +789,13 @@ class BrowserLiveStore {
       ? i18nT(failed ? 'appSdk.browserView.note_not_sent_not_saved' : 'appSdk.browserView.note_not_saved', { note: text })
       : i18nT(failed ? 'appSdk.browserView.note_not_sent' : 'appSdk.browserView.note_unconfirmed')
     this.failControl(sessionKey, new Error(reason ? `${message} ${reason}` : message))
+  }
+
+  /** Send *sessionKey*'s hand-back notes no agent op took to *slot* instead: a
+   *  sub-agent's card, whose run browses under its own key, names the chat that
+   *  started it. The pair never changes, so it is kept for the page's life. */
+  routeNotes(sessionKey: string, slot: string): void {
+    if (slot && slot !== sessionKey) this.noteSlots.set(sessionKey, slot)
   }
 
   /** What the bar holds right now (the note as typed, untrimmed), kept here so
@@ -947,6 +958,7 @@ class BrowserLiveStore {
     this.frameListeners.clear()
     this.handBackDrains.clear()
     this.handBackDrafts.clear()
+    this.noteSlots.clear()
     this.notify()
   }
 }
