@@ -33,6 +33,8 @@ describe('ContentRenderer plain text preview', () => {
     const box = getByTestId('plain-text-preview')
     expect(box.textContent).toBe(NOTE)
     expect(box.className).toContain('whitespace-pre-wrap')
+    // Each line resolves its own direction, so RTL punctuation stays at the end.
+    expect(box.className).toContain('[unicode-bidi:plaintext]')
   })
 
   it('matches the extension in any case', () => {

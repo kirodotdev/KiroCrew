@@ -221,7 +221,9 @@ export const ContentRenderer = memo(function ContentRenderer({
       {!isRichType && !editing && isMarkdown && (
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
           {isPlainText(filePath) ? (
-            <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words">
+            // `unicode-bidi: plaintext`: each line picks its own direction, so a
+            // right-to-left line keeps its punctuation at its end.
+            <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">
               {displayContent.split('\n').map((line, i) => (
                 <Fragment key={i}>
                   {i > 0 && '\n'}
