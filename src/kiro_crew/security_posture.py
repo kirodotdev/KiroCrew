@@ -720,7 +720,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # same strings for the same records. The two claude owners hold the
         # substitution-retry warning and the compaction-notice title that
         # client_start and client_usage scrubbed before they moved there.
-        "acp/client_claude_session.py",
+        "acp/client_claude_session_reissue.py",
         "acp/client_claude_turn.py",
         "acp/client_lifecycle.py",
         "acp/client_mcp_array.py",

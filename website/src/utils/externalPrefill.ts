@@ -88,7 +88,8 @@ type Reviewer = (slotKey: string, run: () => unknown, text: string) => boolean
 // page's embedded chat and the routed one), so each takes only a send for the slot
 // it shows and each removes only its own.
 const reviewers: Reviewer[] = []
-let confirmedSlot: string | null = null
+// The slot and the exact text the person confirmed; a send passes only with both.
+let confirmed: { slot: string; text: string } | null = null
 
 /** Registers a mounted review dialog; the newest one showing the slot asks. Returns its removal. */
 export function addExternalPrefillReviewer(next: Reviewer): () => void {
@@ -101,22 +102,26 @@ export function addExternalPrefillReviewer(next: Reviewer): () => void {
 
 export function passExternalPrefillReview(slots: readonly (string | null)[], run: () => unknown, text = ''): boolean {
   const slot = slots.find(s => s !== null && marked.has(s)) ?? null
-  if (slot === null || confirmedSlot === slot) return true
+  if (slot === null) return true
+  // A confirmed send passes only with the text the dialog showed; text that changed
+  // under the open dialog (dictation, a widget) is held and asked again.
+  if (confirmed !== null && confirmed.slot === slot && confirmed.text === text) return true
   // With no mounted dialog showing this slot, the send is refused rather than sent unreviewed.
   for (let at = reviewers.length - 1; at >= 0; at--) if (reviewers[at](slot, run, text)) break
   return false
 }
 
-/** Run `run` as the confirmed send for `slotKey`: its synchronous review check passes. */
-export function runConfirmedExternalPrefill<T>(slotKey: string, run: () => T): T {
-  confirmedSlot = slotKey
-  try { return run() } finally { confirmedSlot = null }
+/** Run `run` as the confirmed send of `text` for `slotKey`: its synchronous review
+ *  check passes only while the composer still holds that text. */
+export function runConfirmedExternalPrefill<T>(slotKey: string, run: () => T, text: string): T {
+  confirmed = { slot: slotKey, text }
+  try { return run() } finally { confirmed = null }
 }
 
 export function __resetExternalPrefillForTests(): void {
   marked.clear()
   externalPending = null
-  confirmedSlot = null
+  confirmed = null
   emit()
 }
 registerModuleStateReset(__resetExternalPrefillForTests)

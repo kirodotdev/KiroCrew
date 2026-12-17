@@ -12,6 +12,7 @@ import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
 import { isOwnerOnlyRefusal } from '../crewApiError'
+import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
 /** The profile card's Export toggles (rfc-crewmate-share.md §5.3). */
@@ -742,24 +743,37 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
+    // With the Crew API data preview on, the record and its goal and key-result writes
+    // go to the Crew API Owner routes, which serve the same handlers under
+    // `/v1/crew/owner/bots/{slug}/goals`, so the bodies are the same. A Shared Crew
+    // teammate is not the owner, so an Owner route refuses them `owner_only` (before
+    // anything is written) and the call goes to the `/api` route. Off: `/api` only.
     memberGoals: (() => {
       const base = (slug: string) => '/api/members/' + encodeURIComponent(slug) + '/goals'
+      const owner = (slug: string) => '/v1/crew/owner/bots/' + encodeURIComponent(slug) + '/goals'
       const q = (member: string) => '?member=' + encodeURIComponent(member)
+      /** `call` on the Owner route while the preview is on, else (or on `owner_only`) on `/api`. */
+      const via = (slug: string, call: (root: string) => Promise<Response>) => {
+        if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return call(base(slug)).then(j) as Promise<MemberGoals>
+        return call(owner(slug))
+          .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? call(base(slug)) : r))
+          .then(j) as Promise<MemberGoals>
+      }
       return {
-        get: (slug: string, member: string) => fetch(base(slug) + q(member)).then(j) as Promise<MemberGoals>,
+        get: (slug: string, member: string) => via(slug, (root) => fetch(root + q(member))),
         /** Add a goal (no goal_id) or replace goal `goalId`'s text, `expected` being the text it replaces. */
         setGoal: (slug: string, member: string, text: string, goalId?: string, expected?: string) =>
-          put(base(slug) + '/long-term', goalId ? { member, long_term: text, goal_id: goalId, expected } : { member, long_term: text }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => put(root + '/long-term', goalId ? { member, long_term: text, goal_id: goalId, expected } : { member, long_term: text })),
         removeGoal: (slug: string, member: string, id: string) =>
-          del(base(slug) + '/items/' + encodeURIComponent(id) + q(member)).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => del(root + '/items/' + encodeURIComponent(id) + q(member))),
         restoreGoal: (slug: string, member: string, id: string) =>
-          post(base(slug) + '/items/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => post(root + '/items/' + encodeURIComponent(id) + '/restore', { member })),
         setKeyResults: (slug: string, member: string, items: { id?: string; text: string; target: string; current?: string; goal_ids?: string[] }[], expected?: { text: string; target: string }[]) =>
-          put(base(slug) + '/key-results', { member, items, expected }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => put(root + '/key-results', { member, items, expected })),
         removeKeyResult: (slug: string, member: string, id: string) =>
-          del(base(slug) + '/key-results/' + encodeURIComponent(id) + q(member)).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => del(root + '/key-results/' + encodeURIComponent(id) + q(member))),
         restoreKeyResult: (slug: string, member: string, id: string) =>
-          post(base(slug) + '/key-results/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => post(root + '/key-results/' + encodeURIComponent(id) + '/restore', { member })),
         setSchedules: (slug: string, member: string, changes: Partial<GoalSchedules>) =>
           put(base(slug) + '/schedules', { member, ...changes }).then(j) as Promise<MemberGoals>,
         /** The Usage section's period sums (a read beside the goals GET, not under it). */

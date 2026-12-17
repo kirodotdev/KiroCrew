@@ -1021,8 +1021,10 @@ def route_key(request: web.Request) -> tuple[str, str] | None:
         return None
     from kiro_crew.agent_url_path import B64_ROUTE_ALIASES
 
-    # A base64url crew route is the same route as its path-form twin: one
-    # template for the card step, its memory line and its undo guard.
+    # A base64url crew route is the same route as its path-form twin, and a Crew API
+    # Owner twin the same as its /api route: one template for the card step, its
+    # memory line and its undo guard.
+    template = catalog.OWNER_TWIN_ROUTE_ALIASES.get(template, template)
     return (key[0], B64_ROUTE_ALIASES.get(template, template))
 
 

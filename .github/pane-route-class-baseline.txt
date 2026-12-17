@@ -40,6 +40,8 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
+DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
 DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
@@ -609,6 +611,8 @@ POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
+POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
+POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
 POST /v1/files
@@ -643,3 +647,5 @@ PUT /api/members/{slug}/goals/schedules
 PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
+PUT /v1/crew/owner/bots/{slug}/goals/key-results
+PUT /v1/crew/owner/bots/{slug}/goals/long-term

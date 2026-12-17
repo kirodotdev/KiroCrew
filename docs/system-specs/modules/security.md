@@ -1051,7 +1051,8 @@ from another process (`kirocrew config set` in a terminal) both refuses a gatewa
 window it lands in, as before, and drops the gateway's earlier entries until its next save.
 A cron script or command run refused that way runs once more from the start
 (`cron_script_procs._once_more_after_a_config_save`), and so does the launch of the command
-cron shell probe (`cron_script_procs._run_sandboxed_once_more_after_a_config_save`).
+cron shell probe (`cron_script_procs._run_sandboxed_once_more_after_a_config_save`) and an
+`aws` CLI call through either chokepoint (`cloud.aws.run_aws`, `deploy.engine.run_aws`).
 `sandbox.refused_by_config_save` answers
 yes only when the launcher left its mark that it stopped before the exec (one byte on a pipe
 named by `KIROCREW_LAUNCH_REFUSED_FD`, which the exec closes, so a started command cannot write
@@ -8767,7 +8768,7 @@ with no server name whose title is `mcp__<server>__<tool>` (claude sends no
 `_meta.kiro`, so its MCP calls carry only that title) gets the same three
 spellings from `mcp_title_to_ref`, the last-`__` split the governance ceilings
 use: a server named `npm__playwright` serving `click` reads back correctly, a
-tool name holding `__` does not. claude-agent-acp 0.113.0 titles the call
+tool name holding `__` does not. claude-agent-acp 0.115.0 titles the call
 `<server>: <tool>` (0.107.0 wrote the `mcp__` name), so the gate also carries the
 `mcp__<server>__<tool>` name the call's `tool_call` frame stated
 (`ToolCall.stated_mcp_name`, read from the permission event's `harness_tool_id`,

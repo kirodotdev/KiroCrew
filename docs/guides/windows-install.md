@@ -401,8 +401,9 @@ tells your own programs from an agent's
 ([dashboard token auth](../system-specs/modules/dashboard-token-auth.md)). An
 unconfined agent, a KAS chat's shell included, can read that secret. The same
 process can read the data folder's other secrets directly, so the sign-in route
-is not the only way to an owner credential. These opt-ins narrow it; none is on
-by default:
+is not the only way to an owner credential. Those secrets include the browser
+daemon's IPC token and Kiro's browser profile. These opt-ins narrow it; none is
+on by default:
 
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence

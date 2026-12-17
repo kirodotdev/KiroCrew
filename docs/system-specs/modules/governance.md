@@ -1659,9 +1659,10 @@ table's `use_subagent` row). A request with no target cannot be checked against 
 `agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
 with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
 `allow: ["*"]` included, it is permitted as before. Claude Code asks about no sub-agent call
-by itself, so while the policy, or the profile the session's key and agent resolve to when it
-starts, would refuse such a request, a claude session's settings carry an `ask` rule for
-`Agent` and `Task` that brings the call to the gate (claude-code-provider.md).
+by itself, so while the policy, or the profile the session's key and agent resolve to with or
+without the app that owns the session, would refuse such a request when it starts, a claude
+session's settings carry an `ask` rule for `Agent` and `Task` that brings the call to the gate
+(claude-code-provider.md).
 
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
@@ -2225,8 +2226,8 @@ with no app or surface fallback (an unloaded store denies). A caller that alread
 resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
-(`kas_workflows/policy.py`); the messaging and browse asks below also call it, to
-find the agents that have a `task` profile.
+(`kas_workflows/policy.py`); the messaging, browse and memory-writes asks below also
+call it, to find the agents that have a `task` profile.
 
 `capabilities.messaging` at the gateway's send and edit routes combines the two
 differently. The first ask resolves the caller's app or surface profile as above;
@@ -2241,7 +2242,11 @@ thread's with no tab open, gets no second ask. `capabilities.browse` at the star
 every browser op (`browser_ops.run_browser_op`) asks the same agents the same way
 (`browser_harness.governance.agents_deny_browse`, fail-closed like every gateway
 browse check); a refusal there ends that op only, and the browser goes on serving other
-chats.
+chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
+`pinned_memory`'s `remember_and_pin` asks the same agents the same way
+(`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
+degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
+`dashboard:ui` key) is not asked.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2692,7 +2697,7 @@ read-your-writes should add it deliberately, with its own tests.
   the canonical identity a rule is written against rather than a broader form of
   it. A server-only identity never satisfies auto-approval. **Stated name.** A
   harness that sends no identity and titles an MCP call `<server>: <tool>`
-  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  (claude-agent-acp 0.115.0) keeps the `mcp__<server>__<tool>` name only on its
   `tool_call` frame. For a call with no server the gate asks about
   that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
   title, so an `mcp` ceiling binds a server Crew did not place; one more title
@@ -2849,7 +2854,9 @@ read-your-writes should add it deliberately, with its own tests.
   deny must DROP that client, not just skip a start call, so nothing can reconnect
   it later);
   durable memory writes in
-  `mcp_core._vet_memory_writes_governance` (at `learn_add`); script-hook
+  `mcp_core._vet_memory_writes_governance` (at `learn_add`, `learn_update` and
+  `pinned_memory`'s `remember_and_pin`; an agent's own `task` profile at the gateway,
+  see "Profile resolution + binding"); script-hook
   execution in `hooks._script_hooks_capability_denied` (at `run_script_hook`,
   asking `events:<event>` so the row's inner `events` list can name the trigger
   events a hook may fire on; an unnamed list permits every event; then
