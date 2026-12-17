@@ -4272,6 +4272,12 @@ ask the user to open the session in the main window without starting a handoff.
 With no project selected, the cwd resolver uses `dashboard.terminal.cwd` when set,
 otherwise the server's `HOME`, otherwise `/`. The Windows ConPTY opener additionally
 uses `os.path.expanduser("~")` if that unrequested default is not a directory.
+cmd.exe refuses a network-share (UNC) working directory and starts in its system
+folder, so a cmd terminal on a share folder starts in its drive-letter spelling when
+a drive letter of this logon session is mapped to that folder or one above it
+(`chat_folders_paths._drive_spelling`). Kiro Crew maps no letter itself; with none
+mapped, cmd gets the share and prints a notice that it may not have started in the
+project (`terminal_shell._CMD_UNC_NOTICE`). Other shells start in the share as given.
 The starting-directory label does not refer to the agent profile or promise a
 home directory.
 A requested directory that is missing or cannot be checked is reported after the
