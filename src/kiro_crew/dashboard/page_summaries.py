@@ -155,7 +155,7 @@ def due(
                 continue
         # The floor counts ATTEMPTS, so a failing model call or write is not retried
         # on every refresh tick.
-        at = last.get("tried", last.get("at"))
+        at = last.get("tried")  # model calls only: a write-back or a note spends none
         if isinstance(at, (int, float)) and now - at < FLOOR_S:
             continue
         out.append((summary, inputs, digest))
@@ -224,6 +224,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
             return 0
+        names = frozenset(str(summary["name"]) for summary in summaries)
         latest = await asyncio.to_thread(latest_records, slot)
         if latest is None:
             return 0
@@ -243,13 +244,13 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 logger.warning("page summary %r: its inputs do not fit one prompt", summary["name"])
                 text = _over_budget_text(chars)
             else:
-                await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time())
+                await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
                 text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
             if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
                 continue
-            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), text)
+            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), text, names)
             ran += 1
         return ran
     except Exception:
@@ -261,24 +262,36 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
 _BOOK_LOCK = threading.Lock()
 
 
-def _mark(slug: str, name: str, digest: str, at: float, text: str) -> None:
+def _rows(book: dict[str, Any], slug: str, names: frozenset[str]) -> dict[str, Any]:
+    """Bot *slug*'s rows in *book*, holding only the applied summaries' *names*: a
+    renamed or removed summary leaves the book, so it holds at most four rows a Bot."""
+    rows = book.get(slug)
+    rows = {k: v for k, v in rows.items() if k in names} if isinstance(rows, dict) else {}
+    book[slug] = rows
+    return rows
+
+
+def _mark(slug: str, name: str, digest: str, at: float, text: str, names: frozenset[str]) -> None:
     """Record that *name*'s inputs *digest* were summarized at *at* as *text*, from a
     strict read. The text is kept so a record that leaves the fold is written back."""
     with _BOOK_LOCK:
         book = _read_book_strict()
-        prior = (book.get(slug) or {}).get(name)
+        rows = _rows(book, slug, names)
+        prior = rows.get(name)
+        row: dict[str, Any] = {"hash": digest, "at": at, "text": text}
         # The floor's clock moves only on a model call (_mark_attempt): a write-back
         # or an over-budget note spends no call.
-        tried = prior.get("tried", at) if isinstance(prior, dict) else at
-        book.setdefault(slug, {})[name] = {"hash": digest, "at": at, "tried": tried, "text": text}
+        if isinstance(prior, dict) and "tried" in prior:
+            row["tried"] = prior["tried"]
+        rows[name] = row
         _write_book(book)
 
 
-def _mark_attempt(slug: str, name: str, at: float) -> None:
+def _mark_attempt(slug: str, name: str, at: float, names: frozenset[str]) -> None:
     """Record that *name* was attempted at *at*, keeping its last summarized hash."""
     with _BOOK_LOCK:
         book = _read_book_strict()
-        row = book.setdefault(slug, {}).setdefault(name, {})
+        row = _rows(book, slug, names).setdefault(name, {})
         row["tried"] = at
         _write_book(book)
 
@@ -331,6 +344,19 @@ def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
         "crew_key": agent_panel.crew_key(member),
     }
     return bool(crew_log_emit.on_dashboard_custom(unit, entry, timeout=5.0))
+
+
+def forget(slug: str) -> None:
+    """Drop Bot *slug*'s rows from the book, when the Bot is deleted. Blocking IO.
+
+    TOTAL: an unreadable book is left as it is, logged, and the delete goes on."""
+    try:
+        with _BOOK_LOCK:
+            book = _read_book_strict()
+            if book.pop(slug, None) is not None:
+                _write_book(book)
+    except Exception:
+        logger.warning("page summaries: %s's book rows could not be dropped", slug, exc_info=True)
 
 
 def schedule(state: Any, slug: str, member: str, slot: str) -> None:

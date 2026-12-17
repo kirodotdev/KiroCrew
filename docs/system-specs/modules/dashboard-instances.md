@@ -173,7 +173,10 @@ with its own `at`. A type with no record yet, unchanged inputs and a failed call
 record nothing; the raw fields stay script-fed. A summary name may not hold `__`, which
 the record door reserves for app records. The book keeps each summary's text, so a
 summary record that leaves the fold (evicted, or overwritten by another writer) over
-unchanged inputs is written back with no model call. Inputs over `MAX_INPUT_CHARS`
+unchanged inputs is written back with no model call. Its rows are bounded: each write
+keeps only the applied summaries' names, and deleting a Bot drops its rows
+(`page_summaries.forget`). Only a model call moves the floor's clock, so a write-back
+or an over-budget note does not delay the next real summary. Inputs over `MAX_INPUT_CHARS`
 (8000 JSON characters) are never cut: the summary's record says they were not
 summarized and how large they are. A tick that arrives during a Bot's run makes that
 run read the fold once more when it ends, so a record that landed meanwhile is

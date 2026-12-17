@@ -37,3 +37,13 @@ async def test_a_first_save_with_summaries_and_no_refresh_is_refused(monkeypatch
         body = await resp.json()
     assert resp.status == 400 and "not refresh types" in body["error"]
     assert store.records == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_summary_on_a_stored_page_names_summaries_not_widgets(monkeypatch, store):
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, _package_body())).status == 200  # no refresh, no widgets
+        resp = await _save(client, {**_package_body(), "summaries": _SUMMARY})
+        body = await resp.json()
+    assert resp.status == 400 and "not refresh types" in body["error"]
+    assert "widgets" not in body["error"] and "send summaries too" in body["error"]

@@ -204,6 +204,10 @@ async def _remove_goal_check_ins(
             await end_removed_runs(crons, removed_ids)
         # The files those jobs ran are the gateway's own copies of the page's scripts.
         await asyncio.to_thread(page_refresh.remove_scripts, slug)
+        from kiro_crew.dashboard import page_summaries
+
+        # Its summaries' hashes and texts go with it, so the book holds live Bots only.
+        await asyncio.to_thread(page_summaries.forget, slug)
         return removed
     except Exception:
         logger.warning(

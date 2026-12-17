@@ -915,6 +915,14 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         try:
             return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
         except ArtifactValidationError as exc:
+            # Named by the key that refused, so the fix it names is the one that helps.
+            if str(exc).startswith("dashboard package: summaries"):
+                raise ArtifactValidationError(
+                    f"{exc}. Send refresh with the types your summaries read, or send "
+                    "summaries too; nothing was written"
+                ) from None
+            if not widgets:
+                raise
             raise ArtifactValidationError(
                 f"this save would break the widgets your stored package holds ({exc}). "
                 "Keep the fields they bind in model.types, or change the widgets with "

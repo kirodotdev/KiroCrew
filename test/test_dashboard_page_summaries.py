@@ -222,3 +222,22 @@ def test_inputs_over_the_budget_say_so_on_the_page(wired) -> None:
     assert wired["calls"] == []  # no model call
     assert wired["records"][-1].startswith("Not summarized: its data is ")
     assert _tick() == 0
+
+
+def test_an_over_budget_note_starts_no_cooldown(wired) -> None:
+    wired["latest"] = {"ci": {"data": {"log": "x" * page_summaries.MAX_INPUT_CHARS}}}
+    assert _tick() == 1 and wired["calls"] == []
+    wired["clock"].advance(60)
+    wired["latest"] = {"ci": {"data": {"state": "green"}}}
+    assert _tick() == 1 and len(wired["calls"]) == 1  # not held by the note
+
+
+def test_the_book_holds_only_the_applied_summaries_and_live_bots(wired, monkeypatch) -> None:
+    _tick()
+    renamed = {**SUMMARY, "name": "ci_status"}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [renamed])
+    wired["clock"].advance(3600)
+    _tick()
+    assert set(page_summaries._read_book()["ada-bot"]) == {"ci_status"}
+    page_summaries.forget("ada-bot")
+    assert "ada-bot" not in page_summaries._read_book()
