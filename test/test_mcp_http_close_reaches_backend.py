@@ -24,6 +24,7 @@ from mcp_http_front_helpers import hold, release
 from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_listener, http_session, transport
+from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = [
@@ -140,12 +141,19 @@ async def test_a_refusal_at_close_reaches_the_server(tmp_path: Path, short_sock_
         element = await _element(short_sock_dir / "gw.sock", tmp_path)
         async with aiohttp.ClientSession() as http:
             session, headers, call = await _asked(http, element, log, 1)
+            # A second session keeps the shared backend attached: the last stub to leave
+            # with a call in flight makes the daemon kill it, and that races its read.
+            _, keeper_headers, keeper = await _asked(http, element, log, 2)
             async with http.delete(element["url"], headers=headers) as resp:
                 assert resp.status == 200
             await async_wait_until(lambda: _refusals(log), off_loop=True, describe=lambda: "none")
             call.cancel()
-        assert [f["id"] for f in _refusals(log)] == ["e1"]
-        assert _refusals(log)[0]["error"]["code"] == -32603
+            keeper.cancel()
+            assert [f["id"] for f in _refusals(log)] == ["e1"]
+            assert _refusals(log)[0]["error"]["code"] == -32603
+            # The last stub leaves, so the stop has no backend to wait on.
+            async with http.delete(element["url"], headers=keeper_headers) as resp:
+                assert resp.status == 200
         serve = session.serve_task
         assert serve is not None
         await asyncio.wait_for(asyncio.shield(serve), timeout=_WAIT)
@@ -163,6 +171,17 @@ async def test_a_gateway_stop_does_not_wait_the_bound_per_session(
     monkeypatch.setattr(  # flake-ok: a bound no wait here outlives
         http_front, "_SERVE_END_SECS", 3600.0
     )
+    # The stop kills the backend once its last stub leaves, so what the backend read of the
+    # refusals is a race: count the answers the daemon forwarded to it, as it wrote them.
+    sent: list[Any] = []
+    forward = Backend.forward_from_stub
+
+    async def spy(self: Any, stub_uuid: str, msg: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(msg, dict) and "error" in msg:
+            sent.append(msg.get("id"))
+        return await forward(self, stub_uuid, msg, *args, **kwargs)
+
+    monkeypatch.setattr(Backend, "forward_from_stub", spy)
     task, stop, log = await _gateway(tmp_path, short_sock_dir / "gw.sock")
     sessions: list[http_front._VirtualSession] = []
     try:
@@ -180,5 +199,5 @@ async def test_a_gateway_stop_does_not_wait_the_bound_per_session(
     finally:
         stop.set()
         await asyncio.wait_for(task, timeout=_WAIT)
-    assert sorted(f["id"] for f in _refusals(log)) == [f"e{n}" for n in range(1, 7)]
+    assert sorted(sent) == [f"e{n}" for n in range(1, 7)]
     assert all(s.serve_task is not None and s.serve_task.done() for s in sessions)
