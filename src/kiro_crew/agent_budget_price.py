@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from kiro_crew.agent_budget import _Held
+    from kiro_crew.agent_budget_records import _Held
 
 #: Measured PSS of one more active session. On a test host, workflow steps on
 #: shared engines (2 a step's engine, 8 engines, light steps): 64 at once held

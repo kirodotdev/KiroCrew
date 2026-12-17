@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conductor_grants_fabric_helpers import _shipped_history
 
 from conftest import requires_symlinks
 from kiro_crew import agent, agent_discovery, fabric_fields
@@ -230,21 +231,6 @@ def _one_line(caplog: pytest.LogCaptureFixture, filename: str) -> str:
 
 def _events(sel_events: list[dict[str, Any]], operation: str) -> list[dict[str, Any]]:
     return [e for e in sel_events if e.get("operation") == operation]
-
-
-#: The grants the Runtime Fabric ships beyond main's history, written out rather than
-#: read from the fabric's own table, so a change there is seen here instead of followed.
-_ON_ONLY_GRANTS: dict[str, frozenset[str]] = {
-    "kirocrew-conductor": frozenset({"@kirocrew-dashboard/work_grant_mcp"}),
-    "kirocrew-ledger-conductor": frozenset({"@kirocrew-dashboard/work_grant_mcp"}),
-}
-
-
-def _shipped_history(name: str, *, on: bool) -> frozenset[str]:
-    """*name*'s history (main's table, which this file pins the tuples to), plus the
-    fabric's grants when the test runs with the switch *on*."""
-    history = conductor_agents._SHIPPED_GRANT_HISTORY[name]
-    return history | _ON_ONLY_GRANTS.get(name, frozenset()) if on else history
 
 
 @pytest.fixture(params=[False, True], ids=["off", "on"])
