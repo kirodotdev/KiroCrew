@@ -939,6 +939,9 @@ The other stand-downs before the claim are settled by the same rule:
    route answers the no-session refusal.
 3. A start already in flight. The route awaits it before the claim, as a turn's claim
    joins it; a speculative claim cannot join one, and a second process would race it.
+   A start that has not begun its spawn while the boot's MCP apply is still held
+   (`live_manager.boot_apply_pending`) is cancelled instead: it can wait minutes, and
+   a turn does not wait for it either.
    The route reads `_eager_spawn_task` only for that wait and never schedules a start.
 4. The binding checks: an app slot naming a Bot, an unresolved Bot or app agent and a
    refused memory assignment (`_resolve_slot_bindings`, read on every idle launch,

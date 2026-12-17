@@ -483,6 +483,13 @@ async def resume_after_restart(state: DashboardState) -> None:
     logs them instead (:func:`log_last_stop`).
     """
     try:
+        from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
+
+        # A chat that starts before the boot's MCP apply lands runs its own copy of
+        # every routed server until it is reset, so the resume waits for it (bounded,
+        # then they start anyway). Before the records are taken: a stop during the
+        # wait leaves them for the next start.
+        await wait_for_boot_apply("the resume after restart")
         ordered = await asyncio.to_thread(take_intent_ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
         if not cut_by_update:
