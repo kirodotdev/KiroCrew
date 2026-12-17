@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Terminal,
 } from 'lucide-react'
 
@@ -37,6 +38,8 @@ function groupIcon(group: RootGroup) {
       return <Terminal size={14} className="lucide-inline" />
     case 'apps':
       return <Package size={14} className="lucide-inline" />
+    case 'customize':
+      return <SlidersHorizontal size={14} className="lucide-inline" />
     case 'settings':
       return <Cog size={14} className="lucide-inline" />
   }
@@ -122,6 +125,15 @@ export function commandBarOverlaySlotRenderer({
     switch (slot.tag) {
       case 'root': {
         const row = slot.row
+        const kind = row.status ? null : kindLabel(row, query.trim().length > 0)
+        // The alias is drawn only when the row does not already show it: a Customize
+        // tab matched by "customize" printed that word twice, as the alias and as its
+        // kind, side by side.
+        const keyword =
+          row.matchField === 'keyword' && row.matchedKeyword
+          && row.matchedKeyword.toLowerCase() !== kind?.toLowerCase()
+            ? row.matchedKeyword
+            : null
         return {
           icon: row.icon ?? groupIcon(row.group),
           title: <Highlighted text={row.title} indices={row.indices} />,
@@ -140,9 +152,9 @@ export function commandBarOverlaySlotRenderer({
                   with no highlight anywhere: typing `theme` listed settings rows whose
                   title and subtitle both lack the word, and the row offered the reader
                   no way to tell why it had matched. */}
-              {row.matchField === 'keyword' && row.matchedKeyword && (
+              {keyword && (
                 <span className="truncate text-[11px] text-muted max-w-[140px]">
-                  {row.matchedKeyword}
+                  {keyword}
                 </span>
               )}
               {/* Live state OUTRANKS the static kind label: on the one row where both
@@ -152,7 +164,7 @@ export function commandBarOverlaySlotRenderer({
                 statusAccessory(row.status)
               ) : (
                 <span className="shrink-0 text-[11px] text-muted">
-                  {kindLabel(row, query.trim().length > 0)}
+                  {kind}
                 </span>
               )}
             </>
