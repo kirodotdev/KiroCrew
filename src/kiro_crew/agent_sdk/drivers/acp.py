@@ -1119,6 +1119,20 @@ def claude_adapter_disk_version() -> str:
     return _claude_adapter_installed_version(adapter_argv)
 
 
+def claude_required_run_build() -> str:
+    """The Claude Code build the installed claude-agent-acp ships, or ``""``.
+
+    The build a required run is pinned to (``harness.claude.required_run_claude_code``):
+    the SDK's native package of the exact version the adapter's manifest names.
+    ``""`` when the adapter does not resolve or ships no such build. Blocking
+    (small file reads).
+    """
+    from kiro_crew.acp.client import _resolve_claude_acp_bin
+    from kiro_crew.acp.harness.claude import required_run_claude_code
+
+    return required_run_claude_code(_resolve_claude_acp_bin()) or ""
+
+
 def claude_adapter_version_is_below_floor(version: str) -> bool:
     """Whether a READABLE *version* is below the floor the installers pin to.
 
