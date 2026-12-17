@@ -777,6 +777,10 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, startedAt, origin: captureForkOrigin({ chat: state }) }
       state.pendingResumes = pendingResumes
       state.unresumableResume = null
+      // Recorded as the resume starts, as a switch records it: a chat page that
+      // mounts while it is pending (an open from another page) takes this as
+      // handled, so the landing takes over the tab like any off-page open.
+      if (action.meta.arg.opensTab && state.activeSlot !== action.meta.arg.key) state.lastOwnTabOpen = { slot: action.meta.arg.key, requestId: action.meta.requestId }
     })
     .addCase(resumeFromHistory.fulfilled, (state, action) => {
       const latest = action.meta.requestId === state.lastResumeRequestId
@@ -910,6 +914,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         return
       }
       if (state.pendingResumes) delete state.pendingResumes[action.meta.requestId]
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       if (action.meta.requestId !== state.lastResumeRequestId) return
       state.unresumableResume = {
         key: action.meta.arg.key,

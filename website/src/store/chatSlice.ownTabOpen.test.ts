@@ -36,13 +36,21 @@ describe('lastOwnTabOpen', () => {
     await opening
   })
 
-  it('records a resume that asks for its own tab once it takes the view', async () => {
+  it('records a resume that asks for its own tab as it starts, and keeps it when it lands', async () => {
     const store = makeStore()
     const resuming = store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
-    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+    expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Z', requestId: resuming.requestId })
     await resuming
     expect(store.getState().chat.activeSlot).toBe('Z')
     expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Z', requestId: resuming.requestId })
+  })
+
+  it('drops the record of a resume that fails', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.resumeChatSlot).mockRejectedValueOnce(new Error('gone'))
+    const store = makeStore()
+    await store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
+    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
   })
 
   it('records nothing for an open of the session already on screen', async () => {
