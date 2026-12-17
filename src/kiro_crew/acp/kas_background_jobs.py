@@ -196,6 +196,14 @@ def _turn_start_of(msg: Any) -> str | None:
     return "prompt" if kiro.get("userMessageTag") else "wake"
 
 
+def _ends_turn(update: dict[str, Any]) -> bool:
+    """Whether *update* is the engine's ``turn_end`` boundary."""
+    from kiro_crew.acp import kas_wire
+
+    boundary = kas_wire.turn_boundary(update)
+    return boundary is not None and boundary[0] == kas_wire.KIND_TURN_END
+
+
 def wake_reason(update: Any) -> str | None:
     """Kiro Crew's origin reason for a chunk of a turn KAS started, else None.
 
@@ -249,6 +257,8 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             # A prompt's turn reads any wake still queued as its own (the pre-turn
             # drain hands it the pending turn's frames), so no queued origin is left.
             bt.STORE.note_prompt_start(session_id)
+        elif _ends_turn(update):
+            bt.STORE.note_turn_end(session_id)
     except Exception:  # noqa: BLE001 -- a record is a view; the frame must still route
         logger.debug("KAS job frame not recorded", exc_info=True)
     finally:

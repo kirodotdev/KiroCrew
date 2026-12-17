@@ -408,9 +408,10 @@ UnattendedReader = Callable[[], bool]
 #: NOW; read when a run is first seen (``note_chat_session``).
 SelfWakeReader = Callable[[], bool]
 
-#: ``() -> bool``: whether the owning chat's running turn is a background job's wake
-#: that has no Trust or YOLO NOW; read when a run is first seen (``note_chat_session``).
-JobWakeReader = Callable[[], bool]
+#: ``(session_id) -> bool``: whether a background job's wake that has no Trust or YOLO
+#: runs NOW on the owning chat's KAS session *session_id*, by the frames read so far;
+#: read on the reader loop when a run is first noted (``note_chat_session``).
+JobWakeReader = Callable[[str], bool]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

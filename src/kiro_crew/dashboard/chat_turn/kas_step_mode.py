@@ -107,22 +107,31 @@ def _kas_turn_self_wake_reader(slot: Any, *, self_wake: bool) -> Callable[[], bo
     return read
 
 
-def _kas_turn_job_wake_reader(slot: Any) -> Callable[[], bool]:
-    """Whether the chat's running turn is a background job's wake with no Trust or YOLO.
+def _kas_turn_job_wake_reader(slot: Any) -> Callable[[str], bool]:
+    """Whether a background job's wake with no Trust or YOLO runs on the chat's KAS session.
 
     The rule this chat's own tool calls follow in such a turn (``tool_approval``): a
-    turn Kiro Agent started for a job (``slot._turn_kas_wake_sid``) takes neither
-    unless ``background_tasks.wake_follows_chat_mode`` holds. Read from the slot when
-    a run is first seen, since the turn's stream marks the wake after this reader is
-    noted. The router keeps the answer with each run the turn's model starts, and
-    judges that run's steps as Normal. False once no turn runs.
+    turn Kiro Agent started for a job takes neither unless
+    ``background_tasks.wake_follows_chat_mode`` holds, read when this is. The router
+    reads it on the reader loop when a run is first noted, usually at its
+    ``run_workflow`` call's first frame, with the KAS session that frame names, keeps
+    the answer with the run, and judges the run's steps as Normal.
+
+    The wake runs from the ``turn_start`` the job store took as one
+    (``kas_background_jobs.observe_frame``) to Kiro Agent's ``turn_end``
+    (``BackgroundTaskStore.in_wake_turn``), so a run started before the chat's turn
+    marks the wake, or after a Stop ended that turn while Kiro Agent's goes on, is
+    read as the wake's. The turn's own mark (``slot._turn_kas_wake_sid``, while the
+    turn runs) counts too, for a session the store no longer holds.
     """
+    from kiro_crew.agent_sdk import background_tasks as bt
     from kiro_crew.dashboard import background_tasks
 
-    def read() -> bool:
-        if getattr(slot, "turn_running", False) is not True:
-            return False
-        if not getattr(slot, "_turn_kas_wake_sid", ""):
+    def read(session_id: str) -> bool:
+        marked = getattr(slot, "turn_running", False) is True and bool(
+            getattr(slot, "_turn_kas_wake_sid", "")
+        )
+        if not marked and not (session_id and bt.STORE.in_wake_turn(session_id)):
             return False
         return not background_tasks.wake_follows_chat_mode(slot)
 

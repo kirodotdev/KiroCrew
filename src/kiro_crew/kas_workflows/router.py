@@ -1293,8 +1293,8 @@ class KasWorkflowRouter:
         ask before a cloud command that cannot be undone, as its turn does not
         (``router_gate._soft_confirm_asks``). *turn_self_wake* is read when a run is
         first seen, and a run a monitor's self-wake started does not ask either.
-        *turn_job_wake* is read then too, and a run a background job's wake with no
-        Trust or YOLO started has its steps judged as Normal (``router_gate.RunStart``).
+        *turn_job_wake* is read then too, with the frame's KAS session, and a run a job's
+        wake with no Trust or YOLO started has its steps judged as Normal (``RunStart``).
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1316,10 +1316,11 @@ class KasWorkflowRouter:
             self._slot_unattended[slot_key] = unattended
             while len(self._slot_unattended) > MAX_PARENT_SESSIONS:
                 self._slot_unattended.pop(next(iter(self._slot_unattended)))
-        for readers, reader in (
+        wake_readers: list[tuple[dict[str, Any], Any]] = [
             (self._slot_self_wake, turn_self_wake),
             (self._slot_job_wake, turn_job_wake),
-        ):
+        ]
+        for readers, reader in wake_readers:
             if reader is not None:
                 readers.pop(slot_key, None)
                 readers[slot_key] = reader

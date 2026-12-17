@@ -439,8 +439,8 @@ no-answer reply (`router_gate._run_refusal`).
    read when the step asks) or a monitor's self-wake turn started the run
    (`_directive_self_wake`, read when the turn's `run_workflow` call is read, or
    when the run is first seen if its call was not, and kept in memory until Kiro
-   Crew restarts: a step of such a run reattached after a restart, or of one whose
-   mark the `MAX_ROUTED_RUNS` bound dropped, asks once, as a person's run does)
+   Crew restarts: a step of such a run reattached after a restart, or of an ended
+   run the mirror let go that runs again, asks once, as a person's run does)
    (`security.soft_confirm`, its audit row written at admission as before, and no
    Trust sweep approving it; a request held by this question alone is marked
    `soft_held`, and turning YOLO on judges it again and approves it only where the
@@ -465,12 +465,21 @@ no-answer reply (`router_gate._run_refusal`).
    job's wake turn started while that turn had no Trust or YOLO
    (`background_tasks.wake_follows_chat_mode` said no: other work than the
    owner's wrote in the chat, `_others_wrote`, or the Shared Crew preview is on;
-   `_kas_turn_job_wake_reader`, read from the slot when the run is first seen) has
+   `_kas_turn_job_wake_reader`) has
    its steps judged as Normal whatever the chat's mode: Trust allows none of their
    calls, a live YOLO does not waive the question before a cloud command that
-   cannot be undone, and turning YOLO on leaves such a held step waiting. That mark
-   is kept with the run in memory until Kiro Crew restarts: a step of such a run
-   reattached after a restart follows the chat's mode again. The turn that reads a
+   cannot be undone, and turning YOLO on leaves such a held step waiting. The
+   record is taken when the run is first noted, usually at its `run_workflow`
+   call's first frame, on the reader loop: the wake runs on the chat's KAS session
+   from the `turn_start` the job store took as a job's wake
+   (`kas_background_jobs.observe_frame`) to Kiro Agent's `turn_end`
+   (`BackgroundTaskStore.in_wake_turn`), so a run started before the chat's turn
+   marks the wake, or after a Stop ended that turn, counts; the turn's own mark
+   (`_turn_kas_wake_sid`) counts too. Each run's record is kept in memory until
+   Kiro Crew restarts; past `MAX_ROUTED_RUNS` records, only those of runs the mirror
+   no longer holds are dropped, oldest first, so a run the mirror holds keeps its own.
+   A step of a run with no record (reattached after a restart, or an ended run the
+   mirror let go that runs again) follows the chat's mode again. The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
    starts there is recorded as the ended run was. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every

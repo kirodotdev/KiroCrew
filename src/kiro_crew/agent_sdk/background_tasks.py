@@ -276,6 +276,9 @@ class _Session:
     wake_frames: list[object] = field(default_factory=list)
     #: The wake whose frames the reader receives now: its first chunk names the reason.
     wake_current: dict[str, Any] | None = None
+    #: A turn :meth:`BackgroundTaskStore.note_wake_start` took as a job's wake has
+    #: started and the engine has not ended it (``in_wake_turn``).
+    wake_running: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -471,6 +474,7 @@ class BackgroundTaskStore:
         sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
         self._queue_wake(sess, sess.wake_current)
         sess.pending_wake_task = None
+        sess.wake_running = True
         if frame is not None:
             sess.wake_frames.append(frame)
             if len(sess.wake_frames) > _WAKE_FRAMES_MAX:
@@ -510,6 +514,23 @@ class BackgroundTaskStore:
             sess.wakes_dropped = 0
             sess.wake_current = None
             sess.wake_frames.clear()
+            sess.wake_running = False
+
+    def note_turn_end(self, session_id: str) -> None:
+        """The engine ended the turn it ran on *session_id*: no job's wake runs there now."""
+        sess = self._records.get(session_id)
+        if sess is not None:
+            sess.wake_running = False
+
+    def in_wake_turn(self, session_id: str) -> bool:
+        """Whether a job's wake turn runs on *session_id* now, by the frames read so far.
+
+        From the ``turn_start`` :meth:`note_wake_start` took as a job's wake to the
+        engine's ``turn_end`` (:meth:`note_turn_end`) or a prompt's turn
+        (:meth:`note_prompt_start`), whether or not a chat turn reads it.
+        """
+        sess = self._records.get(session_id)
+        return sess is not None and sess.wake_running
 
     def take_wake(self, session_id: str) -> bool:
         """The chat starts reading *session_id*'s oldest queued wake: it is the one shown.
