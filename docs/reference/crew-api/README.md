@@ -61,7 +61,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Available now: owner and apps | preview |
 | [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Available now: owner and apps | preview |
 | [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Available now: owner and apps | preview |
-| [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Planned | stable |
+| [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Available now: owner and apps | preview |
 | [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Available now: owner and apps | preview |
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |

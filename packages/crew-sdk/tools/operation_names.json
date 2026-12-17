@@ -33,6 +33,7 @@
   "post_v1_crew_artifacts_artifact_id_comments": "createArtifactComment",
   "post_v1_crew_github_commands_command_id": "runGithubCommand",
   "post_v1_crew_knowledge_search": "searchKnowledge",
+  "post_v1_crew_memory_recall": "searchMemory",
   "post_v1_crew_notifications": "createNotification",
   "post_v1_files": "createFile",
   "delete_v1_files_file_id": "deleteFile",

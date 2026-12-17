@@ -506,6 +506,10 @@ class GrantRequestDecision(BaseModel):
     """
     Only with approve: the memory setting of a grant that is given bots:chat. Left out: read. Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).
     """
+    memory_global: bool | None = None
+    """
+    Only with approve: turn on the grant's Global memory switch, which POST /v1/crew/memory/recall needs with memory:read. Left out: false, because the switch is never on by default. true needs the same decision to give the entitlement memory.global and the scope memory:read, else 400 invalid_request; a value that is not a boolean is 400 invalid_request (amendment, 2026-12-16, proposed).
+    """
     scopes: list[str] | None = None
     """
     Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
@@ -960,6 +964,36 @@ class ReasoningItem(BaseModel):
     """
     summary: list[SummaryItem]
     type: Literal["reasoning"]
+
+
+class RecallRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
+class Result1(BaseModel):
+    score: float
+    """
+    The recall's own score; higher is a better match, 0 when the recall gives none (amendment, 2026-12-16, proposed).
+    """
+    source: str
+    """
+    The kind of memory: fact or episode. It never names where the memory came from (amendment, 2026-12-16, proposed).
+    """
+    text: str
+    """
+    The memory's text, passed through the gateway's memory redaction. A row whose text at any JSON decoding layer holds something the redactor removes comes back as `[REDACTED: withheld memory]`, as does a row whose JSON escapes cannot reach a fixed point within 64 decoding passes. A memory that the recall shortened to fit comes back as `[REDACTED: truncated memory]`, because a cut text cannot be checked for credentials (amendment, 2026-12-16, proposed).
+    """
+
+
+class RecallResult(BaseModel):
+    results: list[Result1]
 
 
 class Conversation1(BaseModel):
@@ -1613,6 +1647,10 @@ class GrantRequest(BaseModel):
     """
     Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03) Known values: read, read_write, none. Open set: a later server may send others.
     """
+    granted_memory_global: bool | None = None
+    """
+    Only when approved; whether the owner turned on the Global memory switch (amendment, 2026-12-16, proposed).
+    """
     granted_scopes: list[str] | None = None
     """
     Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
@@ -1633,7 +1671,7 @@ class GrantRequest(BaseModel):
     """
     requested_entitlements: list[str] | None = None
     """
-    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07).
+    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner turn on the grant's memory_global (proposed amendment, 2026-12-16).
     """
     requested_scopes: list[str]
     sample_titles: Annotated[list[str] | None, Field(max_length=3)] = None
@@ -1642,7 +1680,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).
     """
     status: str
     """
@@ -2062,7 +2100,7 @@ class Grant(BaseModel):
     """
     memory_global: bool | None = None
     """
-    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional.
+    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. A grant made through local authorization has it on only when the owner turned it on in the decision; it is never on by default, the app cannot set it, and PATCH does not turn it on (amendment, 2026-12-16, proposed).
     """
     monitor: Monitor | None = None
     namespace: str | None = None
