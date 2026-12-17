@@ -855,6 +855,7 @@ def _copy_item(item: WorkItem, directory: Path) -> WorkItem:
     copied.artifacts = dict(item.artifacts)
     copied.retired_bindings = [dict(b) for b in item.retired_bindings]
     copied.discussion = _json_copy(item.discussion)
+    copied.deliverables = [dict(row) for row in item.deliverables]
     return copied
 
 

@@ -315,4 +315,5 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
         WORK_MAX_RETIRE_REASON_CHARS,
+        merge_deliverables,
     )

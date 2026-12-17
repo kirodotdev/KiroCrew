@@ -286,6 +286,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     in_process_path_resolution,
     interpreter_root,
     isolate_mcp_host_paths,
+    keep_interpreter_signals,
     make_escaping_link,
     named_cron_caller,
     opened,

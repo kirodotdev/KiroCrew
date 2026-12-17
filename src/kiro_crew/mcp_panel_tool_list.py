@@ -105,10 +105,24 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "you made each one and the field name that worked instead. Those "
                 "are mistakes you made in earlier cycles and cannot remember, so "
                 "reading them is the difference between fixing a wrong field name "
-                "once and rediscovering it every cycle. Takes no arguments: the "
-                "dashboard it describes is your own."
+                "once and rediscovering it every cycle. Pass `names` to read only "
+                "the fields you are about to write; the dashboard it describes is "
+                "always your own."
             ),
-            "inputSchema": {"type": "object", "properties": {}},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional. Field names to read: only those fields and "
+                            "the mistake-book rows about them come back. Leave it "
+                            "out to read every field."
+                        ),
+                    },
+                },
+            },
         },
         {
             "name": "dashboard_types",

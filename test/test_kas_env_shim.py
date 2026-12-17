@@ -26,6 +26,8 @@ from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 from kiro_crew.program_resolution import home_collapsed
 from kiro_crew.testing.wait import default_timeout
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 SESSION, AGENT, SERVER, VERSION = "dashboard_chat-shim", "kirocrew", "srv", "a" * 32
 REF = ["--session", SESSION, "--agent", AGENT, "--server", SERVER, "--version", VERSION]
 
@@ -211,6 +213,21 @@ def test_main_execs_the_recorded_command_with_its_env(monkeypatch):
     ((file, argv, env),) = seen
     assert (file, argv) == ("server-bin", ["server-bin", "--flag"])
     assert env == {"TOKEN_FOR_TEST": "value"}
+
+
+def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
+    _stub_resolve(monkeypatch)
+    order: list[str] = []
+    monkeypatch.setattr(
+        kas_env_shim.inherited_signal_ignores,
+        "default_interpreter_ignores",
+        lambda: order.append("reset"),
+    )
+    monkeypatch.setattr(kas_env_shim.os, "name", "posix")
+    monkeypatch.setattr(kas_env_shim.os, "execvpe", lambda *_a: order.append("exec"))
+    with pytest.raises(SystemExit):
+        kas_env_shim.main(list(REF))
+    assert order == ["reset", "exec"]
 
 
 def test_main_reads_its_own_argv_when_given_none(monkeypatch):
