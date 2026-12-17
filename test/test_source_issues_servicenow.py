@@ -9,6 +9,7 @@ a local server to show a redirect is not followed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from typing import Any
@@ -497,7 +498,7 @@ async def test_structured_filters_become_one_anded_query(stored, table) -> None:
         "sysparm_query": (
             "short_descriptionLIKEdisk NQ full 100^ORdescriptionLIKEdisk NQ full 100"
             "^active=false^assigned_to=javascript:gs.getUserID()^opened_by.email=dana@acme.dev"
-            "^ORDERBYsys_created_on"
+            "^ORDERBYsys_created_on^ORDERBYsys_id"
         ),
         "sysparm_fields": servicenow._FIELDS,
         "sysparm_display_value": "all",
@@ -511,7 +512,7 @@ async def test_structured_filters_become_one_anded_query(stored, table) -> None:
 async def test_default_search_is_open_records_newest_update_first(stored, table) -> None:
     await _search(assignee="alice")
     assert table.params()["sysparm_query"] == (
-        "active=true^assigned_to.user_name=alice^ORDERBYDESCsys_updated_on"
+        "active=true^assigned_to.user_name=alice^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id"
     )
     assert table.params()["sysparm_limit"] == "25"
 
@@ -558,7 +559,7 @@ async def test_raw_terms_are_anded_after_every_structured_filter(stored, table) 
     assert table.params()["sysparm_query"] == (
         "active=true^assigned_to=javascript:gs.getUserID()"
         "^priority<=2^category=network^stateIN1,2^short_descriptionNOT LIKEvpn"
-        "^ORDERBYDESCsys_updated_on"
+        "^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id"
     )
 
 
@@ -785,6 +786,106 @@ async def test_without_a_total_a_full_page_has_a_next(stored, table) -> None:
     table.answers = [(200, "x", {"result": [_row(1)]})]
     _status, short = await _search(limit=5, cursor="2")
     assert (short["nextCursor"], short["total"]) == (None, None)
+
+
+class _OrderingTable:
+    """A Table API that sorts the rows by the query's ORDERBY terms, in order.
+
+    Rows those terms leave tied come back in an order of the instance's own, a
+    different one on every request: the worst case, since SQL leaves the order
+    of tied rows to the database. It counts the same everywhere (a hash).
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.requests = 0
+
+    async def __call__(self, url: str, key: str) -> tuple[int, str, bytes]:
+        self.requests += 1
+        params = dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
+        request = self.requests
+        ordered = sorted(
+            self.rows,
+            key=lambda row: hashlib.sha256(f"{request}:{row['sys_id']['value']}".encode()).digest(),
+        )
+        for term in reversed(params["sysparm_query"].split("^")):  # stable: last key first
+            column = term.removeprefix("ORDERBYDESC").removeprefix("ORDERBY")
+            if column != term:
+                ordered.sort(
+                    key=lambda row, column=column: row[column]["value"],
+                    reverse=term.startswith("ORDERBYDESC"),
+                )
+        offset, limit = int(params["sysparm_offset"]), int(params["sysparm_limit"])
+        page = ordered[offset : offset + limit]
+        return 200, str(len(self.rows)), json.dumps({"result": page}).encode()
+
+
+_PAGE = 25
+
+
+async def _page_through(**body: Any) -> tuple[list[str], Any]:
+    """Every key the search lists from its first page to its last, and its total."""
+    keys: list[str] = []
+    cursor: dict[str, str] = {}
+    for _ in range(10):
+        status, payload = await _search(limit=_PAGE, **body, **cursor)
+        assert status == 200
+        keys += [issue["key"] for issue in payload["issues"]]
+        if payload["nextCursor"] is None:
+            return keys, payload["total"]
+        cursor = {"cursor": payload["nextCursor"]}
+    raise AssertionError("the search never reached its last page")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"order": "asc"},
+        {"sort": "created"},
+        {"sort": "created", "order": "asc"},
+        {"assignee": "alice", "raw": "priority<=2"},
+    ],
+)
+async def test_records_changed_in_one_second_are_each_listed_once(
+    stored, monkeypatch, body
+) -> None:
+    # One import created all 60 in the same second (every record tied on the
+    # created sort); one autoclose run then updated 55 of them in the same second,
+    # so the tie spans both page boundaries. 25, 25 and a last page of 10.
+    rows = [_row(n, sys_updated_on=_cell("2026-12-01 03:00:00")) for n in range(1, 56)]
+    rows += [_row(n, sys_updated_on=_cell(f"2026-11-2{n - 55} 09:00:00")) for n in range(56, 61)]
+    fake = _OrderingTable(rows)
+    monkeypatch.setattr(servicenow, "_get", fake)
+    keys, total = await _page_through(**body)
+    assert fake.requests == -(-len(rows) // _PAGE)
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    never_listed = sorted({row["number"]["value"] for row in rows} - set(keys))
+    assert (len(keys), total, repeated, never_listed) == (len(rows), len(rows), [], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sort", ["updated", "created"])
+@pytest.mark.parametrize("order", ["desc", "asc"])
+async def test_records_at_distinct_times_keep_the_time_order(
+    stored, monkeypatch, sort, order
+) -> None:
+    # Each column runs in its own order, and neither follows sys_id, so a tie
+    # breaker that decided anything beyond a tie would show here.
+    rows = [
+        _row(
+            n,
+            sys_updated_on=_cell(f"2026-11-09 11:{n * 7 % 60:02d}:00"),
+            sys_created_on=_cell(f"2026-11-01 10:{n * 11 % 60:02d}:00"),
+        )
+        for n in range(1, 61)
+    ]
+    monkeypatch.setattr(servicenow, "_get", _OrderingTable(rows))
+    column = f"sys_{sort}_on"
+    by_time = sorted(rows, key=lambda row: row[column]["value"], reverse=order == "desc")
+    keys, _total = await _page_through(sort=sort, order=order)
+    assert keys == [row["number"]["value"] for row in by_time]
 
 
 # ── Redaction ───────────────────────────────────────────────────────────────

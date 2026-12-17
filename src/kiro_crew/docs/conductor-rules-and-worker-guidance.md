@@ -80,13 +80,14 @@ prompt. When nothing fits, it picks none, and the worker gets no added text.
 So write each `description` to say plainly which work the file is for.
 
 The worker guidance chip on the conductor Board's Status view lists every file
-with its layer (global or workspace), its name and its description, exactly as
-the conductor reads them. A workspace file that hides a global one of the same
-name says so. A file that cannot be used (no `name:`, a `name:` that is not the
-file name, no `description:`) stays listed with what to fix, and the conductor
-is not offered it. Each Board task shows a label with the name of the guidance
-it ran with, and the file's path on hover; a task with no label ran with none.
-A guidance edit reaches the next task the conductor hands out.
+by name under its layer, Global or This workspace. Click a name to open its
+description, exactly as the conductor reads it, and its path. A workspace file
+that hides a global one of the same name says so. A file that cannot be used
+(no `name:`, a `name:` that is not the file name, no `description:`) stays
+listed with what to fix, and the conductor is not offered it. Each Board task
+shows a label with the name of the guidance it ran with, and the file's path on
+hover; a task with no label ran with none. A guidance edit reaches the next
+task the conductor hands out.
 
 ## See also
 

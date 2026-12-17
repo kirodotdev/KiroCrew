@@ -1,12 +1,12 @@
 ---
 title: Slack shared access -- a role and permission lines for each listed person, with memory by role, on the Slack route only
-status: draft
+status: partial
 author: iamwhatever
 created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 9dc016de4a
-doc-pr: null
-implementation-prs: []
+doc-pr: 53030
+implementation-prs: [53245, 53444, 53474]
 tracking-issues: [53024]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,16 @@ superseded-by: []
 
 # RFC: Slack shared access: roles, memory and permissions
 
-**Status:** draft. Nothing is built, and this document changes no code. It answers
-[#53024](https://github.com/kirodotdev/KiroCrew/issues/53024). Design sign-off is requested from a
-maintainer: the design, the Slack-only boundary (§9) and the four-PR split (§13).
+**Status:** partial. Accepted 2026-12-15 by maintainer iamwhatever in
+[the decision on #53024](https://github.com/kirodotdev/KiroCrew/issues/53024#issuecomment-7742003505);
+CrysisDeu approved the document on [#53030](https://github.com/kirodotdev/KiroCrew/pull/53030). It
+answers [#53024](https://github.com/kirodotdev/KiroCrew/issues/53024). The decision covers the
+design as written, memory access by role (§7) included. On main: PR 1
+([#53245](https://github.com/kirodotdev/KiroCrew/pull/53245), the two records and the setup page),
+PR 2 ([#53444](https://github.com/kirodotdev/KiroCrew/pull/53444), a role or a line changed
+from Slack on a card) and PR 3 ([#53474](https://github.com/kirodotdev/KiroCrew/pull/53474), memory
+by role, the stamp and the consolidation gate, §7). Open: PR 4 (the sender block, the sender line
+and the owner's notice, §8).
 
 **Where the code facts come from.** Every statement about main was read at `origin/main`
 `9dc016de4a`. A citation names the file and a symbol in it, not a line number, as the docs rules
@@ -291,7 +298,7 @@ Slack turn on both Slack doors (`note_slack_turn` in `slack/turn_requester.py`, 
 I take role and permission changes only from the owner's own Slack message. On the dashboard, use the Slack setup page.
 ```
 
-The list is answered only in the owner's DM; elsewhere "Ask this in your DM with me." At a code
+The list is answered only in the owner's DM; elsewhere "Ask this in your DM with me." At a
 channel's top level, where a card would show to every member: "Ask this in a thread or in your DM
 with me." **Notes are the tool's answer.** A "No change" note, a "no room" note, a name note and
 the list are text the tool returns, which the agent says in the thread or the DM. Only cards are
@@ -299,11 +306,14 @@ posts drawn by code. No private (ephemeral) post is used.
 
 Within the owner's own turn, text the agent read (a page, a file, a listed person's earlier
 message) can still lead it to draw a card the owner did not ask for. So every card's first line
-shows the stored name, the Slack mention and the id, and every card says "Press Save only if you
-asked for this." The Role card:
+shows the Slack mention and the id, its second the stored name, and every card says "Press Save
+only if you asked for this." Every stored or offered text (a name, a line) is drawn as plain
+text, with no Slack markup, so a line such as `~may deploy~` is not shown struck through. The
+Role card:
 
 ```
-Role change for Ana, <@U0ANA00001> (U0ANA00001)
+Role change for <@U0ANA00001> (U0ANA00001)
+Stored name: Ana
 Now: guest
 New: member
 A member may ask for work that changes things, may save lessons, and may look up your saved memory, notes of your other chats included.
@@ -389,8 +399,8 @@ lesson from another lesson, so the move is one ask:
 3. Code checks each item: the lesson exists (code reads its text, source and stamp from the store,
    never from the agent); its text can be shown whole; it has no other person's stamp; the person
    resolves to one listed person; a role is `member`; a line passes the compare step and limits.
-4. Code draws one move card per person with the lesson's whole text (escaped, so a mention inside
-   pings nobody), where it came from ("saved in one of your chats", or "saved by the agent from a
+4. Code draws one move card per person with the lesson's whole text (in a plain section, so a mention inside
+   pings nobody), where it came from ("saved with the learn tool in a chat", or "saved by the agent from a
    chat, not typed by you"), what would be saved, and which lessons the press removes. Buttons:
    "Save and remove the lessons", "Save, keep the lessons", "Cancel".
 5. The tool's answer lists the cards made and the items skipped, with reasons. The agent says it.
@@ -427,6 +437,8 @@ on an internally authenticated request from a marked session.
 1. A session with no mark is the owner's. Nothing changes.
 2. The marks file keeps `sessions` as main writes it (`{"version": 1, "sessions": [...]}`) and adds
    the Slack ids per session under a new key beside it, which main's loader ignores.
+   **As built in PR 3:** no ids key is written; senders stay in memory only. Every mark read
+   from disk adds an unknown sender, so memory stays closed until the owner's own turn clears it.
 3. A marked session may look up memory and list lessons only when every id in its mark is a live
    `member`. It may save a lesson only when that holds and a member's own message opened the
    running turn; that member is the writer.
@@ -451,6 +463,8 @@ body is ignored. A Slack sender has no Shared Crew identity, so a small new func
 stamp from the Slack id and the stored name. The tip has its own source name, ranked below
 `user_explicit`, so it cannot replace the owner's typed rule on a near-duplicate, and it cannot
 use `replaces`. Each member save writes one security-log row with the Slack id and no lesson text.
+As built in PR 3: a tip is saved only in the vector store. The JSONL fallback store and a memory
+provider that replaces Crew's store keep no source name, so a member's save there is refused.
 
 The Lessons page does not change. It shows no writer today (`written_by` appears nowhere under
 `website/src/pages/overview`), and no column is added. The stamp is stored, and the move reads it
@@ -577,7 +591,7 @@ only with an empty list.
 |---|---|
 | Two new modules and files | imported only by `slack/` and `dashboard/slack_shared_access.py` |
 | `GET /api/slack/shared-access` gains keys | it serves only the Slack setup page |
-| New `PUT /api/slack/shared-access/users/{user_id}` | the add route's checks; one row each in `.github/route-access-baseline.txt` and `dashboard/instance_pane_route_class.py`, beside the four shared-access routes |
+| New `PUT /api/slack/shared-access/users/{user_id}` | the add route's checks; one entry in `ROUTES` in `dashboard/route_access.py` (the baseline file `.github/route-access-baseline.txt` only shrinks) and one row in `dashboard/instance_pane_route_class.py`, beside the four shared-access routes |
 | Locale keys | only the `slackSharedAccess` block |
 
 Test shape A1, `test_nothing_outside_the_slack_setup_page_reads_the_two_records`: with Ana and Sam
@@ -592,10 +606,11 @@ equals the one built with both files deleted.
 | A new domain in `DOMAIN_MODULES` (`mcp_tools/__init__.py`); `build_tool_list` makes one list per server process, with no filter per session | the domain defines `advertised()`, which `build_tool_list` reads in place of `schemas()`; it returns nothing unless sharing is on and the list is not empty. On main the names-only path (`build_tool_names`) never reads `advertised()`, so the name stays there, as a switched-off app's tools do. |
 | The tool's internal route, callable from any session | the positive first check: every caller but a turn the owner's own Slack message opened gets one fixed sentence, no waiting record, no post |
 | One line in `_judged_route` (`dashboard/shared_turn.py`), so the arrival snapshot covers the route | runs only for that route |
+| One call at each Slack door, beside the call that notes the turn for the session mark (`slack/handler_runtime/turn.py`, `slack/transport_dispatch.py`, `slack/handler_runtime/inbound.py`): it records that the owner's own typed message opened the turn | it keeps one record per session in memory, and only the tool's route reads it |
 | The press handler; lesson removal by the move | Slack presses only, behind the press gate; removal only from a move card's press |
 
 Known gap: with people on the list, a dashboard chat's tool list carries the tool's description
-(529 characters), because main has no per-session tool filter. Its calls are refused there. §15
+(576 characters with the move's sentence, 507 without), because main has no per-session tool filter. Its calls are refused there. §15
 choice 1.
 
 Test shape A2, `test_a_turn_slack_did_not_open_cannot_ask_for_a_card`: with Ana and Sam on the
@@ -638,6 +653,11 @@ turn message equal to main's byte for byte. Its table names each, for example a 
 `subagent_injection.py`, `messaging/dispatch.py` and `telegram/dispatch/turn_engine.py`. The
 shipped `prompt.md` equals main's. A second test keeps the empty-list case: the owner's own Slack
 messages on every door build main's bytes, and no notice is sent.
+
+A linked row whose stamped sender line and `slack_sender` ids name different people names
+nobody (`turn_requester.row_sender_id`): the linked door passes an empty sender, so the turn
+carries main's `[CURRENT USER]` line, the stamped one, with no role word from the people record,
+no rule sentence and no block. The route cannot write such a row.
 
 ### 9.6 The one accepted exception
 
@@ -755,16 +775,16 @@ give each a name, then say "move my permission lessons".
 |---|---|---|
 | `slack/people.py`, `slack/permission_store.py` (new) | PR 1 | read only |
 | `dashboard/slack_shared_access.py`, `website/src/pages/settings/SlackSharedAccess.tsx` | PR 1 | none |
-| `website/src/i18n/locales/en.json` and the other locale files holding the `slackSharedAccess` block | PR 1 | PR 3 changes the memory warning key after PR 1 merges. PR 1's driver writes down how the other locale files follow `en.json`. |
-| `.github/route-access-baseline.txt`, `dashboard/instance_pane_route_class.py` | PR 1 (page route) | PR 2 (tool route): one row each at a list's end, conflict-only rebase |
+| `website/src/i18n/locales/en.json` and the other locale files holding the `slackSharedAccess` block | PR 1 | PR 3, after PR 1 merges: adds `roles_note` (what a role decides), takes out `roles_pending` and puts `member_confirm_body` in the present tense. `warning_memory` stays as it is: it is still true, and one catalog value holds at most 40 words. PR 1's driver writes down how the other locale files follow `en.json`. |
+| `dashboard/route_access.py` (`ROUTES`), `dashboard/instance_pane_route_class.py` | PR 1 (page route) | PR 2 (tool route): one entry each at a list's end, conflict-only rebase |
 | `test/conftest.py` | PR 1 (one line for the two modules' per-test reset; the records keep no file cache) | conflict-only |
 | `mcp_tools/permissions.py` and its catalog file, `dashboard/handlers/permissions.py`, `slack/person_resolver.py`, `slack/permission_cards.py` (new) | PR 2 | none |
 | `dashboard/shared_turn.py` | PR 3 (middleware) | PR 2: one line in `_judged_route`, another hunk |
 | `slack/turn_requester.py`, `memory_origin_gate.py` and the consolidation paths | PR 3 | none |
 | `dashboard/handlers/cron_lessons.py` | PR 3 | PR 2 removes lessons through the existing remove path; any helper is a new function |
-| `slack/transport_dispatch.py`, `slack/handler_runtime/turn.py`, `dashboard/chat_turn/prompt_assembly.py` | PR 4 | PR 3 passes the team id on the linked route in `transport_dispatch.py`, another hunk |
+| `slack/transport_dispatch.py`, `slack/handler_runtime/turn.py`, `dashboard/chat_turn/prompt_assembly.py` | PR 4 | PR 3 passes the team id on the linked route in `transport_dispatch.py`, another hunk. The id also runs through `slack/events.py`, `slack/events_queue.py`, `slack/conductor_thread.py`, and `inbound.py` and `dispatch.py` under `slack/handler_runtime/`. PR 2 adds one call in the first two and in `slack/handler_runtime/inbound.py`, beside the call that notes the turn, another hunk. |
 | `context_assembly/turn_message.py`, `markers.py`, `context_blocks.py`, `context.py`, `context_assembly/delivery_records.py`, `slack/sender_label.py` | PR 4 | none |
-| `CHANGELOG.md`, `src/kiro_crew/docs/slack-integration.md` | each PR | each adds its part after rebasing on the one before it |
+| `src/kiro_crew/docs/slack-integration.md` | each PR | each adds its part after rebasing on the one before it. No PR touches `CHANGELOG.md`: the release PR writes it. |
 
 Hand-overs, written in one hand-over file before the followers build:
 
@@ -781,7 +801,7 @@ Hand-overs, written in one hand-over file before the followers build:
 |---|---|---|
 | 1 | the two file shapes under `routing/`, with the key shape and the `same_as` field | revert and delete the two files; the shared list in `config.json` is untouched |
 | 2 | lessons a move removed | revert; stored roles and lines stay and are ignored; a removed lesson is saved again from its pressed card |
-| 3 | the ids key in the marks file; stamped tips with the member source name | revert; memory closes again for every marked session; main's loader ignores the key; tips stay as tips |
+| 3 | the ids key in the marks file; stamped tips with the member source name. **As built in PR 3:** no ids key; senders stay in memory only and disk marks load as unknown. | revert; memory closes again for every marked session; main's loader ignores the key; tips stay as tips. **As built in PR 3:** the marks file already has main's exact shape. |
 | 4 | none on disk | revert; every listed person acts as on main |
 
 ### 13.5 Migration for people already on the list
@@ -833,7 +853,7 @@ the owner's own turn clears the mark, as on main.
 - How well the agent compares lines, finds permission lessons and follows the newest of several
   blocks in a long thread: not tried.
 - Whether a thread's parent post, which carries its author's id, counts as a message row for the
-  consolidation gate: not read.
+  consolidation gate: read for PR 3. It carries the author's id as `source_user`, so it counts.
 - How the other locale files follow `en.json`: not read.
 - Whether any per-session tool filter exists besides `advertised()`: not found, not searched in full.
 - `same_as` has no writer in this build. Only tests on a file written by hand would read a link;

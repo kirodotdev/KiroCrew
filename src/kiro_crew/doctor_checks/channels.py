@@ -240,14 +240,19 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     preflight exists to answer.
 
     Both probes are cheap and side-effect free by design. ``neonize_available()``
-    is a ``find_spec`` metadata lookup and the store check is one ``stat``; doctor
+    is a ``find_spec`` metadata lookup, and the store check is one ``stat`` plus, for
+    a store that exists, one read-only query for its paired-device row; doctor
     must never import neonize (a ~19 MB ``ctypes`` load plus protobuf descriptors)
     or construct a client, because a health check that initializes the subsystem it
     is checking is both slow and a side effect of asking a question.
     """
     # Function-local, so the channel package loads only when this section runs,
     # never merely because the doctor's families were imported.
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("\nWhatsApp Integration")
     wa = cfg.whatsapp
@@ -272,7 +277,9 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     # rather than ``config_dir()``: this is a read, and it must not refresh the
     # recovery breadcrumb as a side effect of reporting a path.
     store = default_db_path(cli_doctor.data_home())
-    paired, refused = render._probe_file(store)
+    present, refused = render._probe_file(store)
+    # The store exists from the first gateway start, before any pairing.
+    paired = store_has_paired_device(store) if present else False
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
     elif refused is not None:
@@ -288,6 +295,10 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
             "session store: run `kirocrew doctor` from your own terminal to see it. "
             "Otherwise check the ownership and permissions of that folder."
         )
+    elif paired is None:
+        # Not an issue either: the gateway opens the store itself and reports.
+        print("  session:     ⚠  could not read the session store")
+        print(f"               Store: {store}")
     else:
         # Deliberately NOT an issue. Pairing is a QR scan served BY the running
         # gateway, so a freshly enabled channel legitimately has no store yet, and
@@ -420,8 +431,10 @@ def _doctor_other_channels(
             if row.missing_credentials and creds_unreadable:
                 print(f"  {name + ':':12} credentials {_CREDS_UNKNOWN}")
             elif row.missing_credentials:
+                from kiro_crew.constants import env_file_display
+
                 parts.append(", ".join(row.missing_credentials))
-                places.append("Settings > Messaging Channels, or in ~/.kiro/crew/.env")
+                places.append(f"Settings > Messaging Channels, or in {env_file_display()}")
             if row.missing_config:
                 parts.append(", ".join(f"{name}.{attr}" for attr in row.missing_config))
                 places.append("Settings > Messaging Channels (saved to config.json)")

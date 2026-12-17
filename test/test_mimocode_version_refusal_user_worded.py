@@ -2,7 +2,8 @@
 
 ``MimoCodeLaunch.resolve_spawn`` refuses a binary outside the tested 0.1 line, or one
 that reports no readable version, with Kiro Crew's own wording: the line it found and
-the fix (a tested release, or ``MIMO_BIN``). The refusal is raised
+the fix (a tested release, or ``MIMO_BIN``). A version check that did not finish is
+refused in its own words, asking for a retry. The refusal is raised
 ``transient=False, user_worded=True``, like the opencode and Copilot CLI version
 refusals, so the chat surfaces that key on that bit show it: Telegram's failed-turn
 reply, Slack's transport reply and the dashboard side chat. Without the bit each shows
@@ -23,12 +24,16 @@ from kiro_crew.slack.transport_dispatch import _transport_error_text
 from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 
 
-def _refused(monkeypatch, tmp_path, *, probe_exit: int = 0, **rig_kwargs) -> AcpToolGateUnroutable:
+def _refused(
+    monkeypatch, tmp_path, *, probe_exit: int = 0, probe_raise=None, **rig_kwargs
+) -> AcpToolGateUnroutable:
     rig = _MimoCodeLaunchRig(monkeypatch, tmp_path, **rig_kwargs)
-    if probe_exit:
+    if probe_exit or probe_raise:
         rig_run = mimocode_mod.subprocess_mod.run
 
         def _failing_probe(argv, **kwargs):
+            if probe_raise is not None and "--version" in argv:
+                raise probe_raise
             done = rig_run(argv, **kwargs)
             if "--version" in argv:
                 done.returncode = probe_exit
@@ -61,9 +66,8 @@ def _surfaces_showing(exc: BaseException) -> list[str]:
         ("0.2.0", 0, "reports version 0.2", "0.2.0"),
         ("0.0.9", 0, "reports version 0.0", "0.0.9"),
         ("mimo: no version", 0, "did not report a readable version", "mimo: no version"),
-        ("0.1.15", 1, "did not report a readable version", None),
     ],
-    ids=["newer-line", "older-line", "unreadable-version", "probe-failed"],
+    ids=["newer-line", "older-line", "unreadable-version"],
 )
 def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
     monkeypatch, tmp_path, probe_stdout, probe_exit, issue, raw
@@ -83,6 +87,30 @@ def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
         "show their generic try-again text for a start that refuses every time"
     )
     # A respawn probes the same binary, so the refusal is not a retry candidate.
+    assert exc.transient is False
+
+
+@pytest.mark.parametrize(
+    ("probe_exit", "probe_raise"),
+    [
+        (1, None),
+        (0, OSError("the sandbox could not start the probe")),
+        (0, mimocode_mod.subprocess_mod.TimeoutExpired(["mimo", "--version"], 15.0)),
+    ],
+    ids=["probe-exited-non-zero", "probe-could-not-start", "probe-timed-out"],
+)
+def test_a_version_check_that_did_not_finish_asks_for_a_retry(
+    monkeypatch, tmp_path, probe_exit, probe_raise
+) -> None:
+    """A check that did not finish says nothing about the binary: it asks for a retry first."""
+    exc = _refused(monkeypatch, tmp_path, probe_exit=probe_exit, probe_raise=probe_raise)
+    text = str(exc)
+    assert text.startswith(
+        "MiMo Code launch refused: Kiro Crew could not finish checking MiMo Code's version"
+    )
+    assert "did not report a readable version" not in text
+    assert "Send the message again to retry" in text
+    assert _surfaces_showing(exc) == ["telegram", "slack", "side-chat"]
     assert exc.transient is False
 
 

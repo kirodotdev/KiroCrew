@@ -64,6 +64,14 @@ machine with nothing to dismiss: a main-frame `did-fail-load` (gateway
 unreachable) and any `>=400` navigation both hide and latch the overlay, and
 the reconcile tick re-arms it once a target answers.
 
+**The pet page works in page pixels.** It loads from the dashboard's origin, so it
+renders at the dashboard's zoom. The shell converts these to page pixels at that
+zoom: the cursor and drag (`toPagePixels`), each display's bounds and work area in
+`mochi-pet:displays-info`, the default start position, and the position after the
+pet's display is removed. The page reports that display list to the app, so a move
+target computed from it is in page pixels too. A zoom change while the pet is open
+re-sends the display list.
+
 **The pet stands down for a record the window host serves.** The host probe has a
 fourth, definite answer, `hosted`: this computer's Mochi record declares a manifest
 `desktop` block (`hostOwnsAppWindows`, app-kit-platform §35), so the desktop window

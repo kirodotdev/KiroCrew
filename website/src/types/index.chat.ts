@@ -465,8 +465,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * `ancestor` is present and true only when `key` names an open ANCESTOR instead of
    * the creator in `slot`, which the backend resolves when the creator itself has
    * closed: the row nests where the run is owned and keeps citing its closed
-   * creator. */
-  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string } | null
+   * creator. `via: 'nest'` marks a parent the host owner named, which nests the
+   * row but names no creator: ask `creatorParent` who opened the tab. */
+  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Artifact companion binding: slug of the artifact this slot is a companion
    * chat for. Set at slot create and persisted in the history meta line, so the
    * binding survives a gateway restart and a History-page resume. */
@@ -506,6 +507,10 @@ export interface ChatSlot extends TurnIdentityFields {
    * button. Always false while `running`. Lets the sidebar stop rendering a
    * goal-loop session as actively working when it is actually stalled. */
   interrupted?: boolean
+  /** The server's Continue guard on its own rows (`_has_conversation`): the
+   * transcript holds a turn to continue from, older rows than the window
+   * included. Absent from an older gateway. */
+  has_conversation?: boolean
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
@@ -514,9 +519,6 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
-  /** Epoch seconds (backend clock) the running run started: the chat's live clock
-   * counts up from it. Null while no turn is in flight; absent from an older gateway. */
-  run_started_ts?: number | null
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
@@ -747,6 +749,10 @@ export interface SubagentActivity {
    *  composition of ITS window, not the parent's. Absent for native cards. */
   childSession?: string
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
+  /** Why a pending spawn approval waits on a person, as the gateway wrote it
+   *  ahead of the prompt's `spawn_run(...)`; drawn above the card's Approve and
+   *  Reject. Absent when the prompt carries none. */
+  approvalReason?: string
   streaming: string; lastTool: string
   /** The agent's reasoning, from `subagent_thinking` frames, drawn above the
    *  card's Output. Client-only and bounded, as the chat's own thinking is: no
@@ -901,11 +907,17 @@ export interface Notification {
   /** A coordinator approval's server-issued instance: the id recurs, this
    *  names the one request the row was raised for. */
   approval_instance?: string
+  /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
+   *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
+  approval_reason?: string
   /** Set only on an approval row this tab raised itself (the `approval`
    *  frame and the approvals reconcile). Client-only: the notification bus
    *  drops every underscore-prefixed meta key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
+  /** On a note an app sent through `POST /v1/crew/notifications`: the app name the
+   *  owner saw when giving consent. The gateway sets it; the app cannot. */
+  crew_api_app?: string
   /** Set on a `send_message` bell note that offers the person choices: it waits
    *  on them, so "Silence chats opened by Bots and scheduled jobs"
    *  keeps it audible. */

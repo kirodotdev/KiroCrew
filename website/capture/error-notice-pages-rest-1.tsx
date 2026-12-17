@@ -28,7 +28,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import HooksPage from '../src/pages/HooksPage'
 import AppPage from '../src/pages/AppPage'
-import DevFleetPage from '../src/apps/dev-fleet/DevFleetPage'
 import ChannelPage from '../src/pages/ChannelPage'
 import KiroCrewAgentsPage from '../src/pages/KiroCrewAgentsPage'
 import { store } from '../src/store'
@@ -115,13 +114,6 @@ root.render(
           <MemoryRouter initialEntries={['/capabilities']}>
             <div style={{ maxHeight: 520, overflow: 'hidden' }}>
               <KiroCrewAgentsPage embedded />
-            </div>
-          </MemoryRouter>
-        </Scene>
-        <Scene label="DevFleetPage — fleet discovery request rejected">
-          <MemoryRouter initialEntries={['/dev-fleet']}>
-            <div style={{ maxHeight: 620, overflow: 'hidden' }}>
-              <DevFleetPage />
             </div>
           </MemoryRouter>
         </Scene>

@@ -10,13 +10,26 @@ def settings_value_error(key: str, value: object) -> str | None:
 
     Settings holds an integer or number key to the range of its PATCH rule
     (``_editable_config_spec``: the curated one, else the schema-derived one), and
-    ``timezone`` to its reader's own check. The loader clamps or replaces a number
+    ``timezone`` to its reader's own check, and ``agents.<name>.approval_mode`` to
+    the Bot routes' ``MEMBER_APPROVAL_MODES``. The loader clamps or replaces a number
     outside the range and falls back to UTC for a zone it cannot load, so a write
     that stores one reads back as a different setting than the one the command printed
     (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
     Settings stores the clamped value there, and so does the loader. An object
     value is checked leaf by leaf, and a refusal names the leaf.
     """
+    parts = key.split(".")
+    if len(parts) == 3 and parts[0] == "agents" and parts[2] == "approval_mode":
+        # The loader reads a mode it does not know as unset, which opens the Bot
+        # in Trust (kirodotdev/KiroCrew#53340). Same wording as the dashboard's
+        # invalid_approval_mode refusal. Checked before the object walk, so an
+        # object written at this key is refused too. Unset (null, "") stays
+        # writable: it is the field's default and what `config get` prints.
+        from kiro_crew.config.sections import MEMBER_APPROVAL_MODES
+
+        if value in MEMBER_APPROVAL_MODES or value in (None, ""):
+            return None
+        return "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
     if isinstance(value, dict):
         for name, leaf in value.items():
             path = f"{key}.{name}"

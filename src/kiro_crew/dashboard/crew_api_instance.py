@@ -63,12 +63,18 @@ FEATURES: Final = (
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset()
+SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
 
 
 def _agent() -> dict[str, Any]:
-    """One agent's abilities: text in, plain text out, no reasoning summary."""
-    return {"input_modalities": ["text"], "structured_output": False, "reasoning_summary": []}
+    """One agent's abilities: text and text files in (``input_file``, read by the
+    gateway into the prompt, so every agent takes them), plain text out, no
+    reasoning summary. No image: no turn takes ``input_image`` yet."""
+    return {
+        "input_modalities": ["text", "file"],
+        "structured_output": False,
+        "reasoning_summary": [],
+    }
 
 
 async def _refusal(request: web.Request, path: str) -> web.Response | None:

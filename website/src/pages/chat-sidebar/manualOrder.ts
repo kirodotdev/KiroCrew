@@ -125,11 +125,13 @@ function manualOrderQueue(store: object): { tail: Promise<unknown> } {
   return queue
 }
 
-export function useManualSessionOrder({ localSlots, pinned, running, sortKey, setSortKey, frozen }: {
+export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst, sortKey, setSortKey, frozen }: {
   localSlots: Slot[]
   pinned: ReadonlySet<string>
   /** The sidebar's running set, which "In progress, then newest" draws first. */
   running: ReadonlySet<string>
+  /** The unread set "Unread, then newest" draws first (`useUnreadFirst`). */
+  unreadFirst: ReadonlySet<string>
   sortKey: SortKey
   setSortKey: (key: SortKey) => void
   /** While a drag is in flight. */
@@ -148,13 +150,14 @@ export function useManualSessionOrder({ localSlots, pinned, running, sortKey, se
   const manualOrder = pending ?? stored
   const manualRank = useMemo(() => new Map(manualOrder.map((key, index) => [key, index])), [manualOrder])
   // The unpinned rows in the order they are drawn now, whatever the sort.
-  // Only "In progress, then newest" reads the running set, so only it re-sorts on it.
-  const runningFirst = sortKey === 'active-then-date' ? running : null
+  // Only "In progress, then newest" reads the running set and only "Unread, then
+  // newest" the unread one, so only they re-sort on them.
+  const liftedFirst = sortKey === 'active-then-date' ? running : sortKey === 'unread-then-date' ? unreadFirst : null
   const liveDrawnOrder = useMemo(() => (sortKey === 'manual'
     ? manualDrawnOrder(localSlots, pinned, manualRank)
     : localSlots.filter(slot => !pinned.has(slot.key))
-      .sort((a, b) => compareBySort(a, b, sortKey, slot => !!runningFirst?.has(slot.key))).map(slot => slot.key)),
-  [sortKey, localSlots, pinned, manualRank, runningFirst])
+      .sort((a, b) => compareBySort(a, b, sortKey, slot => !!liftedFirst?.has(slot.key))).map(slot => slot.key)),
+  [sortKey, localSlots, pinned, manualRank, liftedFirst])
   // A drop lands in, and a first drag seeds, the order drawn when the drag
   // started: the row model holds the rows in it until the drag ends.
   const heldDrawnOrder = useRef(liveDrawnOrder)

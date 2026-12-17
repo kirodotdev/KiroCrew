@@ -188,6 +188,19 @@ export function settleUnderSignal<T>(
   })
 }
 
+/** Wires that carry a question into a slot's SIDE conversation (Side Chat's
+ *  `/side/open` + `/side/turn`), not into the slot's own chat. A send on one
+ *  is not a message in that chat, so `sendTurn` leaves the slot's chat
+ *  bookkeeping alone for it: the Crewmates row's "just written to" stamp and
+ *  the Crew Mode steer note, which only a send into the chat may set or clear. */
+const sideConversationWires = new WeakSet<SendWire>()
+
+/** Mark `wire` as a side-conversation wire (see `sideConversationWires`). */
+export function sideConversationWire(wire: SendWire): SendWire {
+  sideConversationWires.add(wire)
+  return wire
+}
+
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
   payload.launchOrigin
@@ -313,8 +326,11 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
   const controller = stopHold ?? new AbortController()
   const timeout = setTimeout(() => controller.abort(), SEND_ABORT_MS)
   const wire = opts.wire ?? dashboardSendWire
+  // The slot whose chat this send is a message in: none for a side question.
+  const sideQuestion = sideConversationWires.has(wire)
+  const chatSlot = sideQuestion ? undefined : opts.slot
   // The old note goes on submit, so this send's own failure frame stays.
-  if (opts.slot) clearCrewSteerNotice(opts.slot)
+  if (chatSlot) clearCrewSteerNotice(chatSlot)
   const answered = () => {
     if (!opts.slot || !stopHold) return
     const sends = pendingSends.get(opts.slot)
@@ -355,10 +371,10 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     // bubble: the busy branch sets BOTH flags, so `ok` alone proves nothing.
     // Accepted either way: the send is the DM's newest message, which the
     // Crewmates list orders by.
-    noteUserChat(queryClient, opts.slot)
+    if (!sideQuestion) noteUserChat(queryClient, opts.slot)
     // A person's steer into a Crew Mode worker says whether it reached the
     // worker's ledger; a delivered-but-unrecorded one is shown under its composer.
-    if (opts.slot) noteCrewSteerReceipt(opts.slot, body)
+    if (chatSlot) noteCrewSteerReceipt(chatSlot, body)
     if (confirmedDelivered(body)) return { status: 'dispatched', body }
     return { status: 'queued', body }
   } catch (e: unknown) {

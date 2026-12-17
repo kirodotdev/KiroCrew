@@ -43,6 +43,7 @@ import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
 import { deriveAutomationStatus, MONITOR_STATUS_KEYS } from '../../monitoring/automation'
 import MonitorRadar from '../../components/MonitorRadar'
 import { i18nT } from '../../i18n/t'
+import { unreadMark } from './unreadMark'
 import { fmtNumber } from '../../i18n/format'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel, withMemorySource } from '../../utils/agentLabel'
@@ -246,7 +247,7 @@ interface SessionRowProps {
 
 export const SessionRow = memo(function SessionRow({ view, actions }: SessionRowProps) {
   const {
-    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning,
+    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning, heldUnread,
     recent, subagentCount, subagentApprovalCount, digitBadge,
     isRenaming, renamingHere, renameValue, revealFlash, pinnedOrderIndex, drawnOrderIndex, pinnedReorderEnabled, rowAnimEnabled,
     rowMotionHeld, opensElsewhere, peerId, peerName,
@@ -300,7 +301,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       : i18nT('pages.chatSidebar.release_locally_hint_generic'))
     : conductor && conductor.childCount > 0 ? i18nT('pages.chatSidebar.close_keeps_children_hint') : undefined
   const {
-    connected, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
+    connected, gatewayConnecting, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
     guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
   } = view.shell
@@ -1132,26 +1133,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // That is stricter than the dot it replaces, which coexisted with the
     // workflow and sub-agent states; with one marker, showing two for one row is
     // not available and the more specific state is the useful one.
-    //
-    // It is the ONE state whose marker is not accompanied by its own words: the
-    // secondary line it leads is `last_message`, which says what the agent said,
-    // not that you have not read it. So unlike every glyph above — each of which
-    // sits directly in front of the label naming it, and is therefore
-    // `aria-hidden` — this dot keeps a real accessible name and a tooltip.
-    const unreadDot = !rowState && isUnread && showUnreadDot !== false
-      // A DOT, so it keeps its own size: `ROW_ICON_PX` sizes the lucide glyphs,
-      // whose ink covers a fraction of their box, while a filled disc covers all
-      // of it. At 10px it reads as heavier than every state that outranks it.
-      // `--ok`, not `--accent`: this dot signals STATE (the agent finished and
-      // the result is unread), so it reads the semantic status token that the
-      // `recent` status chip (`SESSION_FILTERS`) and the connection-status dot (InstancesPanel's
-      // `bg-ok`) already use, not the brand/interactive color. A theme where
-      // the two hues differ can then keep the status cue distinct from
-      // ordinary accent chrome.
-      ? <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--ok)' }}
-        role="img" aria-label={i18nT('pages.chatSidebar.agent_finished_your_turn')}
-        title={i18nT('pages.chatSidebar.agent_finished_your_turn')} />
-      : null
+    // The mark and why it keeps a name: `unreadMark` (./unreadMark).
+    const unreadDot = rowState || showUnreadDot === false ? null : unreadMark(isUnread ? 'unread' : heldUnread ? 'held' : null)
     // The row's tail line when no state claims it: the last message, led by the
     // unread dot. A crew card shows it too until its workers summary has an answer.
     const lastMessageLine = (s.last_message || unreadDot) ? (
@@ -1168,7 +1151,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // labelled with the winning branch's sentence, stands in for an owed, blocked or unread state.
     const compactAttention = compactSessionCards ? compactAttentionMark({
       key: rowStateEntry?.key, label: rowStateTitle(rowStateEntry?.key), crewState: crew?.state, iconPx: ROW_ICON_PX, interruptedLabel, goalLoop: !!goalLoop,
-      goalLoopStalled, monitorBlocked: monitorStatus === 'blocked' || monitorStatus === 'budget_stopped', subtreeNeedsYou: (conductor?.aggregate?.needsYou ?? 0) > 0, unread: !!unreadDot,
+      goalLoopStalled, monitorBlocked: monitorStatus === 'blocked' || monitorStatus === 'budget_stopped', subtreeNeedsYou: (conductor?.aggregate?.needsYou ?? 0) > 0, unread: !!unreadDot && isUnread,
     }) : null
     // A collapsed conductor whose hidden sessions are still running shows the
     // live dot on a title-only card, standing in for the running chip the hidden
@@ -1389,7 +1372,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 ? i18nT('pages.chatSidebar.opens_on_members_page')
                 : reclickPanel && !isMobile ? reclickPanelTitle() : undefined
           }
-          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'))}
+          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), undefined, gatewayConnecting)}
           role="button"
           tabIndex={0}
           data-session-row={rowIdentity}
@@ -1858,7 +1841,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             <div
               data-session-title
               className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)} ${agentLineInline ? AGENT_LINE_TITLE_CLS : ''}`}
-              {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions')))}
+              {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions'), undefined, gatewayConnecting))}
               // AFTER the spread, deliberately: `offlineProps` would otherwise
               // replace this with its own tooltip, and this one is the only
               // place a truncated session name is shown in full. The row's own
@@ -1873,7 +1856,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   onRename handler) so users can edit or drop it when they rename.
                   A separate ↳ glyph also double-stacked into "↳↳ Fork of …". */}
               {renamingHere ? (
-                <textarea ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
+                <textarea dir="auto" style={{ unicodeBidi: 'plaintext' }} ref={renameInputRef} rows={1} className={`w-full bg-bg-elevated border border-accent rounded px-1 py-0 ${ROW_TITLE_CLS} text-text-strong outline-hidden select-text resize-none block overflow-hidden focus-ring`} value={renameValue} onChange={e => onRenameChange(e.target.value)} {...ime.bindEnter<HTMLTextAreaElement>({ onEnter: () => { slotRenameEnterRef.current = true; (document.activeElement as HTMLTextAreaElement)?.blur() }, onEscape: onRenameCancel, onBlur: () => onRenameCommit(s.key, renameValue) })} onMouseDown={e => e.stopPropagation()} />
               ) : (
                 <>
                   {/* The live dot leads the name, where the eye lands when
@@ -1891,7 +1874,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   {titleGenerating && (
                     <Loader size={ROW_ICON_PX} className="lucide-inline mr-1 shrink-0 text-accent animate-spin" role="img" aria-label={i18nT('pages.chatPage.regenerating_title')} data-testid="row-title-generating" />
                   )}
-                  {shownTitle}
+                  <bdi dir="auto">{shownTitle}</bdi>
                 </>
               )}
             </div>
@@ -1909,7 +1892,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               <OfflineReasonRow
                 testId={`session-rename-offline-${s.key}`}
                 className="mt-1 leading-snug whitespace-normal [overflow-wrap:anywhere] group-hover:pr-20"
-                message={i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
+                message={gatewayConnecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
               />
             )}
             {/* Secondary line: one ordered resolver decides both the words and the

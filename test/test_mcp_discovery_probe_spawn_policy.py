@@ -4,7 +4,8 @@ A consent-disabled server is never spawned or connected; the probe gets a manage
 dir unless the spec declares one the seal check clears; a sandbox refusal is reported as a
 probe limitation, and only the console-script argv the package derives for its own managed
 server gets the first-party argv flag; a denied env key is named on the failed probe; and a
-spec still holding a ``secret://`` reference is refused before any spawn.
+spec still holding a ``secret://`` reference is refused before any spawn. On Windows an
+extension-less absolute command is probed through its PATHEXT match.
 """
 
 from __future__ import annotations
@@ -280,6 +281,45 @@ class TestProbeTempContainment:
             await probe_server(server)
 
         assert spawn_mock.call_args.args[0] == str(tmp_path / relative)
+
+    @pytest.mark.asyncio
+    async def test_windows_probes_the_pathext_match_of_an_extensionless_path(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """CreateProcess adds no extension to a path, and the session's launchers start
+        the PATHEXT match beside an extension-less one, so the probe spawns that file."""
+        import shutil
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        command = tmp_path / "srv"
+        command.write_text("#!/bin/sh\n", encoding="utf-8")
+        command.chmod(0o700)
+        (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        real_which = shutil.which
+
+        def _windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+            # Windows' answer for this path: its PATHEXT match, spelled as PATHEXT has it.
+            if os.path.dirname(cmd) == str(tmp_path):
+                return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+            return real_which(cmd, mode, path)
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        server = McpServerInfo(name="pathext-cmd", command=str(command), args=[])
+        with patch(
+            "kiro_crew.mcp_discovery.create_subprocess_limited",
+            new_callable=AsyncMock,
+            side_effect=OSError("stop after argv capture"),
+        ) as spawn_mock:
+            await probe_server(server)
+
+        assert spawn_mock.call_args.args[0] == str(tmp_path / "srv.exe")
 
     @_NEEDS_A_SEALING_BACKEND
     @pytest.mark.asyncio

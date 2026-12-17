@@ -1,4 +1,4 @@
-"""``deliver_ws_owners_bytes``: one binary frame to owner sockets only, same drop rule as text."""
+"""Owner delivery: binary, and host-owner with a teammate's socket skipped; one drop rule."""
 
 from __future__ import annotations
 
@@ -110,3 +110,68 @@ async def test_the_state_facade_forwards_to_the_hub(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(state_facade, "_websocket_for", lambda _s: _Hub())
     assert await slots_push.deliver_ws_owners_bytes(state, b"x") == 1  # type: ignore[arg-type]
     assert sent == [b"x"]
+
+
+def _teammate_socket() -> _Socket:
+    from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
+
+    ws = _Socket()
+    ws[TEAMMATE_WS_FLAG] = True
+    return ws
+
+
+async def test_host_owner_delivery_skips_a_socket_a_teammate_opened() -> None:
+    hub, owner = _hub()
+    host, teammate, viewer = _Socket(), _teammate_socket(), _Socket()
+    owner._ws_clients.extend([host, teammate, viewer])
+    owner._owner_ws_clients.update({host, teammate})
+    assert await hub.deliver_ws_host_owners_bytes(b"live frame") == 1
+    assert await hub.deliver_ws_host_owners("computer_use_live", {"state": "live"}) == 1
+    assert host.sent_bytes == [b"live frame"]
+    assert '"type": "computer_use_live"' in host.sent_text[0]
+    assert teammate.sent_bytes == [] and teammate.sent_text == []
+    assert viewer.sent_bytes == [] and viewer.sent_text == []
+    # Skipped, not dropped: the teammate's socket stays an owner socket.
+    assert owner._owner_ws_clients == {host, teammate}
+
+
+async def test_owner_delivery_still_reaches_a_teammates_socket() -> None:
+    hub, owner = _hub()
+    host, teammate = _Socket(), _teammate_socket()
+    owner._ws_clients.extend([host, teammate])
+    owner._owner_ws_clients.update({host, teammate})
+    assert await hub.deliver_ws_owners_bytes(b"frame") == 2
+    assert teammate.sent_bytes == [b"frame"]
+
+
+async def test_host_owner_delivery_keeps_the_drop_rule() -> None:
+    hub, owner = _hub()
+    live, closed, failing = _Socket(), _Socket(closed=True), _Socket(fail=True)
+    owner._ws_clients.extend([live, closed, failing])
+    owner._owner_ws_clients.update({live, closed, failing})
+    assert await hub.deliver_ws_host_owners_bytes(b"frame") == 1
+    assert owner._owner_ws_clients == {live}
+
+
+async def test_the_state_facade_forwards_host_owner_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[object] = []
+
+    class _Hub:
+        async def deliver_ws_host_owners_bytes(self, payload: bytes) -> int:
+            sent.append(payload)
+            return 1
+
+        async def deliver_ws_host_owners(self, msg_type: str, data: dict) -> int:
+            sent.append((msg_type, data))
+            return 1
+
+    cls = dashboard_state.DashboardState
+    assert cls.deliver_ws_host_owners_bytes is slots_push.deliver_ws_host_owners_bytes
+    assert cls.deliver_ws_host_owners is slots_push.deliver_ws_host_owners
+    monkeypatch.setattr(state_facade, "_websocket_for", lambda _s: _Hub())
+    state = SimpleNamespace()
+    assert await slots_push.deliver_ws_host_owners_bytes(state, b"x") == 1  # type: ignore[arg-type]
+    assert await slots_push.deliver_ws_host_owners(state, "t", {"a": 1}) == 1  # type: ignore[arg-type]
+    assert sent == [b"x", ("t", {"a": 1})]

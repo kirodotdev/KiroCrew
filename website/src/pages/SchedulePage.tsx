@@ -16,7 +16,7 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
@@ -50,6 +50,8 @@ import { JobWhen, jobWhenTitle } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
+import ScheduleDenyRules from './ScheduleDenyRules'
+import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
 } from '../components/ui/dropdown-menu'
@@ -70,6 +72,7 @@ import { compareText, fmtDateTimeNumeric } from '../i18n/format'
 import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
+import { useHeldReadError } from '../utils/queryReadFailed'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -306,7 +309,11 @@ export default function SchedulePage() {
   // comes from the shared, WS-invalidated + focus-refetched query rather than
   // useAgents' one-shot value, so the agent-column label's freshness matches
   // the agents rail's — one source of truth (issue #6495).
-  const { data: defaultAgentData, isError: defaultAgentFailed, error: defaultAgentError } = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentRead = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentData = defaultAgentRead.data
+  // Held through the 30s re-read (`refetchWhileFailed`), which clears `error`
+  // while it runs: keyed on `isError`, the notice would blink out for each re-read.
+  const { failed: defaultAgentFailed, error: defaultAgentError } = useHeldReadError(defaultAgentRead)
   const defaultAgent = defaultAgentData ?? ''
   const [cronFilter, setCronFilter] = useState('')
   // "By crewmate": '' lists every job, a crewmate name lists only that
@@ -691,16 +698,23 @@ export default function SchedulePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const deepLinkJob = searchParams.get('job')
   const deepLinkTab = searchParams.get('tab') === 'logs' ? 'logs' : 'details'
+  // `&denyRule=<rule>`: a refusal note's link; the dialog offers to allow that rule.
+  const deepLinkDenyRule = searchParams.get('denyRule')
+  const [denyOffer, setDenyOffer] = useState<string | null>(null)
+  const locationIsCurrent = useRenderedLocationIsCurrent()
   useEffect(() => {
     // A failed list read has not answered whether the requested job exists.
     // Preserve the param so a successful retry can still resolve it.
     if (!deepLinkJob || loading || loadError) return
+    // A render that lags a newer navigation must not open the old job or
+    // replace the newer entry; it runs again once the router catches up.
+    if (!locationIsCurrent()) return
     const job = jobs.find((j) => j.id === deepLinkJob)
-    if (job) openDetail(job, deepLinkTab)
-    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete('job'); next.delete('tab'); return next }, { replace: true })
-  }, [deepLinkJob, deepLinkTab, loading, loadError, jobs, openDetail, setSearchParams])
+    if (job) { setDenyOffer(deepLinkDenyRule); openDetail(job, deepLinkTab) }
+    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete('job'); next.delete('tab'); next.delete('denyRule'); return next }, { replace: true })
+  }, [deepLinkJob, deepLinkTab, deepLinkDenyRule, loading, loadError, jobs, openDetail, setSearchParams, locationIsCurrent])
   // Dismiss the dialog. `selected` survives on purpose — see its declaration.
-  const closeDetail = useCallback(() => { setDetailOpen(false); setCreating(false); setPrefill(null); setPrefillWrites(false) }, [])
+  const closeDetail = useCallback(() => { setDetailOpen(false); setCreating(false); setPrefill(null); setPrefillWrites(false); setDenyOffer(null) }, [])
   // The dialog is bound to `selected` existing, so a job deleted underneath us
   // (its row removed by `load()`) closes the dialog without a second signal.
   const detailDialogOpen = creating || (detailOpen && !!selected)
@@ -789,7 +803,7 @@ export default function SchedulePage() {
           {loadError ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <ErrorNotice message={loadError} askAgent className="mb-3" />
-              <Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn>
+              <HiddenWhileWaiting message={loadError}><Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
@@ -1250,6 +1264,8 @@ export default function SchedulePage() {
             onChanged={load}
             onDirtyChange={setDraftDirty}
             onLateFailure={f => setLateFailures(prev => [...prev, { ...f, id: ++lateFailureSeq.current }])}
+            denyOffer={creating ? null : denyOffer}
+            onDismissDenyOffer={() => setDenyOffer(null)}
           />
         )}
       </Dialog>
@@ -1710,8 +1726,8 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean }
 
-function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure }: {
-  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void
+function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -1766,6 +1782,7 @@ function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, 
         ) : (
           <>
             {job && <TemplateUpdatedNotice job={job} />}
+            {job && <ScheduleDenyRules job={job} offerRule={denyOffer} onDismissOffer={onDismissDenyOffer} onSaved={onChanged} />}
             {prefillWrites && (
               <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-warn-subtle text-[12.5px] text-warn-text" role="note" data-testid="schedule-writes-notice">
                 <GitPullRequestArrow size={14} className="shrink-0 mt-0.5" aria-hidden="true" />

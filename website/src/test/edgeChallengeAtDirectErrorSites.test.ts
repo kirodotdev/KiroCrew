@@ -5,7 +5,7 @@
  * sites bypassed both to construct the error by hand: three pasted the response
  * body into the message, so the page arrived in the UI as `<!DOCTYPE html>…`, and
  * the rest answered a bare `HTTP 403`. Reverting any one of them fails a case here
- * (the Dev Fleet client's case lives with that app, in `apps/dev-fleet/devFleetApi.test.ts`).
+ * (the Dev Fleet client's case lives with that app, in its own repository).
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { api, ApiError } from '../api/client'

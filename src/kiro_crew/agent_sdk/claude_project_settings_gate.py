@@ -243,8 +243,6 @@ def _too_deep(raw: bytes) -> bool:
 
 def _readable(path: Path) -> bool:
     """Whether this user can open *path* for reading, as Claude Code (same user) would."""
-    import os
-
     return os.access(path, os.R_OK)
 
 
@@ -307,8 +305,6 @@ def local_rules_apply_untrusted(folder: Path) -> bool:
     session never shows (Claude Code's permissions docs, "When your local settings file
     needs trust").
     """
-    import os
-
     try:
         claude = folder / ".claude"
         # ``realpath`` also sees a Windows junction, which ``is_symlink`` does not
@@ -460,8 +456,6 @@ def _link_loop(path: Path) -> bool:
     except RuntimeError:
         return True
     except OSError as exc:
-        import errno
-
         return exc.errno == errno.ELOOP
     return False
 
@@ -474,7 +468,6 @@ def _read_large(path: Path) -> bytes | None:
     :data:`APPROVABLE_MAX_BYTES`. None for any other file, or when the read fails or
     the file grows past the bound mid-read.
     """
-    import os
     import stat
 
     from kiro_crew.acp.claude_settings_sources import CLAUDE_SETTINGS_MAX_BYTES
@@ -588,12 +581,14 @@ def _candidates(folder: Path, *, local_is_crews: bool) -> list[tuple[str, Path, 
 
 
 def project_settings_hold(
-    work_dir: str | Path | None, *, local_is_crews: bool
+    work_dir: str | Path | None, *, local_is_crews: bool, tiers_out: tuple[str, ...] = ()
 ) -> ProjectSettingsHold:
     """Which of *work_dir*'s own Claude settings files a session must leave out.
 
     *local_is_crews* says ``settings.local.json`` is Crew's own seed (authored or a
-    validated sibling's), which is never held. A file is held when it sets a key that
+    validated sibling's), which is never held. *tiers_out* names tiers the session
+    leaves out anyway, so a file there that is not held still has its rules carried.
+    A file is held when it sets a key that
     does more than restrict and the owner's ``on`` for its folder does not cover its
     current bytes, or when it exists but cannot be read (Claude Code may still read
     it). The repository root's files count too when *work_dir* is below it. Blocking:
@@ -690,12 +685,39 @@ def project_settings_hold(
         held.append(HeldFile(tier, folder, path, keys, hooks, values, shown))
         carried.update(dict.fromkeys(_restrictions(data)))
         switches.update(dict.fromkeys(_switches(data)))
-    held_tiers = {f.tier for f in held}
+    held_tiers = {f.tier for f in held} | set(tiers_out)
     for tier, data in loaded:
         if tier in held_tiers:
             carried.update(dict.fromkeys(_restrictions(data)))
             switches.update(dict.fromkeys(_switches(data)))
     return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread), tuple(switches))
+
+
+def held_project_file_gained(
+    hold: ProjectSettingsHold, carried: frozenset[tuple[str, str]]
+) -> bool:
+    """Whether a ``project`` file *hold* held has a ``deny`` / ``ask`` rule outside
+    *carried*, or cannot be read safely now, read as :func:`project_settings_hold`
+    reads it. A file the hold could not read is not read again: its session started
+    with that said, as the first session in the folder does."""
+    for held in hold.files:
+        if held.tier != "project" or held.path in hold.restrictions_unread:
+            continue
+        if links_to_sensitive(held.path):
+            return True
+        try:
+            raw = read_claude_settings_bytes(held.path, follow_links=True)
+        except FileNotFoundError:
+            continue
+        if raw is None:
+            raw = _read_large(held.path)
+        if raw is None or _too_deep(raw):
+            return True
+        data = _parse(raw)
+        found = permission_restrictions(data.get("permissions") if data is not None else None)
+        if not set(found) <= carried:
+            return True
+    return False
 
 
 def local_seed_is_crews(work_dir: str | Path) -> bool:

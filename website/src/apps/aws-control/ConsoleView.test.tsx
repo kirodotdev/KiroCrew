@@ -533,6 +533,31 @@ describe('ReconnectAction', () => {
     // The retry stays: it is the reader's own recovery and navigates nowhere.
     expect(screen.getByTestId('reconnect-error-retry')).toBeTruthy()
   })
+
+  it('shows an aws login profile its own command, badge and the --remote line', async () => {
+    vi.mocked(awsControlApi.reconnectPlan).mockResolvedValue({
+      method: 'terminal', kind: 'login', command: 'aws login --profile proj',
+    })
+    const login: AwsAccount = {
+      ...DEGRADED,
+      name: 'proj',
+      profiles: [{ ...DEGRADED.profiles[0], name: 'proj', kind: 'login' }],
+    }
+
+    renderWithProviders(<ConnectionsSection account={login} askAgent />)
+
+    const row = await screen.findByTestId('connection-row')
+    expect(row).toHaveTextContent(i18nT('apps.awsControl.page.kind_login'))
+    fireEvent.click(within(row).getByTestId('reconnect-toggle'))
+    expect(await screen.findByTestId('reconnect-command')).toHaveTextContent('aws login --profile proj')
+    const panel = screen.getByTestId('reconnect-panel')
+    expect(panel).toHaveTextContent(i18nT('apps.awsControl.page.reconnect_hint_login'))
+    // The hint is the catalog's own sentence, and it names the flag a host with no browser needs.
+    expect(i18nT('apps.awsControl.page.reconnect_hint_login')).toContain('--remote')
+    // The command is offered to copy; this page starts nothing.
+    expect(within(panel).getAllByRole('button')).toHaveLength(1)
+    expect(within(panel).getByTestId('reconnect-copy')).toBeTruthy()
+  })
 })
 
 describe('ReconnectAction copy command', () => {

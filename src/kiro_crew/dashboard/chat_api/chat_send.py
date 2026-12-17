@@ -361,6 +361,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if not isinstance(slot_name, str) and slot_name is not None:
         slot_name = None  # coerce non-string slot to auto-generate
     _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
+    # A card claim is judged on its caller before anything below names, loads or
+    # reads the thread, so a refused caller learns nothing about that thread's state.
+    card_origin = card_send.claims_card_origin(body)
+    if card_origin and (card_caller_refused := card_send.card_caller_refusal(request)):
+        return card_caller_refused
     # Which of the owner's tabs is talking in this slot, so a live guide
     # observation asks that tab and no other (``guide_observe``), and which
     # language that tab's dashboard shows (``X-UI-Lang``), so ``find_ui`` quotes
@@ -374,10 +379,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # this send opens, steers or queues inherits it as ``_directive_owner_origin``
     # (on its ``_run_chat`` call or its queue entry) -- the one mark a crew-scoped
     # session read accepts. Decided once, here, so the three delivery paths below cannot
-    # disagree about it.
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    # disagree about it. The turn's mark is the machine owner's: a teammate passes the gate.
+    from kiro_crew.dashboard.handlers import source_providers as _sp
 
-    _owner_sent = _person_send and is_owner_dashboard_request(request)
+    _owner_sent = _person_send and _sp.is_owner_dashboard_request(request)
+    _host_owner_sent = _person_send and _sp.is_host_owner_dashboard_request(request)
     if _requested_key and (_guide_tab or _ui_lang) and _owner_sent:
         from kiro_crew.dashboard.guide_observe import note_chat_sender
 
@@ -412,7 +418,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # so a refused one leaves no trace, and then reduced to the text and the
     # thread. Whatever else the body carries (agent, theme, steer, meta, files) is
     # dropped: a card is words from a page, nothing more.
-    card_origin = card_send.claims_card_origin(body)
     if card_origin:
         card_refusal = await card_send.card_send_refusal(request, state, existing, message)
         if card_refusal is not None:
@@ -1083,7 +1088,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # earns a requeued entry the exemption from the drain's LINKED drop.
                 # Stated rather than defaulted, because the default fails closed.
                 user_origin=_person_send,
-                owner_origin=_owner_sent,
+                owner_origin=_host_owner_sent,
                 # Captured HERE, before the RPC suspends, for the same reason the peer
                 # path captures it: the requeue runs in the turn's teardown and a slot
                 # read there folds a mirror linked during the suspension into the
@@ -1173,7 +1178,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             slot,
             message,
             directive_user_origin=_person_send,
-            directive_owner_origin=_owner_sent,
+            directive_owner_origin=_host_owner_sent,
             # A queued turn reaches the runner through the DRAIN, so the dispatch
             # keyword this handler passes for an IMMEDIATE send cannot carry the
             # actor here. It rides the entry's meta instead, which is what
@@ -1333,7 +1338,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             message,
             meta=_hold_meta,
             directive_user_origin=_person_send,
-            directive_owner_origin=_owner_sent,
+            directive_owner_origin=_host_owner_sent,
         )
         _sc_entry.stamp_queued_work(slot, qid, _held_admission)
         _send_race.commit_request(request, message_id=qid)
@@ -1778,7 +1783,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _turn_kwargs.update(channel_prompt.turn_kwargs(body))
         # The owner mark rides this dispatch's own call, so a turn that never
         # starts takes it with it (``turn_entry``).
-        _turn_kwargs["_directive_owner_origin"] = _owner_sent
+        _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
         if card_origin:
             # A card's words come from a page, not from the person's keyboard, so they
             # do not carry the authority a typed turn has over session directives,

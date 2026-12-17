@@ -7,10 +7,13 @@ import { dispatchIsCommandShaped } from '../../../app-sdk/protocol/dispatchShape
 import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
+import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
+import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
+import { creatorParent } from '../../../lib/creatorParent'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
@@ -91,14 +94,18 @@ export interface AttentionItem {
    *  page leaves out, waits on the person and is reached from the Bot's chat. */
   mateChat?: boolean
 }
-/** The command an approval asks about, as the transcript would title it. Empty
- * when the inventory carried no tool input to title. */
+/** The command an approval asks about, as the transcript would title it, with
+ * hidden characters drawn as their code (`showInvisible`): it heads the card
+ * that asks for the decision. Empty when the inventory carried no tool input
+ * to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
-  return deriveToolCallTitle({
-    toolName: approval.tool, title: approval.tool || '',
+  // A spawn approval's reason is drawn on its own line; the title names the task.
+  const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
+  return showInvisible(deriveToolCallTitle({
+    toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
-  }).title
+  }).title)
 }
 export interface WorkItem {
   item_id: string
@@ -208,7 +215,7 @@ export function teamRoots(slots: ChatSlot[], key: string): string[] {
  * An unknown slot answers true, as the frame has always done: the row may not have
  * reached this tab yet, and the route is the authority on what it holds. */
 export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
-  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !slot?.parent
+  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !creatorParent(slot?.parent)
 }
 
 /** Whether `slot` owns a dashboard PACKAGE, the side panel's Overview: a ROOT
@@ -218,7 +225,7 @@ export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
  *  otherwise, so this only keeps a caller from offering a page it would be
  *  refused. An unknown slot answers false: there is nothing to offer yet. */
 export function isRootSession(slot: ChatSlot | undefined | null): boolean {
-  return !!slot && !slot.created_by && !slot.parent
+  return !!slot && !slot.created_by && !creatorParent(slot.parent)
 }
 
 export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] {

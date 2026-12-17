@@ -37,7 +37,7 @@ opens the Bot as clicking its roster row does.
 | Workspace | The folder it reads and writes | the folder your `default_workspace` names — as does a name no workspace matches |
 | Memory store | The database its learned facts, rules and briefing live in | allocated for it at creation |
 | Model | Default model for its sessions | the template's pinned model, then the global default |
-| Reasoning effort | How long its sessions think before answering | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
+| Reasoning effort | How long its sessions think before answering. In the Bot's own chat it covers the messages you type; a turn nobody sent (a worker report, a work-ledger wake, a heartbeat), and a card you click there, runs at `agent.role_efforts.bot_background` when that is set | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
 | Description | One line about what it is for | no description shown |
 | Triggers (`triggers`) | Free text saying when work should go to it | never auto-selected; naming it still delegates to it |
 | Avatar | A ghost face with chosen traits, or an uploaded picture | a face derived from its name |
@@ -122,7 +122,11 @@ the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
-outside the workspace opens nothing and says so.
+outside the workspace opens nothing and says so. File links need a workspace
+path that starts with `/`, as on macOS and Linux: when the Bot's workspace is a
+Windows folder (`C:\...`), a file link, inside the workspace or not, does not
+open in this side panel and shows no notice, while a link to a saved artifact
+still does.
 Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
@@ -338,7 +342,10 @@ itself with the `update_self` tool, under the same rules. The same tool lets it
 change its description and its ghost face when you ask it to ("wear a cap",
 "describe yourself as the build watcher"): the change is applied at once and the
 chat shows one line saying what changed, with an **Undo** that puts the old
-value back. The undo is yours alone; the Bot has no tool for it, and it
+value back. A name or description keeps an emoji newer than Kiro Crew's
+Unicode version, as a conversation starter does, and the tool's answer names
+each control character, joiner or bidi control taken out, by its code point.
+The undo is yours alone; the Bot has no tool for it, and it
 lasts as long as the gateway runs. A Bot wearing an uploaded picture or an
 appearance pack keeps that face; only the crew editor changes those. It cannot
 change another Bot, and nothing but a message you send in the dashboard
@@ -373,9 +380,19 @@ it, and a Bot with none shows the empty chat as before.
 
 Each starter is one line of at most 120 characters. A line that is blank, too
 long, repeated, past the fourth, or shaped like a credential is left out, and
-the rest are saved. After the save the box shows only the saved starters, and a
-note under **Save** says how many were saved and lists each line that was left
-out with its reason.
+the rest are saved. A starter keeps any code point of the emoji blocks U+1F000
+to U+1FAFF that Kiro Crew's Python does not know yet, so an emoji newer than its
+Unicode version saves as typed. Whitespace such as a tab becomes a space. Any
+other character a starter cannot keep, such as a control character, a zero-width
+joiner, a bidi override or the tag characters of a flag such as Scotland's, is
+taken out of its line, as it is from a display name. After the save the box
+shows only the saved starters, and a note under **Save** says how many were
+saved and lists each line that was left out with its reason. Each control
+character, joiner or bidi control taken out is named there too, in its line's
+entry, as an invisible character with its code point, such as U+202E, whether
+the line was saved or left empty; any other character taken out goes without a
+word. A line left out for another reason, a repeat included, is named by that
+reason alone.
 In `config.json` the same list is `agents.<name>.starters`, and a value there
 that is not a list of text is ignored with a warning in the log. A Bot cannot
 change its own starters, and a `.kirobot` file does not carry them.
@@ -400,6 +417,13 @@ has one set: adding another agent that has directions replaces them (the
 preview says **Replaces current**), and **Remove** clears them. Later edits to that agent do not reach the
 Bot. Nothing added can lift the worker past your security policy and
 profile. **Add abilities** appears for a Bot that owns its own config.
+What you add reaches only the worker, its permission rules included. The
+Bot's own chat runs on an agent built from Kiro Crew's default agent, which
+pre-approves Kiro Crew's own tools (sending messages, the browser, memory and
+the rest), `web_fetch` and `web_search`, among others. On the Kiro CLI and KAS
+those run there without asking whatever the Bot's **Permissions** mode;
+[Security model](security-model.md#interactive-approval) lists them and how to
+make them ask.
 
 ### Goals
 
@@ -420,8 +444,13 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   works them out, links each to its goals, and proposes them on one card
   (`set_key_results`); after you confirm, it records readings itself
   (`key_result_progress`). A reading is a number or a short note of up to 120
-  characters. A goal that cannot be measured has none. You can edit or remove
+  characters, and the tool's answer names each control character, joiner or
+  bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
+
+A goal or milestone saved on the tab names each control character, joiner or
+bidi control the save took out, by its code point, and the answer to the Bot's
+`set_goal` or `set_key_results` card names the ones its card's text left out.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;
   the Check-ins card there links back here.
@@ -467,9 +496,13 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   now. When it has nothing to move, it ends the wake without a word. Anything
   it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
   Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
+  A wake cannot reset the bot's conversation, because no person sent it. A long
+  chat is still kept small: when it is over 200K tokens and idle for 5 minutes
+  or more, its next turn starts on a new session with its newest messages, the
+  same context cap a goal conductor has (`session.context_cap`, on by default).
+  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  set **Summarize old messages at** under **Settings** on the bot's **Profile**
+  tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying
   on or off and when it runs; tap them to open the **Check-ins** page with the
   three switches, each off by default and only available once a goal is set,

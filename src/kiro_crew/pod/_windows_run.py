@@ -183,6 +183,9 @@ def reserve(cfg: PodConfig, name: str) -> dict[str, Any]:
                 "name": name,
                 "generation": uuid.uuid4().hex,
                 "state": "reserved",
+                # This run's task is in this user's own SID folder, never the
+                # shared path an older build used, so `stop` never looks there.
+                "user_folder": True,
             }
         )
         publish(cfg, name, record)

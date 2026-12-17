@@ -40,12 +40,26 @@ AGENT_STARTED_ACTOR = "agent"
 AGENT_ORIGIN_META_KEY = "origin"
 
 
-def agent_origin_meta() -> dict[str, str]:
+#: The reasons a turn KAS started for a background job can name (``meta.origin.reason``).
+AGENT_ORIGIN_REASONS = frozenset({"job_end", "check_in"})
+
+
+def agent_origin_meta(wake: object = None) -> dict[str, Any]:
     """``meta.origin`` of an assistant row a turn the agent started wrote.
 
-    A fixed value: nothing the adapter sent reaches a stored field through it.
+    ``{"kind": "agent"}``; a turn KAS started for a background job (*wake*, from
+    ``agent_sdk.background_tasks.STORE.wake_origin``) adds its ``reason``
+    (``job_end`` or ``check_in``) and ``task_id``. Only those two fixed words and an
+    id that passed ``plain_id`` reach the stored field.
     """
-    return {"kind": AGENT_STARTED_ACTOR}
+    out: dict[str, Any] = {"kind": AGENT_STARTED_ACTOR}
+    reason = wake.get("reason") if isinstance(wake, dict) else None
+    if reason in AGENT_ORIGIN_REASONS:
+        from kiro_crew.agent_sdk.background_tasks import plain_id
+
+        out["reason"] = reason
+        out["task_id"] = plain_id(wake.get("task_id")) if isinstance(wake, dict) else None
+    return out
 
 
 def is_agent_started_row(row: object) -> bool:
@@ -132,6 +146,11 @@ def _watch_agent_turns(
     (``agent_sdk.watch_agent_turns`` answers False), and nor does a session
     another provider serves.
     """
+    # The chat's background tasks follow its current session (a no-op while the
+    # ``kas_background_jobs`` Feature Preview is off, and for a non-ACP session).
+    from kiro_crew.dashboard import background_tasks
+
+    background_tasks.watch(state, slot, client)
     try:
         enabled = loaded_cfg is not None and loaded_cfg.agent.agent_started_turns is True
         if enabled:

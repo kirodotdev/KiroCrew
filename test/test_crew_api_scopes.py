@@ -206,8 +206,21 @@ INSTALLED_ONLY = ("POST", "/v1/crew/github/commands/{command_id}")
 #: The route a local grant reaches only with the entitlement ``knowledge.read``
 #: (crew_api_knowledge). ``ALL_SCOPES`` asks for no entitlement, so it holds none.
 KNOWLEDGE = ("POST", "/v1/crew/knowledge/search")
+#: The route a local grant reaches only with ``notifications.send``
+#: (crew_api_notifications).
+NOTIFICATIONS = ("POST", "/v1/crew/notifications")
+#: The routes a local grant reaches only with ``workflows.run`` (crew_api_workflows).
+WORKFLOWS = {
+    ("GET", "/v1/crew/workflows/runs"),
+    ("POST", "/v1/crew/workflows/runs"),
+    ("GET", "/v1/crew/workflows/runs/{run_id}"),
+    ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
+}
+#: The route a local grant reaches only with ``memory.read`` and ``memory.global``
+#: (crew_api_memory), which also reads the grant's Global memory switch.
+MEMORY = ("POST", "/v1/crew/memory/recall")
 #: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
-NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE}
+NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS, MEMORY, *WORKFLOWS}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -245,13 +258,31 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         INSTALLED_ONLY,
         KNOWLEDGE,
+        NOTIFICATIONS,
+        ("POST", "/v1/files"),
+        ("DELETE", "/v1/files/{file_id}"),
+        *WORKFLOWS,
+        MEMORY,
     }
     # A served route needs no entitlement, except one an installed App's grant alone
-    # holds and the knowledge search's, which local authorization gives.
+    # holds and the knowledge search's, notification send's, workflow runs' and memory
+    # recall's, which local authorization gives.
+    local = {
+        "knowledge.read",
+        "notifications.send",
+        "workflows.run",
+        "memory.read",
+        "memory.global",
+    }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
-        assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), "knowledge.read"}
-    assert crew_api_auth.app_owner_only_routes() == set()
+        assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
+    # The Public routes no app is served yet: a chat's items and its running turn,
+    # for the machine owner.
+    assert crew_api_auth.app_owner_only_routes() == {
+        "/v1/crew/chats/{chat_id}/items",
+        "/v1/crew/chats/{chat_id}/stream",
+    }
 
 
 @pytest.mark.asyncio
@@ -302,22 +333,19 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
             assert (resp.status, ran) == (200, True), (method, pattern)
             continue
         assert (resp.status, ran) == (403, False), (method, pattern)
-        assert _error(resp)["code"] == "owner_only", (method, pattern)
+        # The embed credential's route: an app may never answer an approval.
+        refused = (
+            "approval_requires_first_party"
+            if (method, pattern) in crew_api_auth.EMBED_ROUTES
+            else "owner_only"
+        )
+        assert _error(resp)["code"] == refused, (method, pattern)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "pattern", "scope", "code", "why", "message"),
     [
-        # The row admits it, and no route serves an app: refused, and the row says why.
-        (
-            "POST",
-            "/v1/files",
-            "responses:write",
-            "owner_only",
-            "owner_only:no-app-route",
-            crew_api_auth.APP_CREDENTIAL_REFUSED,
-        ),
         (
             "POST",
             "/v1/crew/bots/{bot_id}/wake",
@@ -383,6 +411,30 @@ async def test_the_answer_and_the_audit_row_come_from_the_row(
         why,
     )
     assert row["resources"] == f"{path} client_id={CLIENT}"
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_admits_a_route_no_handler_serves_says_why(
+    store, clock, audit, monkeypatch
+) -> None:
+    # Every route whose row admits a local scope serves apps today, so one is taken
+    # out of both tables, as a route is before the change that serves it.
+    key = ("POST", "/v1/files")
+    monkeypatch.setattr(crew_api_auth, "APP_SERVED_ROUTES", crew_api_auth.APP_SERVED_ROUTES - {key})
+    monkeypatch.setattr(
+        crew_api_auth,
+        "OWNER_ONLY_PUBLIC_ROUTES",
+        {k: v for k, v in crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES.items() if k != key[1]},
+    )
+    tokens = _grant(store, clock, scope="responses:write")
+    resp, _request, ran = await _send(
+        _every_row_router(), path=key[1], method=key[0], headers=_bearer(tokens["access_token"])
+    )
+    assert (resp.status, ran) == (403, False)
+    assert _error(resp)["code"] == "owner_only"
+    assert _error(resp)["message"] == crew_api_auth.APP_CREDENTIAL_REFUSED
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["outcome"], row["error"]) == ("denied", "owner_only:no-app-route")
 
 
 @pytest.mark.asyncio

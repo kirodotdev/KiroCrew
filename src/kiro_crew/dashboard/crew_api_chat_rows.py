@@ -28,8 +28,9 @@ out. It leaves out:
 A chat's ``id`` is ``chat_`` and a keyed hash, under this gateway's own secret, of the
 chat's history key, which stays the same across restarts where a slot key does not.
 Every caller and every grant sees the same id for one chat, so a renewed grant keeps
-its ids. The id does not reverse to a key, and no route outside the chat list
-accepts it.
+its ids. The id does not reverse to a key. Only the chat list, the chat events of
+the instance stream, one chat's items (``crew_api_chat_items``) and
+``GET /v1/crew/events?chat=`` accept it.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from typing import Any, Final
 
 from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
+from kiro_crew.dashboard.nest_parent import is_nest_edge
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -204,10 +206,13 @@ def build(
     out: list[dict[str, Any]] = []
     for row in kept:
         parent = row.get("parent")
-        # Sidebar nesting can skip a closed creator; the API names only the creator.
+        # Sidebar nesting can skip a closed creator, or follow the owner's display-only
+        # ``via: "nest"`` edge; the API names only the creator.
         parent_key = (
             parent.get("key")
-            if isinstance(parent, Mapping) and parent.get("ancestor") is not True
+            if isinstance(parent, Mapping)
+            and parent.get("ancestor") is not True
+            and not is_nest_edge(parent)
             else None
         )
         agent = row.get("agent")

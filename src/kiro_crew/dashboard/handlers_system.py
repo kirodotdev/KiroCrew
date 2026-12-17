@@ -238,6 +238,21 @@ def _gateway_memory_fields() -> tuple[int, int]:
     return rss_mb, max(0, ceiling)
 
 
+def _channel_servers_at_start() -> bool:
+    from kiro_crew.channel_host.boot import preview_at_start
+
+    return preview_at_start()
+
+
+def _channel_servers_configured() -> bool:
+    """Whether ``channel_servers.servers`` names at least one server (a config read)."""
+    try:
+        return bool(KiroCrewConfig.load().channel_servers.servers)
+    except Exception:
+        logger.debug("could not read channel_servers.servers for status", exc_info=True)
+        return False
+
+
 async def api_status(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     uptime = time.time() - state.start_time
@@ -263,6 +278,7 @@ async def api_status(request: web.Request) -> web.Response:
     # Off-loop for the same reason: the RSS read is procfs I/O on Linux and the
     # ceiling is a config read.
     gateway_rss_mb, watchdog_rss_max_mb = await asyncio.to_thread(_gateway_memory_fields)
+    channel_servers_configured = await asyncio.to_thread(_channel_servers_configured)
     # Off-loop: a few stat calls under the data home. The Settings page and the
     # New Bot dialog read it to say when another account owns the files.
     from kiro_crew.data_home_owner import check_data_home
@@ -286,6 +302,10 @@ async def api_status(request: web.Request) -> web.Response:
             "gateway_rss_mb": gateway_rss_mb,
             "watchdog_rss_max_mb": watchdog_rss_max_mb,
             "data_home_access": data_home_access,
+            # The channel_servers switch as this gateway read it at start.
+            "channel_servers_at_start": _channel_servers_at_start(),
+            # Whether config names a channel server: until it does, a restart starts none.
+            "channel_servers_configured": channel_servers_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.
             "entry_port_closed": entry_gate.closed_reason(request.app),
             # Why session-map writes fail after an unreadable startup read, and the fix.
@@ -768,6 +788,9 @@ def _collect_system_metrics() -> dict[str, object]:
     # Disk — cross-platform (shutil.disk_usage works on all platforms)
     try:
         disk_total_v, _used, disk_free_v = shutil.disk_usage("/")
+        disk_free_v = min(
+            disk_total_v, max(disk_free_v, platform_compat.macos_volume_available_bytes("/") or 0)
+        )
         data["disk_total_gb"] = round(disk_total_v / (1024**3), 1)
         data["disk_free_gb"] = round(disk_free_v / (1024**3), 1)
     except Exception:

@@ -576,12 +576,18 @@ class WhisperEngine:
             self._decode_lock = asyncio.Lock()
         return self._load_lock, self._decode_lock
 
-    async def ensure_loaded(self, model_name: str, language: str) -> Availability:
+    async def ensure_loaded(
+        self, model_name: str, language: str, *, restore_only: bool = False
+    ) -> Availability:
         """Load the configured model if it is not already resident.
 
         Returns an :class:`Availability` rather than raising so a websocket
         handler can turn a missing extra or an undownloaded model into a status
         frame instead of a 500.
+
+        *restore_only* (`LocalSession._reload_if_released`) loads only when NOTHING is
+        resident under the load lock and the file is on disk: it never swaps out another
+        caller's model or fetches a missing one, though the store still replaces a bad one.
         """
         # Off the loop: `probe` imports the binding, which dlopens a native library.
         # Measured at 209 ms cold, and this runs on the websocket handler's task, so
@@ -629,6 +635,10 @@ class WhisperEngine:
                 # `decode` re-checks `expect=key` under the decode lock.
                 self._last_used = time.monotonic()
                 return Availability(True)
+            if restore_only and (
+                self._model is not None or not await asyncio.to_thread(models.is_present, model)
+            ):
+                return Availability(False, CODE_IMPORT_FAILED, "nothing to restore")
             # TIMED: `ensure` re-verifies the pinned digest on every load (110 ms for
             # `base`, 5,480 ms for `large-v3-turbo`, more than the load itself).
             # Timed here so the store stays unaware of telemetry, and keyed by model.
@@ -1262,4 +1272,7 @@ def pcm_from_int16(raw: bytes) -> np.ndarray:
     usable = len(raw) - (len(raw) % 2)
     if usable <= 0:
         return np.zeros(0, dtype=np.float32)
-    return np.frombuffer(raw, dtype="<i2", count=usable // 2).astype(np.float32) / 32768.0
+    # Scaled in place, so the conversion holds one float32 array, not two.
+    pcm = np.frombuffer(raw, dtype="<i2", count=usable // 2).astype(np.float32)
+    pcm /= 32768.0
+    return pcm

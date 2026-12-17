@@ -1542,7 +1542,7 @@ async def api_tips_all(request: web.Request) -> web.Response:
 async def api_tips_exploratory(request: web.Request) -> web.Response:
     """GET /api/tips/exploratory — the exploratory tips the thinking row may show.
 
-    Returns ``{"tips": [{id, body, requires}]}``: the active pool's exploratory
+    Returns ``{"tips": [{id, body, requires, shortcut?}]}``: the active pool's exploratory
     bank minus the tips this user dismissed. Empty when ``tips_enabled`` is off,
     the user opted out of tips, the saved state could not be read, or an
     edition pool is active (it has no exploratory bank). Read-only: showing a
@@ -1562,7 +1562,7 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
         if st.opted_out or st.load_failed:
             return web.json_response({"tips": []})
         tips = [
-            {"id": t["id"], "body": t["body"], "requires": t["requires"]}
+            {k: t[k] for k in ("id", "body", "requires", "shortcut") if k in t}
             for t in cache.exploratory
             if _scoped(st, str(t["id"])) not in st.dismissed
         ]

@@ -806,6 +806,9 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.agent", "_KIRO_MCP_JSON", ".kiro/settings/mcp.json"),
     ("kiro_crew.agent", "_CC_MCP_JSON", ".claude.json"),
     ("kiro_crew.agent", "_DEFAULT_KIRO_HOOKS_DIR", ".kiro/hooks"),
+    # The home a namespace spawn creates the absent run-later folders in
+    # (``~/.config/systemd`` and the rest): the per-test home itself.
+    ("kiro_crew.sandbox_run_later", "_DEFAULT_RUN_LATER_HOME", ""),
     ("kiro_crew.learn", "_DEFAULT_DIR", ".kiro/crew"),
     ("kiro_crew.instances.run_marker", "_DEFAULT_RUN_DIR", ".kiro/crew/run"),
     ("kiro_crew.apps.bridges_mcp", "_LEGACY_SHARED_MCP_PATH", ".kiro/settings/mcp.json"),
@@ -836,6 +839,14 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.kiro_prerequisite", "_AUTH_STAGING_RELATIVE", ".kiro/crew-auth-staging"),
 )
 
+#: Entries of ``_SHARED_KIRO_PATHS`` whose module the floor imports itself rather than
+#: patching only if loaded. ``sandbox_run_later`` is first imported inside a namespace
+#: spawn (``sandbox_argv`` imports it at call time), so a test that spawns would find no
+#: module at setup and the spawn would create the run-later folders in the operator's
+#: real home. It is a light leaf (``platform_compat`` and ``terminal_safe``), so the
+#: import costs milliseconds once per worker.
+_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = ("kiro_crew.sandbox_run_later",)
+
 
 @floor_guard
 def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
@@ -848,7 +859,9 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     That filter is not a coverage gap, but the reason is narrower than "collection
     imports everything": a module that is not loaded has no binding for a test to
     REACH, so there is nothing to leak. The residual hole is a module first imported
-    inside a test's own body, after this fixture has already run for that test.
+    inside a test's own body, after this fixture has already run for that test. The
+    modules in ``_SHARED_KIRO_PATHS_IMPORTED`` close that hole: production itself
+    imports them inside a call, so the floor imports them first.
 
     Creates nothing. Every path here names a file whose absence is the normal
     fresh-install state, so a READER handles it already, and every test in the suite
@@ -859,6 +872,12 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     per entry and no syscall at all.
     """
     monkeypatch = _floor_monkeypatch
+    for module in _SHARED_KIRO_PATHS_IMPORTED:
+        if sys.modules.get(module) is None:
+            try:
+                importlib.import_module(module)
+            except ImportError:  # pragma: no cover - partial checkout
+                pass
     targets = [
         (module, attr, relative)
         for module, attr, relative in _SHARED_KIRO_PATHS

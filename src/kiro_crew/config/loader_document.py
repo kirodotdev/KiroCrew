@@ -73,6 +73,10 @@ def unsandboxed_exec_platform_default() -> bool:
     default-config write, CLI one-shots) would turn "never decided" into a
     declaration that outranks the platform default.
 
+    A load that could not read a present config file does not apply this default:
+    that file may hold the declaration, so an undeclared key keeps the fail-closed
+    ``False`` there (``build_config``).
+
     A function rather than a module constant so tests can pin the verdict without
     patching ``sys.platform`` process-wide.
     """
@@ -221,10 +225,10 @@ def _raw_agent_section(path: Path, section: str = "agent") -> dict | None:
 
     ``None`` when absent. An unreadable or non-object document contributes
     nothing: a corrupt config is not a declaration. Read as the load reads it
-    (:func:`read_endorsed_config_text`).
+    (:func:`read_endorsed_config_text`, through the load's sharing-window retry).
     """
     try:
-        doc = json.loads(read_endorsed_config_text(path))
+        doc = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
     except (OSError, ValueError):
         return None
     node = doc.get(section) if isinstance(doc, dict) else None
@@ -417,6 +421,31 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
     )
     _refuse_agent_env_entries(data, path)
+    # A plaintext key or header value under ``agent.strands_providers[]``: the rule of the env
+    # maps above, on the list. Refused when this write introduces it or changes the
+    # list while it stands; a list left exactly as found is named on the log only.
+    # Inline: a new module-level name here would join the loader's frozen mirror.
+    from kiro_crew.config.strands_providers import strands_providers_plaintext_ids
+
+    agent = data.get("agent") if isinstance(data, dict) else None
+    entries = agent.get("strands_providers") if isinstance(agent, dict) else None
+    ids = strands_providers_plaintext_ids(entries)
+    if not ids:
+        return
+    names = ", ".join(repr(entry_id) for entry_id in ids)
+    if _agent_key_on_disk(path, "strands_providers") == entries:
+        logger.warning(
+            "config.json already holds a plain-text key or header value in agent.strands_providers "
+            "entry %s; this write left the list as it found it, and a Strands session "
+            "on that entry is refused while it stands.",
+            names,
+        )
+        return
+    raise ConfigWriteRefused(
+        f"agent.strands_providers entry {names} holds its key or a header value in plain "
+        "text, so the config write was refused. Save the value under Settings > Secrets, "
+        "then set it to 'secret://<vault name>'."
+    )
 
 
 def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
@@ -458,7 +487,13 @@ def _refuse_vault_env_plaintext(
     """
     agent = data.get("agent") if isinstance(data, dict) else None
     mapping = agent.get(key) if isinstance(agent, dict) else None
-    plaintext = _sections.deepseek_env_plaintext_keys(mapping)
+    # A base URL under agent.strands_env is an address, not a key: plain text is
+    # allowed there, and the spawn checks it.
+    plaintext = (
+        _sections.strands_env_plaintext_keys(mapping)
+        if key == "strands_env"
+        else _sections.deepseek_env_plaintext_keys(mapping)
+    )
     if not plaintext:
         return
     names = ", ".join(repr(name) for name in plaintext)

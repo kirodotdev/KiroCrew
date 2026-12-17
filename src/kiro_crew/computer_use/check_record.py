@@ -1,16 +1,24 @@
 """The desktop check's record: which desktops passed the built-in driver's check.
 
-The owner's Run check on the built-in Linux driver (the setup ``verify`` action)
-reads one permitted window's tree and measures one capture (:mod:`desktop_check`).
+The owner's Run check on the built-in Linux and macOS drivers (the setup ``verify``
+action) reads one permitted window's tree and measures one capture
+(:mod:`desktop_check`).
 This module keeps what came of it, so that setup's ``ready`` can mean a passed check
 for this desktop on this version of Kiro Crew.
 
 There is one entry per desktop and version. The desktop is an identity the platform
 supplies as ``(name, value)`` pairs (on Linux the session route, the X server's
 vendor, the display, the uid, the Wayland socket, the compositor's program name and
-the desktop's name; macOS and Windows supply none and run no check).
+the desktop's name; on macOS the install that runs the check: whether the desktop
+app hosts it, the interpreter's real path, the macOS major version and the app macOS
+holds responsible for it, as a kind and a path; Windows supplies none and runs no
+check). An entry whose identity has other fields than the platform names now, such
+as a macOS entry recorded before the holder was part of it, never matches.
 The version is Kiro Crew's own, so an upgrade asks for the check again. The map is
-bounded: past :data:`MAX_ENTRIES` the oldest entry is dropped.
+bounded: past :data:`MAX_ENTRIES` the oldest entry is dropped. An entry recorded
+before its check ended says so (``waiting``: the macOS check's bound passed, or a
+click found it still running), so setup can tell a check that waits on macOS from
+one that failed.
 
 The record is one JSON file, :data:`RECORD_FILE`, in the directory the caller names:
 setup passes the ``computer-use`` data-home leaf, beside ``setup-state.json``. That
@@ -72,6 +80,9 @@ class CheckEntry:
     #: Wall-clock seconds when the check finished, for display only.
     at: float
     detail: str
+    #: The check had not ended when this was recorded: on macOS it may still wait on a
+    #: question macOS shows. Stored only when true, so every other entry reads as before.
+    waiting: bool = False
 
 
 def _clip(text: str, limit: int) -> str:
@@ -104,6 +115,7 @@ def _parsed(raw: object) -> CheckEntry | None:
     passed = raw.get("passed")
     at = raw.get("at")
     detail = raw.get("detail")
+    waiting = raw.get("waiting", False)
     if not isinstance(identity, dict) or not 0 < len(identity) <= MAX_IDENTITY_FIELDS:
         return None
     pairs = tuple(identity.items())
@@ -117,13 +129,20 @@ def _parsed(raw: object) -> CheckEntry | None:
         return None
     if not isinstance(version, str) or not version or len(version) > MAX_FIELD_CHARS:
         return None
-    if not isinstance(passed, bool) or not isinstance(detail, str):
+    if not isinstance(passed, bool) or not isinstance(detail, str) or not isinstance(waiting, bool):
         return None
     if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
         return None
     if len(detail) > MAX_DETAIL_CHARS:
         return None
-    return CheckEntry(identity=pairs, version=version, passed=passed, at=float(at), detail=detail)
+    return CheckEntry(
+        identity=pairs,
+        version=version,
+        passed=passed,
+        at=float(at),
+        detail=detail,
+        waiting=waiting,
+    )
 
 
 def record_path(directory: Path) -> Path:
@@ -174,13 +193,16 @@ def lookup(directory: Path, identity: Identity, version: str) -> CheckEntry | No
 
 
 def _stored(entry: CheckEntry) -> dict[str, Any]:
-    return {
+    stored: dict[str, Any] = {
         "identity": dict(entry.identity),
         "version": entry.version,
         "passed": entry.passed,
         "at": entry.at,
         "detail": entry.detail,
     }
+    if entry.waiting:
+        stored["waiting"] = True
+    return stored
 
 
 def record(
@@ -191,6 +213,7 @@ def record(
     passed: bool,
     detail: str,
     at: float,
+    waiting: bool = False,
 ) -> CheckEntry:
     """Store one check's outcome for *identity* on *version* as the newest entry.
 
@@ -208,6 +231,7 @@ def record(
         passed=passed,
         at=at,
         detail=shortened(" ".join(detail.split()), MAX_DETAIL_CHARS),
+        waiting=waiting,
     )
     with _lock:
         kept = [e for e in read_entries(directory) if not _matches(e, key, entry.version)]

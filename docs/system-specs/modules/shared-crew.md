@@ -677,12 +677,16 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-so the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
+except the owner's own rights on a turn: a teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
+the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
 on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
 teammate's dashboard socket is an owner socket, so it gets every owner frame, the
-agent's question cards included. `GET /api/terminal/sessions` answers a teammate
+agent's question cards and the Computer Use relay frames included. The one exception
+is the Computer Use live stream, which goes only to host-owner sockets
+(`deliver_ws_host_owners_bytes`, [computer-use spec](computer-use.md)). `GET /api/terminal/sessions` answers a teammate
 `{"enabled": false}`, so their tab hides the Terminal, and every other Terminal
 route refuses them with `owner_only`. A test fails when a Terminal route is
 registered outside those prefixes.
@@ -693,6 +697,12 @@ registered outside those prefixes.
 /api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
 at another checkout and restarts it there, choosing the code every person on the
 Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
+So are the Computer Use live stream's routes, `/api/computer-use/live/*`
+(`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
+scope it yet. A teammate keeps the Computer Use settings and the relay frames.
+So are the desktop agent panel's routes, `/api/computer-use/desktop-agent` and its
+five POST children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's
+frontmost app and start, pause and stop work on the host's desktop.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -839,7 +849,12 @@ where the difference is a fact about who is at the machine, not a right:
 owner's tab) and the decide-by-id form of a tool approval, which only the owner's
 browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
-which is the machine owner's; a teammate keeps the per-browser copy. A messaging allowlist
+which is the machine owner's; a teammate keeps the per-browser copy. The same check
+writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
+slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
+that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
+answer given only on the owner's turn, no "Always allow" on a confirm card, no
+Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access

@@ -61,10 +61,15 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
     assert resp.status == 200
     assert resp.headers["X-Request-Id"].startswith("req_")
     assert resp.headers["Crew-API-Version"] == "1.0"
-    agent = {"input_modalities": ["text"], "structured_output": False, "reasoning_summary": []}
+    agent = {
+        "input_modalities": ["text", "file"],
+        "structured_output": False,
+        "reasoning_summary": [],
+    }
     assert json.loads(resp.body) == {
         "api_version": {"current": "1.0"},
-        "features": {name: False for name in instance.FEATURES},
+        # POST /v1/files is served; no turn takes a file yet, so input stays text.
+        "features": {name: name == "file_uploads" for name in instance.FEATURES},
         "agents": {"scout": agent, "writer": agent},
         "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},
     }
@@ -86,7 +91,7 @@ async def test_the_answer_holds_only_what_the_contract_names(monkeypatch) -> Non
 def test_no_feature_is_reported_that_no_route_serves() -> None:
     # A feature joins SERVED_FEATURES in the change that serves it, and this pin
     # moves with it.
-    assert instance.SERVED_FEATURES == frozenset()
+    assert instance.SERVED_FEATURES == frozenset({"file_uploads"})
     assert instance.SERVED_FEATURES <= set(instance.FEATURES)
 
 
@@ -335,7 +340,8 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
     body = json.loads(resp.body)
     assert body == {
         "api_version": {"current": "1.0"},
-        "features": {name: False for name in instance.FEATURES},
+        # POST /v1/files is served; no turn takes a file yet, so input stays text.
+        "features": {name: name == "file_uploads" for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},
         "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},

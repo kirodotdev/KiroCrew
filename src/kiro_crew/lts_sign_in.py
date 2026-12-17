@@ -82,7 +82,9 @@ class Policy:
     ``refuse_mismatch``: a kiro-cli sign-in stored beside the vault's for another
     account is refused (lts, D4), instead of the vault being used with one
     warning (oss). ``require_profile``: a sign-in with no profile ARN is refused as
-    not an organisation account (lts); oss accepts a Builder ID sign-in.
+    not an organisation account (lts); oss accepts a Builder ID sign-in. A kiro-cli
+    sign-in with no profile under it is refused as "no sign-in", so the start offers
+    Kiro Crew's own.
     """
 
     refuse_mismatch: bool
@@ -260,10 +262,18 @@ def _no_sign_in_message() -> str:
     )
 
 
-def _no_profile_message(source: Source = Source.VAULT) -> str:
+def _no_profile_message() -> str:
     return (
-        f"{SOURCE_LABELS[source]} has no profile, so it is not an organisation "
+        f"{SOURCE_LABELS[Source.VAULT]} has no profile, so it is not an organisation "
         f"account; sign in with an organisation account: {sign_in_hint()}"
+    )
+
+
+def _kiro_cli_no_profile_message() -> str:
+    return (
+        f"no Kiro sign-in this build can use was found: {SOURCE_LABELS[Source.KIRO_CLI]} "
+        f"has no profile, so it is not an organisation account; sign in to Kiro Crew "
+        f"with {sign_in_hint()}"
     )
 
 
@@ -807,7 +817,10 @@ def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:
     if cli is None:
         raise SignInError(_no_sign_in_message(), CAUSE_NO_SIGN_IN)
     if not profile_eligible(cli.profile_arn, policy):
-        raise SignInError(_no_profile_message(Source.KIRO_CLI), CAUSE_NOT_ELIGIBLE, Source.KIRO_CLI)
+        # kiro-cli's sign-in is only a fallback for an empty vault. One that cannot
+        # serve this policy leaves nobody signed in, so the start offers Kiro Crew's
+        # own sign-in instead of exiting with a fix only kiro-cli could apply.
+        raise SignInError(_kiro_cli_no_profile_message(), CAUSE_NO_SIGN_IN, Source.KIRO_CLI)
     problem = None
     if not cli.live(datetime.now(timezone.utc)):
         problem = _kiro_cli_unusable("has expired")
@@ -818,9 +831,10 @@ def select(*, policy: Policy = LTS) -> Selection:
     """The one sign-in, by presence, or raise :class:`SignInError`.
 
     A vault entry is the sign-in; with none, kiro-cli's. Raises for no sign-in, a store
-    that cannot be read, a sign-in with no profile (when *policy* requires one), and
-    two accounts (when *policy* refuses that). A lapsed sign-in is returned with
-    ``problem`` set. A plain store read: no refresh, no network, no spawn.
+    that cannot be read, a sign-in with no profile (when *policy* requires one; for
+    kiro-cli's, as no sign-in), and two accounts (when *policy* refuses that). A
+    lapsed sign-in is returned with ``problem`` set. A plain store read: no refresh,
+    no network, no spawn.
     """
     return _select(policy)[0]
 

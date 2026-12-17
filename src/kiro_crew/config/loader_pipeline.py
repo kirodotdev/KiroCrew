@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -153,6 +154,7 @@ from kiro_crew.config.sections import (
     _safe_float,
     _safe_int,
     _validate_activation,
+    build_channel_servers_config,
     coerce_effort,
 )
 from kiro_crew.config.superseded_defaults import (
@@ -200,8 +202,10 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported. The read retries the Windows sharing-violation window, so only a read
-    still refused after it reaches the caller's ``_mark_file_degraded``.
+    reported on POSIX. Windows keeps no mode bits, so ``st_mode`` reads ``0o666`` for
+    every file that is not read-only and the check would always fire. The read retries
+    the Windows sharing-violation window, so only a read still refused after it
+    reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -211,7 +215,7 @@ def _recording_config_reader(
             if not p.is_file():
                 raise FileNotFoundError(p)
             st_mode = p.stat().st_mode
-            if st_mode & 0o002:
+            if platform_compat.IS_POSIX and st_mode & 0o002:
                 logger.warning(
                     "SECURITY: config.local.json is world-writable (%o); "
                     "consider running: chmod 600 %s",
@@ -1080,6 +1084,7 @@ def build_config(
     session_environments_data = _coerced_section(data, "session_environments", _degraded)
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
+    channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
@@ -1140,6 +1145,17 @@ def build_config(
                 # cached load does not repeat them.
                 for warning in starters.warnings if doc.disk_read else ():
                     logger.warning("config: agents[%r].starters: %s", name, warning)
+                raw_approval_mode = crew.get("approval_mode")
+                approval_mode = _sections.coerce_member_approval_mode(raw_approval_mode)
+                # Still read as unset (the default mode); the warning says so, because a
+                # typo here otherwise opens the Bot in that mode with no word.
+                if doc.disk_read and not approval_mode and raw_approval_mode not in (None, ""):
+                    logger.warning(
+                        "config: agents[%r].approval_mode %r is not one of %s; read as unset",
+                        name,
+                        raw_approval_mode,
+                        ", ".join(_sections.MEMBER_APPROVAL_MODES),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1167,7 +1183,7 @@ def build_config(
                     # selection gate refuses a pin this build cannot start, and a
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
-                    approval_mode=_sections.coerce_member_approval_mode(crew.get("approval_mode")),
+                    approval_mode=approval_mode,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1346,6 +1362,7 @@ def build_config(
         power=_build_power_config(power_data),
         resource_limits=ResourceLimitsConfig.from_raw(resource_limits_data),
         telemetry=_build_telemetry_config(telemetry_data),
+        channel_servers=build_channel_servers_config(channel_servers_data),
         memory=_build_memory_config(memory_data),
         knowledge=_build_knowledge_config(knowledge_data),
         telegram=_build_telegram_config(telegram_data),
@@ -1454,6 +1471,14 @@ def build_config(
     # could drift from them. Same base-not-merged view as _extra_sections
     # above, for the same reason.
     cfg._extra_keys = _resolution.capture_extra_section_keys(capture_view, cfg)
+    # As the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS take them, for
+    # to_dict(live=True); save() keeps writing the base captures above.
+    live_view = _resolution.overlay_read_view(data, base_shadow)
+    if live_view is not None:
+        cfg._live_extras = (
+            {k: live_view[k] for k in extra_sections},
+            _resolution._collect_extra_section_keys(live_view, cfg),
+        )
     if doc.disk_read:
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
@@ -1462,6 +1487,12 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    if (doc.base_unreadable or doc.overlay_unreadable) and (
+        "sandbox_allow_unsandboxed_exec" not in agent_data
+    ):
+        # The platform default answers "never decided", which the file this load
+        # could not read may contradict, so the field keeps its fail-closed default.
+        cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 

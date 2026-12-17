@@ -14,7 +14,7 @@
 // which rows left.
 
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
-import { captureAnchorCandsFrom, captureTopAnchorFrom, rowTopFrom } from './anchorGeometry'
+import { captureAnchorCandsFrom, captureTopAnchorFrom, rowBoxFrom, rowTopFrom } from './anchorGeometry'
 import { heightAnchorClampedToCeiling, heightAnchorStillUsable, shiftCompensationAllowed } from './FollowController'
 import { planHeightRetirement, type HeightIndex } from './HeightIndex'
 import { readingPositionHeld } from '../../utils/panelSlide'
@@ -72,10 +72,17 @@ function nearestSurvivorShiftFrom<T>(
 
 /** A height-sync capture: visible rows and their screen offsets, plus the
  *  scrollTop they were read at (see heightAnchorStillUsable). */
+/** The reader's row a shift is corrected against. `bottom` and `lead` (its
+ *  first message's id) are set by a prepend capture only. */
+type ShiftAnchor = { key: string; top: number; bottom?: number; lead?: string }
 type HeightAnchor = { cands: { key: string; top: number }[]; at: number; scrollTop: number }
 
 export interface ShiftCapture {
-  shiftAnchorRef: Ref<{ key: string; top: number } | null>
+  shiftAnchorRef: Ref<ShiftAnchor | null>
+  /** The first message id of the row at `index` in the live list (its key
+   *  when the host gives rows no such id): what changes when a row takes
+   *  messages at its head. */
+  leadIdAt: (index: number) => string | undefined
   shiftStageRef: Ref<'awaiting-rebase' | 'ready' | null>
   prependCountRef: Ref<number>
   shiftInsertedRef: Ref<number>
@@ -117,12 +124,15 @@ export function useShiftCapture<T>(ctx: {
   itemsRef: Ref<T[]>
   getKeyRef: Ref<(item: T, index: number) => string>
   getStableIdRef: Ref<((item: T, index: number) => string) | undefined>
+  /** A row's first message id (`getAltId`), when the host has one. */
+  getAltIdRef: Ref<((item: T, index: number) => string) | undefined>
   anchorIdOf: (item: T, index: number) => string
   follow: Pick<FollowState, 'stickRef'>
 }): ShiftCapture {
   const {
     items, getKey, sessionId, heightScopeKey, itemCount, onTopReached, windowRange, windowRangeRef,
     scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, anchorIdOf,
+    getAltIdRef,
   } = ctx
   const { stickRef } = ctx.follow
 
@@ -238,7 +248,7 @@ export function useShiftCapture<T>(ctx: {
    *                       window; a window shift already is the window's own
    *                       decision.
    */
-  const shiftAnchorRef = useRef<{ key: string; top: number } | null>(null)
+  const shiftAnchorRef = useRef<ShiftAnchor | null>(null)
   const shiftStageRef = useRef<'awaiting-rebase' | 'ready' | null>(null)
   /** How far DOWN the anchored row moved in the list (new index minus old), set
    *  by TRIGGER 1's capture and consumed by part 1. Equal to the net count growth
@@ -317,6 +327,13 @@ export function useShiftCapture<T>(ctx: {
     session: sessionId, heightScopeKey, count: itemCount, firstKey: null, items, getKey,
   })
   const prependPrev = prependPrevRef.current
+  /** The previous render's lead id for the row at `idx` (see leadIdAt). */
+  const prevLeadAt = (idx: number): string | undefined => {
+    const it = prependPrev.items[idx]
+    if (it === undefined) return undefined
+    const f = getAltIdRef.current
+    return f ? f(it, idx) : prependPrev.getKey(it, idx)
+  }
   const prependFirstKey = itemCount > 0 ? getKey(items[0], 0) : null
   // Guards the shared slot: a prepend capture in THIS render must not then be
   // overwritten by the window-shift branch below (a re-base changes the range).
@@ -352,13 +369,20 @@ export function useShiftCapture<T>(ctx: {
     // a duplicate id; callers keep row identity unique.
     const newIndexById = new Map<string, number>()
     for (let i = 0; i < items.length; i++) newIndexById.set(idOfNew(items[i], i), i)
+    const surviving = (skipFirst: boolean) => (idx: number) => {
+      if (skipFirst && idx === 0) return null
+      const it = prependPrev.items[idx]
+      if (!it) return null
+      const k = idOfPrev(it, idx)
+      return newIndexById.has(k) ? k : null
+    }
+    // The previous first row is the one row a landing can change: what it
+    // draws at its head depends on the row before it (a date line that the
+    // same day's older rows now carry, a run's grouping), so its top no longer
+    // marks where the reader's text is. Any later mounted row only moves.
     let prependAnchor = prependEl
-      ? captureTopAnchorFrom(prependEl, elIndexRef.current.entries(), (idx) => {
-          const it = prependPrev.items[idx]
-          if (!it) return null
-          const k = idOfPrev(it, idx)
-          return newIndexById.has(k) ? k : null
-        })
+      ? captureTopAnchorFrom(prependEl, elIndexRef.current.entries(), surviving(true))
+        ?? captureTopAnchorFrom(prependEl, elIndexRef.current.entries(), surviving(false))
       : null
     let prependShift = 0
     // Net count and pre-layout scrollTop are recorded whether or not an anchor
@@ -409,7 +433,10 @@ export function useShiftCapture<T>(ctx: {
     // part 2 to measure. A displacement of zero leaves nothing to re-base; a
     // height change above an unmoved row is trigger 7's case, not this one.
     if (prependAnchor && prependShift !== 0) {
-      shiftAnchorRef.current = prependAnchor
+      // A row whose first message changed took the landing's messages at its
+      // head (a turn whose opening prompt just arrived): what it drew before
+      // is now at its bottom, so its bottom edge is the one that holds still.
+      shiftAnchorRef.current = { ...prependAnchor, lead: prevLeadAt(prependAnchor.index) }
       shiftStageRef.current = 'awaiting-rebase'
       prependCountRef.current = prependShift
       anchorCapturedThisRender = true
@@ -591,6 +618,47 @@ export function useShiftCapture<T>(ctx: {
     })
     if (plan.renamed.length > 0) renamedKeysRef.current = plan.renamed
     if (plan.retired.length > 0) retiredKeysRef.current = plan.retired
+  }
+  // TRIGGER 8 -- an older page that reshaped the first rows without adding
+  // any. A Bot chat hides most rows, so a whole page can be earlier messages
+  // of the turns already at the top: the count holds while index 0 is renamed
+  // (a turn's prompt arrives, two loose replies join one turn), and the
+  // reshaped rows remount taller. None of the triggers above sees that (the
+  // count did not grow, and index 0 is renamed), and a remounted node has no
+  // earlier height for the resize pass to compare, so the reader was pushed
+  // down by the page. The reader's row is captured by an identity this commit
+  // keeps and corrected in the commit that lays it out, as for a splice.
+  if (sameSessionCount && !frontKeyHeld && itemCount === prependPrev.count
+    && !anchorCapturedThisRender && !stickRef.current && scrollerRef.current) {
+    const stableFn = getStableIdRef.current
+    const nowIds = new Set<string>()
+    for (let i = 0; i < items.length; i++) nowIds.add(stableFn ? stableFn(items[i], i) : getKey(items[i], i))
+    const prevId = (idx: number) => {
+      const it = prependPrev.items[idx]
+      return it === undefined ? null : stableFn ? stableFn(it, idx) : prependPrev.getKey(it, idx)
+    }
+    // A row the commit keeps; the old first row only when nothing below it on
+    // screen survives.
+    const kept = (skipFirst: boolean) => (idx: number) => {
+      if (skipFirst && idx === 0) return null
+      const id = prevId(idx)
+      return id !== null && nowIds.has(id) ? id : null
+    }
+    const el = scrollerRef.current
+    const a = captureTopAnchorFrom(el, elIndexRef.current.entries(), kept(true))
+      ?? captureTopAnchorFrom(el, elIndexRef.current.entries(), kept(false))
+    if (a) {
+      // The kept row may itself be one the page reshaped (two replies joined
+      // under their prompt keep the last reply): its head is then new, and
+      // its bottom edge holds what the reader saw.
+      shiftAnchorRef.current = { ...a, lead: prevLeadAt(a.index) }
+      shiftStageRef.current = 'ready'
+      anchorCapturedThisRender = true
+      if (!spliceBumpLatchRef.current) {
+        spliceBumpLatchRef.current = true
+        setSpliceCommit((n) => n + 1)
+      }
+    }
   }
   // The mirror advances at COMMIT, not in render. Under concurrent
   // rendering (the transcript arrives through useDeferredValue) React can
@@ -784,7 +852,15 @@ export function useShiftCapture<T>(ctx: {
     prependPreScrollTopRef.current = -1
   }, [])
 
+  const leadIdAt = useCallback((index: number): string | undefined => {
+    const it = itemsRef.current[index]
+    if (it === undefined) return undefined
+    const f = getAltIdRef.current
+    return f ? f(it, index) : getKeyRef.current(it, index)
+  }, [getAltIdRef, getKeyRef, itemsRef])
+
   return {
+    leadIdAt,
     shiftAnchorRef,
     shiftStageRef,
     rebasedInRenderRef,
@@ -806,7 +882,7 @@ export function useShiftCapture<T>(ctx: {
 export interface ShiftCompensation {
   /** The resize observer's same-fire correction for rows repriced above the
    *  fold. Returns whether it wrote. */
-  compensateAboveFold: (el: HTMLDivElement, aboveFoldReprice: number) => boolean
+  compensateAboveFold: (el: HTMLDivElement, aboveFoldReprice: number) => number
 }
 
 /** The consuming half, all pre-paint layout effects. Called after the height
@@ -838,7 +914,7 @@ export function useShiftCompensation<T>(ctx: {
   } = ctx
   const {
     shiftAnchorRef, shiftStageRef, prependCountRef, shiftInsertedRef, prependPreScrollTopRef, prependNetRef,
-    prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, rebasedInRenderRef,
+    prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, rebasedInRenderRef, leadIdAt,
   } = ctx.shift
   const { stickRef, writeScrollTop } = ctx.follow
   const { prePaintRepin } = ctx.pinning
@@ -848,6 +924,31 @@ export function useShiftCompensation<T>(ctx: {
   /** The owner whose announcements the height-sync consumer is paying -- an
    *  identity change there is the width-scope swap, not a reprice. */
   const heightOwnerSeenRef = useRef<HeightIndex>(offsetIndex)
+  /** The part of the last relative correction the engine rounded away, and the
+   *  scrollTop it left: valid only while the scroller still sits there. */
+  const subpixelCarryRef = useRef<{ px: number; at: number }>({ px: 0, at: Number.NaN })
+  /** Move a released reader by `delta` to hold their row still. The engine
+   *  keeps scrollTop in whole pixels while rows are laid out in fractions, so
+   *  each write can miss by up to half a pixel, always the same way. What it
+   *  could not take is carried into the next correction while nothing else has
+   *  moved the scroller, so a run of landings does not add up to a drift.
+   *  Returns how far scrollTop actually moved (0 when it wrote nothing). */
+  const correctBy = useCallback((el: HTMLDivElement, delta: number, who: string): number => {
+    const c = subpixelCarryRef.current
+    const from = el.scrollTop
+    const total = delta + (c.at === from ? c.px : 0)
+    if (Math.abs(total) <= 0.5) {
+      subpixelCarryRef.current = { px: total, at: from }
+      return 0
+    }
+    writeScrollTop(el, from + total, 'auto', 'pin', who)
+    // Only rounding is carried. A miss past half a pixel is the scroller's own
+    // bound clamping the write: that place cannot be reached, so carrying it
+    // would move the reader by it on the next correction.
+    const miss = from + total - el.scrollTop
+    subpixelCarryRef.current = { px: Math.abs(miss) <= 0.5 ? miss : 0, at: el.scrollTop }
+    return el.scrollTop - from
+  }, [writeScrollTop])
   /** scrollTop in the render of the commit that consumes a pending height-sync
    *  capture: before this commit's DOM changes, so before any engine clamp it
    *  forces. Read only while a capture is pending, so an idle render pays no
@@ -857,7 +958,7 @@ export function useShiftCompensation<T>(ctx: {
   preCommitScrollTopRef.current =
     heightAnchorPendingRef.current && scrollerRef.current ? scrollerRef.current.scrollTop : null
 
-  const compensateAboveFold = useCallback((el: HTMLDivElement, aboveFoldReprice: number): boolean => {
+  const compensateAboveFold = useCallback((el: HTMLDivElement, aboveFoldReprice: number): number => {
     // Hold a RELEASED reader against a reprice above them, in this fire. The
     // amount is the residual the measurement owner computed against the
     // reader's row's last seen position (see measureResizeEntries), so it is
@@ -875,13 +976,12 @@ export function useShiftCompensation<T>(ctx: {
     // which fights an absolute placement rather than preserving it.
     // A side panel's slide anchor holds this reader itself (utils/panelSlide):
     // one mechanism corrects at a time.
-    if (readingPositionHeld(el)) return false
-    if (shiftCompensationAllowed({ stick: stickRef.current, settleMeasuring: settleMeasuringRef.current }) && Math.abs(aboveFoldReprice) > 0.5) {
-      writeScrollTop(el, el.scrollTop + aboveFoldReprice, 'auto', 'pin', 'abovefold')
-      return true
+    if (readingPositionHeld(el)) return 0
+    if (shiftCompensationAllowed({ stick: stickRef.current, settleMeasuring: settleMeasuringRef.current })) {
+      return correctBy(el, aboveFoldReprice, 'abovefold')
     }
-    return false
-  }, [writeScrollTop, stickRef, settleMeasuringRef])
+    return 0
+  }, [correctBy, stickRef, settleMeasuringRef])
 
   /**
    * Part 1 — TRIGGER 1 only: the host already re-based the window by the
@@ -1042,18 +1142,19 @@ export function useShiftCompensation<T>(ctx: {
       if (remainder > 0.5) writeScrollTop(el, el.scrollTop + remainder, 'auto', 'pin', 'reprice2')
     }
     if (!pending) { fallbackCompensate(); if (insertedForFallback > 0) recomputeWindow(); return }
-    const newTop = rowTopFrom(el, elIndexRef.current.entries(), (idx) => {
+    const box = rowBoxFrom(el, elIndexRef.current.entries(), (idx) => {
       const it = itemsRef.current[idx]
       return it ? anchorIdOf(it, idx) : null
     }, pending.key)
-    if (newTop === null) { fallbackCompensate(); if (insertedForFallback > 0) recomputeWindow(); return }
-    const delta = newTop - pending.top
+    if (box === null) { fallbackCompensate(); if (insertedForFallback > 0) recomputeWindow(); return }
+    const nowLead = pending.lead !== undefined ? leadIdAt(box.index) : undefined
+    const grewAtHead = pending.bottom !== undefined && nowLead !== undefined && nowLead !== pending.lead
+    const delta = grewAtHead ? box.bottom - pending.bottom! : box.top - pending.top
     // Instant, and accounted as a 'pin' write: this is our own correction, so
     // the follow guard must recognise the resulting scroll event as self-scroll
     // rather than user input. Routed through the chokepoint so the accounting
     // cannot be forgotten here (see writeScrollTop).
-    if (Math.abs(delta) > 0.5) {
-      writeScrollTop(el, el.scrollTop + delta, 'auto', 'pin', 'resize')
+    if (correctBy(el, delta, 'resize') !== 0) {
       // Re-baseline a pending height anchor: its capture may have read the
       // UNCOMPENSATED geometry mid-transaction (see syncHeightsNow). After
       // this write the row sits where the reader sees it, so refreshing the
@@ -1201,10 +1302,7 @@ export function useShiftCompensation<T>(ctx: {
       if (t !== null) { newTop = t; capturedTop = cand.top; break }
     }
     if (newTop === null) return
-    const delta = newTop - capturedTop
-    if (Math.abs(delta) > 0.5) {
-      writeScrollTop(el, el.scrollTop + delta, 'auto', 'pin', 'growth')
-    }
+    correctBy(el, newTop - capturedTop, 'growth')
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heightCommit and the owner's identity are the triggers; geometry is read live
   }, [heightCommit, offsetIndex, scrollerRef, writeScrollTop])
 

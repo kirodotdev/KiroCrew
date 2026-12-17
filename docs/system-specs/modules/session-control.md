@@ -201,14 +201,16 @@ cancelled on expiry, yielding a `delivery_timeout` row and continuing.
 
 The bound wraps the whole `send_to_target` call. Cancellation can therefore land
 at `await asyncio.to_thread(sel)` or `await prewarm_enabled_check()` before
-`authorize_target`, as well as at the steer RPC after the text was registered.
+`authorize_target`, as well as at the hand-over await: the steer RPC after the
+text was registered, or the plain send that may drain the target's queue and
+start the text itself.
 The delivery records its own progress across the cancellation boundary with ONE
-marker: that it entered the steer await, set before any later await can run. The
+marker: that it entered the hand-over await, set before any later await can run. The
 timeout handler combines that fact with the original slot:
 
 - Cancellation before authorization never reaches the marker, so the delivery
   provably did not reach hand-over and re-sending the same text is safe.
-- Cancellation once the marker is set is ambiguous: inside the steer await and
+- Cancellation once the marker is set is ambiguous: inside the hand-over await and
   after it returned are indistinguishable, and a second marker for the return
   could only be set once this one already was, so it would separate nothing. Both
   rows say the outcome is unknown and warn that re-sending
@@ -345,7 +347,10 @@ created it. The person's own tab is not fenced and lists the claim as
 before.
 
 **Delivery has two authorization moments, and both are enforced.** An idle target
-runs the prompt immediately, under the authorization that admitted it. A busy
+with an empty queue runs the prompt immediately, under the authorization that
+admitted it. An idle target whose queue already holds entries queues the prompt
+behind them and starts the queue's drain, so it never runs ahead of an older entry;
+the reply reads `started: true` only when the drain started this prompt. A busy
 target QUEUES it, and the queue entry carries the containment that held at
 admission (`containment_meta`); the drain recomputes those constraints and drops
 any entry for which one is newly held (`newly_held_constraints`), so a target that
@@ -471,7 +476,10 @@ therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
 first hands the unmarked held steers to the queue, and the next turn starts in the
-same hand-off. They join the HEAD of the queue, ahead of messages queued meanwhile and
+same hand-off, unless that hand-off holds the queue (a failed setup, the sign-in
+hold, the sub-agent hold); the steers then wait there, and a later plain send, a
+heartbeat prompt or an automation wake to the idle target starts the queue's drain
+and never runs ahead of them. They join the HEAD of the queue, ahead of messages queued meanwhile and
 in send order, as an unconsumed steer does; a held steer that a boundary of a later
 turn finds is queued at the head too. A held steer that a later re-check
 refuses, at a boundary (the gate refuses the sender, or the key resolves to another
@@ -490,7 +498,9 @@ that stops a second run also stops a retry. A save writes each held steer that
 is not marked delivered into the saved queue (`deferred_steer.saved_queue_entries`)
 as the plain queued peer send the teardown would make of it, at the head in send
 order, so a gateway restart hands it back as that queue card; a marked steer is
-left out, so a restart never runs it twice. The live slot keeps its held list, and
+left out, so a restart never runs it twice. The held steers spend the saved queue's
+count cap and byte budget (`MAX_DURABLE_QUEUE_BYTES`) ahead of the queue, so a
+steer past them is left out of the save and logged. The live slot keeps its held list, and
 a hold starts the queue write as a queued send does. Admission
 closes at the start of each turn hand-off, so a steer sent while a turn ends is
 queued for the next turn instead of held. A running target whose client cannot
@@ -1077,6 +1087,25 @@ before any other check, so nothing is created. Only creation is gated: a slot
 already carrying a pick keeps running on it and hands it to its spawns and
 forks, and `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
+A new chat's backend is also judged against its agent's own file
+(`session_control_parts/session_create_guards.py`, the reader a sub-agent run
+uses: `subagent_backend_guards.start_guards`, which reads a Bot's own worker as
+that Bot's merged worker spec). The agent judged is the one the new chat's turns
+start: `requested_start_agent.requested_start_agent` of the agent its execution record runs
+(`session_agent_selection.chat_record_agent`, a member record mapped as its turns map
+it) and the slot's own agent, the same call its turns make. A record copied from a
+caller with an empty template is judged as the slot's agent. When the backend does
+not run a guard the file sets (a `preToolUse` hook, a tool limit) and
+configuration does not give that backend (what the configured default, the member
+route or a bot's own pin gives the asking chat, or the one the new chat gets when
+the call names none; a backend the asking chat was itself created on is not one),
+the create is
+refused `backend_guards_unapplied` (409) before anything is created; the message
+names the guards and the way forward. This path has no approval card. On a
+configured backend the chat opens and one notice row says which guards do not
+run, once per agent, backend and set of guards: in the asking chat when it has a
+tab, else in the new chat. An agent with no such guard opens as before.
+
 `session_create` and `work_dispatch` also take an optional `skills`: up to 32
 skill keys whose triggers may fire in the new worker
 (`kiro_crew.worker_trigger_skills`). Only `kirocrew-worker` and a Bot's own worker
@@ -1495,7 +1524,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Target is channel-linked (`linked_session_key` set) | 403 | Its conversation is mirrored to Slack/Telegram, so reaching it crosses a surface boundary both ways — and its stop cannot be honoured, because the stop path addresses `dashboard:<slot>` while a linked slot's turns run under its linked key |
 | Target or caller has an outbound channel mirror (`get_mirror_link`) | 403 | The same boundary reached by the other mechanism. `linked_session_key` marks a channel-BORN slot; a dashboard-born slot given a mirror link republishes its turns to a channel just as surely, and the link lives in the session store rather than on the slot, so the slot-side check reads empty on exactly the session that mirrors. **Caller-side exception, two shapes:** an owner DM whose mirror IS its own conversation, and a dashboard-born caller whose outbound mirror IS the owner's own 1:1 DM (the conductor tab the operator linked to their phone) — the same audience either way, established by `owner_dm_refusal` before either caller-side channel refusal runs; the threadless Slack row every unlinked channel session carries reads as no mirror from the store itself (`SessionMap.get_mirror_link` never synthesizes a Slack mirror without a thread), and a Slack thread bound beside the mirror row (`get_slack_link`) counts as a second audience. **A paused mirror refuses exactly like a live one.** `_has_channel_mirror` reads the binding, never `mirror_paused`: the dashboard's Disconnect row mutes outbound delivery and keeps the binding, inbound from that conversation still routes into the session (`SessionBinder.resolve_inbound` does not read the flag either), and one click on the same row resumes delivery — so a paused binding is a latent audience that returns without any further authorization, and admitting the session while it stands would let a session control peers between two clicks of the same toggle. Fail-closed here means the way back into session control is to **sever** the binding: the menu's `Unlink from X` item (`mirror-unlink` / `slack-unlink`) or an in-channel `/unlink`, both of which drop the row and the pause flag with it (pinned in `test_session_control_boundaries.py::test_a_paused_mirror_still_refuses`). The exemption reads the binding the same way, so a paused mirror to the owner's own DM is admitted exactly as a live one is — the audience did not change. A dashboard-born session mirroring to the owner's OWN DM is that contained audience, on the same clauses, with the peer read off the transport's own record of the DM (see "Owner-DM channel callers" below) |
 | Target is in another workspace | 403 | Workspaces are the memory boundary. When the ownership fence also refuses the caller, the one refusal names the fence's reason too, and the code stays `workspace_mismatch`: a workspace fix cannot clear the fence |
-| Target names no open session | 404 | A mistake, not an authorization failure |
+| Target names no open session | 404 | A mistake, not an authorization failure. The reason (`_not_open_reason`, also the revive path's live re-check) adds one next step, the same for every target: find a closed session with session_history_list and reopen it with session_revive, and a closed session needs no session_close. It never says whether this target was closed, mistyped or out of reach, so the 404 is no existence oracle; session_history_list lists only what session_revive would accept for the caller |
 | Title matches more than one session | 409 | Guessing means acting on the wrong conversation |
 
 ### App sessions the owner's chats may reach

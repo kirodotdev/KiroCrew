@@ -4,7 +4,9 @@
 `.github/workflows/kas-node-watch.yml` runs this weekly. The pinned Node is the
 part of `KAS_PIN_VERSION` after `-node`, read from `kas_pin.py` with `ast`, never
 by importing it. The newest release of the same major in nodejs.org's
-`index.json` is compared as an integer tuple; a newer major does not count.
+`index.json` is compared as an integer tuple; a newer major does not count. The
+`ec2-node` row compares the Node the Run on AWS bootstrap installs, its template's
+`NODE_V=v<x.y.z>` line, the same way.
 
 The same run checks each agent harness's pin, a row of `ROWS` each: behind when a
 release published after the pin is `AGED_DAYS` old, or, for a list with no dates,
@@ -36,6 +38,9 @@ WORKFLOW_PATH = ".github/workflows/kas-node-watch.yml"
 GUIDE_PATH = "docs/guides/harness-auto-update.md"
 #: The account the workflow's token files issues as. Only its issues are closed.
 WATCH_LOGIN = "github-actions[bot]"
+#: In the title of every issue harness-smoke-weekly.yml files under a row's label.
+#: Those are the smoke's, not this watch's, so the close list leaves them alone.
+SMOKE_MARK = "weekly smoke red on latest"
 #: A release counts once it has been out this long, the wait Dependabot is given.
 AGED_DAYS = 7
 NPM = "https://registry.npmjs.org/"
@@ -44,10 +49,13 @@ NPM = "https://registry.npmjs.org/"
 class Pin(NamedTuple):
     """One watched pin. Two pins of one harness share a `row`.
 
-    `key` is a top-level Python name, a JSON dependency, or `""` for a one-line file.
+    `key` is a top-level Python name, a JSON dependency, the `KEY=v<x.y.z>` line of a
+    `.yaml` template's shell, or `""` for a one-line file. A Python name holding a pip
+    requirement (`name==X`) pins the release after `==`.
     `ci` is `bot` when the Real Adapter Contract lane installs the package from its npm
     manifest, `lane` when the lane runs it from another pin, else `""`.
-    `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub releases.
+    `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub
+    releases, or a URL: a PyPI project's JSON (`_PYPI`), the ACP registry, a manifest.
     """
 
     row: str
@@ -68,18 +76,32 @@ _PI = "@earendil-works/pi-coding-agent"
 _GOOSE = "github:aaif-goose/goose"
 _REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
 _KIRO = "https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
+_PYPI = "https://pypi.org/pypi/{}/json"
+_STRANDS_LOCK = "test/real_adapters/strands-requirements"
+_EC2 = "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"
+_NODEJS = "https://nodejs.org/dist/index.json"
 
 PINS: tuple[Pin, ...] = (
-    Pin("node", "node", PIN_PATH, PIN_NAME, url="https://nodejs.org/dist/index.json"),
+    Pin("node", "node", PIN_PATH, PIN_NAME, url=_NODEJS),
+    Pin("ec2-node", "node", _EC2, "NODE_V", url=_NODEJS),
     Pin("claude", _CLAUDE, _ACP + "client_claude_session.py", "CLAUDE_ACP_TESTED_VERSION", "bot"),
-    Pin("codex", "@agentclientprotocol/codex-acp", _TURN, "CODEX_ACP_TESTED_VERSION", "bot"),
+    Pin("codex", "@agentclientprotocol/codex-acp", _LAUNCH, "CODEX_ACP_TESTED_VERSION", "bot"),
     Pin("opencode", "opencode-ai", _LANE, "opencode-ai", "bot"),
-    Pin("pi", "pi-acp", _TURN, "PI_ACP_TESTED_VERSION", "bot"),
+    Pin("pi", "pi-acp", _LAUNCH, "PI_ACP_TESTED_VERSION", "bot"),
     Pin("pi", _PI, _LANE, _PI, "bot"),
-    Pin("goose", "aaif-goose/goose", _TURN, "GOOSE_TESTED_VERSION", "lane", _GOOSE),
+    Pin("goose", "aaif-goose/goose", _LAUNCH, "GOOSE_TESTED_VERSION", "lane", _GOOSE),
     Pin("deepseek", "@deepseek-ai/dsh", _TURN, "DEEPSEEK_DSH_TESTED_VERSION", "bot"),
     Pin("copilot", "@github/copilot", _LAUNCH, "COPILOT_VERIFIED_VERSION"),
     Pin("strands", "@strands-agents/cli", _LAUNCH, "STRANDS_VERIFIED_VERSION", "bot"),
+    # The Python packages the CLI's project worker imports, installed by the lane from
+    # the hash lock beside its npm manifest.
+    *(
+        Pin("strands", name, _LAUNCH, key, "lane", _PYPI.format(name))
+        for name, key in (
+            ("strands-harness", "STRANDS_PYTHON_REQUIREMENT"),
+            ("strands-agents", "STRANDS_AGENTS_REQUIREMENT"),
+        )
+    ),
     # Its only pin is the tested line, so a release inside that line is not newer.
     Pin("mimocode", "@mimo-ai/cli", _ACP + "harness/mimocode.py", "_MIMOCODE_TESTED_VERSION"),
     Pin("antigravity", "antigravity-acp", _AGY, "ANTIGRAVITY_VERIFIED_VERSION", url=_REGISTRY),
@@ -101,6 +123,7 @@ _MOVES = {
     "claude": ("packaging/acp-adapters/package.json",),
     "goose": ("test/real_adapters/goose.json", _ACP + "client_goose_session.py"),
     "deepseek": (_LAUNCH,),
+    "strands": (_STRANDS_LOCK + ".in", _STRANDS_LOCK + ".txt"),
     "kiro-cli": ("packaging/kiro-cli-sha256", "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"),
 }
 
@@ -173,19 +196,37 @@ def newest_of_major(index: object, major: int) -> str:
     return ".".join(str(part) for part in best)
 
 
-def issue_title(pinned: str, newest: str) -> str:
-    return f"KAS pin bundles Node {pinned}; Node {newest} is out"
-
-
-def issue_body(pinned: str, newest: str) -> str:
-    major = pinned.split(".", 1)[0]
-    return (
-        f"The KAS pin bundles Node {pinned}, and nodejs.org now lists Node {newest}"
-        f" as the newest {major}.x release.\n"
-        "\n"
+#: Each Node row's issue: what holds the pin, and how a person moves it.
+_NODE_ROWS = {
+    "node": (
+        "KAS pin bundles",
         f"The pin is `{PIN_NAME}` in `{PIN_PATH}`; its `-node<N>` part is the"
         ' bundled Node. To move it, follow the "Node patch release" row of'
-        ' "When to rebuild" in `packaging/kas-al2/README.md`.\n'
+        ' "When to rebuild" in `packaging/kas-al2/README.md`.',
+    ),
+    "ec2-node": (
+        "Run on AWS bootstrap pins",
+        f"The pin is `NODE_V` in `{_EC2}`, beside a `NODE_SHA` for each architecture."
+        " To move it, take both sums from the release's `SHASUMS256.txt` once its"
+        " `SHASUMS256.txt.asc` verifies against the Node release keys, and move the"
+        " same literals in `test/test_cloud_ec2.py` and the version"
+        " `docs/system-specs/modules/cloud.md` names.",
+    ),
+}
+
+
+def issue_title(pinned: str, newest: str, row: str = "node") -> str:
+    return f"{_NODE_ROWS[row][0]} Node {pinned}; Node {newest} is out"
+
+
+def issue_body(pinned: str, newest: str, row: str = "node") -> str:
+    lead, move = _NODE_ROWS[row]
+    major = pinned.split(".", 1)[0]
+    return (
+        f"The {lead} Node {pinned}, and nodejs.org now lists Node {newest}"
+        f" as the newest {major}.x release.\n"
+        "\n"
+        f"{move}\n"
         "\n"
         "This watch closes this issue itself once the pin is current, or when a newer"
         f" {major}.x release supersedes it. Closing it by hand without moving the pin"
@@ -195,13 +236,12 @@ def issue_body(pinned: str, newest: str) -> str:
     )
 
 
-def due(pin_source: str, index: object) -> tuple[str, str] | None:
-    """`(title, body)` of the issue that tracks a pin behind its major, else None."""
-    pinned = pinned_node(pin_source)
+def due(pinned: str, index: object, row: str = "node") -> tuple[str, str] | None:
+    """`(title, body)` of the issue that tracks a Node pin behind its major, else None."""
     newest = newest_of_major(index, parse_version(pinned)[0])
     if parse_version(newest) <= parse_version(pinned):
         return None
-    return issue_title(pinned, newest), issue_body(pinned, newest)
+    return issue_title(pinned, newest, row), issue_body(pinned, newest, row)
 
 
 def read_pin(root: Path, pin: Pin) -> str:
@@ -210,8 +250,16 @@ def read_pin(root: Path, pin: Pin) -> str:
     value: object = text.strip()
     if pin.file.endswith(".json"):
         value = json.loads(text)["dependencies"][pin.key]
+    elif pin.file.endswith(".yaml"):
+        value = next(
+            line.strip().removeprefix(f"{pin.key}=v")
+            for line in text.splitlines()
+            if line.strip().startswith(f"{pin.key}=")
+        )
     elif pin.key:
         value = top_level(text, pin.key)
+        if isinstance(value, str) and "==" in value:
+            value = value.rpartition("==")[2].strip()
     if isinstance(value, tuple):
         value = ".".join(str(number) for number in value)
     if not isinstance(value, str) or not value:
@@ -228,6 +276,12 @@ def listed_releases(pin: Pin, doc: Any) -> dict[str, str] | str:
             entry["tagName"].removeprefix("v"): entry["publishedAt"]
             for entry in doc
             if not entry["isDraft"] and not entry["isPrerelease"]
+        }
+    if "releases" in doc:  # PyPI: a release dates from its first file not yanked
+        return {
+            version: min(file["upload_time_iso_8601"] for file in kept)
+            for version, files in doc["releases"].items()
+            if (kept := [file for file in files if not file.get("yanked")])
         }
     if "agents" in doc:  # the ACP registry
         return str(next(a["version"] for a in doc["agents"] if a["id"] == pin.package))
@@ -273,6 +327,11 @@ def newer_release(pinned: str, listed: dict[str, str] | str, cutoff: str) -> str
     return max(newer, key=rank, default="")
 
 
+def aged_cutoff(now: datetime) -> str:
+    """The publish time a release must be at or before to count: `AGED_DAYS` before `now`."""
+    return (now - timedelta(days=AGED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def harness_title(row: str, root: Path) -> str:
     """The title of the issue that tracks a harness row behind at the pins `root` holds."""
     pinned = " and ".join(read_pin(root, pin) for pin in ROWS[row])
@@ -284,7 +343,7 @@ def harness_due(
 ) -> tuple[str, str] | None:
     """`(title, body)` of the issue that tracks a harness row that is behind, else None."""
     pins = ROWS[row]
-    cutoff = (now - timedelta(days=AGED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+    cutoff = aged_cutoff(now)
     lines, behind = [], False
     for pin, doc in zip(pins, docs, strict=True):
         pinned, listed = read_pin(root, pin), listed_releases(pin, doc)
@@ -350,12 +409,16 @@ def bumps(root: Path, issues: list[dict[str, Any]], heads: set[str]) -> list[tup
 
 def plan(title: str, issues: list[dict[str, Any]]) -> tuple[bool, list[int]]:
     """Whether to file `title` (never one filed before, open or closed), and the open
-    issues to close: the watch's own under another title, never one a person filed."""
+    issues to close: the watch's own under another title, never one a person filed
+    and never the weekly smoke's (`SMOKE_MARK`), which shares the label."""
     file = bool(title) and all(issue["title"] != title for issue in issues)
     close = [
         issue["number"]
         for issue in issues
-        if issue["state"] == "open" and issue["login"] == WATCH_LOGIN and issue["title"] != title
+        if issue["state"] == "open"
+        and issue["login"] == WATCH_LOGIN
+        and issue["title"] != title
+        and SMOKE_MARK not in issue["title"]
     ]
     return file, close
 
@@ -379,7 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--bumps needs --issues and --heads")
     if args.rows:
         for row, pins in ROWS.items():
-            label = "kas-node-watch" if row == "node" else f"harness-watch-{row}"
+            label = {"node": "kas-node-watch", "ec2-node": "ec2-node-watch"}.get(
+                row, f"harness-watch-{row}"
+            )
             urls = [pin.url or NPM + pin.package.replace("/", "%2f") for pin in pins]
             print(row, label, " ".join(urls), sep="\t")
         return 0
@@ -392,7 +457,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(*due_row, sep="\t")
             return 0
         if args.row == "node":
-            result = due((args.root / PIN_PATH).read_text(encoding="utf-8"), docs[0])
+            result = due(pinned_node((args.root / PIN_PATH).read_text(encoding="utf-8")), docs[0])
+        elif args.row in _NODE_ROWS:
+            result = due(read_pin(args.root, ROWS[args.row][0]), docs[0], args.row)
         else:
             now = args.now or datetime.now(timezone.utc)
             result = harness_due(args.row, args.root, docs, now, args.repo)

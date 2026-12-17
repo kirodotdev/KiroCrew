@@ -901,6 +901,17 @@ class TestInlinePayloadNamesTheMintSurface:
                 "writes a held chat.turn.completed line of ids to the instance streams;"
                 " returns None"
             ),
+            # ``crew_api_chat_events``: the key only keys the same chat-id HMAC.
+            "open_chat_event_streams": (
+                "finds the chat event streams kept from before at startup; returns None"
+            ),
+            "unfinished_chats": (
+                "names the chat ids whose stream keeps its marker at shutdown; returns ids"
+            ),
+            # ``crew_api_slot_chat_id``: the key only keys the same chat-id HMAC.
+            "slot_detail_field": (
+                "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
+            ),
         }
         misses = []
         for mod in seeds:

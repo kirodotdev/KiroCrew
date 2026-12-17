@@ -638,6 +638,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(staged.html, body.get("html")),
             )
         )
         if rendered is not None:
@@ -688,6 +689,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(record.html, body.get("html")),
             )
         )
         if rendered is not None:
@@ -964,8 +966,8 @@ def read_fields(
 
     *state*, the gateway's, picks the session folds' unit as the package page does
     (:func:`_live_or_newest_unit`): the live session's, not a later unrelated chain's.
-    Without it the newest unit is read: the turn block's prompt build is not handed the
-    live unit, though the gateway installs other hooks on its context builder.
+    Without it (a CLI, a test) the newest unit is read. The turn block passes the state
+    the dashboard installs on the context builder (``ContextBuilder.dashboard_state``).
     """
     from kiro_crew import agent_panel
     from kiro_crew.crew_log import projection

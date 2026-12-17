@@ -126,6 +126,8 @@ Then enable the channel and add your allow-list in `~/.kiro/crew/config.json`:
   often absent), so listing object ids works out of the box; emails are matched
   when Teams supplies them. **Empty = deny everyone** (fail closed); a Teams bot
   is reachable by anyone in the org, so this list is what gates access.
+- `owner_id` — your own Teams identity (UPN/email or AAD object id): the owner
+  (see [Access control](#access-control)).
 - `app_id` and `tenant_id` may also be set here instead of the environment; the
   matching env vars take precedence.
 - **`app_password` is env-only.** It is read from `MICROSOFT_APP_PASSWORD`
@@ -134,7 +136,7 @@ Then enable the channel and add your allow-list in `~/.kiro/crew/config.json`:
 - `soft_threshold_pct` / `hard_threshold_pct` — context-window nudges (defaults `80` / `95`), same as the other channels.
 - `session_folder` — optional dashboard sidebar folder for Teams conversations (default `""`, which leaves them unfiled).
 
-Defaults: `enabled` is `false`; `app_id` and `tenant_id` are `""`; `allowed_emails` is `[]`; and `app_password` is `""` until `MICROSOFT_APP_PASSWORD` supplies it. `app_password` remains env-only even though the in-memory config field has that default.
+Defaults: `enabled` is `false`; `app_id`, `tenant_id` and `owner_id` are `""`; `allowed_emails` is `[]`; and `app_password` is `""` until `MICROSOFT_APP_PASSWORD` supplies it. `app_password` remains env-only even though the in-memory config field has that default.
 
 Transport capabilities: streaming and reactions are disabled; editing, inbound and outbound files, rich blocks, and proactive sends are enabled; threads are disabled. Text chunks are capped at 16,000 characters and interactive prompts at five buttons.
 
@@ -173,7 +175,7 @@ Send `/help` in the chat for the current list.
 | `/compact` | Compress the conversation context |
 | `/agent [name]` | Show the agent and the ones you can pick; `/agent <name>` switches, `/agent default` goes back |
 | `/stop` (`/cancel`) | Stop the reply in progress and clear the queue |
-| `/yolo on\|off\|renew` | Auto-approve tools **everywhere** until it expires — see below |
+| `/yolo on\|off\|renew` | Auto-approve tools **everywhere** until it expires (owner only) — see below |
 | `/link` / `/unlink` | Resume / stop mirroring dashboard replies into this chat |
 | `/sessions [search words]` | Continue a recent dashboard or same-chat session here (owner only) |
 | `/dashboard [<N>h\|<N>m]` | Get a **dashboard login link** — see Security notes |
@@ -192,7 +194,7 @@ of your message that the Teams client attaches as rich text does not, so a typed
 
 While a reply is running, prefix a message to control it: `/queue <message>`
 answers it after the current reply, `/steer <message>` folds it into the reply in
-progress. A message sent mid-turn is never lost — if it cannot be folded in, it is
+progress (owner only; anyone else's is queued). A message sent mid-turn is never lost — if it cannot be folded in, it is
 held and shown in a single "⏳ Queued (N)" receipt that is edited in place, then
 answered as one combined turn.
 
@@ -214,10 +216,11 @@ folded into the running turn ("Steering that session") or queued on the session
 carried into a dashboard turn, so a message with files is refused with a note to resend
 it afterwards.
 
-It is **owner-only**: a dashboard session is your whole working transcript, so the list
-is available only when `teams.allowed_emails` holds exactly one address. With more than
-one configured, `/sessions` refuses for everybody rather than exposing one person's chats
-to the rest of the list.
+It is **owner-only**: a dashboard session is your whole working transcript, so only the
+owner (`teams.owner_id`, or, when that is unset, the one identity on
+`teams.allowed_emails`) can list and continue one. With several identities and no
+`owner_id`, `/sessions` refuses for everybody rather than exposing one person's chats to
+the rest of the list.
 
 Two things are deliberate and worth knowing:
 
@@ -244,7 +247,8 @@ calling itself "Trust session". There is deliberately only ONE auto-approve gran
 Kiro Crew: turning it on here turns it on for your dashboard chats and scheduled
 jobs too, until it expires. Two grants with two lifetimes would mean two answers to
 "is auto-approve on?", and the wrong answer to that question is the expensive one.
-So treat it accordingly — and note that everyone on `allowed_emails` can press it.
+So treat it accordingly. Only the owner can arm or change it; see
+[Access control](#access-control).
 
 `/yolo` reports the state and how long is left, `/yolo on` and `/yolo renew` arm or
 extend it, and `/yolo off` turns it off everywhere.
@@ -277,6 +281,16 @@ of auto-approval, so anything denied by policy stays denied.
   is rate-limited separately, next to the fetch itself.
 - Authorization is **deny-by-default** on both the allow-list and the conversation
   scope (personal only). All denials are recorded in the security event log.
+- **`allowed_emails` lets people run their own turns; the owner holds the
+  switches.** Everyone on the list can chat, and their tool calls follow the
+  configured approval mode (`agent.approval_mode`; the default `auto` runs most
+  tools without asking). The owner is the identity in `teams.owner_id`, or, when
+  that is unset, the one identity on `allowed_emails`; with several and no
+  `owner_id`, nobody is. Only the owner can change `/yolo`, approve a tool
+  (anyone else's **Approve** or **Approve + auto-approve** counts as **Deny**),
+  use `/sessions`, or steer a running reply (anyone else's message is queued as
+  its own turn). Under `interactive`, `/yolo` does not approve anyone else's tool
+  calls, and a prompt in someone else's chat ends denied, since only they see it.
 - **`/dashboard` issues a login credential.** It mints a presigned dashboard
   session URL for the asking user (default 1 hour, capped at 20), and issuance is
   recorded in the security event log. Everyone on `allowed_emails` can do this, so

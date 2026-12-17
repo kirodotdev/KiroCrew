@@ -988,6 +988,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redacting it would overwrite the user's own file with markers.",
     ),
     (
+        "Kiro cloud steering listing",
+        "dashboard/handlers/steering_cloud.py",
+        "Descriptions, declared front-matter values and display paths of the steering "
+        "Kiro cloud syncs, in the /api/steering listing, through the Steering tab's "
+        "_redact_meta. No document body leaves this route.",
+    ),
+    (
         "Per-chat steering list",
         "dashboard/handlers/chat_steering.py",
         "Display paths in the /api/chat/slots/{slot}/steering listing, through the "
@@ -1066,12 +1073,32 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API chat items",
+        "dashboard/crew_api_chat_items.py",
+        "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
+        "the machine owner, user text included, and each mcp_call item's tool name, "
+        "server label, arguments, output and refusal text. Each passes the "
+        "exfiltration-URL scanner, then the credential scanner.",
+    ),
+    (
         "Crew API knowledge search",
         "dashboard/crew_api_knowledge.py",
         "The title and snippet of each row served by POST /v1/crew/knowledge/search, to "
         "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
         "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
         "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
+    ),
+    (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
         "never logged or audited.",
     ),
     (
@@ -1359,5 +1386,22 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
         "the body is the remote's own read, not model output carrying a link; binary "
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
+    ),
+    (
+        "Background-task rows",
+        "agent_sdk/background_tasks.py",
+        "A background job's description and notice, as the engine reported them, on "
+        "their way to the chat's `background_task_update` frames and its notice rows. "
+        "Each string becomes one printable line and passes the credential and "
+        "exfiltration-URL redactors before it is stored in the record.",
+    ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
     ),
 )

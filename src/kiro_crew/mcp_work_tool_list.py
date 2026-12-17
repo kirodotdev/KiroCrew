@@ -171,6 +171,11 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                             "status. Each report replaces it."
                         ),
                     },
+                    "deliverables": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Asked-for file paths/URLs, once each exists. Wakes conductor.",
+                    },
                     "discussion": {
                         "type": "object",
                         "description": (
@@ -393,6 +398,7 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "decision": {
                         "type": "string",
+                        "maxLength": 2000,
                         "description": (
                             "decide / close: what you decided and why, <= 2000 chars. The "
                             "worker reads this as an instruction."
@@ -413,6 +419,7 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "goal": {
                         "type": "string",
+                        "maxLength": 2000,
                         "description": "goal: the goal this ledger serves, <= 2000 chars.",
                     },
                     "round": {

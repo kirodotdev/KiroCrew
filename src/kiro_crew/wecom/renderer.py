@@ -49,6 +49,7 @@ from kiro_crew.messaging.renderer import (
     format_overflow,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import (
     bounded_for_delivery,
@@ -316,6 +317,20 @@ class WeComRenderer(Renderer):
         self._buf.clear()
         self._reasoning.clear()
         self._prev_sent_abs = self._sent_abs = 0
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, so the bubble's next frame shows the answer instead.
+
+        Only while the answer started in this bubble, as :meth:`retract_text`: a
+        rotation froze what it carried. The delivered offsets stop at the cut, as
+        they index the text that is left.
+        """
+        if self._carried or not take_back_buffered(self._buf, text):
+            return False
+        left = len(self._buf[0])
+        self._prev_sent_abs = min(self._prev_sent_abs, left)
+        self._sent_abs = min(self._sent_abs, left)
+        return True
 
     async def on_thinking(self, text: str) -> None:
         """Surface reasoning in WeCom's own collapsed ``<think>`` block.

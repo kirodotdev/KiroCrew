@@ -111,9 +111,10 @@ def signed_in() -> bool:
     the same answer the boot login check and the rules fetch read. "Signed out" is
     its "no sign-in" refusal, and a stored sign-in that has lapsed (expired and
     cannot be renewed): signing in again fixes both. An unreadable vault, one with
-    no profile or two accounts count as signed in, so they error and exit as before
-    instead of showing a sign-in screen that cannot fix them. A sign-in that can
-    still renew is signed in; the rules fetch renews it.
+    no profile or two accounts count as signed in (a kiro-cli sign-in with no
+    profile is "no sign-in": signing in to Kiro Crew fixes it), so they error and
+    exit as before instead of showing a sign-in screen that cannot fix them. A
+    sign-in that can still renew is signed in; the rules fetch renews it.
     """
     from kiro_crew import lts_sign_in as sign_in
 

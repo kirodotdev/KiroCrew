@@ -537,24 +537,32 @@ export function reconcileOptimisticEcho(
   echoSendId: string,
   meta: Record<string, unknown>,
   ts?: string,
+  /** The same rows as *msgs*, for the SCAN only. A caller holding an Immer
+   *  draft passes the plain base array so the backward walk does not mint a
+   *  proxy per row; the match's index addresses `msgs`, so the row this
+   *  rewrites is still the draft's and every earlier write to it survives.
+   *  Indices must line up: only a view of the same rows is a legal argument. */
+  readView: readonly ChatMessage[] = msgs,
 ): boolean {
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]
-    if (m.role === 'queued' && m.meta?.responsiveSend && m.meta?.sendId === echoSendId) {
+  for (let i = readView.length - 1; i >= 0; i--) {
+    const r = readView[i]
+    if (r.role === 'queued' && r.meta?.responsiveSend && r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // A crewmate send that waits behind a running turn has its row written
       // at send time (responsive_chat.write_row_at_send), after its queue entry
       // already took the bubble's place. The row takes that same place and key,
       // so the message neither moves nor is re-keyed; its queue entry, still
       // listed until the drain, draws nothing beside it (withQueuedAsBubbles).
-      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta
+      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta ?? {}
       msgs[i] = {
         role: 'user', content: m.content, cls: 'msg msg-u', ts: ts ?? m.ts,
-        meta: { ...kept, ...meta, clientTs: (m.meta.clientTs as string | undefined) || m.ts },
+        meta: { ...kept, ...meta, clientTs: (m.meta?.clientTs as string | undefined) || m.ts },
       }
       return true
     }
-    if (m.role !== 'user') continue
-    if (m.meta?.sendId === echoSendId) {
+    if (r.role !== 'user') continue
+    if (r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // Keep the rendered row's identity when the server supplies its timestamp.
       if (ts && m.ts && ts !== m.ts) {
         m.meta = { ...(m.meta || {}), clientTs: m.meta?.clientTs ?? m.ts }

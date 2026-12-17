@@ -4,10 +4,13 @@ import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { clearFocusToolCallId, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import ToolRiskBadge from './ToolRiskBadge'
+import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
+import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
 import { readToolRiskRecord, toolRiskFieldOf } from './toolRiskRecord'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
 import { deriveToolCallTitle, relDisplayPath } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, ChevronDown, AppWindow } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -894,7 +897,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // written for the label.
   const transcriptProjectDir = useContext(ChatProjectDirCtx)
   const openPath = filePath ? joinProjectRelative(filePath, transcriptProjectDir) : null
-  const probeEnabled = !!openPath && isSafePath(openPath) && !!onFileOpen
+  // Not before the call is done: a running write tool names a file that does
+  // not exist yet, and a `missing` verdict measured then is shared with every
+  // chip that names the same path.
+  const probeEnabled = !!openPath && isSafePath(openPath) && !!onFileOpen && isDone
   // The existence probe shares the transcript-wide cache and batch the markdown
   // chips and diff headers use, so a file a chip already resolved costs no
   // request and N pills for one path ask once.
@@ -921,11 +927,15 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
       }
   const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
-  const Icon = isDone
+  // A call that moved to the background: the pill's icon is the task's own
+  // state, not the call's (which reads done as soon as it moved).
+  const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
+  const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
+  const Icon = jobIcon ? jobIcon.Icon : isDone
     ? (isRejected ? CircleSlash : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
-  const iconClass = isDone
+  const iconClass = jobIcon ? jobIcon.className : isDone
     // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
     ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
@@ -1082,8 +1092,17 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // file and the chip is the only place it appears. Decoded for display like
   // the title (decodePathForDisplay); the hidden name stays the button's
   // accessible name.
+  // While the call waits for approval the label draws hidden characters as
+  // their code (`showInvisible`), as the approval bar does: the person reads
+  // this pill before Approve. (Its tooltip is withheld while pending.)
+  const drawnLabel = hasPendingPerm ? showInvisible(shownLabel) : shownLabel
   const chipBaseName = chipView?.path ? decodePathForDisplay(pathBasename(chipView.path)) : ''
   const chipName = chipBaseName && !shownLabel.includes(chipBaseName) ? chipBaseName : ''
+  // The chip's file name and tooltip come from the call's input too, so while
+  // it waits they draw hidden characters as their code, like the label.
+  const drawnChipName = hasPendingPerm ? showInvisible(chipName) : chipName
+  const chipTitle = chipView?.path ? decodePathForDisplay(chipView.path) : undefined
+  const drawnChipTitle = hasPendingPerm && chipTitle ? showInvisible(chipTitle) : chipTitle
   // A shell row the classifier left verbatim (`$VAR`, redirects, loops) sits
   // among prose titles; setting it in the code face says "this is the exact
   // command" instead of leaving the reader to guess why one row reads
@@ -1292,7 +1311,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         <Icon size={12} className={`shrink-0 ${iconClass}`} style={{ marginTop: '4px' }} />
         {isShimmering ? (
           <motion.span
-            data-testid="tool-pill-label"
+            data-testid="tool-pill-label" dir="auto"
             className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 bg-clip-text`}
             style={{
               backgroundImage: `linear-gradient(90deg, ${shimmerBase} 0%, ${shimmerBase} 40%, ${shimmerHighlight} 50%, ${shimmerBase} 60%, ${shimmerBase} 100%)`,
@@ -1302,9 +1321,9 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             }}
             animate={{ backgroundPosition: ['100% 0%', '-50% 0%'] }}
             transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
-          >{shownLabel}</motion.span>
+          >{drawnLabel}</motion.span>
         ) : (
-          <span data-testid="tool-pill-label" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{shownLabel}</span>
+          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{drawnLabel}</span>
         )}
       </button>
       {pillTipText && (
@@ -1346,7 +1365,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {/* Image-read thumbnails: visible on the folded row, so a glance shows
           which picture the agent read. A sibling of the pill, so a click on a
           thumbnail opens the viewer and never toggles the details panel. */}
-      <ToolImageThumbnails paths={imagePaths} version={effectiveId || toolCallId || undefined} />
+      <ToolImageThumbnails paths={imagePaths} version={effectiveId || toolCallId || undefined} escapeHidden={hasPendingPerm} />
 
       {/* Diff chip: the one-line handle for every diff presentation. For a
           promoted card it folds/unfolds the card below and stays put while the
@@ -1364,7 +1383,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         <button
           type="button"
           className={`mt-1 ml-3 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] leading-5 hover:text-text hover:border-border-strong cursor-pointer transition-colors focus-ring-accent ${chipView.opensCard && showCard ? 'text-text border-border-strong bg-bg-hover' : 'text-muted border-border bg-bg-elevated'}`}
-          title={chipView.path ? decodePathForDisplay(chipView.path) : undefined}
+          title={drawnChipTitle}
           aria-expanded={chipView.opensCard ? showCard : effectivelyExpanded}
           data-diff-toggle={chipView.opensCard ? true : undefined}
           data-testid={chipView.opensCard ? 'tool-diff-chip' : 'tool-diff-summary-chip'}
@@ -1375,7 +1394,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           }}
         >
           <FileDiff size={12} className="shrink-0" aria-hidden />
-          {chipName && <span className="font-mono max-w-[240px] truncate">{chipName}</span>}
+          {chipName && <span className="font-mono max-w-[240px] truncate">{drawnChipName}</span>}
           {!chipName && chipBaseName && <span className="sr-only">{chipBaseName}</span>}
           {runCodes && <span>{i18nT('pages.chat.toolCallLine.edit_count', { count: runCodes.length })}</span>}
           <span className="tabular-nums">
@@ -1429,7 +1448,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
               )}
               {/* No line links: a replace's card diffs the replaced text
                   alone, so its gutter counts from 1, not from the file. */}
-              <DiffBlock code={code} complete onFileOpen={onFileOpen} lineLinks={false} />
+              <DiffBlock code={code} complete onFileOpen={onFileOpen} lineLinks={false} escapeHidden={hasPendingPerm} />
             </div>
           ))}
         </div>
@@ -1492,6 +1511,8 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           null for a missing, unreadable or `safe` record — so a transcript
           without the seam is byte-identical. */}
       {riskRecord && <ToolRiskBadge record={riskRecord} />}
+      {bgTask && waitSlotKey && <ToolJobLine slot={waitSlotKey} task={bgTask} />}
+      {!bgTask && bgList?.actions.move && isShell && !isDone && !hasPendingPerm && waitSlotKey && effectiveId && <MoveToBackgroundBtn slot={waitSlotKey} toolCallId={effectiveId} />}
 
       <AnimatePresence initial={false}>
         {effectivelyExpanded && (

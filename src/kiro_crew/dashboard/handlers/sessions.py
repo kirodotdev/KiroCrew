@@ -159,10 +159,12 @@ if TYPE_CHECKING:
         _MODEL_THINK_WINDOW_DEFAULT_SECS,
         _model_think_window,
         _note_tool_heartbeat,
+        _forget_wait,
         _provider_steer_stamp,
         _refuse_override_answer,
         _resolve_app_approval,
         _service_wait_ping,
+        _queued_ids,
         _subagent_activity_at,
         _wait_end_reason,
         api_approval_resolve,
@@ -247,7 +249,7 @@ if TYPE_CHECKING:
     from kiro_crew.cloud.login_target import parse_whoami_output  # noqa: F401
     from kiro_crew.config.loader import inject_kiro_cli_api_key  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
-    from kiro_crew.context import RECALL_ROLES  # noqa: F401
+    from kiro_crew.context_assembly.replay import REPLAY_ROLES  # noqa: F401
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
     from kiro_crew.cron import CronStoreUnreadable  # noqa: F401
     from kiro_crew.cron import cron_owner_matches  # noqa: F401
@@ -322,6 +324,7 @@ from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, pla
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
 )
+from kiro_crew.dashboard.handlers.kiro_usage_fields import has_reading, names_reading
 from kiro_crew.dashboard.handlers.kiro_vault_identity import (
     vault_identity,
     vault_identity_snapshot,
@@ -503,7 +506,8 @@ _usage_fetching = False
 # only on kiro-cli's V2 engine -- the V3 engine sends `/usage` to the model as a
 # prompt -- so the scrape pins V2 while the installed kiro-cli offers it, and
 # does not run at all once V2 is retired (see :func:`_usage_scrape_argv`). It is the
-# automatic fallback whenever the API path returns no plan. What it does cost is
+# automatic fallback whenever the API path returns no plan, except an API read of
+# the no-limit placeholder, which `/usage` would only repeat. What it does cost is
 # a subprocess (whoami + the scrape, up to a minute and a half) on every refresh
 # interval, so a scrape that keeps producing unparseable output (kiro-cli format
 # change, wedged CLI, revoked auth) is parked instead of retried forever.
@@ -589,7 +593,7 @@ def _cache_without_scrape(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -658,11 +662,7 @@ def _cache_vault_failure(
     of serving "sign in again", or the key, for the rest of the interval.
     """
     global _usage_cache, _usage_cache_ts, _vault_signin_marker
-    if (
-        vault_fp
-        and _usage_cache.get("credits_plan") is not None
-        and _usage_cache_vault_fp == vault_fp
-    ):
+    if vault_fp and has_reading(_usage_cache) and _usage_cache_vault_fp == vault_fp:
         _usage_cache = {**_usage_cache, "stale": True}
         _usage_cache_ts = time.time()
         return
@@ -715,10 +715,7 @@ async def _vault_fingerprint() -> str:
 
 def _names_account(payload: dict[str, object]) -> bool:
     """True for a payload about one account: a reading, or the no-limit marker."""
-    return (
-        payload.get("credits_plan") is not None
-        or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
-    )
+    return names_reading(payload) or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
 
 
 async def _cached_reading_is_foreign(payload: dict[str, object], payload_fp: str) -> bool:
@@ -837,7 +834,7 @@ async def _refresh_from_vault() -> None:
         read = await kiro_usage_api_key.read_key_usage(signin.identity)
         if read is None:
             _drop_for_account_change()
-        elif read.usage and read.usage.get("credits_plan") is not None:
+        elif has_reading(read.usage):
             key_usage = {k: _redact_strings(v) for k, v in read.usage.items()}
             key_usage.pop("_profile_arn", None)
             key_usage["account_type"] = kiro_usage_api_key.ACCOUNT_TYPE_API_KEY
@@ -911,7 +908,7 @@ async def _refresh_from_vault() -> None:
         _drop_for_account_change()
         return
     usage = result.usage
-    if usage and usage.get("credits_plan") is not None:
+    if has_reading(usage):
         usage = {k: _redact_strings(v) for k, v in usage.items()}
         usage.pop("_profile_arn", None)
         # Whose reading this is: the vault's own claims, from the read whose
@@ -986,7 +983,7 @@ def _cache_transient_failure(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -1048,7 +1045,9 @@ _SKIPPED_SCRAPE_PARKED = "scrape_parked"
 
 async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
     """Fetch usage and update the cache: the free API first, then the ``/usage``
-    scrape whenever the API returns no plan and the scrape is not parked.
+    scrape whenever the API returns no plan and the scrape is not parked, unless
+    the API read the no-limit placeholder (``UsageResult.no_limit_placeholder``),
+    which the scrape would only repeat.
 
     ``vault_owned`` is the caller's :func:`_vault_owns_usage` verdict, taken in
     place of the kiro-cli readiness gate. When true, the reading comes from
@@ -1089,8 +1088,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
     the ordinary path. A timeout or error in this branch leaves the same
     ``account_unproven`` marker when the adjacent whoami is still this shape.
 
-    Returns ``_SKIPPED_SCRAPE_PARKED`` when the API yielded no plan AND the
-    scrape is parked -- skipped for being parked already, OR attempted in this
+    Returns ``_SKIPPED_SCRAPE_PARKED`` when the API yielded no plan (and not the
+    placeholder) AND the scrape is parked -- skipped for being parked already, OR attempted in this
     very refresh and parked by that attempt's failure (the third miss). It is
     the one outcome the refresh route reports differently, because no reading
     was fetched and none will be until the park lifts: the cache then holds a
@@ -1263,7 +1262,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
             # No engine answers `/usage` (V2 retired): nothing corroborates the
             # missing credential, and `no_credential` alone never decides.
             return _REASON_ACCOUNT_UNPROVEN
-        works = _parse_usage(raw).get("credits_plan") is not None
+        works = has_reading(_parse_usage(raw))
         _record_scrape_outcome(works)
         return _REASON_ACCOUNT_UNPROVEN if works else _REASON_SIGNIN_REQUIRED
 
@@ -1397,7 +1396,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # and is only ever consulted to pick the unavailable message below.
         api_usage = api_result.usage
         api_user_id = api_result.user_id
-        if api_usage and api_usage.get("credits_plan") is not None:
+        if has_reading(api_usage):
             # API output is untrusted too: redact every string leaf before caching.
             api_usage = {k: _redact_strings(v) for k, v in api_usage.items()}
             # Strip the private coupling metadata before it can reach the cache.
@@ -1436,6 +1435,9 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 # billed. Absent on the ARN path (it does not ask) and on a
                 # Builder ID whose service refused the e-mail.
                 api_email = api_usage.pop("email", None)
+                # The billed account's user id, held back the same way: shown
+                # only beside a name proven to be that account's.
+                api_uid = api_usage.pop("user_id", None)
                 # Attach the signed-in identity ONLY when it provably belongs to
                 # the account these credits were billed to -- the ADJACENT
                 # identity, so the fields published are the account's current
@@ -1454,8 +1456,13 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                             if not k.startswith("_")
                         }
                     )
+                    proven = True
                 else:
-                    api_usage.update(_arnless_email_fields(api_arn, api_email, fresh_identity))
+                    tied = _arnless_email_fields(api_arn, api_email, fresh_identity)
+                    api_usage.update(tied)
+                    proven = bool(tied)
+                if proven and api_uid:
+                    api_usage["user_id"] = api_uid
                 _publish_usage(api_usage, user_id=api_user_id)
                 logger.info(
                     "Kiro usage refreshed (api): %s / %s credits",
@@ -1492,6 +1499,16 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
             )
             return _unavailable_reason(api_result, same_account=same)
 
+        if api_result.no_limit_placeholder:
+            # The API read this account's plan as the no-limit placeholder, and
+            # kiro-cli's `/usage` reads the same answer: a scrape would add nothing.
+            # End as the no-engine case below does; the back-off is not touched.
+            held = (await _adjacent_identity()) or {}
+            held_user_id = await _adjacent_user_id()
+            _cache_without_scrape(
+                None, held, reason=_reason_for(held, held_user_id), user_id=held_user_id
+            )
+            return None
         if _scrape_in_backoff():
             # Judged against a whoami resolved HERE, not the top-of-refresh one:
             # the API attempt sits between them and a profile switch can land
@@ -1546,7 +1563,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # every keep-or-drop decision below.
         after_user_id = await _adjacent_user_id()
         parsed = _parse_usage(raw)
-        if parsed.get("credits_plan") is not None:
+        if has_reading(parsed):
             # A parseable plan means the scrape itself works, so clear any
             # accumulated failures even on the paths below that discard the
             # value (for being overage-blind, or for an unproven account --
@@ -1585,6 +1602,12 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                     "user changed" if user_switched else agreement,
                 )
                 _cache_transient_failure(after, user_id=after_user_id)
+                return None
+            if parsed["credits_plan"] == kiro_usage_api._NO_LIMIT_PLACEHOLDER:
+                # The service's no-personal-limit placeholder, not a cap: no balance. A
+                # grant's limit keeps the generic marker, as _plan_without_limit does.
+                no_limit = None if parsed.get("bonus_credits") else _REASON_PLAN_WITHOUT_LIMIT
+                _cache_transient_failure(after, no_limit, user_id=after_user_id)
                 return None
             # Converge on the canonical shape (credits_used = total, explicit
             # credits_overage) so the dashboard never branches on source, then

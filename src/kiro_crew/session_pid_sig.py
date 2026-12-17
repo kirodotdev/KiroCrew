@@ -18,8 +18,9 @@ authorization boundary. This module makes the mapping authenticated:
   second line carrying the process START TOKEN (PID-recycle guard; see
   below). The MAC is keyed with a subkey **derived
   from** the SEL trust root (``sel_hmac.key`` — the same key that makes the
-  security event log tamper-evident, and whose reads are deny-listed for agent
-  shells in ``security.py``) via a domain-separation label. The raw root key
+  security event log tamper-evident; ``is_sensitive_path`` refuses it to the
+  agent's file tools, but the leaf is ``VISIBLE`` inside the sandbox, so a
+  shell can read it) via a domain-separation label. The raw root key
   never signs a sidecar directly, so this protocol and the SEL audit chain
   never share a signing key.
 * :func:`verify_session_pid` — used by STRICT identity resolvers
@@ -37,13 +38,20 @@ records) and BOTH readers refuse on a proven mismatch, while an absent
 mismatch. Same-uid only: this is a robustness/misattribution guard, not a
 privilege boundary — the recycled process already runs as the same user.
 
-Why forgery dies: an agent cannot read ``sel_hmac.key`` (deny-listed), so it
-cannot produce a valid sidecar for a forged ``.txt``. Replaying another pid's
-``.txt``/``.sig`` pair under its own pid fails because the pid is bound into
-the MAC. Residual risk (an agent evading the deny-list to read the key) is
-identical to the existing SEL tamper-evidence threat model.
+What stops forgery, and how far: the agent's file tools cannot read
+``sel_hmac.key`` (``is_sensitive_path``), so they cannot produce a valid
+sidecar for a forged ``.txt``. Replaying another pid's ``.txt``/``.sig`` pair
+under its own pid fails because the pid is bound into the MAC. A sandboxed
+SHELL is not fenced: ``security.md`` classifies the leaf ``VISIBLE`` (no OS
+fence, no bash-layer fence), so forgery is blocked against the file tools
+and NOT against a shell. The SEL audit chain carries the same residual,
+since both rest on that one key (``AGENTS.md``); an ENFORCED harness's
+credential mask withholds the leaf from its child. Closing it means moving
+the in-sandbox readers behind the gateway so the leaf can become
+``HIDDEN``, never another path matcher.
 
-Lenient resolvers (read-only callers where misattribution is harmless) keep
+Lenient resolvers (read-only callers, and gatewayd's stub-registration
+walk, whose answer names a tokenless stub: see ``peer_resolve``) keep
 reading the ``.txt`` without a signature check, but through
 :func:`read_session_pid_txt` (same hardened no-follow read path) — the
 sidecar is additive, no format break.
@@ -76,7 +84,8 @@ Threat model — what the sidecar does and does NOT defend against:
 
 * IN SCOPE (blocked): file forgery (agent writes a bare ``.txt`` mapping its
   own pid to another slot's key — no valid sidecar can be produced without
-  the deny-listed root key), cross-pid replay (copying another pid's
+  the root key, which the file tools cannot read; a shell can, the residual
+  stated above), cross-pid replay (copying another pid's
   ``.txt``/``.sig`` pair — the pid is bound into the MAC), tampering
   (redirecting a signed ``.txt`` — the MAC does not match the new bytes), and
   symlink planting at the predictable paths on BOTH sides: publication uses

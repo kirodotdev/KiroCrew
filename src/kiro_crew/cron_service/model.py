@@ -127,6 +127,13 @@ def validate_alert_after_failures(value: Any) -> int:
     return limit
 
 
+#: The grant-epoch key a job's allowed deny rules are pinned under: the job id with
+#: this prefix, so it never collides with the job's secret-grant epoch.
+DENY_ALLOW_EPOCH_PREFIX = "deny-allow:"
+#: The key of the never-reused generation counter each allow pin is minted from.
+DENY_ALLOW_GEN_PREFIX = "deny-allow-gen:"
+
+
 @dataclass
 class CronSchedule:
     """Schedule definition — ``every``, ``at``, or ``cron``."""
@@ -350,6 +357,10 @@ class CronJob:
     last_failure_hash: str = ""  # hash of last failure notification (dedup crashes)
     last_failure_at: float = 0.0  # epoch of last failure Slack alert (dedup reminder)
     consecutive_failures: int = 0  # consecutive failed runs (any error); drives auto-pause
+    # Epoch a spent usage limit opens again: an agent job's runs wait for it, as for a
+    # failure backoff, and the run that met the limit counts toward no auto-pause
+    # (``kiro_crew.usage_limit_pause``; set only with its preview on). 0.0 = none.
+    limit_hold_until: float = 0.0
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
     # :meth:`failure_backoff_until` from the default threshold on). Read it through
@@ -468,6 +479,12 @@ class CronJob:
     # stored field, which costs nothing: it only ever suppresses or permits a
     # REQUEST, and nothing is granted without the operator's approval.
     secret_env_resurfaced_pin: str = ""
+    # Deny rules the owner allowed for this job alone, by refusal key, from the
+    # card a refused run raises (``dashboard.cron_deny_allow``). The store is
+    # agent-writable, so the list counts only while ``deny_rule_allows_pin``, a
+    # keyed HMAC under an epoch kept beside the grant epochs, verifies.
+    deny_rule_allows: list[str] = field(default_factory=list)
+    deny_rule_allows_pin: str = ""
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.
@@ -599,8 +616,36 @@ class CronJob:
             return _ALERT_AFTER_DEFAULT
         return limit
 
-    def failure_backoff_until(self, now: float | None = None) -> float | None:
+    def failure_backoff_until(self, now: float | None = None, *, hold: bool = True) -> float | None:
         """Epoch before which a failing job must not fire, or ``None``.
+
+        The later of the failure-streak backoff (:meth:`_streak_backoff_until`) and,
+        with *hold*, a usage-limit hold still ahead (``limit_hold_until``), so every
+        schedule reader (``is_due``, ``next_wake_secs``, ``compute_next_run_ts``)
+        waits for a spent limit's reset too. The hold is read only while the
+        ``usage_limit_pause`` preview is on: turned off, a held job runs on its
+        schedule again. A disabled job waits for neither. *hold* False is the
+        streak alone, which the Schedule board reports as failures.
+        """
+        streak = self._streak_backoff_until(now)
+        held = self.limit_hold_until
+        if (
+            not hold
+            or isinstance(held, bool)
+            or not isinstance(held, (int, float))
+            or not held
+            or not self.enabled
+            or held <= (time.time() if now is None else now)
+        ):
+            return streak
+        from kiro_crew.usage_limit_pause import usage_limit_pause_on
+
+        if not usage_limit_pause_on():
+            return streak
+        return float(held) if streak is None else max(streak, float(held))
+
+    def _streak_backoff_until(self, now: float | None = None) -> float | None:
+        """Epoch before which a job failing run after run must not fire, or ``None``.
 
         Every job still enabled once its streak reaches the default limit backs
         off, whatever limit it carries: 0 and any limit above the default alike,
@@ -748,6 +793,7 @@ class CronJob:
         """
         self.auto_paused_at_start = None
         self.consecutive_failures = 0
+        self.limit_hold_until = 0.0
         self.last_failure_hash = ""
         self.last_failure_at = 0.0
         if self.auto_paused:

@@ -197,6 +197,12 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'enabled',
     hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_computer_use_on') : null,
   },
+  // The private desktop of a Linux gateway with no screen: its apps run outside the sandbox.
+  {
+    file: 'computerUse',
+    key: 'virtual_desktop',
+    hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_private_desktop_on') : null,
+  },
 ]
 
 /** The plain-words security lines for one change of *leaf*: the rule's own line

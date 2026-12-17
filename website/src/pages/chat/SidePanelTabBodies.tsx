@@ -29,6 +29,7 @@ import { isPermissionRefusal } from '../../api/apiError'
 import AppHost from '../../components/AppHost'
 import { scrollMemoryKeyFor } from '../../hooks/useScrollMemory'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useGatewayConnecting } from '../../hooks/useConnected'
 import { ContentSkeleton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
@@ -146,7 +147,7 @@ function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
  * and file-open host it stays mounted through tree-read failures so its notice,
  * toggle, and Refresh escape hatch remain reachable.
  */
-function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, onRevealConsumed }: {
+function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, connecting = false, onRevealConsumed }: {
   tab: PanelTab
   /** Is this the visible tab? Background file tabs stay mounted, so the panel
    *  needs this to keep its Cmd+F handler off a document the user cannot see. */
@@ -174,6 +175,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
   onPanelHandle?: (tabId: string, handle: MarkdownPanelHandle | null) => void
   onSubmitComments?: (m: string, count?: number) => void | boolean | Promise<void | boolean>
   connected?: boolean
+  connecting?: boolean
   onRevealConsumed: () => void
 }) {
   const [railOpen, setRailOpen] = usePersistedBool('mc-files-rail-open', false)
@@ -208,6 +210,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       liveWatch
       onSubmitComments={tab.kind === 'wtdiff' ? undefined : onSubmitComments}
       connected={connected}
+      connecting={connecting}
       revealLine={tab.revealLine}
       onRevealConsumed={onRevealConsumed}
       onFolderOpen={onFolderOpen}
@@ -367,6 +370,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
   // `app` kind, its body renders from the cross-slot `allAppTabs` list so a chat
   // switch cannot remount its `AppHost`. The tab loop in `SidePanel.tsx` returns null for both.
   const terminalsPending = usePanelTerminalsPending()
+  const connecting = useGatewayConnecting()
   const tabId = tab.id
   const setArtifactRef = useCallback((handle: ArtifactPanelHandle | null) => { onPanelHandle?.(tabId, handle) }, [onPanelHandle, tabId])
   // A restored shell may be gone: connecting before the ruling would spawn a new one.
@@ -405,6 +409,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
         onPanelHandle={onPanelHandle}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         onRevealConsumed={onRevealConsumed}
       />
     )
@@ -444,6 +449,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
         onClose={onClose}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         ref={setArtifactRef}
       />
       )}

@@ -160,7 +160,9 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             orch.slack = None
 
     monkeypatch.setattr(slack_events, "init_socket_mode", _init)
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: f"client:{token}")
+    monkeypatch.setattr(
+        slack_client_mod, "RealSlackClient", lambda token, proxy=None: f"client:{token}"
+    )
     monkeypatch.setattr(slack_handler, "set_owner_id", seen.owner_ids.append)
     monkeypatch.setattr(slack_handler, "set_allowed_users", seen.allowed.append)
     return seen
@@ -517,7 +519,7 @@ def _code_channel_turn_across_a_reconnect(
 
     old, new = _StatusClient(), _StatusClient()
     orch.slack = old
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: new)
+    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token, proxy=None: new)
     monkeypatch.setattr(cc_status, "_gate", lambda: True)
     monkeypatch.setattr(cc_status, "_slack_provider", lambda: orch.slack)
 

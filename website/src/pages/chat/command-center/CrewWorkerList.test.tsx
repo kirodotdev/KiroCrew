@@ -366,6 +366,18 @@ describe('Conductor mode Crew tab', () => {
     }
   })
 
+  it('shows the conductor mode panel for a just-switched chat the owner nested under another tab', async () => {
+    setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
+    try {
+      api.crewWorkers.mockResolvedValue({ root: 'mid', workers: [] })
+      renderWith(<CrewWorkersTab slot="mid" active />, [{ key: 'mid', messages: 3, agent: 'kirocrew-conductor', agent_kind: 'template', parent: { slot: 'work', key: 'work', via: 'nest' } }])
+      expect(await screen.findByTestId('conductor-mode-crew-panel')).toBeInTheDocument()
+      expect(screen.queryByTestId('crew-workers-none')).toBeNull()
+    } finally {
+      setCrewModeCatalog(undefined, undefined)
+    }
+  })
+
   it('names the two views Status and Workers', async () => {
     api.crewWorkers.mockResolvedValue(WORKERS)
     renderWith(<ConductorModeCrewPanel root="root-1" viewing="root-1" active />, [{ key: 'root-1', title: 'Sample goal', crew_mode_root: true }])

@@ -561,6 +561,8 @@ def _harness_session_options(provider: AcpProvider) -> dict[str, Any]:
         # This chat's own model, which the session's settings seed names: on a
         # process another session of its tree founded, the runtime's is that one's.
         "model": getattr(client, "_model", None) or "",
+        # The app the gate judges this chat's calls under, for its envelope's profile.
+        "governance_app": getattr(provider, "owning_app", "") or "",
     }
 
 
@@ -1452,7 +1454,14 @@ async def _start_kiro_runtime_impl(
             else:
                 killed = False
                 try:
-                    await runtime.kill(expected=True, reason="failed session setup cleanup")
+                    await runtime.kill(
+                        expected=True,
+                        reason=(
+                            "cancelled session setup cleanup"
+                            if isinstance(setup_exc, asyncio.CancelledError)
+                            else "failed session setup cleanup"
+                        ),
+                    )
                     killed = True
                 finally:
                     # The placeholder ``_client`` this start never replaced launched

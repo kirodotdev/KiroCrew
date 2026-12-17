@@ -511,6 +511,60 @@ class TestMalformedMcpUrlIsSkippedNotFatal:
         )
 
 
+class TestUnopenableRecordFileIsSkippedNotFatal:
+    """One app's lock or record file that cannot be opened must not stop startup."""
+
+    def _apps(self):
+        return [
+            {
+                "name": name,
+                "version": "1.0.0",
+                "displayName": name,
+                "description": "built-in used by the unopenable-file test",
+                "author": "tester",
+                "defaultEnabled": False,
+            }
+            for name in ("bad-lock-app", "good-app")
+        ]
+
+    def _patch(self, monkeypatch):
+        from kiro_crew.apps import manager
+
+        apps = self._apps()
+        monkeypatch.setattr(manager, "_BUILTIN_APPS", [])
+        monkeypatch.setattr(manager, "discover_builtin_apps", lambda *a, **k: apps)
+        monkeypatch.setattr(manager, "_edition_builtin_apps", lambda: [])
+        return manager
+
+    def test_directory_at_a_lock_path_skips_only_that_app(self, app_home, monkeypatch, caplog):
+        from kiro_crew.apps.manager_records import _record_lock_path
+
+        manager = self._patch(monkeypatch)
+        bad_lock = _record_lock_path("bad-lock-app")
+        bad_lock.parent.mkdir(parents=True, exist_ok=True)
+        bad_lock.mkdir()
+
+        with caplog.at_level("ERROR"):
+            assert manager.register_builtin_apps() == 1  # must not raise
+
+        assert _read_installed("bad-lock-app") is None
+        assert _read_installed("good-app") is not None
+        assert any(
+            "bad-lock-app" in r.getMessage() and str(bad_lock) in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_directory_at_a_record_path_skips_only_that_app(self, app_home, monkeypatch):
+        from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+        manager = self._patch(monkeypatch)
+        (app_dir("bad-lock-app") / INSTALLED_META_FILENAME).mkdir(parents=True)
+
+        assert manager.register_builtin_apps() == 1  # must not raise
+
+        assert _read_installed("good-app") is not None
+
+
 class TestRegisterExternalDoesNotTakeOverBuiltin:
     """Self-registration must not overwrite a builtin-owned installed record.
 
