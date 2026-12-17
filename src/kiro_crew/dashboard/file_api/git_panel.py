@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         load_window_off_loop,
         no_index_diff,
         patch_hunks,
+        platform_compat,
         popen_limited,
         redact,
         redact_path_segments,
@@ -165,7 +166,10 @@ def _run_git_bounded(
     Returns ``(returncode, captured_text, truncated)``. When the process
     outlives ``timeout`` or overflows ``cap`` it is killed and reported as
     truncated with a nonzero returncode -- callers already treat nonzero as
-    "no data", which is the safe degraded answer for a pathological repo.
+    "no data", which is the safe degraded answer for a pathological repo. On
+    Windows the kill takes the processes it started too: the process started is
+    Git for Windows' ``cmd\\git.exe`` launcher, and the real ``git.exe`` behind
+    it holds the output pipe.
 
     ``decode_errors`` is ``"replace"`` for display-bound output. A caller
     whose output names a filesystem path fed to an ``os`` call passes
@@ -238,12 +242,12 @@ def _run_git_bounded(
         reader.join(timeout)
         timed_out = reader.is_alive()
         if timed_out or overflow:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             reader.join(5)
         try:
             rc = proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             rc = -9
         if timed_out or overflow:
             rc = rc or -9
