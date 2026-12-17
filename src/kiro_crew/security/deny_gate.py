@@ -1090,6 +1090,14 @@ def is_denied(
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
+    if floor_hit is None and "\r" in tool_name and not posix_shell:
+        # On Windows PowerShell ends a statement at a lone carriage return, so the floor
+        # reads each statement too; that can only add a refusal.
+        lines = _submodule("shell_normalizer_line_ends")._powershell_statements(tool_name)
+        floor_hit = next(
+            (h for s in lines if (h := _self_protection_floor_hit(s.lower(), s, floor_enabled))),
+            None,
+        )
     if (
         floor_hit is not None
         and floor_hit[0] == "sandbox-escape-ssh-self"
