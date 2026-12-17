@@ -757,7 +757,7 @@ async def apply_turn_effort(self: AcpProvider, level: str) -> bool:
     """Run the next turn at *level* live and store nothing; ``""`` puts the session's own level back.
 
     For one session whose turns differ in kind: a Bot's thread runs a turn no
-    person sent at ``agent.role_efforts.background`` and a person's turn at the
+    person sent at ``agent.role_efforts.bot_background`` and a person's turn at the
     level the session resolves (``chat_turn.turn_kind_effort``). Neither the slot
     override nor the overlay is written, so a respawn, a reset and the effort
     picker all keep the session's own level. Only the config-option channel takes

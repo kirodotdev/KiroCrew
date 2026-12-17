@@ -223,6 +223,13 @@ ROLE_MODEL_KEYS: tuple[str, ...] = (
 )
 
 
+# The effort a turn in a Bot's own chat runs at when no person sent it (a worker
+# report, a work-ledger wake, a heartbeat), as ``agent.role_efforts.bot_background``.
+# Effort-only and its own key, not ``background``: a level set for the background
+# worker agents must not reach a Bot's chat, so unset leaves every Bot as on main.
+BOT_BACKGROUND_ROLE = "bot_background"
+
+
 def task_kind_role(task_kind: object) -> str:
     """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
     return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
@@ -258,7 +265,9 @@ def coerce_role_models(raw: object) -> dict[str, str]:
 def coerce_role_efforts(raw: object) -> dict[str, str]:
     """Normalize the per-role reasoning-effort map (agent.role_efforts).
 
-    Same role keys as :data:`ROLE_MODEL_KEYS`. Each value must be a concrete,
+    The role keys of :data:`ROLE_MODEL_KEYS`, plus :data:`BOT_BACKGROUND_ROLE`,
+    which has no model row: a Bot's chat runs on the Bot's model, and only its
+    effort changes by turn. Each value must be a concrete,
     valid effort level; ``""`` / an invalid / non-string entry is dropped so the
     stored map carries only real pins — an absent role and an empty one both
     mean "inherit the chat default effort, then the provider/model default".
@@ -266,7 +275,7 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for role in ROLE_MODEL_KEYS:
+    for role in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE):
         val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()

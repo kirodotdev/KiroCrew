@@ -1,4 +1,4 @@
-"""A Bot's thread runs a turn no person sent at ``agent.role_efforts.background``.
+"""A Bot's thread runs a turn no person sent at ``agent.role_efforts.bot_background``.
 
 A Bot's thread is one session, resolved to one effort when it is allocated, while
 its turns are of two kinds: a person's message, and the worker reports, work-ledger
@@ -91,7 +91,7 @@ class TestABotThreadRunsEachTurnKindAtItsLevel:
     async def test_a_background_turn_runs_at_the_role_effort_and_a_person_at_the_bots(
         self, tmp_path, role_efforts, kind
     ) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         slot = _member_slot()
 
@@ -107,10 +107,24 @@ class TestABotThreadRunsEachTurnKindAtItsLevel:
     async def test_a_person_turn_with_no_background_turn_before_it_writes_nothing(
         self, tmp_path, role_efforts
     ) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
 
         await chat_runner.apply_turn_kind_effort(_turn(_member_slot(), provider, person=True))
+
+        provider._client.set_config_option.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_background_worker_role_alone_changes_nothing_in_a_bot_chat(
+        self, tmp_path, role_efforts
+    ) -> None:
+        """``agent.role_efforts.background`` is the worker agents' level, not a Bot chat's."""
+        role_efforts({"background": BACKGROUND_LEVEL})
+        provider = _bot_provider(tmp_path)
+        slot = _member_slot()
+
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+        await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=True))
 
         provider._client.set_config_option.assert_not_awaited()
 
@@ -130,7 +144,7 @@ class TestABotThreadRunsEachTurnKindAtItsLevel:
     @pytest.mark.asyncio
     async def test_a_respawned_process_is_not_written_back(self, tmp_path, role_efforts) -> None:
         """A new process started on the session's own level; there is nothing to put back."""
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         slot = _member_slot()
         await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
@@ -148,7 +162,7 @@ class TestTheLevelPutBack:
         self, tmp_path, role_efforts
     ) -> None:
         """``/prompts get`` sends its prompt from a nested turn carrying the person's origin."""
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         slot = _member_slot()
         await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
@@ -164,7 +178,7 @@ class TestTheLevelPutBack:
         self, tmp_path, role_efforts
     ) -> None:
         """No level resolved or inherited: the one the option named before the push."""
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _pi_provider(tmp_path, OPUS, _opus_option())
         running = _opus_option()["currentValue"]
         slot = _member_slot()
@@ -178,7 +192,7 @@ class TestTheLevelPutBack:
 
     @pytest.mark.asyncio
     async def test_no_push_when_no_level_could_be_put_back(self, tmp_path, role_efforts) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         option = {**_opus_option(), "currentValue": None}
         provider = _pi_provider(tmp_path, OPUS, option)
 
@@ -225,7 +239,7 @@ class TestOnlyABotThreadsPromptTurnsAreTouched:
         ids=["slash", "agent-started", "kas-observe"],
     )
     async def test_a_turn_that_sends_no_prompt_of_its_own(self, tmp_path, role_efforts, over):
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
 
         await chat_runner.apply_turn_kind_effort(
@@ -236,7 +250,7 @@ class TestOnlyABotThreadsPromptTurnsAreTouched:
 
     @pytest.mark.asyncio
     async def test_an_ordinary_chat(self, tmp_path, role_efforts) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
 
         await chat_runner.apply_turn_kind_effort(_turn(_ChatSlot("s1"), provider, person=False))
@@ -245,7 +259,7 @@ class TestOnlyABotThreadsPromptTurnsAreTouched:
 
     @pytest.mark.asyncio
     async def test_a_failed_push_does_not_fail_the_turn(self, tmp_path, role_efforts) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         provider._client.set_config_option = AsyncMock(side_effect=RuntimeError("refused"))
 
@@ -346,7 +360,7 @@ class TestALiveWriteOfTheSessionsOwnLevelEndsTheTurnPush:
     async def test_the_person_turns_after_it_run_at_the_level_written(
         self, role_efforts, case
     ) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         session, write, own = LIVE_WRITES[case]
         provider = session()
         slot = _member_slot()
@@ -373,7 +387,7 @@ class TestTurnEffortRestoration:
         from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
         from kiro_crew.providers.acp import AcpProvider
 
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = AcpProvider(
             acp_backend=ACP_BACKEND_KAS, work_dir=tmp_path, model="claude-opus-5.5"
         )
@@ -414,7 +428,7 @@ class TestTurnEffortRestoration:
 
         from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
 
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         client = provider._client
         option = client._acp_config_options[0]
@@ -450,7 +464,7 @@ class TestTurnEffortAfterAModelSwitch:
 
         from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
 
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         provider = _bot_provider(tmp_path)
         client = provider._client
         client._acp_config_options[0]["currentValue"] = BOT_LEVEL
@@ -542,7 +556,7 @@ class TestTurnEffortUsage:
     async def test_only_a_successful_background_push_overrides_the_allocation(
         self, role_efforts
     ) -> None:
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         slot = _member_slot()
         slot.reasoning_effort = BOT_LEVEL
         provider = SimpleNamespace(apply_turn_effort=AsyncMock())
@@ -581,7 +595,7 @@ class TestTurnEffortUsage:
         from kiro_crew.config.loader import KiroCrewAgentConfig
         from kiro_crew.dashboard.handlers import usage
 
-        role_efforts({"background": BACKGROUND_LEVEL})
+        role_efforts({"bot_background": BACKGROUND_LEVEL})
         KiroCrewConfig.load().agents["designer"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
         monkeypatch.setattr(usage, "_TOKEN_USAGE_DIR", tmp_path)
         monkeypatch.setitem(turn_harness._SESSION_ANSWERS, "note_reinjection_landed", None)
@@ -657,3 +671,22 @@ def test_an_unoffered_level_is_reported_against_the_advertised_levels_only(tmp_p
     assert provider.effort_left_unapplied("max") == ("max", "")
     provider._effort_defaults = {THINK: "high"}
     assert provider.effort_left_unapplied("max") == ("max", "high")
+
+
+def test_bot_background_is_an_effort_only_role() -> None:
+    """The key is kept in ``agent.role_efforts`` and has no ``agent.role_models`` row."""
+    from kiro_crew.config.sections_agent_fields import (
+        BOT_BACKGROUND_ROLE,
+        ROLE_MODEL_KEYS,
+        coerce_role_efforts,
+        coerce_role_models,
+    )
+
+    assert BOT_BACKGROUND_ROLE == "bot_background"
+    assert BOT_BACKGROUND_ROLE not in ROLE_MODEL_KEYS
+    assert coerce_role_efforts({"bot_background": "low", "background": "high"}) == {
+        "background": "high",
+        "bot_background": "low",
+    }
+    assert coerce_role_efforts({"bot_background": "nope"}) == {}
+    assert "bot_background" not in coerce_role_models({"bot_background": "some-model"})

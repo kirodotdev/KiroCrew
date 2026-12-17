@@ -5,9 +5,10 @@ is allocated (``KiroCrewConfig.resolve_session_effort``). Its turns are not one
 kind, though: a person's message is rare, while worker reports, work-ledger wakes,
 heartbeats and patrols arrive all day. Without this, every one of them runs at
 the Bot's (or the global) effort. Here a turn no person sent runs at
-``agent.role_efforts.background`` when that is set, and the next person's turn
-goes back to the session's own level. With the role effort unset nothing is
-pushed, so the thread behaves as before.
+``agent.role_efforts.bot_background`` when that is set, and the next person's
+turn goes back to the session's own level. With it unset nothing is pushed, so
+the thread behaves as on main; ``agent.role_efforts.background``, the level of
+the background worker agents, never reaches a Bot's chat.
 
 The push is live only (``AcpProvider.apply_turn_effort``): the effort picker, a
 respawn and a reset still see the Bot's level.
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.config.sections_agent_fields import BOT_BACKGROUND_ROLE
 from kiro_crew.dashboard.slot_ownership import is_member_thread
 
 if TYPE_CHECKING:
@@ -31,9 +33,9 @@ if TYPE_CHECKING:
 
 
 def _background_effort() -> str:
-    """``agent.role_efforts.background``, or ``""`` when unset or unreadable."""
+    """``agent.role_efforts.bot_background``, or ``""`` when unset or unreadable."""
     try:
-        return KiroCrewConfig.load().agent.resolve_effort("background")
+        return KiroCrewConfig.load().agent.resolve_effort(BOT_BACKGROUND_ROLE)
     except Exception:
         logger.warning("turn effort: could not read agent.role_efforts", exc_info=True)
         return ""
