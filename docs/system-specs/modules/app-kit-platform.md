@@ -6251,7 +6251,11 @@ The boundary:
   own `pointerType`) never hovers: a tap (one finger lifted within 500 ms and 10 px
   of its press, and no scroll of what holds the span from 100 ms before it) on a span
   shows that card at once, a second tap while it shows unpinned or a tap elsewhere
-  ends it, and a tap on a link stays a click.
+  ends it, and a quick tap on a link stays a click. A finger held on a link for the
+  300 ms hover delay (within 10 px, no second finger, no `pointercancel`, no scroll
+  of what holds the link from 100 ms before the press) shows its card like a tapped
+  span's: the lift neither ends it nor follows the link (that one click is swallowed).
+  The browser's long-press menu is left alone.
 - **What the frame gets.** Only `postMessage` traffic: the hovered URL or text, the
   anchor rect, the theme, the modifier keys, and plain key presses while a card
   shows (`linkPreviewProtocol.ts`). Never the chat DOM, a cookie (its requests are
