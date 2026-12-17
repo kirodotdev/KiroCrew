@@ -319,6 +319,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew import inherited_signal_ignores, platform_compat  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
     from kiro_crew.kas_env_shim import (  # noqa: F401
+        _child_exit_status,
         windows_bind_children_to_self,
         windows_child_resolution,
     )
@@ -357,7 +358,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXIT_UNRESOLVED_SECRET,
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
-        _child_exit_status,
         _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
