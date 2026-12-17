@@ -145,6 +145,7 @@ def tool_names_block(provider_type: str | None, agent: str | None = None) -> str
         b.ACP_BACKEND_COPILOT: _direct_block,
         b.ACP_BACKEND_STRANDS: _direct_block,
         b.ACP_BACKEND_ANTIGRAVITY: _direct_block,
+        b.ACP_BACKEND_AGY: _direct_block,
     }
     backend = backend_of_provider_label(provider_type)
     build = builders.get(backend) if backend is not None else None

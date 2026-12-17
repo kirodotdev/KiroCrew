@@ -361,6 +361,7 @@ def test_core_counts_per_harness_are_pinned() -> None:
     }
     assert counts == {
         "antigravity": 3,
+        "antigravity-cli": 3,
         "claude": 7,
         "codex": 6,
         "copilot": 4,

@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any, FrozenSet
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -152,6 +153,12 @@ from kiro_crew.agent_sdk.backends import (
 # was asked ``initialize``, ``tools/list`` and ``tools/call``, and the call came back
 # under opencode's fused title (``crew-probe_crew_probe_echo``) after a permission
 # request (``test/fixtures/acp_frames/mimocode/mcp-stdio-mount-live.jsonl``).
+# antigravity-cli is a member on a round trip: on agy 1.5.28 a stdio element on
+# ``session/new`` was started, its tool's schema written to the profile, and the
+# tool called after a permission request
+# (``test/fixtures/acp_frames/antigravity-cli/turn-live-1.5.28-mcp.jsonl``). The CLI
+# advertises ``http`` only, and its launch narrows the array to that
+# (``acp.harness.antigravity_cli``).
 ACP_BACKENDS_SESSION_MCP_ARRAY: FrozenSet[str] = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -164,6 +171,7 @@ ACP_BACKENDS_SESSION_MCP_ARRAY: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_STRANDS,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -340,7 +348,27 @@ ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KA
 #: without a permission request
 #: (``test/fixtures/acp_frames/antigravity/turn-live-tools.jsonl``), and no mode
 #: makes them ask.
-ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_MIMOCODE})
+#:
+#: antigravity-cli: under the ``default`` mode and the settings Crew writes, agy 1.5.28
+#: runs ``read_file`` inside the workspace (and inside its own profile) without a
+#: permission request (``test/fixtures/acp_frames/antigravity-cli/``); a read outside
+#: the workspace asks.
+ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset(
+    {ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_AGY, ACP_BACKEND_MIMOCODE}
+)
+
+#: Google's two Antigravity runtimes, the standalone pair and the ``agy`` CLI. Not a
+#: capability: the set the readers that mean "either Antigravity runtime" stand on,
+#: as ``ACP_BACKENDS_KIRO_FAMILY`` is for kiro-cli and KAS. Both run Google's one tool
+#: runtime and spell their tools' arguments the same way, measured on each: a shell
+#: call's ``CommandLine`` and file targets under ``Path``/``TargetFile``
+#: (``acp_frames/antigravity/turn-live-tools.jsonl``,
+#: ``acp_frames/antigravity-cli/turn-live-1.5.28-tools.jsonl``), so the permission
+#: parser adds the names the gate reads to either one's calls
+#: (``antigravity_gate_params``) and refuses a call no rule can judge
+#: (``antigravity_call_is_unverifiable``). A behaviour only one of them showed keeps
+#: its own id test.
+ACP_BACKENDS_ANTIGRAVITY_FAMILY = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_AGY})
 
 
 # Backends on which an agent spec's ``"tools": []`` is honoured as a total ban --
@@ -549,9 +577,12 @@ ACP_BACKENDS_CREW_OAUTH_BRIDGE = frozenset(
 # the same way -- measured on Antigravity ACP 1.4.4 on Linux with an invalid API key:
 # a ``session/new`` whose array names a command that does not exist still creates
 # the session, and neither the wire nor the server's stderr names the server.
+# antigravity-cli the same way, measured on agy 1.5.28: a ``session/new`` naming a
+# command that does not exist answers with a session and names the server nowhere.
 ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP = frozenset(
     {
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_COPILOT,

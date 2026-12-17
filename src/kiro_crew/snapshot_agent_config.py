@@ -32,7 +32,9 @@ from kiro_crew.snapshot_restore import _rmtree_or_raise
 #: ``acp/session_mcp.py:1501``, ``acp/kas_skill_scope.py:128``), ``opencode.json``,
 #: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:130-132``), ``.pi``
 #: (``native_allow_stores.py:135``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
-#: (``native_allow_stores.py:141-143``). ``.codex``, ``.goose`` and ``.goosehints`` are those
+#: (``native_allow_stores.py:141-143``), and the agy CLI's ``.agents``, ``.agent``,
+#: ``_agents`` and ``_agent`` (``acp/harness/antigravity_cli.py``: hooks, plugins, skills,
+#: workflows). ``.codex``, ``.goose`` and ``.goosehints`` are those
 #: tools' own project names, named by the security review; nothing in this tree reads them.
 #: Plain notes are NOT here, see ``_NOTE_NAMES``.
 _AGENT_CONFIG_NAMES = (
@@ -49,6 +51,10 @@ _AGENT_CONFIG_NAMES = (
     ".mimocode",
     "mimocode.json",
     "mimocode.jsonc",
+    ".agents",
+    ".agent",
+    "_agents",
+    "_agent",
 )
 #: Notes an agent reads as instructions but that carry no permissions, hooks or servers.
 #: They restore as usual and the summary names each one a restore installed.

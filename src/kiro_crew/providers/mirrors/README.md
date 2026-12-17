@@ -309,6 +309,7 @@ a tool they switched off answers anyway.
 | `copilot` | `mirror` | `whole-server` | `copilot.py` — the `session/new` array, whose stdio half Copilot CLI drops on the wire, so the spawn writes that half to an owner-only `--additional-mcp-config` launch file (`acp/harness/copilot.py`). Narrowed servers are withheld whole |
 | `strands` | `mirror` | `whole-server` | `strands.py` — the whole projected array goes to an owner-only `--mcp-config` launch file (`acp/harness/strands.py`), since the Strands CLI refuses a non-empty `session/new` array in its Python-project mode. Narrowed servers are withheld whole |
 | `antigravity` | `mirror` | `whole-server` | `antigravity.py`, wire face only — Antigravity 1.4.4 was driven with a stdio server and called `server/discover` and `tools/list`; narrowed servers are withheld whole until an authenticated permission request confirms a stable per-call MCP identity. `hooks` is `translated`: Crew runs the spec's hooks on each permission request, and native tool kinds plus `_meta.mcp` feed `harness_tool_names.py` |
+| `antigravity-cli` | `mirror` | `whole-server` | `antigravity_cli.py`, wire face only, on the standalone runtime's projection narrowed to the transports `agy` advertises (`http` on 1.5.28) — a stdio server was started and its tool called after an ask on a signed-in 1.5.28 turn. `hooks` is `no-channel`: the CLI receives none, Crew fires none, and a workspace carrying the CLI's own hooks is refused |
 
 ## Verify against the adapter, not against the last mirror
 

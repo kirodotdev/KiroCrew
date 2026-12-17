@@ -13699,6 +13699,7 @@
     "developer": {
       "agentBackendTab": {
         "antigravity": "Google Antigravity",
+        "antigravity_cli": "Google Antigravity CLI",
         "approval_agent_spec": "{{productName}} öyle söylediği için her araçtan önce sorar.",
         "approval_seeded_settings": "Her araçtan önce yalnızca kendi ayarları öyle diyorsa sorar. {{productName}} bu ayarı yazar, ancak geçerli olduğunu doğrulayamaz.",
         "approval_session_config": "Bir komut çalıştırmadan veya bir dosyayı değiştirmeden önce sorar. {{productName}} bunu açar ve denetler. Yalın okumalar sormaz.",

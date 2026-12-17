@@ -15,6 +15,7 @@ import pytest
 from kiro_crew import model_registry
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.types import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -36,6 +37,7 @@ from kiro_crew.providers.acp import AcpProvider
 #: their session advertised rather than the registry, so their fallback writes it too.
 BACKEND_CASES = {
     ACP_BACKEND_ANTIGRAVITY: ("gemini-3.8-flash", "gemini-3.8-pro", True),
+    ACP_BACKEND_AGY: ("gemini-4-neon", "gemini-4-carbon", True),
     ACP_BACKEND_CLAUDE: ("claude-opus-4.7", "claude-sonnet-4.6", True),
     ACP_BACKEND_CODEX: ("openai.gpt-6-astra", "openai.gpt-5.5-codex", True),
     ACP_BACKEND_COPILOT: ("claude-sonnet-5.5", "claude-sonnet-5", True),
