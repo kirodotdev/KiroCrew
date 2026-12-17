@@ -758,6 +758,20 @@ land is a miss (below): it is tried again, and the bell rings from the
   nothing on it; the route's `retry_unbound` does not read it.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
+  A batch write (a create, bind or decide) that main refused as `crew_log_unrecorded`
+  with "has been undone" is tried again, five tries in 7.5 s, none once the gateway is
+  stopping (`fabric_work_ledger_conductor._record_retrying`); "could not be undone" and
+  every other code are not. A bind first reads the item: bound to its worker means it
+  landed, so it is neither written nor seeded twice. When the bind is still refused the
+  opened session is closed (a close that fails is named) and one checked decide says why;
+  a seed that was not delivered, with no setup report landed, ends in a decide too. A
+  decide that is refused as well leaves its text in `STARTS.failed`, per conductor.
+  The summary read and `retry_unbound`'s reply (read before that call queues anything)
+  show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
+  `unfinished` reasons of 300 characters, neither key when none is kept. A reason goes
+  when its item is bound, queued again or closed. It is memory only: a restart forgets
+  it, and the item then reads open with no worker until the start pass or
+  `retry_unbound` starts it again.
 - A dead turn: `_notify_turn_died` hands a bound worker's turn to
   `takes_dead_turn` instead of ringing (not a content refusal), which schedules it
   with backoff. A failed session start (including the KAS MCP readiness timeout)

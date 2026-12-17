@@ -313,12 +313,16 @@ class _Starts:
     def __init__(self) -> None:
         self._queued: dict[str, set[str]] = {}
         self._lock: asyncio.Lock | None = None
+        #: conductor -> item -> why its start ended, when the decide was refused too.
+        self.failed: dict[str, dict[str, str]] = {}
 
     def queued(self, key: str) -> frozenset[str]:
         return frozenset(self._queued.get(key, ()))
 
     def add(self, key: str, item_ids: list[str]) -> None:
         self._queued.setdefault(key, set()).update(item_ids)
+        for item_id in item_ids:
+            self.failed.get(key, {}).pop(item_id, None)
 
     def done(self, key: str, item_id: str) -> None:
         held = self._queued.get(key)
@@ -334,6 +338,36 @@ class _Starts:
 
 
 STARTS = _Starts()
+
+#: Most kept reasons a reply names, and the most characters of each.
+UNFINISHED_SHOWN, UNFINISHED_CHARS = 20, 300
+
+
+def unfinished(key: str, open_ids: "set[str] | None" = None) -> dict[str, Any]:
+    """*key*'s kept reasons (:attr:`_Starts.failed`) for a reply: a count, some reasons.
+
+    Only ids in *open_ids* when given; the rest are dropped. ``{}`` when none is kept.
+    """
+    kept = STARTS.failed.get(key, {})
+    for item_id in set(kept) - (set(kept) if open_ids is None else open_ids):
+        kept.pop(item_id)
+    shown = list(kept.items())[:UNFINISHED_SHOWN]
+    named = {item_id: why[:UNFINISHED_CHARS] for item_id, why in shown}
+    return {"unfinished_total": len(kept), "unfinished": named} if kept else {}
+
+
+#: Waits between the tries of a refused-and-undone write: 5 tries in 7.5 s.
+RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
+_sleep = asyncio.sleep
+
+
+async def pause(secs: float) -> bool:
+    """Wait *secs* in slices; ``False`` as soon as the gateway is stopping."""
+    while secs > 0 and not _stopping():
+        await _sleep(min(secs, 0.25))
+        secs -= 0.25
+    return not _stopping()
+
 
 #: The running start tasks, held so the loop does not drop one mid-batch.
 _TASKS: set["asyncio.Task[None]"] = set()
@@ -574,8 +608,8 @@ async def _start_one(
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:
             await sc.close_target(state, caller_session_key=key, target=worker)
-        except Exception:  # noqa: BLE001 - the decide below still names it
-            logger.info("batch dispatch: could not close %s after a failed bind", worker)
+        except Exception:  # noqa: BLE001 - the decide below names it
+            why += f"; its session {worker} could not be closed"
         await write("decide", _failed("bind", why))
         return
     try:
@@ -587,7 +621,9 @@ async def _start_one(
             caller_fenced=fence,
         )
     except Exception as exc:  # noqa: BLE001 - the bound item carries it
-        await record_setup_failure(state, worker, f"its seed was not delivered ({_say(exc)})")
+        text = f"its seed was not delivered ({_say(exc)})"
+        if not await record_setup_failure(state, worker, text):  # no report landed
+            await write("decide", {"item_id": item_id, "decision": f"work_dispatch: {text}"[:2000]})
 
 
 async def _session_refusal(state: Any, sk: str) -> str:

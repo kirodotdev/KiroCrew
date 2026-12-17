@@ -137,6 +137,38 @@ async def _batch_record(
     return refusal.status, payload
 
 
+#: Main's refusal of an unrecorded write (``work_ledger_recording._refuse_unrecorded``):
+#: this code and, for a retry, the words only the put-back one carries.
+_UNDONE_CODE, _UNDONE_MARK = "crew_log_unrecorded", "has been undone"
+
+
+async def _record_retrying(
+    state: DashboardState, key: str, body: dict[str, Any], **kwargs: Any
+) -> tuple[int, dict[str, Any]]:
+    """:func:`_batch_record`, again after a refusal that put the write back (5 tries).
+
+    A bind first reads the item: bound to this worker means it landed, so it is never
+    written twice. Another refusal, or "could not be undone", is answered as it came.
+    """
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    for delay in (*batch.RETRY_DELAYS, None):
+        status, payload = await _batch_record(state, key, body, **kwargs)
+        undone = _UNDONE_MARK in str(payload.get("error")) and payload.get("code") == _UNDONE_CODE
+        if status == 200 or not (undone or payload.get("code") == "already_bound"):
+            break
+        if body.get("action") == "bind":
+            item = await asyncio.to_thread(
+                work_ledger.read_work_item, session_ledger.ledger_key(key), str(body.get("item_id"))
+            )
+            worker = session_ledger.ledger_key(str(body.get("worker_session_key")))
+            if item is not None and item.worker_session_key == worker:
+                return 200, {}
+        if delay is None or not undone or not await batch.pause(delay):
+            break
+    return status, payload
+
+
 def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -> tuple[Any, Any]:
     """``(write, bind)`` for a batch's starts: *key*'s own record writes and bind checks.
 
@@ -144,10 +176,20 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
     passed to a bind as the one-item route passes it; a restart's start pass has none.
     """
 
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
     async def _write(action: str, fields: dict[str, Any]) -> str:
         body = {"action": action, **fields}
-        status, payload = await _batch_record(state, key, body, attested_caller=attested_caller)
-        return "" if status == 200 else str(payload.get("error") or status)
+        status, payload = await _record_retrying(state, key, body, attested_caller=attested_caller)
+        if status == 200:
+            if action == "bind":  # a bound item needs no kept reason
+                batch.STARTS.failed.get(key, {}).pop(str(fields.get("item_id")), None)
+            return ""
+        if action == "decide":  # the board has no reason: keep it for retry_unbound's reply
+            batch.STARTS.failed.setdefault(key, {})[str(fields.get("item_id"))] = str(
+                fields.get("decision")
+            )
+        return str(payload.get("error") or status)
 
     async def _bind(item_id: str, worker: str) -> str:
         return await _write("bind", {"item_id": item_id, "worker_session_key": worker})
@@ -180,6 +222,7 @@ async def retry_unbound_as(
     items = await asyncio.to_thread(work_ledger.list_work_items, key)
     # Read after the items: a batch whose items are all closed is removed by this read.
     closed = frozenset(item.item_id for item in items if item.is_terminal)
+    batch.unfinished(key, {item.item_id for item in items} - closed)  # a closed item's goes
     stored = await asyncio.to_thread(batch.stored_specs, board, closed)
     starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
     # Read after the last await and added before the next, so two choosers running
@@ -299,10 +342,11 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)
     if body.get("retry_unbound") is True:
+        kept = batch.unfinished(key)  # before this call queues them, which drops them
         retried, queued_before = await retry_unbound_as(
             state, key, fence, "retry", attested_caller=attested
         )
-        return web.json_response({"retried": retried, "queued_before": queued_before})
+        return web.json_response({"retried": retried, "queued_before": queued_before} | kept)
 
     try:
         template, specs = batch.plan(body)
@@ -335,7 +379,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         spec: dict[str, Any] = planned
         preset = PRESET_ITEM_ID.set(minted[index])
         try:
-            status, payload = await _batch_record(
+            status, payload = await _record_retrying(
                 state,
                 key,
                 {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
