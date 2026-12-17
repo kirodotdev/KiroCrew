@@ -21,6 +21,8 @@ start asks :func:`foreign_owner_refusal` whether the home folder itself is
 another account's, ``ensure_data_home`` re-locks the trust-root files this account
 owns (:func:`repair_trust_root_acls`), and the gateway log and ``kirocrew doctor``
 name the ones another account owns (:func:`foreign_trust_roots`).
+:func:`locked_cron_store_refusal` stops the start when this account cannot open its
+cron store folder.
 """
 
 from __future__ import annotations
@@ -418,3 +420,46 @@ def foreign_trust_roots(home: Path) -> list[tuple[str, str]]:
         owner = owner_sid if security.owner_name.startswith("<") else security.owner_name
         found.append((str(path), f"it belongs to another account ({owner}), which can change it"))
     return found
+
+
+def locked_cron_store_refusal(home: Path) -> str:
+    """The sentence that stops a Windows start whose cron store folder can't be opened, or ``""``.
+
+    A run as administrator of a build from before that folder named its user made it with
+    only SYSTEM, Administrators and its owner, Administrators, on its list, so a normal
+    start of the same user matches no entry and can't change the list either. Its first
+    read of the store then failed with access denied, and with the layout marker gone the
+    marker write waited without end (``tempfile`` takes an access-denied create as a name
+    clash and tries again). Only an elevated process can add the entry, so the sentence
+    names the folder and the command to run once. A missing folder starts as before: the
+    first write makes it.
+    """
+    if not IS_WINDOWS:
+        return ""
+    from kiro_crew import platform_compat
+    from kiro_crew.cron_service.store import STORE_DIR
+
+    folder = home / STORE_DIR
+    try:
+        with os.scandir(folder):
+            return ""
+    except PermissionError:
+        pass
+    except OSError:
+        return ""
+    cause = (
+        f"Kiro Crew will not start on {home}: this account can't open {folder}, which a run "
+        "as administrator of an earlier version made. To fix it, "
+    )
+    sid = platform_compat.current_user_sid()
+    if not sid:
+        return cause + (
+            "give your account full control of it from a terminal opened as administrator, "
+            "then start again."
+        )
+    # On a line of its own with nothing after it, as the signing-key refusal prints its
+    # repair, so a copied line is the whole command.
+    return cause + (
+        "run this once in a terminal opened as administrator, then start again:\n"
+        f'   icacls "{folder}" /grant "*{sid}:(OI)(CI)F" /T'
+    )
