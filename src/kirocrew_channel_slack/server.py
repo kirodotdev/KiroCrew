@@ -106,6 +106,8 @@ STOP_QUERY = "message.stop"
 _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "search.messages"})
 #: Methods that post or rewrite message text; each is sent with unfurls off.
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
+#: Why a further write in one call is refused: the grant or the conversation is gone.
+_REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
 _TOKEN_NAMES = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
 
@@ -415,7 +417,13 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
             raise ToolError("this caller is not allowed to use this channel")
         return who[0]
 
-    async def write(method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
+    async def may_write(bot: str, conversation: str) -> bool:
+        """Kiro Crew's grant and conversation policy, asked again before a further write."""
+        if bot not in posting.allowed:
+            return False
+        return posting.conversation_ok is None or await posting.conversation_ok(conversation)
+
+    async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
         """One post or edit; a block Slack refuses is sent again as its text alone."""
         try:
             return await api.web_call(method, **where, **body)
@@ -425,6 +433,8 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
                 or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS
             ):
                 raise
+            if not await may_write(bot, where["channel"]):
+                raise ToolError(_REVOKED) from None
             # An edit clears the refused message's old blocks; a new post has none.
             cleared = {"blocks": []} if method == "chat.update" else {}
             return await api.web_call(method, **where, text=body["text"], **cleared)
@@ -439,15 +449,16 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
             raise ToolError(str(exc)) from None
         ids: list[str] = []
         for body in parts:
-            if ids and bot not in posting.allowed:
+            if ids and not await may_write(bot, conversation):
                 # Kiro Crew revoked posting while the earlier parts were in flight.
                 raise ToolError(
-                    "Kiro Crew's policy does not let this bot use this channel now; "
-                    f"parts 1-{len(ids)} of {len(parts)} were posted first "
+                    f"{_REVOKED}; parts 1-{len(ids)} of {len(parts)} were posted first "
                     f"(message_ids {', '.join(ids)})"
                 )
             try:
-                r = await write("chat.postMessage", body, channel=conversation, thread_ts=thread_id)
+                r = await write(
+                    bot, "chat.postMessage", body, channel=conversation, thread_ts=thread_id
+                )
             except ToolError as exc:
                 if not ids:
                     raise
@@ -512,12 +523,13 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         text: str,
         format: str = slack_md.FORMAT_MARKDOWN,
     ) -> dict[str, Any]:
-        _check(bot_of(ctx), "edit", conversation, message_id)
+        bot = bot_of(ctx)
+        _check(bot, "edit", conversation, message_id)
         try:
             body = slack_md.update_body(text, format)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-        await write("chat.update", body, channel=conversation, ts=message_id)
+        await write(bot, "chat.update", body, channel=conversation, ts=message_id)
         return {"ok": True}
 
     @mcp.tool(

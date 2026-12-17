@@ -31,7 +31,11 @@ _MD_LINK = re.compile(
 )
 _HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
 # A bare URL, held out of the fallback's emphasis rewrite like a link.
-_BARE_URL = re.compile(r"(?:https?|mailto):[^\s<>\0]+")
+# It stops before a ``**`` or ``~~`` that ends a word (the close of emphasis around
+# it); one inside the URL, as in ``src/**/x``, stays part of it.
+_BARE_URL = re.compile(
+    r"(?:https?|mailto):(?:(?!(?:\*\*|~~)(?:[\s.,;:!?)]|$))[^\s<>\0])+", re.MULTILINE
+)
 
 
 def check_format(fmt: str) -> str:
@@ -223,7 +227,10 @@ def _closed(fence: str) -> bool:
 
 
 def _refence(fence: str, limit: int) -> list[str]:
-    """A fenced block too long for one part, as several blocks each closed and reopened."""
+    """A fenced block too long for one part, as several blocks each closed and reopened.
+
+    ``[]`` when one of its code lines is longer than a part can hold.
+    """
     opener, _, body = fence.partition("\n")
     marker = _FENCE.match(opener).group(1)  # type: ignore[union-attr]
     opener += "\n"
@@ -237,6 +244,10 @@ def _refence(fence: str, limit: int) -> list[str]:
         # An opener that eats half the cap would be repeated into a flood of posts.
         return _cut(fence, limit)
     inner = "".join(lines)
+    if any(len(line) > budget for line in lines):
+        # A code line longer than a part would be cut, and re-fencing the cut adds a
+        # newline the code does not have; the fence goes out as plain cut text.
+        return []
     pieces = [
         opener + piece + ("" if piece.endswith("\n") else "\n") + closer
         for piece in _cut(inner, budget)
@@ -272,7 +283,10 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
         if len(unit) <= limit:
             parts.append((unit, True))
         elif kind == "fence":
-            parts.extend((piece, True) for piece in _refence(unit, limit))
+            fenced = _refence(unit, limit)
+            # [] means a code line too long for a part: plain text, cut, nothing added.
+            parts.extend((p, True) for p in fenced)
+            parts.extend((p, False) for p in ([] if fenced else _cut(unit, limit)))
         else:
             # A tail of only line breaks would post an empty message; in a fence
             # (above) such a tail is code and stays.

@@ -346,3 +346,34 @@ def test_a_split_post_stops_when_posting_is_revoked_between_parts(
     with pytest.raises(Exception, match=r"does not let this bot.*parts 1-1 of 3 were posted"):
         _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
     assert len(_posted(fake)) == 1
+
+
+def test_a_fence_with_a_code_line_too_long_for_a_part_goes_out_as_exact_text() -> None:
+    fence = '```json\n{"k": "' + "v" * 13000 + '"}\n```\n'
+    parts = slack_md.split(fence)
+    assert all(not block for _, block in parts)
+    assert "".join(p for p, _ in parts) == fence
+
+
+def test_the_fallback_closes_emphasis_around_a_bare_url() -> None:
+    assert slack_md.to_mrkdwn("**https://e.example/run** ~~https://e.example/x~~") == (
+        "*https://e.example/run* ~https://e.example/x~"
+    )
+
+
+def test_a_refused_block_is_not_retried_once_posting_is_revoked(
+    slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, mcp = slack
+    real_api = fake.api
+
+    def refuse_then_revoke(method: str, a: dict[str, Any]) -> dict[str, Any]:
+        if a.get("blocks"):
+            _set_posting(mcp, False)
+            return {"ok": False, "error": "invalid_blocks"}
+        return real_api(method, a)
+
+    monkeypatch.setattr(fake, "api", refuse_then_revoke)
+    with pytest.raises(Exception, match="does not let this bot use this channel now"):
+        _call(mcp, "send_message", conversation="C1", text=TABLE)
+    assert _posted(fake) == []
