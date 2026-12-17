@@ -311,3 +311,20 @@ async def test_a_request_queued_in_the_step_of_the_engine_s_turn_end_is_handed_o
     await _settle()
     assert kinds[-1] == EVENT_COMPLETE
     assert calls == ["turn", "turn"] and handle._agent_turn_start.id == 62
+
+
+def test_a_rearm_with_no_running_loop_never_raises_where_main_s_does_not():
+    rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+
+    async def prepare() -> None:
+        install_reshow(handle)
+        handle._turn_done.clear()
+        rt._turn_active_sessions.add(PARENT)
+        queue._queue.append(_parent_request(62))  # type: ignore[attr-defined]
+        handle._turn_done.set()  # the show runs with the turn active: it waits for the rearm
+        await _settle()
+        rt._turn_active_sessions.discard(PARENT)
+
+    asyncio.run(prepare())
+    handle._rearm_agent_turn()
+    assert calls == []

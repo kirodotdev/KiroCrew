@@ -49,6 +49,7 @@ def install_reshow(handle: AcpSessionHandle) -> None:
     def rearm_and_show() -> None:
         plain_rearm()
         if waiting:
-            show()
+            with contextlib.suppress(RuntimeError):
+                show()
 
     event.set, handle._rearm_agent_turn = set_and_show, rearm_and_show  # type: ignore[method-assign]
