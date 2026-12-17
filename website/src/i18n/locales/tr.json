@@ -15972,7 +15972,7 @@
         "updated": "{{source}} · {{ago}} güncellendi",
         "never": "{{source}} · henüz veri yok",
         "failed": "{{source}} · son çalıştırma başarısız oldu",
-        "too_soon": "{{seconds}} sn sonra tekrar"
+        "too_soon": "{{seconds}} sn sonra yeniden yenileyebilirsiniz"
       }
     },
     "migrationPage": {

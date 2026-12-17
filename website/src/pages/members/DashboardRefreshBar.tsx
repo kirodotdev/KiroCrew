@@ -11,10 +11,11 @@ import { timeAgo } from '../../utils/timeAgo'
 const POLL_MS = 60_000
 
 function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Record<string, unknown>) => string): string {
-  if (source.failed_at) return t('pages.membersPage.dashboardRefresh.failed', { source: source.type })
+  const name = source.label || source.type
+  if (source.failed_at) return t('pages.membersPage.dashboardRefresh.failed', { source: name })
   const at = source.at ? Date.parse(source.at) : NaN
-  if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: source.type })
-  return t('pages.membersPage.dashboardRefresh.updated', { source: source.type, ago: timeAgo(at / 1000) })
+  if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
+  return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
 }
 
 /**

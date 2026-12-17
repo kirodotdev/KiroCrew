@@ -20651,7 +20651,7 @@
         "updated": "{{source}} · {{ago}} 업데이트됨",
         "never": "{{source}} · 아직 데이터 없음",
         "failed": "{{source}} · 마지막 실행 실패",
-        "too_soon": "{{seconds}}초 후 다시 가능"
+        "too_soon": "{{seconds}}초 후 다시 새로 고칠 수 있음"
       }
     },
     "tasksCapacityCard": {

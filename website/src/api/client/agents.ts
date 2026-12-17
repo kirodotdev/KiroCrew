@@ -433,6 +433,8 @@ export interface DashboardFieldSpec {
 /** One refresh script of a Bot page, as the Dashboard tab's Refresh button shows it. */
 export interface DashboardRefreshSource {
   type: string
+  /** The label of the page field that shows this source, else its type. */
+  label?: string
   every_min: number
   /** When its data last landed (ISO), or null when it never has. */
   at: string | null

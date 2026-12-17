@@ -63,9 +63,11 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
-    _version, entries = page_refresh.applied_refresh(slug)
+    _version, package = page_refresh.applied_package(slug)
+    entries = [e for e in (package or {}).get("refresh") or [] if isinstance(e, dict)]
     if not entries:
         return []
+    labels = page_refresh.source_labels(package)
     latest: dict[str, Any] = {}
     failures: list[Any] = []
     binding = members_mod.read_dm_binding(slug) or {}
@@ -101,6 +103,7 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
         out.append(
             {
                 "type": entry["type"],
+                "label": labels.get(entry["type"]) or entry["type"],
                 "every_min": entry["every_min"],
                 "at": row.get("at") or None,
                 "stale_after": row.get("stale_after") or None,

@@ -22151,7 +22151,7 @@
         "updated": "{{source}} · обновлено {{ago}}",
         "never": "{{source}} · данных пока нет",
         "failed": "{{source}} · последний запуск не удался",
-        "too_soon": "Снова через {{seconds}} с"
+        "too_soon": "Обновить снова можно через {{seconds}} с"
       }
     },
     "tasksCapacityCard": {

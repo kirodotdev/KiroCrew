@@ -21651,7 +21651,7 @@
         "updated": "{{source}} · aggiornato {{ago}}",
         "never": "{{source}} · ancora nessun dato",
         "failed": "{{source}} · l'ultima esecuzione non è riuscita",
-        "too_soon": "Di nuovo tra {{seconds}} s"
+        "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s"
       }
     },
     "tasksCapacityCard": {

@@ -114,11 +114,10 @@ def remove_scripts(slug: str) -> None:
             pass  # something else was put there: leave the folder
 
 
-def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
-    """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
+def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
+    """``(instance version, package)`` of the page in force for Bot *slug*.
 
-    ``(version, [])`` for a template page, a page with no ``refresh`` and a pin that
-    cannot be read: none of them runs a script. Blocking file IO.
+    ``None`` for a template page and a pin that cannot be read. Blocking file IO.
     """
     from kiro_crew.artifact_store.dashboard_package import parse_package
     from kiro_crew.dashboard_templates import instance as instance_store
@@ -126,14 +125,40 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
     record = instance_store.read(slug)
     pinned = instance_store.pinned_package(record)
     if pinned is None:
-        return record.instance_version, []
+        return record.instance_version, None
     try:
-        package = parse_package(pinned.content)
+        return record.instance_version, parse_package(pinned.content)
     except Exception:
         logger.warning("page refresh for %s: the pinned page does not parse", slug)
-        return record.instance_version, []
+        return record.instance_version, None
+
+
+def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
+    """``{refresh type: label}``: the label of the field that binds ``custom.latest.<type>``."""
+    out: dict[str, str] = {}
+    types = ((package or {}).get("model") or {}).get("types") or {}
+    for name, spec in sorted(types.items()):
+        source = spec.get("source") if isinstance(spec, Mapping) else None
+        if not isinstance(source, Mapping) or source.get("fold") != "custom":
+            continue
+        parts = str(source.get("path") or "").split(".")
+        if len(parts) >= 2 and parts[0] == "latest" and parts[1] not in out:
+            out[parts[1]] = str(spec.get("label") or name)
+    return out
+
+
+def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
+    """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
+
+    ``(version, [])`` for a template page, a page with no ``refresh`` and a pin that
+    cannot be read: none of them runs a script. Blocking file IO.
+    """
+    version, package = applied_package(slug)
+    if package is None:
+        return version, []
+    record_version = version
     entries = package.get("refresh") or []
-    return record.instance_version, [dict(e) for e in entries if isinstance(e, Mapping)]
+    return record_version, [dict(e) for e in entries if isinstance(e, Mapping)]
 
 
 def _write_scripts(slug: str, version: int, entries: list[dict[str, Any]]) -> set[Path]:

@@ -6925,7 +6925,7 @@
         "updated": "{{source}} · updated {{ago}}",
         "never": "{{source}} · no data yet",
         "failed": "{{source}} · last run failed",
-        "too_soon": "Again in {{seconds}}s"
+        "too_soon": "Can refresh again in {{seconds}}s"
       }
     },
     "migrationPage": {

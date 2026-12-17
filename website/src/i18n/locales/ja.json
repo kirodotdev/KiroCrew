@@ -20651,7 +20651,7 @@
         "updated": "{{source}} · {{ago}}に更新",
         "never": "{{source}} · まだデータがありません",
         "failed": "{{source}} · 前回の実行は失敗しました",
-        "too_soon": "{{seconds}} 秒後に再度可能"
+        "too_soon": "{{seconds}} 秒後に再度更新できます"
       }
     },
     "tasksCapacityCard": {

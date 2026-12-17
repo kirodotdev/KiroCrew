@@ -21151,7 +21151,7 @@
         "updated": "{{source}} · {{ago}} अपडेट हुआ",
         "never": "{{source}} · अभी कोई डेटा नहीं",
         "failed": "{{source}} · पिछला रन विफल रहा",
-        "too_soon": "{{seconds}} सेकंड बाद फिर से"
+        "too_soon": "{{seconds}} सेकंड बाद फिर से रीफ़्रेश कर सकते हैं"
       }
     },
     "tasksCapacityCard": {

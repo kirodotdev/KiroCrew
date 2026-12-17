@@ -66,11 +66,15 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     from kiro_crew import members as members_mod
     from kiro_crew.crew_log import projection
 
-    monkeypatch.setattr(
-        page_refresh,
-        "applied_refresh",
-        lambda _slug: (2, [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}]),
-    )
+    package = {
+        "model": {
+            "types": {
+                "ci_state": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci.data"}},
+            }
+        },
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
     monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
     value = {
         "latest": {"ci": {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}},
@@ -83,5 +87,7 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     )
     rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom"})}
     assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
+    # A source is named by the label of the field that shows it, else by its type.
+    assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
     assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
     assert rows["boom"]["last_error"] == "upstream 503"

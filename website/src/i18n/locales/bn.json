@@ -21151,7 +21151,7 @@
         "updated": "{{source}} · {{ago}} আপডেট হয়েছে",
         "never": "{{source}} · এখনও কোনো ডেটা নেই",
         "failed": "{{source}} · শেষ রান ব্যর্থ হয়েছে",
-        "too_soon": "{{seconds}} সেকেন্ড পরে আবার"
+        "too_soon": "{{seconds}} সেকেন্ড পরে আবার রিফ্রেশ করা যাবে"
       }
     },
     "tasksCapacityCard": {

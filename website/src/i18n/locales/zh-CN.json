@@ -20651,7 +20651,7 @@
         "updated": "{{source}} · 更新于{{ago}}",
         "never": "{{source}} · 暂无数据",
         "failed": "{{source}} · 上次运行失败",
-        "too_soon": "{{seconds}} 秒后可再次刷新"
+        "too_soon": "{{seconds}} 秒后可再次手动刷新"
       }
     },
     "tasksCapacityCard": {
