@@ -1001,3 +1001,29 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
   })
 })
+
+describe('desktop agent panel: words typed while a send waits', () => {
+  // The send waits on `ask` with its words still in the field, which the
+  // island shows once the mark is opened; what is typed there is not sent.
+  it.each([
+    ['added after the words that went', 'open Notes and then Safari', 'and then Safari'],
+    ['typed in place of them', 'close Safari', 'close Safari'],
+    ['none: the words that went', 'open Notes', ''],
+  ])('stay in the field once the send goes: %s', async (_how, typed, after) => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }))
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle'))
+    await ready()
+    type('open Notes')
+    enter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    await openIsland()
+    expect(field().value).toBe('open Notes')
+    type(typed)
+    await act(async () => { answerAsk(askOk) })
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'open Notes', slot: SLOT }))
+    expect(field().value).toBe(after)
+  })
+})

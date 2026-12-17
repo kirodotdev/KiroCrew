@@ -8825,7 +8825,11 @@ still names the person's app: showing the panel never activates Kiro Crew (a
 read passes over Kiro Crew and takes the first other app in window order. An older
 summon's answer does not matter once a newer one is out, and a
 Stop pressed during the wait is the one stop request. Only the panel posts a summon:
-the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`. One residual: a
+the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`. The words leave
+the field only once the ask answered: while the send waits they stay in it, and the
+island shows them once the mark is opened. Words typed there during the wait are not
+sent, and stay once the send goes (`afterSentWords`): what follows the words that went,
+or the whole field when it no longer starts with them. One residual: a
 `live: false` report the gate refused leaves the shell's `live` as it was, so Stop
 stays in the tray and the shortcut stays a stop request until the next report lands;
 it fails toward a stop.
