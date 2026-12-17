@@ -1090,6 +1090,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never logged or audited.",
     ),
     (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
+        "never logged or audited.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "
@@ -1382,5 +1394,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "their way to the chat's `background_task_update` frames and its notice rows. "
         "Each string becomes one printable line and passes the credential and "
         "exfiltration-URL redactors before it is stored in the record.",
+    ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
     ),
 )

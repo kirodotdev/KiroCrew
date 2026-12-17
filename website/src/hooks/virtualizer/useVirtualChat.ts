@@ -535,6 +535,7 @@ export function useVirtualChat<T>(
 
   return {
     farmIsMeasured: measurement.farmIsMeasured,
+    farmScope: heightScopeKey ?? sessionId,
     farmRecord: measurement.farmRecord,
     farmRowMounted: measurement.farmRowMounted,
     farmInReach: measurement.farmInReach,

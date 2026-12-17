@@ -1,12 +1,12 @@
 ---
 title: A team Crew on the Kiro relay names people without the Shared Crew preview
-status: draft
-author: rayrayxu
+status: accepted
+author: buluoray
 created: 2026-12-09
 last-audited: 2026-12-09
 audited-at: e894e08989
-doc-pr: null
-implementation-prs: []
+doc-pr: 50254
+implementation-prs: [51554]
 tracking-issues: [50253]
 supersedes: []
 superseded-by: []

@@ -421,6 +421,28 @@ class TestPeerTextIsRedactedAndAllowlisted:
         }
 
     @pytest.mark.asyncio
+    async def test_a_peer_nest_edge_keeps_via_nest_and_nothing_else_does(self, monkeypatch):
+        """The sidebar tells an owner-named parent from a creator by ``via``."""
+        _enable_instances(monkeypatch)
+        rows = [
+            {"key": "h1", "parent": {"slot": "lead", "key": "lead", "via": "nest"}},
+            {"key": "h2", "parent": {"slot": "gone", "key": None, "via": "nest"}},
+            {"key": "h3", "parent": {"slot": "lead", "key": "lead", "via": "creator"}},
+            {"key": "h4", "parent": {"slot": "lead", "key": "lead", "via": ["nest"]}},
+            {"key": "h5", "parent": {"via": "nest"}},
+        ]
+        mgr = _manager(body=json.dumps(rows).encode())
+
+        data = await _body(await hi.api_instances_chat_slots(_request(_state(mgr))))
+
+        by_key = {r["key"]: r for r in data}
+        assert by_key["h1"]["parent"] == {"slot": "lead", "key": "lead", "via": "nest"}
+        assert by_key["h2"]["parent"] == {"slot": "gone", "via": "nest"}
+        assert by_key["h3"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert by_key["h4"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert "parent" not in by_key["h5"]
+
+    @pytest.mark.asyncio
     async def test_lineage_pending_is_forwarded_only_when_literally_true(self, monkeypatch):
         """The lane tests PRESENCE to skip a provisional frame when it records what
         the user has opened. ``"yes"`` or ``1`` must not read as a settled flag, and

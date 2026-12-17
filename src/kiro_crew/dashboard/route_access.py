@@ -215,6 +215,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
+    # The owner dashboard, or the slot's owner app through the slot-ownership checkpoint
+    # (handlers/background_tasks.py); the list writes nothing, cancel and move ask the
+    # chat's engine, and the output read is a redacted, rate-capped proxy.
+    ("GET", "/api/chat/slots/{slot}/background-tasks"): RouteAccess(
+        "chat.background_tasks.list", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/move"): RouteAccess(
+        "chat.background_tasks.move", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"): RouteAccess(
+        "chat.background_tasks.cancel", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
+        "chat.background_tasks.output", UNSTABLE
+    ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
@@ -356,6 +371,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # No check of its own (handlers/workflows.py): any caller the gateway auth
     # middleware admits, the internal secret included. Reads config.json, writes nothing.
     ("GET", "/api/workflows/engine"): RouteAccess("workflows.engine.read", UNSTABLE),
+    # Owner dashboard only (handlers/workflows.py ``api_workflow_definition_apps``): the
+    # owner allows Crew API apps to run a saved workflow's current revision, or stops it.
+    ("PUT", "/api/workflows/definitions/{workflow_ref}/apps"): RouteAccess(
+        "workflows.definition_apps.set", UNSTABLE
+    ),
     # Kiro Workflows on Kiro Agent (handlers/kas_workflows.py ``_refusal``). The owner gate,
     # which a Shared Crew teammate passes too; 403 for an app token and an internal
     # caller. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
@@ -571,6 +591,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # knowledge:read (crew_api_scopes judges it). Contract test:
     # test_crew_api_knowledge.py.
     ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds memory.read, memory.global,
+    # memory:read and the grant's Global memory switch (crew_api_scopes judges the
+    # first three, crew_api_memory the switch). Contract test: test_crew_api_memory.py.
+    ("POST", "/v1/crew/memory/recall"): RouteAccess("crew_api.memory.recall", PREVIEW),
     # The machine owner, and an app credential that holds notifications.send and
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.
@@ -580,6 +604,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # test: test_crew_api_files.py.
     ("POST", "/v1/files"): RouteAccess("crew_api.files.create", PREVIEW),
     ("DELETE", "/v1/files/{file_id}"): RouteAccess("crew_api.files.delete", PREVIEW),
+    # The machine owner, and an app credential that holds workflows.run and
+    # workflows:run (crew_api_scopes judges it); an app only its own runs. Contract
+    # test: test_crew_api_workflows.py.
+    ("GET", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.list", PREVIEW),
+    ("POST", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.start", PREVIEW),
+    ("GET", "/v1/crew/workflows/runs/{run_id}"): RouteAccess(
+        "crew_api.workflows.runs.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"): RouteAccess(
+        "crew_api.workflows.runs.cancel", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

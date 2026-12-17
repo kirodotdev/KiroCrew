@@ -332,13 +332,26 @@ are made); like the MCP registry's, that step never refuses a spawn. Reads are
 unchanged, and Kiro Crew writes no file there. These targets are not part of the
 agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
 new workspace. The seal covers the folder's names, not what a link there points to, and
-kiro-cli follows a link when it loads a hook, so `sandbox_seals._linked_kiro_hook_files`
-adds the file a `*.json` or `*.sh` link reaches outside the folder, as written and as it
-resolves; the plan seals it with the project MCP files (`PlanHost.project_mcp_targets`),
-after any operator write exception, so it never refuses an exception that holds it, and
-a link on the way of each listed spelling is pinned. Only the OS seal covers it: the file tools are not fenced there. A
-target is kept by the project MCP files' own test (`project_mcp_files._sealable`): a regular file
-or a missing one. A link to a device such as `/dev/null`, a fifo, a socket or a folder adds
+kiro-cli follows a link when it loads a hook, and a hook's command runs a script by any
+name under the folder, through a folder link too (`hooks/lib -> ~/dotfiles/lib`). So the
+hooks folders take the run-later folders' folder-link walk (`sandbox_run_later.link_folder_walk`):
+one walk serves both. It reads every subfolder and each folder a folder link there reaches
+(each folder once, so a link loop ends). A folder a link reaches outside the hooks folder is
+sealed whole, so it is read-only like the hooks folder and no script can be added to it. Every
+folder the walk returns is sealed, so the agent cannot add names to one. Then
+`sandbox_seals._linked_kiro_hook_files`, with no name filter (`is_scanned=None`), reads every
+name in each of those folders and adds the file a link there reaches outside them, as written and
+as it resolves. A name inside a sealed folder adds nothing. A folder link to a folder that holds
+a hooks folder or the crew data home, or to one the agent could not rename (a shared system
+folder such as `/tmp`), is logged and neither sealed nor walked, since sealing it would make the
+person's home, Crew's own state or a folder every process writes read-only; a link inside such a
+folder is not followed. A folder the person links there is sealed even when it is the session's
+project folder or an operator write exception. The plan seals each listed name with the project
+MCP files (`PlanHost.project_mcp_targets`), after any operator write exception, so it never
+refuses an exception that holds it, and a link on the way of each listed spelling and of each
+folder link is pinned. Only the OS seal covers them: the file tools are not fenced there. A
+folder a link reaches is listed whole; a file target is kept by the project MCP files' own test
+(`project_mcp_files._sealable`): a regular file or a missing one. A link to a device such as `/dev/null`, a fifo or a socket adds
 nothing and is logged, since sealing it would break every sandboxed process that writes to it. A
 dangling link's missing target is listed like a missing project MCP file, so Seatbelt denies
 creating it. Crew never creates a file in the person's folder, so the Linux launcher seals only a
@@ -395,7 +408,8 @@ folder of each Flatpak per-user folder that exists (`~/.local/share/flatpak`, an
 `$XDG_DATA_HOME/flatpak` when that is absolute); an empty one reads as none. A file a link in one of these folders reaches (`systemctl --user
 link`, a dotfiles manager) is sealed with the project files
 (`PlanHost.project_mcp_targets`) and the links on its way are pinned, as for a linked
-hook file; a folder link there seals the folder it reaches, when this uid can write it. The X session and PAM files (`~/.pam_environment`,
+hook file; a folder link there seals the folder it reaches, when this uid can write it
+(the same walk as the hooks folders', `sandbox_run_later.link_folder_walk`). The X session and PAM files (`~/.pam_environment`,
 `~/.xprofile`, `~/.xsessionrc`, `~/.xinitrc`, `~/.xsession`) are sealed at every tier
 when present and never created: an empty `~/.xinitrc` ends an X session at once. The
 shell start files (`SHELL_START_FILES`: bash, zsh including `$ZDOTDIR`, fish's
@@ -5913,7 +5927,10 @@ Before granting, the gate judges each file a redirect opens
 `sensitive_write_path_refusal` and a `<` source `sensitive_path_refusal`, a
 relative one joined to the session's directory (`spec_write_cwd`); a relative
 target with no absolute session directory, or inside a chain, where a `cd` moves
-the directory the shell opens it in, keeps the prompt. A redirect is not held to
+the directory the shell opens it in, keeps the prompt. So does a redirect file
+that names a network share the `read-only` row would leave to the card
+(`hooks.share_read_needs_card`, see *Windows reads of an unfamiliar network share ask*):
+only where a person can answer, with that row's exemptions. A redirect is not held to
 `allowedPaths`, as kiro-cli does not hold it. kiro-cli 3.3.0's v2 engine asks
 for every redirect to a file; this row reads the v3 engine KAS runs.
 A chain is the one composed shape that can be granted
@@ -7020,7 +7037,8 @@ resolves or opens the path. The surfaces that would approve the same read
 card-free after the gate asks apply the same test: the dashboard's Reads mode and
 the card's `is_read_only` flag (so the card offers no Reads grant that would not
 cover the call), a KAS workflow step's Reads mode, and the CLI `--approval reads`
-mode. A cron job that reads such a share waits on its approval. With nobody to ask,
+mode; the `spec-builtin-grant` row asks it of each file a granted command's
+redirect opens. A cron job that reads such a share waits on its approval. With nobody to ask,
 where a withheld approval is a refusal, nothing changes: a gate call outside
 `approver_present` (a webhook turn, a headless task, a background turn with no
 approver, a channel turn outside `interactive` mode or whose user gets no

@@ -209,8 +209,18 @@ KNOWLEDGE = ("POST", "/v1/crew/knowledge/search")
 #: The route a local grant reaches only with ``notifications.send``
 #: (crew_api_notifications).
 NOTIFICATIONS = ("POST", "/v1/crew/notifications")
+#: The routes a local grant reaches only with ``workflows.run`` (crew_api_workflows).
+WORKFLOWS = {
+    ("GET", "/v1/crew/workflows/runs"),
+    ("POST", "/v1/crew/workflows/runs"),
+    ("GET", "/v1/crew/workflows/runs/{run_id}"),
+    ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
+}
+#: The route a local grant reaches only with ``memory.read`` and ``memory.global``
+#: (crew_api_memory), which also reads the grant's Global memory switch.
+MEMORY = ("POST", "/v1/crew/memory/recall")
 #: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
-NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS}
+NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS, MEMORY, *WORKFLOWS}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -251,11 +261,19 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         NOTIFICATIONS,
         ("POST", "/v1/files"),
         ("DELETE", "/v1/files/{file_id}"),
+        *WORKFLOWS,
+        MEMORY,
     }
     # A served route needs no entitlement, except one an installed App's grant alone
-    # holds and the knowledge search's and notification send's, which local
-    # authorization gives.
-    local = {"knowledge.read", "notifications.send"}
+    # holds and the knowledge search's, notification send's, workflow runs' and memory
+    # recall's, which local authorization gives.
+    local = {
+        "knowledge.read",
+        "notifications.send",
+        "workflows.run",
+        "memory.read",
+        "memory.global",
+    }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}

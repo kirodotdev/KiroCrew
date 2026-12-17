@@ -14,10 +14,10 @@ Instance fields written: ``_jsonl_pos``, ``_observed_tool_inputs``, ``_stale_eli
 ``_tool_call_params``, ``_tool_call_tool_name``, ``_tool_dispatched``.
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_audit_source``, ``_batch_window``,
-``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``,
-``_observed_tool_calls``, ``_permission_mode``, ``_sel_settled_tool_calls``,
-``_session_id``, ``_session_key``, ``_tool_call_harness_tool_name``,
-``_tool_call_unclassified``, ``last_prompt_stats``.
+``_claude_confirmed_mode``, ``_claude_reported_mode``, ``_copilot_ambiguous_mcp_calls``,
+``_copilot_unmatched_titles``, ``_observed_tool_calls``, ``_permission_mode``,
+``_sel_settled_tool_calls``, ``_session_id``, ``_session_key``,
+``_tool_call_harness_tool_name``, ``_tool_call_unclassified``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -224,7 +224,7 @@ def _unasked_tool_call_row(
     outcome: str,
     tool_status: str,
 ) -> dict[str, Any]:
-    """The SEL row for one requested-``auto`` call, built from the client's state now.
+    """The SEL row for one unasked call, built from the client's state now.
 
     Built without an await, so a caller that ends the process before writing the row
     still records the session, agent and attribution the call ran under.
@@ -242,12 +242,12 @@ def _unasked_tool_call_row(
 
 
 def _log_unasked_tool_call_row(row: dict[str, Any]) -> None:
-    """Send one already-built requested-``auto`` call row to SEL."""
+    """Send one already-built unasked-call row to SEL."""
     sel().log_tool_invocation(**row)
 
 
 async def _write_unasked_tool_call_row(row: dict[str, Any]) -> None:
-    """Write one requested-``auto`` call's row: bounded and best-effort."""
+    """Write one unasked call's row: bounded and best-effort."""
     try:
         await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(
@@ -260,7 +260,7 @@ async def _write_unasked_tool_call_row(row: dict[str, Any]) -> None:
 
 
 def _unasked_call_audit_enabled(client: AcpClient) -> bool:
-    """Whether this requested-``auto`` client owns after-the-fact call rows."""
+    """Whether a policy stop of this requested-``auto`` client records its unsettled calls."""
     return (
         getattr(client, "_permission_mode", None) == CC_PERMISSION_MODE_AUTO
         and not client._session_excludes_local_settings()
@@ -308,29 +308,36 @@ async def _write_unasked_tool_call_rows(rows: list[dict[str, Any]]) -> None:
 
 
 async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "AcpEvent") -> None:
-    """Write the SEL record for a claude call of a requested-``auto`` session that never asked.
+    """Write the SEL record for a claude call of an ``auto`` session that never asked.
 
     In ``auto`` mode Claude's own classifier approves a call, so the call sends no
     ``session/request_permission``: no consumer gate runs and no consumer writes a
     decision row for it. This writes that row once the call reaches a terminal
-    status, so every unasked tool call of a requested-``auto`` session has an SEL
-    record. A call that did ask is skipped, because the consumer that answered it
-    owns its record.
+    status, so every unasked tool call of such a session has an SEL record. A call
+    that did ask is skipped, because the consumer that answered it owns its record.
 
-    Scope: only a session that requested ``auto`` (seeded, then applied before the
-    first prompt by ``_apply_claude_requested_mode``) and that is not on the
-    exclusion path (pinned to ``default``), and never an ``audit_source`` client
+    Scope: a session that requested ``auto`` (seeded, then applied before the first
+    prompt by ``_apply_claude_requested_mode``), or one that requested no mode while
+    both Crew's confirmed mode for it (its start, until the Auto mode switch moves it)
+    and its latest mode report (``_claude_reported_mode``) are ``auto``; never one on
+    the exclusion path (pinned to ``default``), and never an ``audit_source`` client
     (``_maybe_audit_tool_call`` already records each of its calls). The row names
     what approved the call (``_unasked_call_attribution``): Claude's classifier on
-    ``AcpClient``, and on a claude session the mode it is confirmed in, which follows
-    its mode reports (``ClaudeAcpClient``, ``client_claude_mode``), with
-    ``permission_mode`` naming that mode. A session confirmed in a mode that asks
-    still gets a row, with ``decided_by`` ``claude_unattributed``.
+    ``AcpClient``, and on a claude session the mode it is
+    confirmed in, which follows the mode reports of a session that requested ``auto``
+    (``ClaudeAcpClient``, ``client_claude_mode``), with ``permission_mode`` naming that
+    mode. A requested-``auto`` session confirmed in a mode that asks still gets a row,
+    with ``decided_by`` ``claude_unattributed``.
     ``_sel_settled_tool_calls`` holds this turn's asked or recorded ids, so a call
     gets one row. Best-effort and bounded like ``_maybe_audit_tool_call``: an SEL
     failure or hang is logged and never breaks dispatch.
     """
-    if getattr(self, "_permission_mode", None) != CC_PERMISSION_MODE_AUTO:
+    requested = getattr(self, "_permission_mode", None)
+    if requested != CC_PERMISSION_MODE_AUTO and not (
+        requested is None
+        and getattr(self, "_claude_confirmed_mode", None) == CC_PERMISSION_MODE_AUTO
+        and getattr(self, "_claude_reported_mode", None) == CC_PERMISSION_MODE_AUTO
+    ):
         return
     if self._session_excludes_local_settings():
         return

@@ -302,6 +302,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "search_memory": Operation(
+        "searchMemory",
+        "post_v1_crew_memory_recall",
+        "POST",
+        "/v1/crew/memory/recall",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
     "create_notification": Operation(
         "createNotification",
         "post_v1_crew_notifications",
@@ -539,6 +549,46 @@ OPERATIONS: dict[str, Operation] = {
         "/v1/crew/token",
         "public",
         "1b",
+        "available",
+        None,
+    ),
+    "list_workflow_runs": Operation(
+        "listWorkflowRuns",
+        "get_v1_crew_workflows_runs",
+        "GET",
+        "/v1/crew/workflows/runs",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
+    "create_workflow_run": Operation(
+        "createWorkflowRun",
+        "post_v1_crew_workflows_runs",
+        "POST",
+        "/v1/crew/workflows/runs",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
+    "get_workflow_run": Operation(
+        "getWorkflowRun",
+        "get_v1_crew_workflows_runs_run_id",
+        "GET",
+        "/v1/crew/workflows/runs/{run_id}",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
+    "cancel_workflow_run": Operation(
+        "cancelWorkflowRun",
+        "post_v1_crew_workflows_runs_run_id_cancel",
+        "POST",
+        "/v1/crew/workflows/runs/{run_id}/cancel",
+        "public",
+        "2",
         "available",
         None,
     ),
@@ -1624,6 +1674,45 @@ def search_knowledge(
     return result
 
 
+def search_memory(
+    t: Transport,
+    body: m.RecallRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.RecallResult:
+    """Memory recall (off by default)
+
+    Needs the entitlements memory.read and memory.global, the scope memory:read and the grant's memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403 entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global off on the grant, 403 insufficient_scope. Recall never reads a Bot's private memory. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-16: (1) The machine owner may call it, and so may a delegated credential that holds both entitlements, the scope and the switch; the switch is read from the grant on every call, so dropping memory.global, a pause or a revoke stops the next call. (2) It runs the recall the dashboard runs on Global memory, with no session or project, and answers at most limit rows of its facts and episodes, best first; lessons, memory files and a memory provider's rows are not returned. A query that matches nothing is 200 with an empty results. (3) A row carries text, source, which is fact or episode and never where the memory came from, and score. The text of a fact or summary that holds a credential, including one inside a link, is withheld whole as [REDACTED: withheld memory], and a row the recall cut short is [REDACTED: truncated memory]; other text and links come back as stored. (4) The query is not written to any log or audit row, and a recall from the Crew API counts as no use of a memory. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a recall changes nothing. (7) Global memory that is not ready, a recall that fails or one past the recall deadline is 503 instance_unavailable.
+    """
+    result: m.RecallResult = t.call(
+        "POST",
+        "/v1/crew/memory/recall",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.RecallResult},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def create_notification(
     t: Transport,
     body: m.CreateNotificationRequest | dict[str, Any],
@@ -2399,6 +2488,132 @@ def create_entry_token(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def list_workflow_runs(
+    t: Transport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+) -> m.WorkflowRunList:
+    """List workflow runs started by this grant
+
+    Proposed, 2026-12-16. Newest first. The machine owner lists every run this gateway holds. List rows carry no result; read the run for it.
+    """
+    result: m.WorkflowRunList = t.call(
+        "GET",
+        "/v1/crew/workflows/runs",
+        path_params={},
+        query={"after": after, "limit": limit},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRunList},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def create_workflow_run(
+    t: Transport,
+    body: m.CreateWorkflowRunRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.WorkflowRun:
+    """Start a workflow run
+
+    Only saved workflows the user marked "allow third parties". Spends credits and runs several agents in parallel; watched by the gateway's monitor. Proposed, 2026-12-16. (1) The machine owner may start any saved workflow by its slug or id. A delegated credential needs the entitlement workflows.run and the scope workflows:run, and may start only a saved Python workflow whose current revision the owner allowed for apps; the owner allows the revision current at that moment, so a later revision is not allowed until the owner allows it again. Any other workflow is 404 not_found, the answer a name no workflow has. (2) A body field the request does not name, an empty workflow, args that are not an object, input that is not a string and any budget_total field (null included) are 400 invalid_request with param naming the field; budget_total is not served yet; a body over 1 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (3) An app's run reads and writes no memory, regardless of the grant's memory setting; it is not kept across a gateway restart, and its id then answers 404. (4) A run starts at once or is refused, so queued is never served. (5) When the grant is revoked or paused, its running runs are cancelled. (6) Idempotency-Key is honoured. (7) The grant quota is not served yet. (8) An owner starting a saved task-plan workflow while Task Runner is off receives 409 app_disabled with the service's refusal message.
+    """
+    result: m.WorkflowRun = t.call(
+        "POST",
+        "/v1/crew/workflows/runs",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={202: m.WorkflowRun},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def get_workflow_run(
+    t: Transport,
+    run_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.WorkflowRun:
+    """Read status and result
+
+    Proposed, 2026-12-16. A delegated credential reads only the runs its own grant started; the machine owner reads every run. Any other id is 404 not_found. A paused run reads running; result is sent once the run finished, error once it failed or was cancelled; usage is null.
+    """
+    result: m.WorkflowRun = t.call(
+        "GET",
+        "/v1/crew/workflows/runs/{run_id}",
+        path_params={"run_id": run_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRun},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def cancel_workflow_run(
+    t: Transport,
+    run_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.WorkflowRun:
+    """Cancel a workflow run
+
+    Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+    """
+    result: m.WorkflowRun = t.call(
+        "POST",
+        "/v1/crew/workflows/runs/{run_id}/cancel",
+        path_params={"run_id": run_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRun},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 
