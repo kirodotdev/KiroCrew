@@ -27,7 +27,8 @@ interface RawSchemaEntry {
 
 export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
   const res = await fetch('/api/config/schema')
-  if (!res.ok) throw new Error(`Config schema fetch failed: ${res.status}`)
+  // The status rides on the error, so a caller can tell an owner-only refusal (403) from a failure.
+  if (!res.ok) throw Object.assign(new Error(`Config schema fetch failed: ${res.status}`), { status: res.status })
   const json = (await res.json()) as { entries: RawSchemaEntry[] }
   const map = new Map<string, SchemaEntry>()
   for (const entry of json.entries ?? []) {

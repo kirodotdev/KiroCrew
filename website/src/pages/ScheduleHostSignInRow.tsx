@@ -38,8 +38,10 @@ export default function ScheduleHostSignInRow() {
     },
   })
   // A failed schema read cannot tell whether this edition has the switch, so say
-  // so instead of drawing nothing as an edition without it does.
-  if (!schema && schemaError) {
+  // so instead of drawing nothing as an edition without it does. A non-owner is
+  // refused the schema (403) and could not use the switch anyway: draw nothing.
+  const refused = (schemaError as { status?: unknown } | null)?.status === 403
+  if (!schema && schemaError && !refused) {
     return <ErrorNotice className="mb-3" message={i18nT('settings.advanced.load_error')} askAgent testId="schedule-host-sign-in-error" />
   }
   if (!entry || !label) return null

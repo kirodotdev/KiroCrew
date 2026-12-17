@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
-import { useConfigSchema } from '../components/settingRef/useConfigSchema'
+import { useConfigSchema, useConfigSchemaQuery } from '../components/settingRef/useConfigSchema'
 import { renderWithProviders } from '../test/helpers'
 
 const kirocrewConfig = vi.fn(async () => ({ cron: { wait_for_host_sign_in: true } }))
@@ -28,6 +28,17 @@ function Probe() {
   return (
     <>
       {schema && <span data-testid="schema-loaded" />}
+      <ScheduleHostSignInRow />
+    </>
+  )
+}
+
+/** Renders the row beside a marker that appears once the schema read has failed. */
+function FailedProbe() {
+  const { error } = useConfigSchemaQuery()
+  return (
+    <>
+      {error && <span data-testid="schema-failed" />}
       <ScheduleHostSignInRow />
     </>
   )
@@ -62,6 +73,14 @@ describe('ScheduleHostSignInRow', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })))
     renderWithProviders(<ScheduleHostSignInRow />)
     expect(await screen.findByTestId('schedule-host-sign-in-error', {}, { timeout: 15000 })).toBeTruthy()
+  })
+
+  it('draws nothing for a caller the schema refuses as not the owner', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('owner only', { status: 403 })))
+    const { container } = renderWithProviders(<FailedProbe />)
+    await screen.findByTestId('schema-failed')
+    expect(container.querySelector('[data-testid="schedule-host-sign-in-error"]')).toBeNull()
+    expect(container.querySelector('[data-testid="schedule-host-sign-in"]')).toBeNull()
   })
 
   it('draws a locked key read-only', async () => {
