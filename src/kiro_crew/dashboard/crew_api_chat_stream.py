@@ -35,6 +35,21 @@ seams the turn already passes once each:
 opened, until :func:`close_turn`; :func:`turn_start` reads it for
 ``crew_api_chat_items``, which leaves the running turn's own rows out.
 
+A cron-born tab's turns run elsewhere: the scheduler runs the job on the tab's
+``cron:<id>`` session, outside the slot (``_ChatSlot.linked_turn_running``). That run
+opens the tab's record itself (:func:`open_run`, from ``cron_turn._cron_run_single``
+just before its stream), feeds it the text it streams, redacted as the wire is, cut
+at each tool call and each continue after a transient error, and dropped where a
+refusal hop withdraws it (``cron_dispatch._cron_stream_with_posttoken_resume``), and
+closes it once its result is in the tab, as a typed turn's record ends: ``cancelled``
+for a Cancel, ``failed`` for the reaper, otherwise by its stop reason. A job hidden from
+chat (``hide_in_chat``) opens none, as delivery writes no row to its tab. A run that reads
+its own KAS background jobs (``background_settle``) opens none either, as the turns their
+ends start run after its prompt. An attempt the ACP-death retry re-runs ends its record
+``incomplete`` before the retry, which opens its own as any run does. The run's tool calls
+only cut its text: the tab shows none of them and no ``tool_call`` frame goes out for
+them, so its record has no ``mcp_call`` or ``mcp_approval_request`` item.
+
 The window rows and the slot's delivery queue (``_pending``) are never read: chunk
 rows leave the window when their segment ends, and the queue belongs to the one
 reader that drains it. Each seam call only appends to the record and never raises
@@ -82,10 +97,6 @@ running is ``404 turn_not_running``; a ``response_id`` that is not the running t
 Known limit: a run held at a tool call and given back after the call's frame lands in
 a new ``message`` item after the call, not in the item the call closed; its row holds it
 before the call. The text is the same and the chat's items show the rows.
-
-Known limit: a tab whose turns the scheduler runs on its ``cron:<id>`` session opens
-no turn in the slot, so its stream answers ``404 turn_not_running`` while the chat
-list may say ``running``.
 """
 
 from __future__ import annotations
@@ -290,6 +301,33 @@ def _fits(state: Any, key: str, record: _Turn, cost: int) -> bool:
     record.end("incomplete")
     logger.warning("Crew API chat stream record ended at its text bound")
     return False
+
+
+def open_run(state: Any, session_key: str) -> tuple[str, int] | None:
+    """Open the record of the scheduler's run on *session_key* in the tab bound to it.
+
+    Returns the record's slot key and turn, which the run feeds and closes it by, or
+    ``None`` when no tab is bound to *session_key* or the tab runs a turn of its own.
+    The run is numbered as the tab's next turn would be, its prompt counted. Never
+    raises.
+    """
+    try:
+        from kiro_crew.dashboard.state import durable_row_count
+        from kiro_crew.session_surface import cron_tab_name
+
+        if state is None:
+            return None
+        slot = state.get_slot(cron_tab_name(session_key))
+        if slot is None or slot.linked_session_key != session_key or slot.running:
+            return None
+        turn = int(getattr(slot, "_disk_older_durable_count", 0) or 0)
+        turn += durable_row_count(slot.messages) + 1
+        open_turn(state, slot, turn)
+        record = running(state, slot.key)
+        return (slot.key, turn) if record is not None and record.turn == turn else None
+    except Exception as exc:  # noqa: BLE001 - the run never fails for it
+        logger.warning("Crew API chat stream run not opened: %s", type(exc).__name__)
+        return None
 
 
 def _add(

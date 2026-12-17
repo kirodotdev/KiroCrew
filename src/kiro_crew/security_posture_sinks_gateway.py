@@ -908,6 +908,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Separate StreamRedactor for the ephemeral chat_thinking stream.",
     ),
     (
+        "Cron run live stream",
+        "slack/gateway_runtime/cron_dispatch.py",
+        "Per-chunk StreamRedactor on a scheduled cron run's text before it reaches "
+        "the job tab's Crew API chat stream record, the shape the dashboard's "
+        "chat_chunk stream is redacted in.",
+    ),
+    (
         "Dashboard final message",
         "dashboard/chat_turn/segment_flush.py",
         "Full-text redaction pass over the assembled assistant turn before it is " "finalized.",

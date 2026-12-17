@@ -1682,12 +1682,20 @@ def test_every_turn_start_is_in_the_table() -> None:
     assert _calls("_run_chat") == set(TURN_STARTS)
 
 
-def test_a_record_opens_where_the_crew_log_turn_opens_and_nowhere_else() -> None:
+#: The scheduler's run of a cron-born tab, which opens, feeds and closes the tab's
+#: record itself: the run's own turn opens nowhere in the slot.
+CRON_RUN = ("slack/gateway_runtime/cron_turn.py", "_cron_run_single")
+CRON_FEED = "slack/gateway_runtime/cron_dispatch.py"
+
+
+def test_a_record_opens_where_the_crew_log_turn_opens_or_a_cron_run_starts() -> None:
     gate = {("dashboard/chat_turn/turn_dispatch_gates.py", "_turn_dispatch_gates")}
     assert _calls("on_turn_started") == gate
     assert _calls("open_turn", "crew_api_chat_stream") == gate
+    assert _calls("open_run", "crew_api_chat_stream") == {CRON_RUN}
     assert _calls("close_turn", "crew_api_chat_stream") == {
-        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail")
+        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail"),
+        CRON_RUN,
     }
 
 
@@ -1711,8 +1719,18 @@ def test_every_text_site_is_in_the_table() -> None:
         ("dashboard/chat_turn/session_events.py", "_restore_refused_text"),
         ("dashboard/chat_turn/turn_reply_seams.py", "_drop_wire_tail"),
     }
-    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored
-    assert _calls("cut", owner) == {("dashboard/chat_turn/segment_flush.py", "_flush_segment")}
+    # A cron run's text, where a run held at a cut opens the item after it.
+    cron = {(CRON_FEED, "_live")}
+    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored | cron
+    # Only the dashboard gives a held run back to the item before the cut.
+    assert _calls("note_given_back", owner) == {
+        ("dashboard/chat_turn/segment_flush.py", "_give_back_run")
+    }
+    # A cron run's tool call and continue after a transient error.
+    assert _calls("cut", owner) == {
+        ("dashboard/chat_turn/segment_flush.py", "_flush_segment"),
+        (CRON_FEED, "_live_cut"),
+    }
 
 
 #: Every place a turn drops the live tail (``_drop_wire_tail``), and whether the
@@ -1740,10 +1758,5 @@ WITHDRAW_SITES = {
 def test_every_withdrawal_is_in_the_table() -> None:
     assert _calls("_drop_wire_tail") == set(WITHDRAW_SITES)
     dropped = {site for site, verdict in WITHDRAW_SITES.items() if verdict.startswith("drop")}
-    assert _calls("drop", "_live_stream") == dropped
-
-
-# A cron-born tab: the scheduler runs its turns on the tab's ``cron:<id>`` session,
-# outside the slot, so no record opens and the stream is 404 turn_not_running while
-# the list may say running. A known limit, tracked as a follow-up; not asserted here
-# as intended behaviour.
+    # And a cron run's refusal hop, which withdraws the segment its delivered text cuts.
+    assert _calls("drop", "_live_stream") == dropped | {(CRON_FEED, "_on_event")}
