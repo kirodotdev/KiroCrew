@@ -165,7 +165,7 @@ route, listener or permission.
 
 ## 10. Open questions
 
-1. **Duplicate entities that differ by a space ("Kiro Crew" and "KiroCrew").** Seen
+1. **Duplicate entities that differ by a space (`Kiro Crew` and `KiroCrew`).** Seen
    as two nodes on a real library. `entity_resolution.py` does not merge them, and
    that is the rule as designed, not a bug: the canonical match (`resolve_entity`,
    tier 1) compares the stored name under SQLite's `LOWER()`, so a space makes a
