@@ -974,6 +974,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.config.loader_locations import (  # noqa: F401
         WorkspaceDirUnusable,
+        _fall_back_from,
+        _fallen_back,
         _first_non_directory_on_path,
         _is_broad_root,
         _PinnedCreateRefusal,
@@ -989,6 +991,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         credential_redaction_path,
         decisions_consent_path,
         denied_commands_path,
+        fallback_workspace_root,
         materialize_workspace_dir,
         memory_provider_bench_dir,
         memory_provider_consent_path,
