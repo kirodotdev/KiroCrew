@@ -54,6 +54,14 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
         ({"type": "ci", "every_min": True, "script": SCRIPT}, "every_min"),
         ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),
         ({"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n  (\n"}, "def refresh"),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, *, project):\n    pass\n"},
+            "def refresh",
+        ),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, extra):\n    pass\n"},
+            "def refresh",
+        ),
         ({"type": "ci", "every_min": 10, "script": "x" * 20000}, "byte limit"),
         ({"type": "ci", "every_min": 10, "script": SCRIPT, "extra": 1}, "unknown key"),
         (
@@ -75,6 +83,12 @@ def test_two_entries_for_one_type_and_too_many_entries_are_refused():
     one = {"type": "ci", "every_min": 10, "script": SCRIPT}
     with pytest.raises(ArtifactValidationError, match="already refreshed"):
         _canon([one, dict(one)])
+    # Types that differ only in case would share one script file on some disks.
+    with pytest.raises(ArtifactValidationError, match="already refreshed"):
+        _canon([one, {**one, "type": "CI"}])
+    # A refresh with defaulted extras is still callable as refresh(ctx).
+    ok = "def refresh(ctx, retries=2, *, verbose=False):\n    pass\n"
+    assert _canon([{**one, "script": ok}])["refresh"][0]["script"] == ok
     many = [{**one, "type": f"t{i}"} for i in range(5)]
     with pytest.raises(ArtifactValidationError, match="limit"):
         _canon(many)

@@ -21150,8 +21150,12 @@
         "button": "Aktualisieren",
         "updated": "{{source}} · aktualisiert {{ago}}",
         "never": "{{source}} · noch keine Daten",
-        "failed": "{{source}} · letzter Lauf fehlgeschlagen",
-        "too_soon": "Erneut aktualisierbar in {{seconds}} s"
+        "too_soon": "Erneut aktualisierbar in {{seconds}} s",
+        "script_failed": "Aktualisierung von {{source}} fehlgeschlagen: {{error}}",
+        "ask_fix": "Das Aktualisierungsskript für {{source}} auf meinem Dashboard schlägt fehl mit: {{error}}. Korrigiere das Skript und wende die Seite erneut an.",
+        "read_failed": "Der Aktualisierungsstatus konnte nicht gelesen werden. Es wird erneut versucht.",
+        "press_failed": "Die Aktualisierungsskripte konnten nicht ausgeführt werden. Erneut versuchen.",
+        "not_started": "Kein Aktualisierungsskript konnte starten: Jedes ist pausiert oder läuft bereits."
       }
     },
     "tasksCapacityCard": {

@@ -20650,8 +20650,12 @@
         "button": "更新",
         "updated": "{{source}} · {{ago}}に更新",
         "never": "{{source}} · まだデータがありません",
-        "failed": "{{source}} · 前回の実行は失敗しました",
-        "too_soon": "{{seconds}} 秒後に再度更新できます"
+        "too_soon": "{{seconds}} 秒後に再度更新できます",
+        "script_failed": "{{source}} の更新に失敗しました: {{error}}",
+        "ask_fix": "ダッシュボードの {{source}} の更新スクリプトが次のエラーで失敗します: {{error}}。スクリプトを修正し、ページを再適用してください。",
+        "read_failed": "更新状態を読み取れませんでした。再試行します。",
+        "press_failed": "更新スクリプトを実行できませんでした。もう一度お試しください。",
+        "not_started": "開始できる更新スクリプトがありません。すべて一時停止中か実行中です。"
       }
     },
     "tasksCapacityCard": {

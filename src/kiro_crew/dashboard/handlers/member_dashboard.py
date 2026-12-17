@@ -1094,6 +1094,14 @@ async def api_member_dashboard_preview_apply(request: web.Request) -> web.Respon
     state = request.app.get("state")
     if state is not None:
         state.broadcast_ws("dashboard_instance_changed", {"slug": slug})
+    # The kept page replaces the one in force, so its refresh jobs follow it: a
+    # template carries none, and the released package's jobs go.
+    from kiro_crew.dashboard import page_refresh
+
+    try:
+        await page_refresh.sync(getattr(state, "crons", None), slug, member, member)
+    except Exception:
+        logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
     return web.json_response(
         {"ok": True, "instance_version": record.instance_version, "template_id": record.template_id}
     )

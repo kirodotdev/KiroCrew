@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -52,13 +53,17 @@ def managed_key(slug: str, type_name: str) -> str:
     return f"{MANAGED_PREFIX}{slug}:{type_name}"
 
 
-def is_refresh_job(job: Any, slug: str, member: str) -> bool:
-    """Whether *job* is an enabled refresh job of Bot *slug* that runs as *member*."""
+def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
+    """Whether *job* is an enabled refresh job of Bot *slug*.
+
+    Matched by its installer key alone: the slug is in the key, and the job's stored
+    ``member_id`` is the cron store's own resolved id for the Bot, not its name.
+    *member* is unused and kept for the callers' signature.
+    """
     managed = getattr(job, "managed_by", "")
     return (
         isinstance(managed, str)
         and managed.startswith(f"{MANAGED_PREFIX}{slug}:")
-        and getattr(job, "member_id", "") == member
         and bool(getattr(job, "script", ""))
         and getattr(job, "enabled", False) is True
     )
@@ -178,14 +183,18 @@ def _write_scripts(slug: str, version: int, entries: list[dict[str, Any]]) -> se
     return keep
 
 
-def _matches(job: Any, script: str, every_secs: int, member: str) -> bool:
+def _matches(job: Any, script: str, every_secs: int) -> bool:
+    """Whether *job* already runs *script* every *every_secs*.
+
+    Its ``enabled`` state is not part of the definition: a job the person paused, or
+    the cron service auto-paused after repeated failures, stays paused with its run
+    history. Its ``member_id`` is the store's resolved id, so it is not compared.
+    """
     schedule = getattr(job, "schedule", None)
     return (
         getattr(job, "script", "") == script
         and getattr(schedule, "kind", "") == "every"
         and getattr(schedule, "every_secs", None) == every_secs
-        and getattr(job, "member_id", "") == member
-        and getattr(job, "enabled", False) is True
     )
 
 
@@ -199,7 +208,23 @@ async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
     ]
 
 
+#: One sync at a time per Bot. Each reads the version in force INSIDE the lock, so
+#: of two transitions the later sync installs the newer version, whatever order the
+#: two callers resumed in. Keyed by event loop (weakly), because an asyncio lock
+#: belongs to one loop and a loop that ends takes its locks with it.
+_SYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
+    """:func:`_sync` under Bot *slug*'s lock."""
+    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    async with locks.setdefault(slug, asyncio.Lock()):
+        return await _sync(crons, slug, member, label)
+
+
+async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
     """Make the cron store hold exactly the applied page's refresh jobs for Bot *slug*.
 
     One job per ``refresh`` entry of the version in force, running that version's
@@ -224,7 +249,7 @@ async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str,
     for job in jobs:
         type_name = job.managed_by[len(prefix) :]
         want = wanted.get(type_name)
-        if want is not None and type_name not in kept and _matches(job, *want, member):
+        if want is not None and type_name not in kept and _matches(job, *want):
             kept.add(type_name)
             counts["kept"] += 1
             continue

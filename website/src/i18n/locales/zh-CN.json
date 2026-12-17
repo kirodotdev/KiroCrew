@@ -20650,8 +20650,12 @@
         "button": "刷新",
         "updated": "{{source}} · 更新于{{ago}}",
         "never": "{{source}} · 暂无数据",
-        "failed": "{{source}} · 上次运行失败",
-        "too_soon": "{{seconds}} 秒后可再次手动刷新"
+        "too_soon": "{{seconds}} 秒后可再次手动刷新",
+        "script_failed": "{{source}} 刷新失败：{{error}}",
+        "ask_fix": "我的仪表板中 {{source}} 的刷新脚本失败：{{error}}。请修复脚本并重新应用页面。",
+        "read_failed": "无法读取刷新状态，稍后会重试。",
+        "press_failed": "无法运行刷新脚本，请重试。",
+        "not_started": "没有可启动的刷新脚本：每个都已暂停或正在运行。"
       }
     },
     "tasksCapacityCard": {

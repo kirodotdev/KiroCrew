@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Btn } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
+import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { api } from '../../api/client'
 import type { DashboardRefreshSource } from '../../api/client/agents'
 import { apiErrorCode } from '../../api/apiError'
@@ -12,7 +14,6 @@ const POLL_MS = 60_000
 
 function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Record<string, unknown>) => string): string {
   const name = source.label || source.type
-  if (source.failed_at) return t('pages.membersPage.dashboardRefresh.failed', { source: name })
   const at = source.at ? Date.parse(source.at) : NaN
   if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
   return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
@@ -28,7 +29,8 @@ function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Re
 export default function DashboardRefreshBar({ slug, member }: { slug: string; member: string }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const key = ['member-dashboard-refresh', slug, member]
+  // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
+  const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
   const state = useQuery({
     queryKey: key,
     queryFn: () => api.memberDashboardRefreshState(slug, member),
@@ -58,12 +60,21 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
       if (apiErrorCode(err) === 'refresh_too_soon') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
+  const pressCode = press.isError ? apiErrorCode(press.error) : ''
+  if (state.isError) {
+    return (
+      <div className="px-3 py-1.5 border-b border-[var(--border)]">
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} testId="dashboard-refresh-read-failed" />
+      </div>
+    )
+  }
   const sources = state.data?.sources ?? []
   if (sources.length === 0) return null
+  const failed = sources.filter((source) => source.failed_at)
   const waitS = Math.max(0, Math.ceil((waitUntil - now) / 1000))
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
-      {sources.map((source) => (
+      {sources.filter((source) => !source.failed_at).map((source) => (
         <span key={source.type} data-testid="dashboard-refresh-source">{sourceLine(source, t)}</span>
       ))}
       <span className="ml-auto" />
@@ -71,6 +82,26 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
       <Btn type="button" disabled={waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
         {t('pages.membersPage.dashboardRefresh.button')}
       </Btn>
+      {failed.map((source) => (
+        <ErrorNotice
+          key={'failed-' + source.type}
+          variant="inline"
+          impact="partial"
+          message={t('pages.membersPage.dashboardRefresh.script_failed', { source: source.label || source.type, error: source.last_error || '' })}
+          askAgent
+          askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
+          testId="dashboard-refresh-script-failed"
+        />
+      ))}
+      {press.isError && pressCode !== 'refresh_too_soon' && (
+        <ErrorNotice
+          variant="inline"
+          message={pressCode === 'refresh_not_started'
+            ? t('pages.membersPage.dashboardRefresh.not_started')
+            : t('pages.membersPage.dashboardRefresh.press_failed')}
+          testId="dashboard-refresh-press-failed"
+        />
+      )}
     </div>
   )
 }

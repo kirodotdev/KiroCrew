@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 #: The book of page versions already noted, ``{slug: instance_version}``.
 BOOK_NAME: Final[str] = "dashboard-upgrade-notes.json"
+#: Serializes the book's read-modify-write across the worker threads that mark it.
+_BOOK_LOCK = threading.Lock()
 #: At most this many fields are named; the rest are counted.
 MAX_NAMED: Final[int] = 6
 
@@ -102,9 +105,10 @@ def mark_noted(slug: str, version: int) -> None:
     from kiro_crew.atomic_write import atomic_write
 
     try:
-        book = _read_book()
-        book[slug] = int(version)
-        atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")
+        with _BOOK_LOCK:
+            book = _read_book()
+            book[slug] = int(version)
+            atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")
     except Exception:
         logger.warning(
             "page upgrade: the noted version for %r was not recorded", slug, exc_info=True

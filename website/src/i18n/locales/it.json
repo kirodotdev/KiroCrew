@@ -21650,8 +21650,12 @@
         "button": "Aggiorna",
         "updated": "{{source}} · aggiornato {{ago}}",
         "never": "{{source}} · ancora nessun dato",
-        "failed": "{{source}} · l'ultima esecuzione non è riuscita",
-        "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s"
+        "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s",
+        "script_failed": "Aggiornamento di {{source}} non riuscito: {{error}}",
+        "ask_fix": "Lo script di aggiornamento di {{source}} della mia dashboard fallisce con: {{error}}. Correggi lo script e applica di nuovo la pagina.",
+        "read_failed": "Impossibile leggere lo stato dell'aggiornamento. Riproverà.",
+        "press_failed": "Impossibile eseguire gli script di aggiornamento. Riprova.",
+        "not_started": "Nessuno script di aggiornamento è partito: ognuno è in pausa o già in esecuzione."
       }
     },
     "tasksCapacityCard": {

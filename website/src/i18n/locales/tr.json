@@ -15971,8 +15971,12 @@
         "button": "Yenile",
         "updated": "{{source}} · {{ago}} güncellendi",
         "never": "{{source}} · henüz veri yok",
-        "failed": "{{source}} · son çalıştırma başarısız oldu",
-        "too_soon": "{{seconds}} sn sonra yeniden yenileyebilirsiniz"
+        "too_soon": "{{seconds}} sn sonra yeniden yenileyebilirsiniz",
+        "script_failed": "{{source}} yenilemesi başarısız: {{error}}",
+        "ask_fix": "Panomdaki {{source}} yenileme betiği şu hatayla başarısız oluyor: {{error}}. Betiği düzelt ve sayfayı yeniden uygula.",
+        "read_failed": "Yenileme durumu okunamadı. Yeniden denenecek.",
+        "press_failed": "Yenileme betikleri çalıştırılamadı. Tekrar deneyin.",
+        "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor."
       }
     },
     "migrationPage": {

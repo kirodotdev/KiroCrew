@@ -21650,8 +21650,12 @@
         "button": "Actualiser",
         "updated": "{{source}} · mis à jour {{ago}}",
         "never": "{{source}} · pas encore de données",
-        "failed": "{{source}} · la dernière exécution a échoué",
-        "too_soon": "Actualisation possible dans {{seconds}} s"
+        "too_soon": "Actualisation possible dans {{seconds}} s",
+        "script_failed": "Échec de l'actualisation de {{source}} : {{error}}",
+        "ask_fix": "Le script d'actualisation de {{source}} de mon tableau de bord échoue avec : {{error}}. Corrige le script et applique de nouveau la page.",
+        "read_failed": "Impossible de lire l'état d'actualisation. Nouvel essai bientôt.",
+        "press_failed": "Impossible d'exécuter les scripts d'actualisation. Réessayez.",
+        "not_started": "Aucun script d'actualisation n'a pu démarrer : chacun est en pause ou déjà en cours."
       }
     },
     "tasksCapacityCard": {

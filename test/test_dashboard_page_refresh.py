@@ -44,13 +44,14 @@ def test_only_the_pages_own_enabled_refresh_scripts_run() -> None:
             _Job("other", managed_by=page_refresh.managed_key("bob-bot", "ci")),
             _Job("off", managed_by=own, enabled=False),
             _Job("msg", managed_by=own, script=""),
-            _Job("someone", managed_by=own, member_id="bob"),
+            _Job("resolved-id", managed_by=own, member_id="id-ada"),
             _Job("busy", managed_by=own),
         ],
         busy=frozenset({"busy"}),
     )
-    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 2
-    assert crons.started == ["a1", "a2"]
+    # Matched by key: the store's resolved member id is not the Bot's name.
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 3
+    assert crons.started == ["a1", "a2", "resolved-id"]
 
 
 def test_no_cron_service_or_an_unreadable_list_starts_nothing() -> None:
@@ -132,7 +133,7 @@ def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch,
     }
     (job,) = store.jobs
     assert job.managed_by == page_refresh.managed_key("ada-bot", "ci")
-    assert job.member_id == "ada" and job.schedule.every_secs == 600
+    assert job.schedule.every_secs == 600
     path = job.script.rsplit(":", 1)[0]
     assert path.endswith("v3_ci.py") and open(path).read() == _SRC
     # A restart (or a second apply of the same version) changes nothing.
@@ -190,3 +191,42 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
     asyncio.run(page_refresh.sync_all(store))
     assert store.removed == ["old"]
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "ci")]
+
+
+def test_a_paused_job_stays_paused_with_its_history(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    store.jobs[0].enabled = False  # the person, or the cron service's auto-pause
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 1,
+        "added": 0,
+        "removed": 0,
+    }
+    assert store.jobs[0].id == "j1" and store.jobs[0].enabled is False
+
+
+def test_two_syncs_install_the_newer_version_whatever_order_they_resume_in(
+    monkeypatch, tmp_path
+) -> None:
+    store = _Store()
+    current = {"v": 3}
+    entries = {
+        3: [{"type": "ci", "every_min": 10, "script": _SRC}],
+        4: [{"type": "tickets", "every_min": 10, "script": _SRC}],
+    }
+    monkeypatch.setattr(
+        page_refresh, "applied_refresh", lambda _slug: (current["v"], entries[current["v"]])
+    )
+    monkeypatch.setattr(
+        page_refresh, "scripts_dir", lambda slug: tmp_path / "crons" / "dashboard-refresh" / slug
+    )
+
+    async def both() -> None:
+        first = asyncio.ensure_future(page_refresh.sync(store, "ada-bot", "ada"))
+        await asyncio.sleep(0)
+        current["v"] = 4  # a second transition commits while the first sync waits
+        await asyncio.gather(first, page_refresh.sync(store, "ada-bot", "ada"))
+
+    asyncio.run(both())
+    assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "tickets")]

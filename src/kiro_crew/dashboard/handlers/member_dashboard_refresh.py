@@ -8,7 +8,8 @@ plus ``wait_s``, how long until the button may be pressed again.
 ``POST`` (the person's press, owner only) starts each of the page's refresh jobs
 (``page_refresh.run_page_refresh``) with no model turn. Presses are held to one per
 :data:`PRESS_FLOOR_S` per page: a press inside that window answers 429 with the
-seconds left and starts nothing.
+seconds left and starts nothing. A press that starts no job (each one paused or
+already running) answers 409 ``refresh_not_started`` and does not spend the window.
 """
 
 from __future__ import annotations
@@ -170,6 +171,21 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     presses[slug] = now
     state = request.app.get("state")
     started = await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+    if not started:
+        # Nothing ran (every script paused, or a run already in flight): the press is
+        # not spent, and the person is told why the data did not move.
+        presses.pop(slug, None)
+        return web.json_response(
+            {
+                "error": (
+                    "no refresh script could start: each one is paused or already "
+                    "running; resume a paused one on the Schedule page"
+                ),
+                "code": "refresh_not_started",
+                "wait_s": 0,
+            },
+            status=409,
+        )
     sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     return web.json_response(
         {"ok": True, "started": started, "sources": sources, "wait_s": int(PRESS_FLOOR_S)}

@@ -90,12 +90,18 @@ layout fingerprint, so a script change is a new version and a rollback restores 
 older script with its page. `dashboard_save` stores it (left out, the stored list is
 kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
 
-Only the applied version runs. After `dashboard_apply` (a package or a template) and
-`dashboard_rollback`, `dashboard/page_refresh.sync` writes each entry of the version in
+Only the applied version runs. After `dashboard_apply` (a package or a template),
+`dashboard_rollback` and the person's Keep of a previewed page,
+`dashboard/page_refresh.sync` writes each entry of the version in
 force to `crons/dashboard-refresh/<slug>/v<version>_<type>.py`, keeps one script cron
 per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
 running every `every_min` minutes, and removes every other job and file of that Bot.
-A template page or a released package has no list, so it leaves no job. The sync is
+A template page or a released package has no list, so it leaves no job. Jobs are
+matched by their key, script and interval: their stored `member_id` is the cron store's
+resolved id for the Bot, and a paused or auto-paused job stays paused with its history.
+Syncs of one Bot run one at a time, each reading the version in force inside its lock,
+so the later of two transitions installs the newer version. Types that differ only in
+case are refused, since their files would collide on a case-insensitive disk. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
 jobs of a Bot that is gone, and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
@@ -103,8 +109,11 @@ check-ins. A failed sync does not undo the apply: the reply's `refresh` names it
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`), and when the
 person presses the Dashboard tab's Refresh button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
-`GET` returns each script's latest `at`, `stale_after` and `failed_at` and the seconds
-left before the next press).
+`GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
+field that shows it, and the seconds left before the next press). A press that starts
+no job (each paused or already running) answers 409 `refresh_not_started` and does not
+spend the 30 s. The bar shows a failing script, a failed read and a refused press as
+error notices.
 
 ## Four states, derived
 

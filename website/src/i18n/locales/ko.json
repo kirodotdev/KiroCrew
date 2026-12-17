@@ -20650,8 +20650,12 @@
         "button": "새로 고침",
         "updated": "{{source}} · {{ago}} 업데이트됨",
         "never": "{{source}} · 아직 데이터 없음",
-        "failed": "{{source}} · 마지막 실행 실패",
-        "too_soon": "{{seconds}}초 후 다시 새로 고칠 수 있음"
+        "too_soon": "{{seconds}}초 후 다시 새로 고칠 수 있음",
+        "script_failed": "{{source}} 새로 고침 실패: {{error}}",
+        "ask_fix": "내 대시보드의 {{source}} 새로 고침 스크립트가 다음 오류로 실패합니다: {{error}}. 스크립트를 고치고 페이지를 다시 적용해 주세요.",
+        "read_failed": "새로 고침 상태를 읽지 못했습니다. 다시 시도합니다.",
+        "press_failed": "새로 고침 스크립트를 실행하지 못했습니다. 다시 시도하세요.",
+        "not_started": "시작할 수 있는 새로 고침 스크립트가 없습니다. 모두 일시 중지되었거나 이미 실행 중입니다."
       }
     },
     "tasksCapacityCard": {

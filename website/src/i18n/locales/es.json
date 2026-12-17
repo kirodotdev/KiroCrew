@@ -21650,8 +21650,12 @@
         "button": "Actualizar",
         "updated": "{{source}} · actualizado {{ago}}",
         "never": "{{source}} · aún sin datos",
-        "failed": "{{source}} · la última ejecución falló",
-        "too_soon": "Podrás actualizar de nuevo en {{seconds}} s"
+        "too_soon": "Podrás actualizar de nuevo en {{seconds}} s",
+        "script_failed": "Falló la actualización de {{source}}: {{error}}",
+        "ask_fix": "El script de actualización de {{source}} de mi panel falla con: {{error}}. Corrige el script y vuelve a aplicar la página.",
+        "read_failed": "No se pudo leer el estado de actualización. Se volverá a intentar.",
+        "press_failed": "No se pudieron ejecutar los scripts de actualización. Inténtalo de nuevo.",
+        "not_started": "Ningún script de actualización pudo iniciarse: todos están en pausa o ya en ejecución."
       }
     },
     "tasksCapacityCard": {

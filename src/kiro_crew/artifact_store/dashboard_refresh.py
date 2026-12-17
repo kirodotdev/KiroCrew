@@ -46,9 +46,26 @@ def _defines_refresh(source: str) -> bool:
     except (SyntaxError, ValueError):
         return False
     return any(
-        isinstance(node, ast.FunctionDef) and node.name == REFRESH_FUNC and len(node.args.args) == 1
+        isinstance(node, ast.FunctionDef)
+        and node.name == REFRESH_FUNC
+        and _takes_ctx_alone(node.args)
         for node in tree.body
     )
+
+
+def _takes_ctx_alone(args: ast.arguments) -> bool:
+    """Whether a function with *args* can be called as ``refresh(ctx)``.
+
+    Exactly one positional parameter has no default (or a ``*args`` takes it), and
+    every keyword-only parameter has a default.
+    """
+    positional = [*args.posonlyargs, *args.args]
+    required = len(positional) - len(args.defaults)
+    if required > 1:
+        return False
+    if required < 1 and args.vararg is None:
+        return False
+    return all(default is not None for default in args.kw_defaults)
 
 
 def validate_refresh(raw: Any) -> list[dict[str, Any]]:
@@ -73,7 +90,9 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
                 "ctx.crew_log_append(type, ...) takes",
             )
         assert isinstance(type_name, str)  # custom_type_name_ok holds only for a str
-        if type_name in out:
+        # Compared without case: the script files are named by type, and a
+        # case-insensitive disk would give two such types one file.
+        if type_name.lower() in {name.lower() for name in out}:
             raise _refuse(f"{path}.type", f"{type_name!r} is already refreshed by another entry")
         every = entry.get("every_min")
         if (

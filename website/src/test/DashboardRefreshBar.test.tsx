@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
 import DashboardRefreshBar from '../pages/members/DashboardRefreshBar'
 
@@ -27,7 +28,7 @@ describe('DashboardRefreshBar', () => {
 
   it('shows each source and holds the button after a press', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('deploys', { failed_at: '2026-01-01T00:00:00Z' })],
+      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
       wait_s: 0,
     })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
@@ -36,12 +37,30 @@ describe('DashboardRefreshBar', () => {
     expect(lines.map((l) => l.textContent)).toEqual([
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
-      'deploys · last run failed',
     ])
+    // A failing script is an error notice, with its error and the agent hand-off.
+    expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
     const button = screen.getByTestId('dashboard-refresh-button')
     expect(button).not.toBeDisabled()
     fireEvent.click(button)
     await waitFor(() => expect(press).toHaveBeenCalledWith('ada', 'Ada'))
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+  })
+
+  it('a press that starts nothing says why and leaves the button pressable', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(409, 'refresh_not_started', JSON.stringify({ error: 'x', code: 'refresh_not_started' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    expect(await screen.findByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh script could start')
+    expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled()
+  })
+
+  it('a failed read is an error notice, not an empty bar', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-read-failed')).toBeInTheDocument()
   })
 })

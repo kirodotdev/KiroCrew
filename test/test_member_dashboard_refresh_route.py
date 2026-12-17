@@ -91,3 +91,17 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
     assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
     assert rows["boom"]["last_error"] == "upstream 503"
+
+
+def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -> None:
+    _wire(monkeypatch)
+
+    async def none_started(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    app = {"state": SimpleNamespace(crons=object())}
+    status, body = _press(app)
+    assert status == 409 and body["code"] == "refresh_not_started"
+    status, body = _press(app)  # not rate-limited: the first press was not spent
+    assert status == 409 and body["code"] == "refresh_not_started"

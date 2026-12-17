@@ -6924,8 +6924,12 @@
         "button": "Refresh",
         "updated": "{{source}} · updated {{ago}}",
         "never": "{{source}} · no data yet",
-        "failed": "{{source}} · last run failed",
-        "too_soon": "Can refresh again in {{seconds}}s"
+        "too_soon": "Can refresh again in {{seconds}}s",
+        "script_failed": "{{source}} refresh failed: {{error}}",
+        "ask_fix": "My Dashboard refresh script for {{source}} fails with: {{error}}. Fix the script and apply the page again.",
+        "read_failed": "Couldn't read the refresh state. It will try again.",
+        "press_failed": "Couldn't run the refresh scripts. Try again.",
+        "not_started": "No refresh script could start: each one is paused or already running."
       }
     },
     "migrationPage": {
