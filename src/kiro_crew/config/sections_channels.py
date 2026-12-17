@@ -1081,8 +1081,10 @@ class ChannelServersConfig:
             "list that starts the server. env is passed to that process only; a "
             "credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a "
             "secret://NAME reference to a Settings -> Secrets entry, never a "
-            "value. bots maps a bot name to {session, allow_senders}: "
-            "session is the session key new messages are delivered to, "
+            "value. bots maps a bot name to {session or bot, allow_senders}: "
+            "session is the session key new messages are delivered to; bot instead "
+            "names a Bot, whose own chat then hears the messages and gets the "
+            "server's tools (the Bots page writes these), "
             "allow_senders the chat user ids the bot may hear (none means it hears "
             "no one). The dashboard answers the bot's tool approvals. A bad "
             "entry is skipped with a warning. Takes effect after a restart.",

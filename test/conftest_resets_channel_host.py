@@ -1,4 +1,4 @@
-"""Per-test reset of ``kiro_crew.channel_host.boot.started_with_preview``.
+"""Per-test reset of the start-time state in ``kiro_crew.channel_host.boot``.
 
 Part of ``test/conftest.py``, which imports and re-binds this name so pytest registers
 the fixture as the suite conftest's own; see the import block there. Plain module,
@@ -24,6 +24,9 @@ def _forget_channel_host_start():
         boot = sys.modules.get("kiro_crew.channel_host.boot")
         if boot is not None:
             boot.started_with_preview = False
+            boot.host_entries = {}
+            boot.host_denied = frozenset()
+            boot.host_grants = {}
 
     clear()
     try:

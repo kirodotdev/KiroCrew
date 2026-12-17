@@ -46,7 +46,7 @@ class TestSettings:
         assert spec.bots[0].allow_senders == ("U1",)
 
     def test_a_bot_listing_too_many_ids_is_refused_not_cut(self) -> None:
-        many = [f"U{i}" for i in range(settings._MAX_ALLOW + 1)]
+        many = [f"U{i}" for i in range(settings.MAX_ALLOW_SENDERS + 1)]
         bots = {"momo": {"session": "dashboard:chat-1-a", "allow_senders": many}}
         spec = settings.parse_server("chat", _server(bots=bots))
         assert spec is None or not spec.bots

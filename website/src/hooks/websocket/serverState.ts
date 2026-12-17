@@ -157,6 +157,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // pane and count read the payload's contexts with an infinite stale time. Prefix
   // match on purpose: the page, the settings summary and the editor share it.
   { queryKey: ['webhooks'] },
+  // A Bot's Channels group (`BotChannelsSection`): its entries live in config.json,
+  // and whether its chat trusts all tools follows the Bot's approval mode and the
+  // chat's own grant, both changed by config writes and turns.
+  { queryKey: ['bot-channels'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -382,6 +386,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // and cancel old reads before refetching observed cards.
   queryClient.resetQueries({ queryKey: ['dashboard-card'] })
   queryClient.invalidateQueries({ queryKey: ['command-center'] })
+  // A gateway restart starts the channel host, which ends a Bot channel's
+  // "restart needed" state; nothing announces that to an open Channels group.
+  queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an

@@ -27,6 +27,7 @@ DELETE /api/deploy/profiles/{name}
 DELETE /api/gateway/live-target/removal-lease
 DELETE /api/knowledge/items/{id}
 DELETE /api/mcp/servers/{name}
+DELETE /api/members/{slug}/channels/{kind}
 DELETE /api/members/{slug}/dashboard/template
 DELETE /api/members/{slug}/goals/items/{goal_id}
 DELETE /api/members/{slug}/goals/key-results/{kr_id}
@@ -635,6 +636,7 @@ PUT /api/deploy/profiles/{name}
 PUT /api/gateway/live-target/removal-lease
 PUT /api/lessons/trigger
 PUT /api/mcp/servers/{name}
+PUT /api/members/{slug}/channels/{kind}
 PUT /api/members/{slug}/goals/key-results
 PUT /api/members/{slug}/goals/long-term
 PUT /api/members/{slug}/goals/schedules
