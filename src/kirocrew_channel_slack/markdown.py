@@ -26,7 +26,9 @@ BLOCK_REFUSALS = frozenset({"invalid_blocks", "invalid_blocks_format"})
 # ``<!here>`` are Slack entities the block keeps as they are.
 _SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|<>\s]+)\|([^<>]+)>")
 # A Markdown ``[label](url)`` link and a heading line, for the mrkdwn fallback.
-_MD_LINK = re.compile(r"\[((?:\\.|[^\]\\\n])+)\]\(((?:https?|mailto):[^()\s]+)\)")
+_MD_LINK = re.compile(
+    r"\[((?:\\.|[^\]\\\n])+)\]\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):[^()\s]+))\)"
+)
 _HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
 
 
@@ -42,6 +44,14 @@ def _run(text: str, i: int, char: str) -> int:
     while j < len(text) and text[j] == char:
         j += 1
     return j - i
+
+
+def _closes(line: str, marker: str) -> bool:
+    """Whether *line* closes a fence opened by *marker*: a run of at least as many of
+    the same character, then only spaces or tabs."""
+    t = line.lstrip(" \t")
+    width = _run(t, 0, marker[0])
+    return width >= len(marker) and not t[width:].strip(" \t\r\n")
 
 
 def _code_spans(text: str) -> list[tuple[int, int]]:
@@ -66,7 +76,7 @@ def _code_spans(text: str) -> list[tuple[int, int]]:
                 while end != -1:
                     line_end = text.find("\n", end + 1)
                     line = text[end + 1 : n if line_end == -1 else line_end + 1]
-                    if line.lstrip(" \t").startswith(marker):
+                    if _closes(line, marker):
                         end = n if line_end == -1 else line_end + 1
                         break
                     end = line_end
@@ -100,11 +110,15 @@ def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     return "".join(out)
 
 
+def _markdown_link(m: re.Match[str]) -> str:
+    url = m.group(1)
+    # A parenthesis would end a bare destination early; Slack reads <url> whole.
+    dest = f"<{url}>" if "(" in url or ")" in url else url
+    return "[{}]({})".format(re.sub(r"([\[\]])", r"\\\1", m.group(2)), dest)
+
+
 def _markdown_prose(span: str) -> str:
-    return _SLACK_LINK.sub(
-        lambda m: "[{}]({})".format(re.sub(r"([\[\]])", r"\\\1", m.group(2)), m.group(1)),
-        span,
-    )
+    return _SLACK_LINK.sub(_markdown_link, span)
 
 
 def to_markdown(text: str) -> str:
@@ -113,12 +127,19 @@ def to_markdown(text: str) -> str:
 
 
 def _mrkdwn_prose(span: str) -> str:
-    span = _MD_LINK.sub(
-        lambda m: "<{}|{}>".format(m.group(2), re.sub(r"\\([\[\]])", r"\1", m.group(1))), span
-    )
+    links: list[str] = []
+
+    def hold(m: re.Match[str]) -> str:
+        label = re.sub(r"\\([\[\]])", r"\1", m.group(1))
+        links.append("<{}|{}>".format(m.group(2) or m.group(3), label))
+        return f"\0{len(links) - 1}\0"
+
+    # Links are held out first, so the emphasis rewrite never reaches a URL.
+    span = _MD_LINK.sub(hold, span)
+    # A heading is one bold line: its own bold markers go, other characters stay.
+    span = _HEADING.sub(lambda m: "*" + m.group(1).replace("**", "") + "*", span)
     span = span.replace("**", "*").replace("~~", "~")
-    # A heading is one bold line, so emphasis inside it would close the bold early.
-    return _HEADING.sub(lambda m: "*" + m.group(1).replace("*", "") + "*", span)
+    return re.sub("\0(\\d+)\0", lambda m: links[int(m.group(1))], span)
 
 
 def to_mrkdwn(md: str) -> str:
@@ -154,7 +175,7 @@ def _units(text: str) -> list[tuple[str, str]]:
         j = i + 1
         if fence:
             kind = "fence"
-            while j < len(lines) and not lines[j].lstrip().startswith(fence.group(1)):
+            while j < len(lines) and not _closes(lines[j], fence.group(1)):
                 j += 1
             j = min(j + 1, len(lines))
         elif _is_row(lines[i]):
@@ -200,7 +221,7 @@ def _refence(fence: str, limit: int) -> list[str]:
     lines = body.splitlines(keepends=True)
     while lines and not lines[-1].strip():
         lines.pop()  # the blank lines after the block
-    if lines and lines[-1].lstrip().startswith(marker):
+    if lines and _closes(lines[-1], marker):
         lines.pop()
     budget = limit - len(opener) - len(closer) - 1
     if budget < limit // 2:

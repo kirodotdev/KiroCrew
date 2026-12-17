@@ -236,3 +236,23 @@ def test_a_fence_with_a_huge_opening_line_is_not_repeated_into_many_posts() -> N
     parts = slack_md.split(text)
     assert len(parts) == 2 and "".join(p for p, _ in parts) == text
     assert all(len(p) <= slack_md.MARKDOWN_MAX for p, _ in parts)
+
+
+def test_a_fence_closes_only_on_a_bare_marker_line() -> None:
+    fence = "~~~text\n" + "a\n" * 7000 + "~~~literal\n<https://e.example|l>\n~~~\n"
+    parts = slack_md.split(slack_md.to_markdown(fence))
+    assert sum(p.count("~~~literal") for p, _ in parts) == 1
+    assert all("[l](https://e.example)" not in p for p, _ in parts)
+
+
+def test_a_link_whose_url_has_a_parenthesis_survives_both_ways() -> None:
+    md = slack_md.to_markdown("<https://e.example/draft).pdf|draft>")
+    assert md == "[draft](<https://e.example/draft).pdf>)"
+    assert slack_md.to_mrkdwn(md) == "<https://e.example/draft).pdf|draft>"
+
+
+def test_the_fallback_keeps_urls_and_heading_text_literal() -> None:
+    md = "# SELECT * FROM users **now**\n[g](https://x.example/?q=src/**/c) ~~s~~"
+    assert slack_md.to_mrkdwn(md) == (
+        "*SELECT * FROM users now*\n<https://x.example/?q=src/**/c|g> ~s~"
+    )
