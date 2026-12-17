@@ -37,8 +37,10 @@ to mean "this shipped in the product".
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +48,7 @@ from typing import Final
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard_templates.manifest import (
+    MAX_FIELDS,
     ManifestError,
     TemplateManifest,
     load_template,
@@ -191,6 +194,48 @@ def page_sink(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+#: A digest of the left-out field names last logged, per template directory, so a
+#: folder scanned on every call logs a manifest's left-out fields once per manifest
+#: change. Bounded by the template directories on disk: :func:`_scan` drops the
+#: entries of a root's directories it does not see.
+_left_out_logged: dict[str, str] = {}
+#: Guards :data:`_left_out_logged`: :func:`_scan` runs in worker threads, and two
+#: scans of one root can overlap.
+_left_out_lock = threading.Lock()
+#: How many left-out names one log line spells out before it says how many more.
+_LEFT_OUT_NAMED: Final[int] = 20
+
+
+def _log_left_out(directory: Path, left_out: tuple[str, ...]) -> None:
+    """Log, once per manifest change, the fields a template declares past the ceiling."""
+    key = str(directory)
+    digest = hashlib.sha256("\n".join(left_out).encode("utf-8")).hexdigest()
+    with _left_out_lock:
+        if not left_out:
+            _left_out_logged.pop(key, None)
+            return
+        if _left_out_logged.get(key) == digest:
+            return
+        _left_out_logged[key] = digest
+    named = ", ".join(left_out[:_LEFT_OUT_NAMED])
+    if len(left_out) > _LEFT_OUT_NAMED:
+        named += f" and {len(left_out) - _LEFT_OUT_NAMED} more"
+    logger.info(
+        "dashboard template %s: %d fields past the %d-field limit are left out: %s",
+        directory.name,
+        len(left_out),
+        MAX_FIELDS,
+        named,
+    )
+
+
+def _forget_left_out_under(root: Path, seen: set[str]) -> None:
+    """Drop the logged entries of *root*'s directories that this scan did not see."""
+    with _left_out_lock:
+        for key in [k for k in _left_out_logged if Path(k).parent == root and k not in seen]:
+            _left_out_logged.pop(key, None)
+
+
 def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, str]]]:
     """Load every template directory under *root*. Never raises for a bad member."""
     entries: list[CatalogEntry] = []
@@ -205,7 +250,9 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
         # than raised for the same reason a bad member is.
         if root.exists():
             logger.warning("dashboard templates: cannot list %s", root, exc_info=True)
+        _forget_left_out_under(root, set())
         return entries, problems
+    _forget_left_out_under(root, {str(d) for d in children})
     for directory in children:
         name = directory.name
         if origin == USER_SOURCE:
@@ -220,6 +267,7 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
         except ManifestError as exc:
             problems.append((name, str(exc)))
             continue
+        _log_left_out(directory, manifest.left_out)
         if manifest.id != name:
             problems.append(
                 (name, f"manifest id {manifest.id!r} does not match its directory name")

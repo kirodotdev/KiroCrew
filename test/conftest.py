@@ -495,6 +495,9 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )
+from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_logged_left_out_templates,
+)
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,

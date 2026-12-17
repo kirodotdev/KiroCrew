@@ -122,8 +122,13 @@ SOURCES: Final[frozenset[str]] = frozenset({"builtin", "user", "shared"})
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 _FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 _PATH = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*\Z")
-#: The host's per-card ceiling (see dashboard-templates.md, "At most 24 fields").
-MAX_FIELDS: Final[int] = 24
+#: The fields a template card carries: the agent-composed package's own ceiling,
+#: ``artifact_store.dashboard_package.MAX_MODEL_FIELDS``, which the frame's document
+#: budget is sized from (``dashboard_frame.MAX_PAGE_BYTES``). Spelled here rather than
+#: imported so this loader stays clear of the artifact store; a test pins the two
+#: equal. A manifest declaring more still loads: the first ``MAX_FIELDS`` in manifest
+#: order are kept and the rest are named in :attr:`TemplateManifest.left_out`.
+MAX_FIELDS: Final[int] = 64
 #: The keys a shape may carry beside ``type``.
 SHAPE_KEYS: Final[frozenset[str]] = frozenset({"items", "properties", "required", "values", "enum"})
 #: A key inside an object value. Wider than a field name because the page reads
@@ -348,6 +353,10 @@ class TemplateManifest:
     description: str
     source: str
     fields: Mapping[str, FieldSpec]
+    #: Fields the manifest declares past :data:`MAX_FIELDS`, in manifest order. They
+    #: are not loaded: nothing reads or writes them, and the page leaves their cells
+    #: empty. Named so the person and the agent can see which ones.
+    left_out: tuple[str, ...] = ()
 
     @property
     def folds(self) -> frozenset[str]:
@@ -417,12 +426,19 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         problems.append(f"source {tsource!r} is not one of {sorted(SOURCES)}")
     raw_fields = raw.get("fields")
     fields: dict[str, FieldSpec] = {}
+    left_out: tuple[str, ...] = ()
     if not isinstance(raw_fields, dict) or not raw_fields:
         problems.append("fields must be a non-empty object")
     else:
-        if len(raw_fields) > MAX_FIELDS:
-            problems.append(f"{len(raw_fields)} fields exceed the host's cap of {MAX_FIELDS}")
-        for name, spec in raw_fields.items():
+        # Past the ceiling the card still loads with its first MAX_FIELDS fields:
+        # refusing the manifest would take the whole card off the page for one field.
+        names = list(raw_fields)
+        left_out = tuple(str(n) for n in names[MAX_FIELDS:])
+        for name in left_out:
+            if not _FIELD.match(name):
+                problems.append(f"field {name!r}: name must match {_FIELD.pattern}")
+        for name in names[:MAX_FIELDS]:
+            spec = raw_fields[name]
             parsed = _field(str(name), spec, problems)
             if parsed is not None:
                 fields[parsed.name] = parsed
@@ -441,6 +457,7 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         description=raw["description"],
         source=raw["source"],
         fields=fields,
+        left_out=left_out,
     )
 
 
@@ -451,9 +468,10 @@ def check_parity(manifest: TemplateManifest, html: str) -> None:
     except ExtractionRefused as exc:
         raise ManifestError([f"template.html: {exc}"]) from None
     declared = set(manifest.fields)
+    # A left-out field is still declared: the page may bind it, and its cell stays empty.
     problems = [
         f"template.html binds {n!r}, which the manifest does not declare"
-        for n in sorted(bound - declared)
+        for n in sorted(bound - declared - set(manifest.left_out))
     ]
     problems += [
         f"manifest declares {n!r}, which template.html never binds"
