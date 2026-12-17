@@ -480,8 +480,9 @@ no-answer reply (`router_gate._run_refusal`).
    no longer holds are dropped, oldest first, so a run the mirror holds keeps its own.
    A step of a run with no record (reattached after a restart, or an ended run the
    mirror let go that runs again) follows the chat's mode again. The turn that reads a
-   run's end inherits the run's origin ("Observe", above), so a run its model
-   starts there is recorded as the ended run was. An auto-approval
+   run's end inherits the run's channel origin ("Observe", above), so a run its model
+   starts there is recorded with the ended run's channel origin; it is not judged as
+   Normal for the ended run's job wake (a known issue, follow-up PR 7). An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.

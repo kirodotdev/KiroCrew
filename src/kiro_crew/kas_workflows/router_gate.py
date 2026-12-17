@@ -450,8 +450,11 @@ def _note_run_start(self: KasWorkflowRouter, workflow_id: str, start: RunStart) 
     Kept in memory until Kiro Crew restarts. Past ``MAX_ROUTED_RUNS`` records, the
     oldest record of a run the mirror does not hold goes first, as the run routes
     go (``KasWorkflowRouter._prune_routes``), and no other: a run the mirror holds
-    keeps its record, and the mirror holds at most that many runs. A run reattached
-    after a restart, or one the mirror let go and Kiro Agent sends again, may then
+    keeps its record, and the mirror holds at most that many runs; a pending
+    ``run_workflow`` call's record can be dropped only when nearly every other record
+    is of a run the mirror holds, and the run's ``run_start`` then takes it again
+    from the same turn's readers. A run reattached after a restart, or one the
+    mirror let go and Kiro Agent sends again, may then
     read as :data:`UNKNOWN_RUN_START`: a step of it keeps the ``--approval yolo``
     grant away, asks once before a cloud command that cannot be undone as a
     person's run does, and follows the chat's Trust and YOLO. An id longer than the
