@@ -60,4 +60,31 @@ describe('MeasureFarm reach', () => {
     for (const i of [9, 10, 11, 12, 13]) expect(measured.has(i)).toBe(true)
     expect(measured.has(20)).toBe(false)
   })
+
+  it('resumes past an edge when reach widens with the origin unchanged', () => {
+    // The sweep keeps a cursor per leg. A leg that stopped at the edge of reach
+    // must re-test that row, not step past it, or rows that come into reach
+    // later without the origin moving are never measured.
+    const measured = new Set<number>()
+    const record = vi.fn((index: number) => { measured.add(index); return true })
+    const props = {
+      enabled: true,
+      count: 40,
+      originIndex: 20,
+      isMeasured: (i: number) => measured.has(i),
+      keyAt: (i: number) => `k${i}`,
+      record,
+      renderItem: (i: number) => <span>row {i}</span>,
+      scrollerEl: () => null,
+      measureEl: () => 100,
+    }
+    const { rerender } = render(<MeasureFarm {...props} inReach={(i) => i >= 18 && i <= 22} />)
+    for (let n = 0; n < 3; n++) runCycle()
+    expect([...measured].sort((a, b) => a - b)).toEqual([18, 19, 20, 21, 22])
+    rerender(<MeasureFarm {...props} inReach={(i) => i >= 15 && i <= 25} />)
+    for (let n = 0; n < 4; n++) runCycle()
+    for (const i of [15, 16, 17, 23, 24, 25]) expect(measured.has(i)).toBe(true)
+    expect(measured.has(14)).toBe(false)
+    expect(measured.has(26)).toBe(false)
+  })
 })
