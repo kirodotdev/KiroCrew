@@ -313,6 +313,42 @@ def test_a_call_cancelled_by_shutdown_wakes_its_waiters() -> None:
     pool.shutdown(wait=True)
 
 
+def test_a_cancelled_calls_argument_finalizer_that_submits_does_not_deadlock_shutdown() -> None:
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-cancel-del")
+    gate = threading.Event()
+    entered = threading.Event()
+    refused: list[str] = []
+
+    def blocked() -> bool:
+        entered.set()
+        return gate.wait(_HOLD_BOUND_SECS)
+
+    class SubmitsWhenFreed:
+        def __del__(self) -> None:
+            try:
+                pool.submit(int)
+            except RuntimeError as exc:
+                refused.append(str(exc))
+
+    try:
+        running = pool.submit(blocked)
+        assert entered.wait(default_timeout())
+        pool.submit(id, SubmitsWhenFreed())  # the queue item holds its only reference
+        pool.submit(int)  # the drain moves past the first item while it holds the lock
+        stopper = threading.Thread(
+            target=pool.shutdown, kwargs={"wait": False, "cancel_futures": True}, daemon=True
+        )
+        stopper.start()
+        stopper.join(_HOLD_BOUND_SECS)
+        assert not stopper.is_alive(), "shutdown ran the finalizer under its own lock"
+        wait_until(lambda: bool(refused), describe=lambda: "the argument was never freed")
+        assert refused == ["cannot schedule new futures after shutdown"]
+    finally:
+        gate.set()
+    assert running.result(default_timeout())
+    pool.shutdown(wait=True)
+
+
 def test_a_pool_dropped_without_shutdown_stops_its_threads() -> None:
     pool = EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-enqueue-dropped")
     assert pool.submit(int, "7").result(default_timeout()) == 7

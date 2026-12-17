@@ -463,9 +463,11 @@ def _pack_dirs(clone: Path) -> list[Path]:
     for candidate in candidates:
         # ``..`` after a linked folder is the link target's parent, which only the file
         # system knows: such a path is resolved, never collapsed as text.
+        if not os.path.isdir(candidate):
+            continue  # the file system cannot reach it (a missing folder before ``..`` too)
         target = os.path.realpath(candidate) if ".." in candidate.parts else str(candidate)
         identity = os.path.realpath(target)
-        if identity in seen or not os.path.isdir(target):
+        if identity in seen:
             continue
         seen.add(identity)
         unique.append(Path(target))

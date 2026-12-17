@@ -418,6 +418,10 @@ def run_killing_tree_on_timeout(args: Any, **kwargs: Any) -> subprocess.Complete
         raise
     except BaseException:
         kill_popen_tree(proc)
+        # Reap the killed child before the interrupt goes on, bounded, so it does not
+        # stay a zombie in the app until a later subprocess call collects it.
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=_POST_KILL_DRAIN_SECS)
         raise
     retcode = proc.wait()
     if check and retcode:

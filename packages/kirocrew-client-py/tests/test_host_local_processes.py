@@ -476,6 +476,35 @@ def test_a_timeout_that_cuts_a_character_in_half_is_still_a_timeout(
         )
 
 
+@posix_only
+def test_an_interrupted_run_reaps_the_child_it_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = tmp_path / "ready"
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    class InterruptedOnceReady(subprocess.Popen):  # type: ignore[type-arg]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            spawned.append(self)
+
+        def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
+            wait_until(ready.exists, describe=lambda: "the child never started")
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "subprocess"), "Popen", InterruptedOnceReady
+    )
+    with pytest.raises(KeyboardInterrupt):
+        run_killing_tree_on_timeout(
+            ["/bin/sh", "-c", ': > "$0"; exec sleep 60', ready],
+            capture_output=True,
+            timeout=default_timeout(),
+            start_new_session=True,
+        )
+    assert spawned and spawned[0].returncode is not None, "the killed child was not reaped"
+
+
 def test_without_a_tree_arm_it_is_the_stdlib_run() -> None:
     done = run_killing_tree_on_timeout([sys.executable, "-c", "print(1)"], capture_output=True)
     assert done.returncode == 0 and done.stdout.strip() == b"1"

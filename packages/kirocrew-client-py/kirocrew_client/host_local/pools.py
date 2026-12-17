@@ -159,7 +159,9 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         return future
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        detached: list[Future[Any]] = []
+        # Whole queue items, kept until the lock is released: dropping one under it could
+        # run a finalizer of its arguments that submits, and wait on this lock forever.
+        detached: list[Any] = []
         with self._shutdown_lock:
             self._shutdown = True
             if cancel_futures:
@@ -169,16 +171,17 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
                     except queue.Empty:
                         break
                     if item is not None:
-                        detached.append(item[0])
+                        detached.append(item)
             self._work_queue.put(None)
         self._wanted.release()
         # Cancelled outside the lock: ``cancel`` runs the future's done callbacks inline,
         # and one that submits takes this lock, so it is refused instead of waiting on it.
         # ``set_running_or_notify_cancel`` then wakes ``wait`` and ``as_completed``, as a
         # worker reaching the item would have.
-        for future in detached:
-            if future.cancel():
-                future.set_running_or_notify_cancel()
+        for queued in detached:
+            if queued[0].cancel():
+                queued[0].set_running_or_notify_cancel()
+        detached.clear()  # the calls' arguments go here, with no lock held
         if wait:
             # Only the grower adds workers after the first, and it stops once it has
             # seen the shutdown, so after it the set holds every worker that will run.

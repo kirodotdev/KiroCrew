@@ -278,6 +278,14 @@ class TestReapStaleTmpPacks:
         assert reap_stale_tmp_packs(clone) == [os.path.realpath(own)]
         assert other.exists()
 
+    def test_a_pointer_through_a_missing_folder_names_no_store(self, tmp_path: Path) -> None:
+        # "missing/../g" cannot be followed; resolving it as text would name clone/g.
+        clone = tmp_path / "clone"
+        other = _plant(clone / "g" / "objects" / "pack", "tmp_pack_other", age_s=_OLD)
+        (clone / ".git").write_text("gitdir: missing/../g\n", encoding="utf-8")
+        assert reap_stale_tmp_packs(clone) == []
+        assert other.exists()
+
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
