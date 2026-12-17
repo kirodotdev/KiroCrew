@@ -4134,9 +4134,9 @@ approving, which re-runs it against the current tip. Last, a
   advisory check reads the evidence sections (`.github/scripts/pr_evidence_check.py`,
   run from the base ref): on a diff that changes a non-test, non-markdown file under
   `src/kiro_crew/` or `website/src/`, `## Real-machine verification` is not `N/A`
-  (bar `N/A -- comments only` or `types only`) or a not-run note, and its
-  `After (head <sha>)` is this head, a commit after which only files that run nothing
-  changed, or the same change before a rebase (equal `git patch-id`);
+  (bar `N/A -- comments only` or `types only`), empty or a not-run note, and its
+  `After (head <sha>)` is this head or an ancestor after which only files that run
+  nothing changed (a head from before a rebase is re-run);
   `## Screenshots / video` holds no "to follow" or TBD, and on a watched frontend diff
   its first frame block is captioned `head <sha>` by the same rule; an RFC the diff
   adds or edits that still says `status: draft` or `proposed` needs a body line

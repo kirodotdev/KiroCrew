@@ -133,7 +133,7 @@ jobs:
       # The template check sees only that `## Real-machine verification` exists.
       # This one reads it, the screenshot section and any RFC the diff edits:
       # no N/A or not-run note on a diff that changes code, an After sha that is
-      # this head (or one only tests/docs/CI changed after), no "to follow"
+      # this head (or an ancestor only tests/docs/CI changed after), no "to follow"
       # frames, and no RFC left in draft without saying so (rules: the script).
       # Shape and history only; whether the run is convincing is the
       # reviewers' job. The script is read from the base ref so a branch cannot

@@ -2,8 +2,8 @@
 
 Pinned here: the three body checks (real-machine content, screenshot placeholders and
 captions, RFC status), the sha rule against a real repository (this head, a head
-followed only by test or docs commits, a rebased head with the same change, an older
-head with a different change), the warn-then-enforce date, and the workflow wiring.
+followed only by test or docs commits, an older head with a code change after it, a
+head from before a rebase), the warn-then-enforce date, and the workflow wiring.
 """
 
 from __future__ import annotations
@@ -84,6 +84,18 @@ def test_an_after_for_an_older_head_is_a_finding() -> None:
     assert problems and "older head" in problems[0]
 
 
+def test_an_empty_section_is_a_finding_when_code_changes() -> None:
+    body = "## Real-machine verification\n\n<!-- template comment -->\n\n## Screenshots / video\n"
+    assert mod.real_machine_problems(body, CODE, _ok) == [
+        "the section is empty, but the diff changes src/kiro_crew/gateway.py"
+    ]
+
+
+def test_run_output_holding_a_placeholder_word_is_not_a_note() -> None:
+    text = GOOD_RMV.replace("ok, 3 pending approvals", "pending approvals now render")
+    assert mod.real_machine_problems(_rmv(text), CODE, _ok) == []
+
+
 def test_missing_before_and_after_lines_are_named() -> None:
     problems = mod.real_machine_problems(
         _rmv("Machine: x\nRan it, it works.\nCleanup: x"), CODE, _ok
@@ -105,6 +117,12 @@ def _shots(text: str) -> str:
 
 def test_to_follow_is_a_finding_even_without_ui_changes() -> None:
     assert mod.screenshot_problems(_shots("Screenshots to follow."), CODE, _ok)
+    assert mod.screenshot_problems(_shots("TBD"), CODE, _ok)
+
+
+def test_a_caption_that_says_to_follow_is_not_a_placeholder() -> None:
+    caption = "The pointer now moves to follow the cursor across the whole canvas."
+    assert mod.screenshot_problems(_shots(caption), CODE, _ok) == []
 
 
 def test_first_frame_needs_this_heads_caption_on_a_ui_diff() -> None:
@@ -185,7 +203,7 @@ def _commit(repo: Path, path: str, text: str, msg: str) -> str:
 def repo(tmp_path: Path) -> dict[str, str | Path]:
     """main: base, then main2. Branch: fix (code), then tests (test only).
 
-    ``rebased`` replays fix and tests onto main2; ``other`` is a different fix on base.
+    ``rebased`` replays fix and tests onto main2.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -199,9 +217,6 @@ def repo(tmp_path: Path) -> dict[str, str | Path]:
     _git(repo, "checkout", "-q", "-b", "rebased", main2)
     _git(repo, "cherry-pick", fix, tests)
     rebased = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-q", "-b", "other", base)
-    other = _commit(repo, "src/kiro_crew/a.py", "x = 3\n", "other fix")
-    _git(repo, "checkout", "-q", "rebased")
     return {
         "path": repo,
         "base": base,
@@ -209,7 +224,6 @@ def repo(tmp_path: Path) -> dict[str, str | Path]:
         "tests": tests,
         "main2": main2,
         "rebased": rebased,
-        "other": other,
     }
 
 
@@ -252,14 +266,9 @@ def test_after_before_the_code_change_is_a_warning(repo) -> None:
     assert rc == 0 and "a.py changed after it" in out and "(warning)" in out, out
 
 
-def test_after_on_the_pre_rebase_head_with_the_same_change_passes(repo) -> None:
+def test_after_on_the_pre_rebase_head_is_a_warning(repo) -> None:
     rc, out = _run(repo, repo["main2"], repo["rebased"], repo["tests"])
-    assert rc == 0 and "names this head" in out, out
-
-
-def test_after_on_a_head_with_a_different_change_is_a_warning(repo) -> None:
-    rc, out = _run(repo, repo["main2"], repo["rebased"], repo["other"])
-    assert rc == 0 and "change differs" in out, out
+    assert rc == 0 and "not in this branch's history" in out, out
 
 
 def test_an_unknown_sha_is_a_warning(repo) -> None:

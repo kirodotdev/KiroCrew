@@ -12,9 +12,11 @@ reads them; whether the evidence is convincing stays with the reviewers.
      "to follow", nor keep the template's ``<sha12>``/``<command>`` slots;
    - not be ``N/A``, unless the reason starts with one of ``NA_REASONS`` (a diff
      whose code edits change nothing that runs);
+   - not be empty;
    - hold a ``Before (main|base <sha>)`` line and an ``After (head <sha>)`` line whose
-     sha is this head, or a commit after which only files that run nothing changed
-     (tests, docs, CI), or the same change before a rebase (equal ``git patch-id``).
+     sha is this head, or an ancestor of it after which only files that run nothing
+     changed (tests, docs, CI). A head from before a rebase is not in the branch's
+     history, so After is re-run on the rebased head.
 
 2. Screenshots. ``## Screenshots / video`` never holds "to follow", "TBD",
    "pending" or "coming soon". When the diff changes a watched frontend path (the
@@ -72,17 +74,21 @@ NA_REASONS = ("comments only", "types only")
 NA_RE = re.compile(
     r"^(?:[-*+][ \t]+)?`?n/?a\b[ \t]*(?:--|\u2014|\u2013|:)?[ \t]*(?P<why>.*)$", re.I
 )
-# A not-run note opens a line or a label's value, so run output that merely holds
-# "pending" ("-> 3 pending approvals") is not one.
+# A not-run note opens a line or a label's value: "Not (yet) run ..." with any
+# reason after it, or a whole value that is only "pending", "planned", "TBD" or
+# "to follow". Run output that merely holds such a word ("-> 3 pending approvals",
+# "pending approvals now render") is not one.
 NOT_RUN_RE = re.compile(
-    r"(?:^|:)[ \t`*_]*(?:not (?:yet )?run|pending|planned|tbd|to follow|will (?:be )?(?:run|added))\b",
+    r"(?:^|:)[ \t`*_]*(?:not (?:yet )?run\b|(?:pending|planned|tbd|to follow)[ \t`*_.]*$)",
     re.I | re.M,
 )
 SLOT_RE = re.compile(
     r"<(?:sha12|command|ec2|my computer|your computer|failing output|passing output)", re.I
 )
+# A placeholder line: "Screenshots to follow", "TBD", "Pending" -- a short line that
+# ends on the word, so a caption like "the pointer moves to follow the cursor" is not.
 SHOTS_PLACEHOLDER_RE = re.compile(
-    r"\b(?:to follow|tbd|coming soon)\b|^[ \t`*_]*pending\b", re.I | re.M
+    r"^[^\n]{0,40}?\b(?:to follow|tbd|coming soon|pending)[ \t`*_.!]*$", re.I | re.M
 )
 BEFORE_RE = re.compile(r"\bBefore \((?:main|base) [0-9a-f]{7,40}\)", re.I)
 AFTER_RE = re.compile(r"\bAfter \(head (?P<sha>[0-9a-f]{7,40})\)", re.I)
@@ -197,7 +203,7 @@ def watched_ui(path: str) -> bool:
 # ------------------------------------------------------------ git
 
 
-def _git(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
+def _git(args: list[str]) -> subprocess.CompletedProcess:
     env = {
         k: v
         for k, v in os.environ.items()
@@ -207,7 +213,6 @@ def _git(args: list[str], stdin: str | None = None) -> subprocess.CompletedProce
     return subprocess.run(
         ["git", *GIT_PINNED, *args],
         capture_output=True,
-        input=stdin,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -227,40 +232,22 @@ def _commit(sha: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def _patch_id(a: str, b: str, paths: list[str]) -> str:
-    diff = _git(["diff", a, b, "--", *paths]).stdout if paths else ""
-    return _git(["patch-id", "--stable"], stdin=diff).stdout.split(" ")[0]
-
-
-def sha_problem(sha: str, head: str, merge_base: str, counts: Callable[[str], bool]) -> str | None:
+def sha_problem(sha: str, head: str, counts: Callable[[str], bool]) -> str | None:
     """Why ``sha`` is not this head's evidence, or None.
 
-    ``sha`` passes when it is ``head``; when only paths ``counts`` rejects changed
-    between it and ``head``; or, for a commit that is not an ancestor (a rebase),
-    when its own change to the counted paths has the same patch id as this head's.
+    ``sha`` passes when it is ``head``, or an ancestor of it after which only paths
+    ``counts`` rejects changed. A head from before a rebase or force-push is not in
+    the branch's history and fails: its run is for code this branch no longer holds.
     """
     if head.startswith(sha.lower()):
         return None
     full = _commit(sha)
-    if full is None:
-        return f"names {sha}, which is not in this branch's history"
-    if _git(["merge-base", "--is-ancestor", full, head]).returncode == 0:
-        moved = [p for p in changed_paths(full, head) if counts(p)]
-        if not moved:
-            return None
-        return f"names {sha}, and {moved[0]} changed after it"
-    old_base = _git(["merge-base", full, merge_base]).stdout.strip()
-    if old_base:
-        paths = sorted(
-            {
-                p
-                for p in changed_paths(old_base, full) + changed_paths(merge_base, head)
-                if counts(p)
-            }
-        )
-        if _patch_id(old_base, full, paths) == _patch_id(merge_base, head, paths):
-            return None
-    return f"names {sha}, an older head whose change differs from this one"
+    if full is None or _git(["merge-base", "--is-ancestor", full, head]).returncode != 0:
+        return f"names {sha}, which is not in this branch's history (a head from before a rebase?)"
+    moved = [p for p in changed_paths(full, head) if counts(p)]
+    if not moved:
+        return None
+    return f"names {sha}, and {moved[0]} changed after it"
 
 
 # ------------------------------------------------------------ checks
@@ -273,10 +260,12 @@ def real_machine_problems(
     if not code:
         return []
     lines = section(body, RMV_NEEDLE)
-    if not lines:
-        return []  # a missing or empty section is the template check's finding
-    text = "\n".join(lines)
     where = f"the diff changes {code[0]}"
+    if lines is None:
+        return []  # a missing heading is the template check's finding
+    if not lines:
+        return [f"the section is empty, but {where}"]
+    text = "\n".join(lines)
     na = NA_RE.match(lines[0])
     if na:
         why = na.group("why").strip().lower()
@@ -381,10 +370,10 @@ def main() -> int:
         return 2
 
     def code_sha(sha: str) -> str | None:
-        return sha_problem(sha, head, merge_base, runs_code)
+        return sha_problem(sha, head, runs_code)
 
     def ui_sha(sha: str) -> str | None:
-        return sha_problem(sha, head, merge_base, watched_ui)
+        return sha_problem(sha, head, watched_ui)
 
     findings = [
         *(
