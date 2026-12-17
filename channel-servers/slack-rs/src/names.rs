@@ -109,6 +109,12 @@ impl Names {
         }
     }
 
+    /// Drop every cached `users.info` answer, as their TTL running out does.
+    #[cfg(test)]
+    pub fn forget_users(&self) {
+        self.users.lock().unwrap().clear();
+    }
+
     /// Remember *name* (from a message's own profile) for *user*'s later events.
     pub fn learn(&self, user: &str, name: &str) {
         if !user.is_empty() && !name.is_empty() {

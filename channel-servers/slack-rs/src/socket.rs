@@ -474,6 +474,10 @@ pub struct SocketFeed {
     /// and whether a reaction's author is a bot (a reaction event carries no bot
     /// marker of its own).
     names: Names,
+    /// user id -> whether Slack said it is a bot. Kept for the feed's life, apart
+    /// from the name cache: a name's TTL or eviction must not turn a person already
+    /// classified into an unclassified one when Slack then fails.
+    bot_users: Mutex<HashMap<String, bool>>,
     /// (channel, thread) -> the title this server last set (Slack echoes our rename).
     pub own_titles: Mutex<HashMap<Where, String>>,
     pub arrived: Notify,
@@ -547,6 +551,7 @@ impl SocketFeed {
             j: Mutex::new(j),
             seed_since_s,
             names,
+            bot_users: Mutex::new(HashMap::new()),
             own_titles: Mutex::new(HashMap::new()),
             arrived: Notify::new(),
         })
@@ -649,8 +654,15 @@ impl SocketFeed {
 
     /// Whether *user* is a bot (`users.info`, cached); an error answers yes.
     async fn is_bot_user(&self, user: &str) -> bool {
+        if let Some(bot) = self.bot_users.lock().unwrap().get(user) {
+            return *bot;
+        }
         match self.names.user_info(user).await {
-            Some(info) => truthy(info.get("is_bot")) || user == "USLACKBOT",
+            Some(info) => {
+                let bot = truthy(info.get("is_bot")) || user == "USLACKBOT";
+                self.bot_users.lock().unwrap().insert(user.into(), bot);
+                bot
+            }
             None => true, // fail closed: a bot not listed by id is never heard
         }
     }
@@ -1528,6 +1540,42 @@ mod tests {
                 ("W1".to_string(), "Bolin Chen".to_string()),
                 ("W2".to_string(), String::new()),
             ]
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A person classified once stays a person when the name cache forgets them
+    /// and Slack then fails: the bot check does not ride on the name TTL.
+    #[tokio::test]
+    async fn a_known_person_stays_a_person_past_the_name_cache() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let on = up.clone();
+        let router = axum::Router::new().route(
+            "/api/users.info",
+            axum::routing::post(move || {
+                let on = on.clone();
+                async move {
+                    let body = if on.load(std::sync::atomic::Ordering::SeqCst) {
+                        r#"{"ok":true,"user":{"id":"W1","is_bot":false}}"#
+                    } else {
+                        r#"{"ok":false,"error":"ratelimited"}"#
+                    };
+                    ([("content-type", "application/json")], body)
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("known-person");
+        let feed = feed_at(&d, &base, "T1");
+        assert!(!feed.is_bot_user("W1").await);
+        feed.names.forget_users();
+        up.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!feed.is_bot_user("W1").await, "still the person Slack said");
+        assert!(
+            feed.is_bot_user("W2").await,
+            "an unclassified id still fails closed"
         );
         let _ = std::fs::remove_dir_all(d);
     }
