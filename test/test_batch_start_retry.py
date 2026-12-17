@@ -418,7 +418,7 @@ def test_a_kept_reason_ends_when_its_item_is_bound_or_closed(monkeypatch) -> Non
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=closed, state="abandoned")
     monkeypatch.setattr(fabric, "_batch_writers", lambda *a, **k: (board.write, board.bind))
     asyncio.run(fabric.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry"))
-    assert closed not in batch.STARTS.failed[CONDUCTOR]
+    assert closed not in batch.STARTS.failed.get(CONDUCTOR, {})
 
 
 # -- main's refusal text -----------------------------------------------------------
@@ -436,3 +436,116 @@ def test_main_still_words_the_put_back_refusal_with_the_marker(monkeypatch) -> N
     monkeypatch.setattr(wl, "cache_dirty", lambda slot: True)
     stuck = json.loads(asyncio.run(routes._refuse_unrecorded("k", "op", None, CONDUCTOR, {})).text)
     assert fabric._UNDONE_MARK not in stuck["error"]
+
+
+# -- a bound item's reason, the tool text, the create loop, no empty entry --
+
+
+def test_a_bound_items_unsent_seed_reason_stays_until_the_item_closes(monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    _refuse_decides(board)
+
+    async def unsent(*_a, **_k) -> None:
+        raise RuntimeError("no engine")
+
+    async def unreported(*_a, **_k) -> str:
+        return ""
+
+    monkeypatch.setattr(sc, "send_to_target", unsent)
+    monkeypatch.setattr(setup_failure_report, "record_setup_failure", unreported)
+    (item,) = _items(1)
+    _start(gateway, board, [item])
+    assert _item(item).worker_session_key  # bound, never seeded
+    for _ in range(2):  # a read does not use it up
+        assert "seed was not delivered" in _summary(read)["unfinished"][item]
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item, state="abandoned")
+    assert "unfinished" not in _summary(read)
+    assert CONDUCTOR not in batch.STARTS.failed  # and no empty entry is left
+
+
+def test_a_conductor_with_no_kept_reason_holds_no_entry(monkeypatch) -> None:
+    _Gateway(monkeypatch)
+    board = _Board(monkeypatch)
+    queued, bound, pruned = _items(3)
+    batch.STARTS.failed[CONDUCTOR] = {queued: "q"}
+    batch.STARTS.add(CONDUCTOR, [queued])
+    assert CONDUCTOR not in batch.STARTS.failed
+    batch.STARTS.failed[CONDUCTOR] = {bound: "b"}
+    assert asyncio.run(board.bind(bound, "chat-7-w")) == ""
+    assert CONDUCTOR not in batch.STARTS.failed
+    batch.STARTS.failed[CONDUCTOR] = {pruned: "p"}
+    assert batch.unfinished(CONDUCTOR, set()) == {} and CONDUCTOR not in batch.STARTS.failed
+
+
+def _tool_text(reply: dict) -> str:
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
+
+    ctx = SimpleNamespace(client=SimpleNamespace(post=lambda *a, **k: reply), caller_key="k")
+    return run_work_dispatch_batch({"retry_unbound": True}, ctx)
+
+
+def test_the_tool_text_names_the_unfinished_starts_bounded() -> None:
+    plain = "Queued 1 unbound item(s) to start again (0 start(s) were already queued)."
+    assert _tool_text({"retried": 1, "queued_before": 0}) == plain
+    many = {f"it_{n:03d}": "why " + "x" * 900 for n in range(30)}
+    text = _tool_text(
+        {"retried": 1, "queued_before": 0, "unfinished_total": 30} | {"unfinished": many}
+    )
+    lines = text.splitlines()
+    assert lines[0] == plain and lines[1].endswith(": 30")
+    assert len(lines) == 22 and lines[2].startswith("- it_000: why ")
+    assert max(len(line) for line in lines[2:]) <= len("- it_000: ") + 300
+
+
+def test_a_create_refused_and_undone_is_tried_again(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    async def recognized(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(routes, "_recognize_session", recognized)
+    monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
+    monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    monkeypatch.setattr(
+        routes, "caller_admission_with_route", lambda state, sk: ("", None, None, False)
+    )
+    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())  # the starts never run
+    monkeypatch.setattr(batch, "_sleep", lambda secs: asyncio.sleep(0))
+    real, refusals, creates = fabric._batch_record, {"n": 2}, []
+
+    async def record(state, key, body, **kw):
+        if body["action"] == "create":
+            creates.append(body["title"])
+            if body["title"] == "w 2" and refusals["n"]:
+                refusals["n"] -= 1
+                return 503, dict(UNDONE)
+        return await real(state, key, body, **kw)
+
+    monkeypatch.setattr(fabric, "_batch_record", record)
+    wl.ensure_conductor(CONDUCTOR, goal="drive the fleet")
+    app = web.Application()
+    app["state"] = MagicMock(_slots={}, get_slot=MagicMock(return_value=None))
+    req = make_mocked_request(
+        "POST", "/api/work-ledger/dispatch", app=app, headers={"X-Session-Key": CONDUCTOR}
+    )
+    req["internal_auth"] = True
+    body = {
+        "title": "w {{n}}",
+        "acceptance": {"kind": "human_approval"},
+        "agent": "kirocrew-worker",
+        "seed": "do {{n}}",
+        "items": [{"n": "1"}, {"n": "2"}, {"n": "3"}],
+    }
+    req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    answer = json.loads(asyncio.run(fabric.api_work_dispatch_batch(req)).text)
+    assert answer["created"] == 3 and answer["not_created_total"] == 0, answer
+    assert creates == ["w 1", "w 2", "w 2", "w 2", "w 3"]

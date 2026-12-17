@@ -246,7 +246,8 @@ item.
         "the four calls. MANY ITEMS: items fills the {{name}} placeholders of title, "
         "acceptance, seed and session_title per item (a lone placeholder keeps the "
         "value's type). The reply counts and names only items not created; a failed "
-        "start is written on its item. folder and backend are one-item only."
+        "start is written on its item, or listed under unfinished in work_ledger_read "
+        "summary=true when that write is refused too. folder and backend are one-item only."
     ),
 }
 ON_INSERTS: dict[str, tuple[str, str]] = {

@@ -768,8 +768,11 @@ land is a miss (below): it is tried again, and the bell rings from the
   decide that is refused as well leaves its text in `STARTS.failed`, per conductor.
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
-  `unfinished` reasons of 300 characters, neither key when none is kept. A reason goes
-  when its item is bound, queued again or closed. It is memory only: a restart forgets
+  `unfinished` reasons of 300 characters, neither key when none is kept; the
+  `work_dispatch` tool prints the same lines under its `retry_unbound` answer. A bound
+  item's reason (its seed was not delivered) is shown too. A reason goes when its item
+  is bound, queued again or closed, and a conductor with none keeps no entry. It is
+  memory only: a restart forgets
   it, and the item then reads open with no worker until the start pass or
   `retry_unbound` starts it again.
 - A dead turn: `_notify_turn_died` hands a bound worker's turn to
