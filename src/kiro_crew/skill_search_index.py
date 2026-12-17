@@ -169,9 +169,10 @@ DROP TABLE IF EXISTS skill_index_schema;
 
 #: Exercises the tokenizer decisions a stored term depends on: case folding,
 #: punctuation and separator handling, digits, a minimum length, a hyphenated
-#: compound, an accent, and a non-Latin script. Changing any of them changes this
-#: string's tokens, which is exactly when stored terms stop matching new queries.
-_TOKENIZER_PROBE = "Rollback the CI-2 deploy_now; a Ärger 数据 x ab abc."
+#: compound, an accent, a non-Latin script and words with a vowel sign either side
+#: of their three-code-point floor. Changing any of them changes this string's
+#: tokens, which is exactly when stored terms stop matching new queries.
+_TOKENIZER_PROBE = "Rollback the CI-2 deploy_now; a Ärger 数据 डेटा कैश है x ab abc."
 
 
 def tokenizer_signature() -> str:
