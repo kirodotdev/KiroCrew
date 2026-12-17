@@ -406,6 +406,9 @@ class DefaultMcpToolingProvider:
     def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
         return ()
 
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
 
 class DefaultAgentCatalogProvider:
     """No edition agent-catalog rows — discovery is the on-disk scan only."""
