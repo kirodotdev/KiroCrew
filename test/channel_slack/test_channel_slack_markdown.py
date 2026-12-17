@@ -423,3 +423,29 @@ def test_a_leading_blank_line_in_a_refenced_fence_adds_no_blank_line() -> None:
     body = "\n" + "y" * (budget - 1) + "\nz\n"
     parts = slack_md.split(opener + body + "```\n", limit=100)
     assert "".join(p[len(opener) : -len("```\n")] for p, _ in parts) == body
+
+
+@pytest.mark.parametrize(
+    ("md", "want"),
+    [
+        ("The result of 2**10 is 1024.", "The result of 2**10 is 1024."),
+        ("a ~~b~~ c and x~~y", "a ~b~ c and x~~y"),
+        ("**[a](https://a.example)** done", "*<https://a.example|a>* done"),
+        ("# Rate 2**10 **now**", "*Rate 2**10 now*"),
+    ],
+)
+def test_the_fallback_rewrites_only_emphasis_pairs(md: str, want: str) -> None:
+    assert slack_md.to_mrkdwn(md) == want
+
+
+def test_a_fallback_link_label_escapes_slack_markup() -> None:
+    assert slack_md.to_mrkdwn("[Latency > 1 s & <x>](https://e.example/r)") == (
+        "<https://e.example/r|Latency &gt; 1 s &amp; &lt;x&gt;>"
+    )
+
+
+def test_a_fence_that_cannot_be_refenced_goes_out_as_plain_text() -> None:
+    text = "```" + "x" * 12000 + "\n**literal**\n```\n"
+    parts = slack_md.split(text)
+    assert all(not block for _, block in parts)
+    assert "".join(p for p, _ in parts) == text

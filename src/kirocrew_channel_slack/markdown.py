@@ -121,28 +121,55 @@ def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     return "".join(out)
 
 
+#: A ``**`` or ``~~`` pair that is emphasis: it opens before a non-space and not after
+#: a word, and closes after a non-space and not before a word, so ``2**10`` stays.
+_PAIRS = {
+    marker: re.compile(
+        rf"(?<![\w{re.escape(marker[0])}]){re.escape(marker)}(?=\S)"
+        rf".+?(?<=\S){re.escape(marker)}(?![\w{re.escape(marker[0])}])"
+    )
+    for marker in ("**", "~~")
+}
+
+
+def _slack_escape(text: str) -> str:
+    """*text* as it must appear inside a Slack ``<url|label>``: ``&``, ``<``, ``>``."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _mrkdwn_line(line: str) -> str:
-    """One line of prose as mrkdwn: emphasis rewritten between the kept tokens."""
+    """One line of prose as mrkdwn: emphasis pairs rewritten, tokens kept whole."""
     heading = _HEADING.fullmatch(line)
-    body = heading.group(1) if heading else line
-
-    def emphasis(text: str) -> str:
-        # A heading is one bold line: its own bold markers go, other characters stay.
-        text = text.replace("**", "") if heading else text.replace("**", "*")
-        return text.replace("~~", "~")
-
+    start = heading.start(1) if heading else 0
+    body = line[start:]
+    tokens = list(_TOKEN.finditer(body))
+    # Pairs are found on a copy where each token reads as one word, so a pair may
+    # wrap a link (``**[a](u)**``) but never starts or ends inside one.
+    shadow = _TOKEN.sub(lambda m: "x" * len(m.group(0)), body)
+    swap: dict[int, str] = {}
+    for marker, pair in _PAIRS.items():
+        for m in pair.finditer(shadow):
+            # A heading is one bold line: its own bold markers go.
+            new = "" if heading and marker == "**" else marker[0]
+            swap[m.start()] = swap[m.end() - 2] = new
     out: list[str] = []
-    last = 0
-    for token in _TOKEN.finditer(body):
-        out.append(emphasis(body[last : token.start()]))
-        link = _MD_LINK.fullmatch(token.group("md") or "")
-        if link:
-            label = re.sub(r"\\([\[\]])", r"\1", link.group(1))
-            out.append("<{}|{}>".format(link.group(2) or link.group(3), label))
+    i, k = 0, 0
+    while i < len(body):
+        if k < len(tokens) and tokens[k].start() == i:
+            link = _MD_LINK.fullmatch(tokens[k].group("md") or "")
+            if link:
+                label = re.sub(r"\\([\[\]])", r"\1", link.group(1))
+                out.append("<{}|{}>".format(link.group(2) or link.group(3), _slack_escape(label)))
+            else:
+                out.append(tokens[k].group(0))
+            i = tokens[k].end()
+            k += 1
+        elif i in swap:
+            out.append(swap[i])
+            i += 2
         else:
-            out.append(token.group(0))
-        last = token.end()
-    out.append(emphasis(body[last:]))
+            out.append(body[i])
+            i += 1
     joined = "".join(out)
     return f"*{joined}*" if heading else joined
 
@@ -241,7 +268,8 @@ def _closed(fence: str) -> bool:
 def _refence(fence: str, limit: int) -> list[str]:
     """A fenced block too long for one part, as several blocks each closed and reopened.
 
-    ``[]`` when one of its code lines is longer than a part can hold.
+    ``[]`` when it cannot be re-fenced: a code line longer than a part, an opening
+    line that eats half the cap, or no body. ``split`` then sends it as cut text.
     """
     opener, _, body = fence.partition("\n")
     marker = _FENCE.match(opener).group(1)  # type: ignore[union-attr]
@@ -254,7 +282,7 @@ def _refence(fence: str, limit: int) -> list[str]:
     budget = limit - len(opener) - len(closer) - 1
     if budget < limit // 2:
         # An opener that eats half the cap would be repeated into a flood of posts.
-        return _cut(fence, limit)
+        return []
     inner = "".join(lines)
     if any(len(line) > budget for line in lines):
         # A code line longer than a part would be cut, and re-fencing the cut adds a
@@ -265,7 +293,7 @@ def _refence(fence: str, limit: int) -> list[str]:
         for piece in _cut(inner, budget)
     ]
     # A fence with no body (its opening line alone past the cap) is cut as plain text.
-    return pieces or _cut(fence, limit)
+    return pieces
 
 
 def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
@@ -296,7 +324,7 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
             parts.append((unit, True))
         elif kind == "fence":
             fenced = _refence(unit, limit)
-            # [] means a code line too long for a part: plain text, cut, nothing added.
+            # [] means it cannot be re-fenced: plain text, cut, nothing added.
             parts.extend((p, True) for p in fenced)
             parts.extend((p, False) for p in ([] if fenced else _cut(unit, limit)))
         else:
