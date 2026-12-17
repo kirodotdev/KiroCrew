@@ -60,7 +60,8 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     before it ever landed a record (``custom.failures``, keyed by ``cron:<job id>``)
     still reads as failed rather than as "no data yet".
     """
-    from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log import projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
     _version, entries = page_refresh.applied_refresh(slug)
     if not entries:
@@ -74,6 +75,10 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
             value = projection.read_slot_projection(slot, "custom", cold=False).value
             latest = dict((value or {}).get("latest") or {})
             failures = list((value or {}).get("failures") or [])
+        except SlotFoldNotReady:
+            # Not warm yet (a gateway start): fold it in the background, so the next
+            # read -- the bar polls -- has the ages.
+            slot_prime.schedule(slot, "custom")
         except Exception:
             logger.debug("dashboard refresh: %r's custom fold is not readable", slug, exc_info=True)
     failed_by_type: dict[str, dict[str, Any]] = {}
