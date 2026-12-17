@@ -11,9 +11,8 @@ With the switch on the line adds:
 ``t0_epoch_ms`` is the record's start in epoch ms and ``acp_sid`` the turn's ACP
 session id, which join the line to the engine's ``kiro.log`` (the model's side of
 a probe is read there). ``tools`` names each tool call the stream reported before the line, with when it
-was first seen and how long until its terminal status. ``steps`` names the awaits of the session preparation (``prep.<await>``, in
-``acp.runtime_session_create.create_session``) and of the runtime placement
-(``place.<await>``, in ``providers.chat_share``) and of the prompt build
+was first seen and how long until its terminal status. ``steps`` names the awaits of the
+runtime placement (``place.<await>``, in ``providers.chat_share``) and of the prompt build
 (``prompt.<await>``, from ``claim_end`` to ``prompt_built``), each the ms since the group's
 previous lap, summed by name; ``steps_dropped`` counts names past
 ``_MAX_STEPS``. ``loop_lag_n``, ``loop_lag_p50_ms``, ``loop_lag_max_ms`` and
@@ -145,7 +144,7 @@ _MAX_STEPS = 64
 
 
 def lap_start(group: str) -> None:
-    """Start timing the named awaits of *group* (``prep``, ``place``) for this turn."""
+    """Start timing the named awaits of *group* (``place``, ``prompt``) for this turn."""
     if not _tt.ENABLED:
         return
     rec = _tt._current.get()
