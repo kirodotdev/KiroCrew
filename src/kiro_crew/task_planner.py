@@ -260,16 +260,20 @@ def parse_tasks(text: str) -> list[Task]:
 
     tasks: list[Task] = []
     for i, item in enumerate(data, 1):
-        if isinstance(item, dict) and "title" in item:
+        # A null title is a step with no title, left out as when the key is absent.
+        if isinstance(item, dict) and item.get("title") is not None:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
             valid_deps = dep_indices(deps, i)
+            title = str(item["title"])
+            # A null description reads as the title, as when the key is absent.
+            raw_description = item.get("description")
             tasks.append(
                 Task(
                     index=i,
-                    title=str(item["title"]),
-                    description=str(item.get("description", item["title"])),
+                    title=title,
+                    description=title if raw_description is None else str(raw_description),
                     requires_approval=bool(item.get("requires_approval")),
                     force_approval=bool(item.get("force_approval")),
                     depends_on=valid_deps,
