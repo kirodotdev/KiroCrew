@@ -266,6 +266,8 @@ function findClock(lower: string): ClockHit | null {
     let hour = parseInt(m[2], 10)
     const minute = m[3] ? parseInt(m[3], 10) : 0
     if (hour > 23 || minute > 59) continue
+    // A 12-hour reading runs 1-12: "13pm" and "0am" are not times.
+    if (meridiem && (hour < 1 || hour > 12)) continue
 
     if (meridiem === 'pm' && hour < 12) hour += 12
     if (meridiem === 'am' && hour === 12) hour = 0

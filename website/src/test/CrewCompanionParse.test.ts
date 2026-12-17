@@ -47,3 +47,11 @@ describe('parseReminder with astral characters', () => {
     expect([...r!.text].filter((c) => c === '🙆')).toHaveLength(1)
   })
 })
+
+describe('parseReminder 12-hour clock', () => {
+  it('does not read an hour outside 1-12 followed by am or pm as a time', () => {
+    expect(parseReminder('call mom at 13pm', NOW, 'Reminder').needsSchedule).toBe(true)
+    expect(parseReminder('call mom at 0am', NOW, 'Reminder').needsSchedule).toBe(true)
+    expect(parseReminder('call mom at 12am', NOW, 'Reminder').needsSchedule).toBe(false)
+  })
+})
