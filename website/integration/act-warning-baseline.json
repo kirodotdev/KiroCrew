@@ -8,7 +8,6 @@
   "src/test/ChatInput.optimizeWriteback.test.tsx",
   "src/test/ChatPage.dirStaging.test.tsx",
   "src/test/ChatPage.sid.test.tsx",
-  "src/test/ChatPageDrafts.test.tsx",
   "src/test/FolderConfigModal.test.tsx",
   "src/test/LexicalComposerInput.test.tsx",
   "src/test/MarkdownPanelCoverage.test.tsx",
