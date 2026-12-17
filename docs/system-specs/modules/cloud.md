@@ -195,9 +195,10 @@ for that run; `install.sh` skips its build only when the bundle's `build-id.json
 manifest or signature that fails, a version mismatch, an unreachable CDN, a checksum,
 extract or tree mismatch) logs or prints one line and builds on the instance as
 before; nothing about it refuses a launch, and the CDN host is not a preflight
-download host. A Windows launcher (no trusted `openssl`, so the signature check is
-False), a stamped or desktop-spelled insider build (no manifest under that version,
-or a version outside the release grammar), a nightly, a `KIROCREW_CDN_BASE` override,
+download host. A Windows launcher with no trusted `openssl` (none in the system
+folders and no Git for Windows in its default Program Files folder, so the
+signature check is False), a stamped or desktop-spelled insider build (no manifest
+under that version, or a version outside the release grammar), a nightly, a `KIROCREW_CDN_BASE` override,
 an explicit ref, a checkout, a fork and a dry run all build as today. An LTS build
 looks under the channel `release_channel.channel` gives its version, and whatever it
 finds is used only under the same `websiteTree` guard. Re-deploying an existing stack
