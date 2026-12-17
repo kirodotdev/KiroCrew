@@ -81,6 +81,10 @@ function pageHashes(slice) {
   );
 }
 
+function assertPageHashesTrue(slice, label) {
+  pageHashes(slice).forEach((h, i) => assert.deepEqual(h, pageHash(slice, i), `${label} page ${i}`));
+}
+
 function fat(...parts) {
   const head = Buffer.alloc(CODE);
   head.writeUInt32BE(0xcafebabe, 0);
@@ -156,6 +160,13 @@ describe("mac executable LC_UUID (#54375)", () => {
       let diff = 0;
       for (let i = 0; i < after.length; i++) diff += after[i] !== before[i] ? 1 : 0;
       assert.ok(diff > 0 && diff <= 16 + 16 + 32, `${diff} bytes changed`);
+
+      // The signed arm64 slice sits past the fat header, so its page hashes
+      // are true only if the rewrite hashed its pages from slice.base.
+      const arm = readMachO(after).find((s) => s.cputype === ARM64);
+      assert.ok(arm.base > 0);
+      assertPageHashesTrue(after.subarray(arm.base, arm.base + arm.size), "main arm64");
+      assertPageHashesTrue(fs.readFileSync(helper), "helper");
     } finally {
       fs.rmSync(dist, { recursive: true, force: true });
     }
@@ -193,5 +204,24 @@ describe("mac executable LC_UUID (#54375)", () => {
 
   it("refuses a file that is not a Mach-O", () => {
     assert.throws(() => rewriteUuids(Buffer.alloc(64), "seed"), /not a Mach-O/);
+  });
+
+  it("names the executable that failed the rewrite", async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), "kc-uuid-"));
+    try {
+      const { helper } = makeApp(path.join(dist, "mac-arm64"));
+      fs.writeFileSync(helper, Buffer.alloc(64));
+      const rel = path.join(
+        "Contents", "Frameworks", `${PRODUCT} Helper (Renderer).app`,
+        "Contents", "MacOS", `${PRODUCT} Helper (Renderer)`,
+      );
+      await assert.rejects(afterPack(path.join(dist, "mac-arm64")), (err) => {
+        assert.ok(err.message.startsWith(`${rel}: `), err.message);
+        assert.match(err.message, /not a Mach-O/);
+        return true;
+      });
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true });
+    }
   });
 });

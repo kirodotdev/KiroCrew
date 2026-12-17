@@ -164,7 +164,13 @@ exports.default = async function macExecutableUuid(context) {
   for (const rel of executables(appPath, productFilename)) {
     const file = path.join(appPath, rel)
     const buf = fs.readFileSync(file)
-    if (rewriteUuids(buf, `${id}\0${version}\0${rel.split(path.sep).join('/')}`).length === 0) {
+    let changes
+    try {
+      changes = rewriteUuids(buf, `${id}\0${version}\0${rel.split(path.sep).join('/')}`)
+    } catch (err) {
+      throw new Error(`${rel}: ${err.message}`, { cause: err })
+    }
+    if (changes.length === 0) {
       throw new Error(`${rel} has no LC_UUID to make unique`)
     }
     fs.writeFileSync(file, buf)
