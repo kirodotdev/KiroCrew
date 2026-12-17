@@ -240,7 +240,10 @@ def managed_tool_names_for_policy(name: str) -> list[str] | None:
                 from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- on only
 
                 if runtime_fabric_on():
-                    names += [n for n in _managed_tools_in_process(name) or [] if n not in names]
+                    live = _managed_tools_in_process(name)
+                    if live is None:  # unreadable: withhold the server, never main's list
+                        return None
+                    names += [n for n in live if n not in names]
                 return names
             return None
     except Exception:
