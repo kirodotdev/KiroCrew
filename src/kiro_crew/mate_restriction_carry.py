@@ -4,7 +4,10 @@ The startup move (``mate_config_migration``) and the repair of a Bot an earlier
 release moved (``mate_policy_repair``) both call :func:`carry_restrictions`: each
 restriction the worker keeps exactly is written into the Bot's file, and the rest
 are held for a person (``mate_held_rules.split_policy``). The repair records
-them first (:func:`_hold`); the move records them just before its repoint. Imported back into ``mate_config_migration``, which callers use.
+them first (:func:`_hold`); the move records them just before its repoint. Each
+records with them the names the carry gave the hooks it wrote (:data:`NAMES_KEY`),
+the only names a worker's carried hooks are known by (:func:`session_hook_names`).
+Imported back into ``mate_config_migration``, which callers use.
 """
 
 from __future__ import annotations
@@ -17,40 +20,130 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.mate_config_migration")
 
+#: The ``migrated.json`` key: a moved Bot's ``member_id`` -> the name its carry gave each
+#: hook it wrote, as ``{"name", "event", "command"}`` rows (:func:`carry_restrictions`).
+#: A key of its own, so a person's release of a hold (``mate_held_rules``) keeps them.
+NAMES_KEY = "carried_hook_names"
 
-def _hold(name: str, held: list[dict[str, str]]) -> bool:
-    """Record *held* for crewmate *name* before its file changes; whether it was recorded.
+Rows = list[dict[str, str]]
+
+
+def _hold(name: str, held: Rows | None, rows: Rows | None = None) -> bool:
+    """:func:`record_carry` for crewmate *name* before its file changes; whether it was recorded.
 
     Refused while another instance keeps a Bot file of that name in this Kiro
     home (``mate_config.refuse_foreign_file``): the entry is that Bot's.
     """
     from kiro_crew.mate_config import MateConfigError, refuse_foreign_file
     from kiro_crew.mate_config_migration import LedgerUnreadable, _member_id
-    from kiro_crew.mate_held_rules import record_held
 
     try:
         refuse_foreign_file(name)
-        record_held(name, _member_id(name), held)
+        record_carry(name, _member_id(name), held, rows)
     except (OSError, LedgerUnreadable, MateConfigError):
         logger.warning("crewmate migration: %s's held limits not recorded", name, exc_info=True)
         return False
     return True
 
 
+def record_carry(name: str, member_id: str, held: Rows | None, rows: Rows | None) -> None:
+    """Record crewmate *name*'s *held* limits (``mate_held_rules.record_held``) and its
+    hook name *rows* (:func:`record_names`) under *member_id*, each unless ``None``,
+    under one hold of the ledger lock."""
+    from kiro_crew.mate_held_rules import record_held
+    from kiro_crew.mate_ledger_lock import ledger_lock
+
+    with ledger_lock():
+        if held is not None:
+            record_held(name, member_id, held)
+        if rows is not None:
+            record_names(member_id, rows)
+
+
+def record_names(member_id: str, rows: Rows) -> None:
+    """Make *rows* Bot *member_id*'s :data:`NAMES_KEY` entry, ``[]`` none; the caller
+    holds ``mate_ledger_lock.ledger_lock``. Nothing is written when it is so already,
+    or for no *member_id*: no session reads one (:func:`session_hook_names`)."""
+    from kiro_crew.mate_config_migration import _read_ledger, _write_ledger
+
+    if not member_id:
+        return
+    data = _read_ledger()
+    entries = data.get(NAMES_KEY)
+    entries = dict(entries) if isinstance(entries, dict) else {}
+    if entries.get(member_id, []) == rows:
+        return
+    if rows:
+        entries[member_id] = rows
+    else:
+        entries.pop(member_id, None)
+    data[NAMES_KEY] = dict(sorted(entries.items()))
+    _write_ledger(data)
+
+
+def session_hook_names(agent: str, session_key: str) -> frozenset[tuple[str, str, str]]:
+    """``(name, event, command)`` of each hook the Bot-move ledger names for session
+    *session_key* of agent *agent* (``agent_sdk.spec_hooks.CarriedNames``).
+
+    Only a crewmate's worker has any: its Bot's :data:`NAMES_KEY` rows, read for the
+    ``member_id`` ``mate_worker.worker_session_spec`` built its merged spec for (the
+    same record read). The ledger is sealed read-only to every sandboxed process, so
+    no file a Bot's sessions can write names a hook. A read racing a save is read
+    again under the ledger lock; a ledger damaged on disk names nothing.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, _worker_scope_key
+
+    if agent != MATE_WORKER_AGENT or not session_key:
+        return frozenset()
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.mate_config_migration import LedgerUnreadable, _read_ledger
+    from kiro_crew.mate_ledger_lock import ledger_lock
+
+    try:
+        execution = read_session_execution(_worker_scope_key(session_key))
+    except Exception:  # noqa: BLE001 - an unreadable record names no Bot, as on main
+        return frozenset()
+    member_id = str(getattr(execution, "member_id", "") or "")
+    if not member_id:
+        return frozenset()
+    try:
+        try:
+            data = _read_ledger()
+        except LedgerUnreadable:
+            # A save rewrites the ledger in place under its lock (``_write_ledger``).
+            with ledger_lock():
+                data = _read_ledger()
+    except (LedgerUnreadable, OSError, RecursionError):
+        # Damaged on disk: its names are lost until it is fixed (``held_for`` asks then).
+        return frozenset()
+    entries = data.get(NAMES_KEY)
+    rows = entries.get(member_id) if isinstance(entries, dict) else None
+    keys = ("name", "event", "command")
+    return frozenset(
+        (r["name"], r["event"], r["command"])
+        for r in (rows if isinstance(rows, list) else ())
+        if isinstance(r, dict) and all(isinstance(r.get(k), str) for k in keys)
+    )
+
+
 def _drop_hold(name: str, member_id: str | None) -> None:
-    """Undo the hold the move recorded for crewmate *name* under *member_id*.
+    """Undo the hold and the hook names the move recorded for crewmate *name* under
+    *member_id*.
 
     *name* stays on its old agent, which still enforces its own limits, so the
     hold would only make its calls ask a person, with no notice saying why; the
     next start that moves it holds them again. An entry recorded under another
-    identity is left. ``None`` (no hold recorded) does nothing. Never raises.
+    identity is left. ``None`` (nothing recorded) does nothing. Never raises.
     """
     if member_id is None:
         return
     from kiro_crew.mate_held_rules import drop_held
+    from kiro_crew.mate_ledger_lock import ledger_lock
 
     try:
         drop_held(name, member_id)
+        with ledger_lock():
+            record_names(member_id, [])
     except Exception:  # noqa: BLE001 - logged; the hold only asks more, never less
         logger.warning("crewmate migration: %s's held limits not cleared", name, exc_info=True)
 
@@ -87,18 +180,38 @@ def carry_restrictions(
     name: str,
     source: dict[str, Any],
     mate_file: dict[str, Any],
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """*mate_file* with *source*'s restrictions it can carry, and the ones held for a person.
+    agent: str,
+) -> tuple[dict[str, Any], Rows, Rows]:
+    """*mate_file* with *source*'s restrictions it can carry, the ones held for a
+    person, and the :data:`NAMES_KEY` rows of the hooks it carried by name.
 
     ``mate_held_rules.split_policy`` over :func:`carried_policy`:
     the worker always starts, and a held restriction's calls are never approved
-    without a person.
+    without a person. *source* is agent *agent*'s spec, whose hook documents keep
+    the names its ``hooks`` ruleset knew them by (``mate_spec_policy.hook_names``).
+    A row is such a name with the event and command of the entry carried for it,
+    only where the file this returns holds that entry; a key *mate_file* already
+    held is never taken on its own.
     """
+    from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
     from kiro_crew.mate_held_rules import split_policy
+    from kiro_crew.mate_spec_policy import _dicts, hook_names, object_form_hooks
 
-    return split_policy(
-        applies_restrictions(cfg, name), base, carried_policy(base, source), mate_file
+    policy = carried_policy(base, source)
+    hooks = policy.get("hooks")
+    names = hook_names(agent, hooks)
+    out, held = split_policy(
+        applies_restrictions(cfg, name), base, policy, mate_file, hook_names=names
     )
+    have = {e: v for e, v in _dicts(out.get("hooks")).items() if isinstance(v, list)}
+    rows = [
+        {"name": hook[CARRIED_NAME_KEY], "event": event, "command": hook["command"]}
+        for entry in (hooks if names and isinstance(hooks, list) else ())
+        for event, entries in (object_form_hooks([entry], names) or {}).items()
+        for hook in entries
+        if CARRIED_NAME_KEY in hook and hook in have.get(event, ())
+    ]
+    return out, held, rows
 
 
 #: ``toolsSettings`` keys that only grant: they let a call run, never refuse one.

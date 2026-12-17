@@ -36,6 +36,7 @@ from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
 from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
@@ -51,6 +52,7 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     _limiting_settings,
     carried_policy,
     carry_restrictions,
+    record_carry,
 )
 from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
@@ -705,10 +707,11 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     if isinstance(hooks, list):
         # An array entry the worker fires alike reads as its object-form entry, one
         # switched off as none (``object_form_hooks``); any other names its own
-        # event (``trigger``, or ``event``).
+        # event (``trigger``, or ``event``). Read without its name, which the move
+        # writes into the entry (``CARRIED_NAME_KEY``), left out below.
         found: set[tuple[str, str]] = set()
         for e in hooks:
-            twin = object_form_hooks([e])
+            twin = object_form_hooks([{**e, "name": None}]) if isinstance(e, dict) else None
             named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
             raw = {(str(named or "hook"), _canon(e))}
             found |= raw if twin is None else _hook_entries({"hooks": twin})
@@ -718,6 +721,8 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else [entries]:
+            if isinstance(entry, dict):
+                entry = {k: v for k, v in entry.items() if k != CARRIED_NAME_KEY}
             out.add((str(event), _canon(entry)))
     return out
 
@@ -1320,7 +1325,9 @@ def migrate_existing_crewmates(
     changes: dict[str, str] = {}
     #: Per crewmate, the restrictions its worker could not carry exactly.
     held: dict[str, list[dict[str, str]]] = {}
-    #: Per crewmate, the ``member_id`` its held restrictions were recorded under.
+    #: Per crewmate carried, the names it gave hooks (``mate_restriction_carry.NAMES_KEY``).
+    rows: dict[str, list[dict[str, str]]] = {}
+    #: Per crewmate, the ``member_id`` its held restrictions and hook names are recorded under.
     held_as: dict[str, str] = {}
     for name, source in candidates.items():
         label = _label(cfg, name)
@@ -1380,7 +1387,9 @@ def migrate_existing_crewmates(
                 continue
             # Its held limits are recorded just before its repoint, once this
             # start has written and proven the file it moves onto.
-            fallback, held[name] = carry_restrictions(cfg, base, name, raw, fallback)
+            fallback, held[name], rows[name] = carry_restrictions(
+                cfg, base, name, raw, fallback, source or _DEFAULT_TEMPLATE
+            )
             try:
                 _write_file(name, fallback)
                 _read_back(name)
@@ -1406,7 +1415,9 @@ def migrate_existing_crewmates(
             report.dry_run_failed[name] = reason
             logger.warning("crewmate migration: %s stays on %r because %s", label, source, reason)
             continue
-        planned, held[name] = carry_restrictions(cfg, base, name, old, planned)
+        planned, held[name], rows[name] = carry_restrictions(
+            cfg, base, name, old, planned, source or _DEFAULT_TEMPLATE
+        )
         try:
             _write_file(name, planned)
             written = _read_back(name)
@@ -1465,15 +1476,12 @@ def migrate_existing_crewmates(
             ) -> None:
                 # Intent first: the thread pass is owed before the binding moves.
                 _record_migrated(name, source, moved=False)
-                if held.get(name):
+                if held.get(name) or rows.get(name):
                     # Under the identity this move just gave the row, before it is
-                    # published, so its sessions find its held limits.
-                    from kiro_crew.mate_held_rules import record_held
-
-                    allocated = cfg.agents.get(name)
-                    member_id = getattr(allocated, "member_id", "") or ""
-                    record_held(name, member_id, held[name])
+                    # published, so its sessions find its held limits and hook names.
+                    member_id = getattr(cfg.agents.get(name), "member_id", "") or ""
                     held_as[name] = member_id
+                    record_carry(name, member_id, held.get(name) or None, rows.get(name) or None)
                 if name in retire:
                     undos.append(_retire_shadow(cfg, name, retire[name]))
 

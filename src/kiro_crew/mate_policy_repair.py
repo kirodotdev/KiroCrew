@@ -51,8 +51,8 @@ RESPLIT_KEY = "held_every_call_rechecked"
 #: The ``migrated.json`` key listing every Bot whose every-call hold was read again
 #: for array-form hooks. An earlier release held each ``hooks`` entry written as a
 #: hook document (``[{name, trigger, matcher, action, timeout}]``), so one with a
-#: ``*`` matcher made every call ask. The carry now writes such an entry with no
-#: name of its own in the object form (``mate_spec_policy.object_form_hooks``), so
+#: ``*`` matcher made every call ask. The carry writes such an entry in the object
+#: form (``mate_spec_policy.object_form_hooks``), so
 #: each Bot an earlier release held on every call is checked once more,
 #: ``RESPLIT_KEY`` or not.
 HOOKS_KEY = "held_array_hooks_rechecked"
@@ -255,18 +255,19 @@ def _rewrite(
     # The asks that hold wrote are dropped too, and the carry writes back each one
     # the new hold still needs.
     start = _without_hold_asks(mate_file, old) if recheck else mate_file
-    fixed, held = carry_restrictions(cfg, base, name, old, start)
-    # Keep every recorded hold until the file carries its limits.
+    fixed, held, rows = carry_restrictions(cfg, base, name, old, start, source)
+    # Keep every recorded hold until the file carries its limits. The names the carry
+    # gave its hooks are recorded with it, before the file holds them.
     recorded: list[Any] = []
-    if recheck:
-        with ledger_lock():
+    with ledger_lock():
+        if recheck:
             entries = _read_ledger().get(HELD_KEY) or {}
             recorded = entries.get(name, {}).get("rules") or []
             combined = recorded + [rule for rule in held if rule not in recorded]
-            if combined and not _hold(name, combined):
-                return None
-    elif held and not _hold(name, held):
-        return None
+        else:
+            combined = held
+        if (combined or rows) and not _hold(name, combined or None, rows or None):
+            return None
     if fixed != mate_file:
         try:
             write_mate_spec(name, fixed)

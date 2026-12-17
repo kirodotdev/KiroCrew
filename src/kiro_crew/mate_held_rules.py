@@ -233,7 +233,12 @@ def _without_allows(doc: dict[str, Any], caps: set[str]) -> dict[str, Any]:
 
 
 def split_policy(
-    applies: bool, base: dict[str, Any], policy: dict[str, Any], mate_file: dict[str, Any]
+    applies: bool,
+    base: dict[str, Any],
+    policy: dict[str, Any],
+    mate_file: dict[str, Any],
+    *,
+    hook_names: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """*mate_file* with every restriction of *policy* it can carry exactly, and the rest.
 
@@ -241,7 +246,8 @@ def split_policy(
     without it nothing is written, since such a file would stop the worker, and
     every restriction is held. Each held one is ``{"text", "capability"}``. On KAS
     an ``ask`` rule is carried for each held capability that has one. The result
-    always merges: the worker starts. *mate_file* is not changed.
+    always merges: the worker starts. *mate_file* is not changed. *hook_names* are
+    the names *policy*'s hook documents keep (``mate_spec_policy.hook_names``).
     """
     from kiro_crew.mate_spec_policy import SpecPolicyUncarried, layer_policy
 
@@ -270,7 +276,7 @@ def split_policy(
         for capability, piece, paths in pieces:
             trial = copy_json_document(out)
             try:
-                layer_policy(trial, piece)
+                layer_policy(trial, piece, hook_names=hook_names)
             except SpecPolicyUncarried:
                 trial = None
             if applies and trial is not None and _lands(base, trial, piece):
