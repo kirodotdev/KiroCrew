@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -76,7 +75,7 @@ def _store_floor(home: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def stored_floor(runtime_fabric_on, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def stored_floor(runtime_fabric_on, _floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """The switch on and the floor stored in the owner's ``config.json``.
 
     Says out loud that the scene is the one under test: the default lift of the memory
@@ -84,7 +83,7 @@ def stored_floor(runtime_fabric_on, monkeypatch: pytest.MonkeyPatch, tmp_path: P
     """
     home = tmp_path / "queue-on-home"
     home.mkdir()
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
     _store_floor(home)
     yield
     _invalidate_config_cache()
@@ -156,7 +155,8 @@ async def test_a_deferred_row_starts_when_memory_returns(
         assert mgr._taskq.state_of(row.id) == model.QUEUED
         assert row.id not in mgr._agents
 
-        mgr._taskq._clock = lambda: time.time() + 3600
+        later = mgr._taskq.now() + 3600
+        mgr._taskq._clock = lambda: later
         monkeypatch.setattr(
             subagent_mod,
             "check_memory_available",
@@ -286,7 +286,8 @@ async def test_memory_pressure_defers_into_the_store_and_the_pump_starts_it(
             assert [e.kind for e in store.events(info.id)] == ["accepted", "deferred"]
             assert info.id not in mgr._agents and mgr._running_count == 0
             assert mgr.queued_count_for("dash:1") == 1
-        store._clock = lambda: time.time() + 3600
+        later = store.now() + 3600
+        store._clock = lambda: later
         with patch.object(SubagentManager, "_run", new=AsyncMock()):
             mgr._drain_queue()
         assert store.state_of(info.id) == model.STARTING
