@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import json
 import random
+from test import mcp_http_memory_wire as wire
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -34,11 +35,22 @@ def _note(i: int) -> dict[str, Any]:
 class _Daemon:
     """The daemon's side: answers the register handshake, then records what it reads."""
 
-    def __init__(self, ignore_eof: bool = False, gate: Any = None) -> None:
+    def __init__(
+        self,
+        ignore_eof: bool = False,
+        gate: Any = None,
+        keep_open: bool = False,
+        hold_ready: bool = False,
+    ) -> None:
         self.forwarded: list[dict[str, Any]] = []
         self.torn_down = False
         self.writer: Any = None
         self.ignore_eof = ignore_eof
+        #: Serve ends but leaves its end of the socket open, as a hung daemon would.
+        self.keep_open = keep_open
+        #: Never answers ``ensure_backend``: ``open`` waits in its readline.
+        self.hold_ready = hold_ready
+        self.asked = False
         #: Held, serve stops reading after the handshake (a forward that is stuck).
         self.gate: Any = gate
 
@@ -48,6 +60,11 @@ class _Daemon:
             await reader.readuntil(b"\n")
             writer.write(b'{"type":"registered"}\n')
             await reader.readuntil(b"\n")
+            self.asked = True
+            if self.hold_ready:
+                with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+                    await reader.readuntil(b"\n")  # to the front's EOF
+                return
             writer.write(b'{"type":"ready"}\n')
             if self.gate is not None:
                 await self.gate.wait()
@@ -62,7 +79,8 @@ class _Daemon:
                 self.forwarded.append(json.loads(line))
         finally:
             self.torn_down = True
-            writer.close()
+            if not self.keep_open:
+                writer.close()
 
 
 class _Recording(asyncio.Queue):  # type: ignore[type-arg]
@@ -174,18 +192,183 @@ async def test_a_refusal_at_close_reaches_the_serve_task_which_ends_on_eof() -> 
 async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(  # flake-ok: the bound is meant to run out, the test asserts the cancel
-        http_front, "_SERVE_END_SECS", 0.01, raising=False
-    )
+    wire.install(monkeypatch, http_front)
     daemon = _Daemon(ignore_eof=True)
     session = await _opened(daemon)
     serve = session.tasks[0]
     session.events.put_nowait(_REQ)
     session.close()
+    await async_wait_until(lambda: _answers(daemon) == ["srv-1"])  # serve read the refusal
+    assert not serve.done()  # and ignores the EOF behind it: only the bound ends it
+    await _an_hour_on()  # the bound passes on the loop's clock, not the OS's
     await _settled(session)
-    assert _answers(daemon) == ["srv-1"]
     assert serve.cancelled() and daemon.torn_down
     assert session.serve_timer is not None
+
+
+@pytest.mark.asyncio
+async def test_a_close_ends_at_the_bound_when_the_daemons_end_stays_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire.install(monkeypatch, http_front)
+    daemon = _Daemon(keep_open=True)
+    session = await _opened(daemon)
+    session.close()
+    await async_wait_until(lambda: daemon.torn_down)  # serve ended and sends no EOF
+    await _an_hour_on()  # only the close's own bound is left to end the read
+    await _settled(session)
+    assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rst", [False, True])
+async def test_an_idle_session_closed_from_outside_reads_to_the_daemons_eof(
+    monkeypatch: pytest.MonkeyPatch, rst: bool
+) -> None:
+    """The pump sits in ``readline`` holding the reader; the read to EOF waits for it."""
+    wire.install(monkeypatch, http_front, rst_drops_unread=rst)
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing until the test lets it
+    session = await _opened(daemon)
+    await asyncio.sleep(0)  # a yield: the pump reaches its readline
+    session.events.put_nowait(_REQ)
+    session.close()
+    reading = session.tasks[-1]
+    await asyncio.sleep(0)  # a yield: the read to EOF takes its first steps
+    await asyncio.sleep(0)
+    assert not reading.done()
+    assert not session.writer.transport.is_closing()  # type: ignore[union-attr]
+    daemon.writer.write(json.dumps(_note(1)).encode() + b"\n")  # sent after the close
+    gate.set()
+    await _settled(session)
+    assert reading.exception() is None
+    assert _answers(daemon) == ["srv-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_close_while_open_waits_for_ready_ends_the_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No pump yet: ``open`` holds the reader, and the close ends it as before."""
+    wire.install(monkeypatch, http_front)
+    daemon = _Daemon(hold_ready=True)
+    grant = SimpleNamespace(
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        registers={"srv": {"type": "register"}},
+        sessions={},
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    opening = asyncio.ensure_future(session.open(daemon.serve))
+    await async_wait_until(lambda: daemon.asked)
+    session.close()
+    with pytest.raises(ConnectionError):
+        await opening
+    assert len(session.tasks) == 1  # serve only: no read to EOF beside open's readline
+    await _settled(session)
+
+
+@pytest.mark.asyncio
+async def test_a_pump_ended_by_a_reader_error_closes_and_reads_to_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pump's own close, from its ``finally`` after the reader raised."""
+    wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    pump = session.tasks[1]
+    daemon.writer.write(b"x" * 10_000 + b"\n")  # past the reader's limit: readline raises
+    await async_wait_until(lambda: session.closed)
+    await _settled(session)
+    assert isinstance(pump.exception(), ValueError)
+    assert session.tasks[-1].exception() is None
+    assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``open`` fails part way and closes; no read to EOF is started without a pump."""
+    wire.install(monkeypatch, http_front)
+
+    async def refuse(reader: Any, writer: Any, identity: Any) -> None:
+        await reader.readuntil(b"\n")
+        writer.write(b'{"type":"refused","reason":"no"}\n')
+        with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+            await reader.readuntil(b"\n")
+        writer.close()
+
+    grant = SimpleNamespace(
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        registers={"srv": {"type": "register"}},
+        sessions={},
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    with pytest.raises(ConnectionError):
+        await session.open(refuse)
+    assert len(session.tasks) == 1  # serve only
+    await _settled(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("net", ["os sockets", "memory wire"])
+async def test_a_write_queued_behind_a_parked_drain_fails_as_a_closed_session(
+    monkeypatch: pytest.MonkeyPatch, net: str
+) -> None:
+    """A close half-closes the writer: the next ``_write`` to take the lock must not write."""
+    if net != "os sockets":
+        wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
+    session = await _opened(daemon)
+    drains = _waiting_drains(session.writer)
+    # Lines serve has not read, past any socket's buffers: the next drain parks.
+    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    first = asyncio.ensure_future(session._write(_note(1)))
+    await async_wait_until(lambda: drains() > 0)
+    second = asyncio.ensure_future(session._write({"jsonrpc": "2.0", "method": "n"}))
+    await asyncio.sleep(0)  # a yield: the second waits on the write lock
+    assert session.write_lock.locked() and not second.done()
+    session.close()
+    gate.set()
+    await asyncio.gather(first, return_exceptions=True)
+    with pytest.raises(ConnectionError):
+        await second
+    await _settled(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("net", ["os sockets", "memory wire"])
+async def test_a_write_after_the_close_fails_at_once_behind_a_parked_drain(
+    monkeypatch: pytest.MonkeyPatch, net: str
+) -> None:
+    """A ``_write`` that arrives after the close does not wait for the write lock."""
+    if net != "os sockets":
+        wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
+    session = await _opened(daemon)
+    drains = _waiting_drains(session.writer)
+    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    first = asyncio.ensure_future(session._write(_note(1)))
+    await async_wait_until(lambda: drains() > 0)
+    session.close()
+    late = asyncio.ensure_future(session._write(_note(2)))
+    for _ in range(3):
+        await asyncio.sleep(0)  # a yield, not a wait: a late write ends without the lock
+    assert late.done() and isinstance(late.exception(), ConnectionError)
+    assert not first.done() and drains() > 0  # the first is still parked
+    assert session.serve_timer is not None and not session.serve_timer.cancelled()
+    gate.set()
+    await asyncio.gather(first, return_exceptions=True)
+    await _settled(session)
 
 
 @pytest.mark.asyncio
@@ -291,13 +474,16 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("end", ["serve reads", "close while parked"])
+@pytest.mark.parametrize("net", ["os sockets", "memory wire", "memory wire with reset"])
 async def test_a_serve_that_stops_reading_stops_the_pump(
-    monkeypatch: pytest.MonkeyPatch, end: str
+    monkeypatch: pytest.MonkeyPatch, end: str, net: str
 ) -> None:
     """Each queue-full refusal waits for room: the front's write buffer stays bounded.
 
     A close while the pump waits loses nothing: the refusal was written before the wait.
     """
+    if net != "os sockets":
+        wire.install(monkeypatch, http_front, rst_drops_unread=net.endswith("reset"))
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
     gate = asyncio.Event()
     daemon = _Daemon(gate=gate)
@@ -325,6 +511,8 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
         # The backend's stdout as the daemon forwards it: each line waits for room.
         with contextlib.suppress(ConnectionError):
             for i in ids:
+                if daemon.writer.is_closing():
+                    return  # serve ended and closed its end: a backend writes no more
                 daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
                 await daemon.writer.drain()
             daemon.writer.write_eof()
@@ -376,6 +564,7 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
     from kiro_crew.mcp_gateway import per_chat_record
 
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    wire.install(monkeypatch, http_front)
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)
     gate = asyncio.Event()
     daemon = _Daemon(gate=gate)
@@ -390,7 +579,6 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
             for i in ids:
                 daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
                 await daemon.writer.drain()
-            daemon.writer.write_eof()
 
     flood_waits = _waiting_drains(daemon.writer)
     pump_waits = _waiting_drains(virtual.writer, "mcp-http-pump")  # type: ignore[union-attr]
@@ -419,7 +607,9 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
     assert pump_waits() > 0 and flood_waits() > 0
     gate.set()
     await asyncio.wait_for(flooding, 30)
-    await async_wait_until(lambda: daemon.torn_down)
+    # No EOF ends the flood: a backend that ended closes its copy, and a request the relay
+    # held then is owed nothing. Every request is answered or sits in the chat's queue.
+    await async_wait_until(lambda: len(_answers(daemon)) + chat.events.qsize() == len(ids))
     queued = {m["id"] for m in list(chat.events._queue)}  # type: ignore[attr-defined]
     answers = _answers(daemon)
     assert len(answers) == len(set(answers))
@@ -437,17 +627,16 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
     from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
 
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(  # flake-ok: the bound is meant to run out, the close then drops the socket
-        http_front, "_SERVE_END_SECS", 0.05
-    )
+    wire.install(monkeypatch, http_front)
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
-    daemon = _Daemon(gate=asyncio.Event())  # serve never reads again
+    # serve never reads again, and its end stays open: only the front's abort wakes a drain.
+    daemon = _Daemon(gate=asyncio.Event(), keep_open=True)
     virtual = await _opened(daemon)
     copy = http_per_chat.copy_for("k-park", "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
     chat = http_per_chat.PerChatSession(copy, lambda sid: None)
     transport = virtual.writer.transport  # type: ignore[union-attr]
-    # Bytes serve will never read, far past the socket's own buffers (about 4 MB).
+    # Bytes serve will never read: on the wire they all wait in the writer's buffer.
     virtual.writer.write(b"x" * 64 * transport.get_write_buffer_limits()[1])  # type: ignore[union-attr]
     # And requests the front's pump will not read once the copy closes, so the
     # daemon's end cannot finish its own close either.
@@ -463,6 +652,7 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
     await asyncio.sleep(0)  # a yield: each refusal reaches its drain
     assert not any(t.done() for t in parked)
     copy.close()
+    await _an_hour_on()  # the close's bound passes: the socket is dropped
     await asyncio.wait(parked, timeout=30)
     assert all(t.done() for t in parked)
     await _settled(virtual)

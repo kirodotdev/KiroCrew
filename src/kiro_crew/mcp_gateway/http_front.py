@@ -791,6 +791,7 @@ class _VirtualSession:
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_MAX_QUEUED_EVENTS)
         self.waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.writer: Optional[asyncio.StreamWriter] = None
+        self.reader: Optional[asyncio.StreamReader] = None
         self.tasks: list[asyncio.Task[Any]] = []
         #: The daemon's ``serve`` of this session's socket (:meth:`open`).
         self.serve_task: Optional[asyncio.Task[Any]] = None
@@ -819,7 +820,7 @@ class _VirtualSession:
             daemon_end.close()
             mine.close()
             raise
-        self.writer = writer
+        self.writer, self.reader = writer, reader
         identity = VirtualIdentity(
             self.grant.caller,
             self.grant.pid,
@@ -862,6 +863,8 @@ class _VirtualSession:
         if writer is None or self.closed:
             raise ConnectionError("the MCP session is closed")
         async with self.write_lock:
+            if self.closed:  # a close while this waited half-closed the writer
+                raise ConnectionError("the MCP session is closed")
             writer.write(json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n")
             await writer.drain()
 
@@ -936,11 +939,16 @@ class _VirtualSession:
         self.closed = True
         self.ended.set()
         loop = None
+        draining = None
         if self.writer is not None:
             writer = self.writer
             try:
                 loop = asyncio.get_running_loop()
-                loop.call_soon(self._end_writer, writer)
+                # Only the pump reads after open: no pump, and open holds the reader.
+                pump = next((t for t in self.tasks if t is not self.serve_task), None)
+                loop.call_soon(self._end_writer, writer, pump is not None)
+                if pump is not None and self.reader is not None:
+                    draining = loop.create_task(_read_to_eof(self.reader, writer, pump))
             except RuntimeError:
                 self._end_writer(writer)
         for task in self.tasks:
@@ -954,12 +962,14 @@ class _VirtualSession:
                 task.add_done_callback(lambda _: timer.cancel())
             else:
                 task.cancel()
+        if draining is not None:
+            self.tasks.append(draining)
         for waiter in self.waiters.values():
             if not waiter.done():
                 waiter.set_exception(ConnectionError("the MCP session closed"))
         self.grant.sessions.pop(self.session_id, None)
 
-    def _end_writer(self, writer: asyncio.StreamWriter) -> None:
+    def _end_writer(self, writer: asyncio.StreamWriter, half: bool = False) -> None:
         """Answer each server request still queued, then close *writer*, which flushes it.
 
         Run one loop turn after :meth:`close`: a GET stream woken in the same tick
@@ -970,7 +980,25 @@ class _VirtualSession:
             if refusal is not None:
                 _write_line(writer, refusal)
         with contextlib.suppress(Exception):
-            writer.close()
+            writer.write_eof() if half else writer.close()
+
+
+async def _read_to_eof(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, pump: asyncio.Task[Any]
+) -> None:
+    """Drop what the daemon sends to its EOF or the bound, then close (a close with unread bytes resets)."""
+
+    async def drop() -> None:
+        await asyncio.wait([pump])  # it holds the reader until it ends
+        pump.cancelled() or pump.exception()  # retrieved: the close stands for it
+        while await reader.read(65536):
+            pass
+
+    try:
+        with contextlib.suppress(Exception):  # the bound, or the socket gone
+            await asyncio.wait_for(drop(), _SERVE_END_SECS)
+    finally:
+        writer.close()
 
 
 def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
