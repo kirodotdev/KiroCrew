@@ -230,6 +230,24 @@ async def test_a_stopping_manager_is_waited_for_until_it_stops_stopping(after: s
 
 
 @pytest.mark.asyncio
+async def test_the_probe_expiry_runs_off_the_event_loop() -> None:
+    import threading
+
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+
+    await finished(
+        user_manager_exit.settle(
+            state=lambda: "running",
+            expire=lambda: seen.append(threading.current_thread()),
+        ),
+        "the settle",
+    )
+
+    assert seen and seen[0] is not loop_thread, "the expiry takes a lock a refresh holds"
+
+
+@pytest.mark.asyncio
 async def test_an_exit_that_outlasts_the_bound_ends_the_wait() -> None:
     outcome, calls, clock = await _settle(["stopping"], bound_s=2.0)
     assert outcome == user_manager_exit.BOUND

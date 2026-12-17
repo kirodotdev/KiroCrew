@@ -116,7 +116,8 @@ async def settle(
             if await asyncio.to_thread(state) != "stopping":
                 outcome = SETTLED
                 break
-    expire()
+    # Off the loop: the expiry takes the probe's lock, which a probe refresh holds.
+    await asyncio.to_thread(expire)
     return outcome
 
 
