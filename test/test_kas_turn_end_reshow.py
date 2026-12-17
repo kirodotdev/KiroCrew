@@ -328,3 +328,21 @@ def test_a_rearm_with_no_running_loop_never_raises_where_main_s_does_not():
     asyncio.run(prepare())
     handle._rearm_agent_turn()
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_fails_with_a_request_queued_is_handed_off():
+    """The set comes before the turn is marked inactive and nothing rearms after it, so
+    only the show scheduled on the loop sees the session inactive."""
+    rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+
+    async def failing(*_args, **_kwargs) -> int:
+        queue.put_nowait(_parent_request(62))
+        raise RuntimeError("send failed")
+
+    rt.send_request = AsyncMock(side_effect=failing)
+    with pytest.raises(RuntimeError):
+        async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+    await _settle()
+    assert calls == ["turn"] and handle._agent_turn_start.id == 62
