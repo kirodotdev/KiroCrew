@@ -2793,6 +2793,23 @@ components:
       description: When the quota resets, Unix seconds.
       schema:
         type: integer
+    X-Crew-RateLimit-Limit:
+      description: 'Amendment, 2026-12-16, proposed. On POST /v1/crew/bots/{bot_id}/wake: the size of the hourly
+        wake limit with fewer wakes left, the Bot''s (bot_wakes) or the caller''s in all (grant_wakes); the Bot''s on
+        a tie. Sent on each 202 and on each 429 of that route, to the machine owner
+        and to an app alike. Apart from X-Crew-Quota-*, which is the daily credit quota.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Remaining:
+      description: 'Amendment, 2026-12-16, proposed. The wakes left in that limit now, after this request.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Reset:
+      description: 'Amendment, 2026-12-16, proposed. When the oldest wake that limit counts leaves the hour, in
+        Unix seconds, rounded up; now when it counts none. On a 429 with limit bot_wakes or grant_wakes, Retry-After
+        counts the whole seconds up to that instant, plus one.'
+      schema:
+        type: integer
     Retry-After:
       description: Seconds to wait before retrying. Not sent with grant_paused.
       schema:
@@ -3679,6 +3696,56 @@ components:
                   message: The grant's notification limit was reached (10 per hour by default); with Retry-After.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    WakeTooManyRequests:
+      description: '429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or
+        no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns).
+        Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+        X-Crew-Quota-Limit:
+          $ref: '#/components/headers/X-Crew-Quota-Limit'
+        X-Crew-Quota-Remaining:
+          $ref: '#/components/headers/X-Crew-Quota-Remaining'
+        X-Crew-Quota-Reset:
+          $ref: '#/components/headers/X-Crew-Quota-Reset'
+        X-Crew-RateLimit-Limit:
+          $ref: '#/components/headers/X-Crew-RateLimit-Limit'
+        X-Crew-RateLimit-Remaining:
+          $ref: '#/components/headers/X-Crew-RateLimit-Remaining'
+        X-Crew-RateLimit-Reset:
+          $ref: '#/components/headers/X-Crew-RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rate_limited:
+              summary: Too many wakes in the last hour (limit bot_wakes or grant_wakes); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: rate_limited
+                  message: too many wakes in the last hour
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 3001
+                  limit: bot_wakes
+            concurrency_limit:
+              summary: Too many sessions are live (limit turns); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: concurrency_limit
+                  message: too many sessions are live
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 5
+                  limit: turns
     TooManyRequestsNoQuota:
       description: '429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential
         endpoints: no quota headers.'

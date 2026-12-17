@@ -2859,6 +2859,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.artifacts-via-crew-api",
+    "label": "Artifacts via Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",
@@ -2970,6 +2982,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
+    "id": "developer.kas-background-jobs",
+    "label": "KAS background jobs",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.kas-sub-agents",
     "label": "KAS sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
@@ -3068,18 +3093,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
-  },
-  {
-    "id": "developer.pages-read-through-the-crew-api",
-    "label": "Pages read through the Crew API",
-    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",

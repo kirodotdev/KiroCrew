@@ -7415,6 +7415,18 @@
       "conductor_mode_ms_hide_hint": "\"{{t}}\" को इस सूची से छिपाओ",
       "conductor_mode_ms_hidden": "छिपाए गए: {{n}}",
       "conductor_mode_ms_restore": "फिर से दिखाओ",
+      "conductor_mode_ms_sort_label": "माइलस्टोन क्रमबद्ध करो",
+      "conductor_mode_ms_sort_auto": "खुले शुरू होने से, पूरे खत्म होने से",
+      "conductor_mode_ms_sort_started_oldest": "शुरू हुआ (सबसे पुराने)",
+      "conductor_mode_ms_sort_started_newest": "शुरू हुआ (नवीनतम)",
+      "conductor_mode_ms_sort_updated_newest": "अपडेट हुआ (नवीनतम)",
+      "conductor_mode_ms_sort_updated_oldest": "अपडेट हुआ (सबसे पुराने)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "माइलस्टोन खोजो",
+      "conductor_mode_ms_search_placeholder": "माइलस्टोन खोजो…",
+      "conductor_mode_ms_search_none": "कोई माइलस्टोन मेल नहीं खाता।",
+      "conductor_mode_ms_search_count": "माइलस्टोन · {{total}} में से {{shown}} दिख रहे हैं",
       "conductor_mode_recap_wait": "{{names}} तुम्हारे इंतज़ार में हैं",
       "conductor_mode_recap_wait_one": "{{names}} तुम्हारे इंतज़ार में है",
       "conductor_mode_recap_stuck_one": "{{names}} अटका है",
@@ -10503,7 +10515,11 @@
         "chip_stopped_one": "{{count}} एजेंट रोका गया",
         "chip_stopped_other": "{{count}} एजेंट रोके गए",
         "state_some_failed": "कुछ विफल",
-        "state_partial": "आंशिक रूप से पहुँचा"
+        "state_partial": "आंशिक रूप से पहुँचा",
+        "no_final_reply": "अंतिम उत्तर नहीं",
+        "chip_no_final_reply_one": "{{count}} एजेंट बिना अंतिम उत्तर के समाप्त हुआ",
+        "chip_no_final_reply_other": "{{count}} एजेंट बिना अंतिम उत्तर के समाप्त हुए",
+        "state_some_no_final_reply": "कुछ बिना अंतिम उत्तर के समाप्त हुए"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "कनेक्शन अस्थिर — पुनः प्रयास…",
@@ -10960,7 +10976,9 @@
         "events_count_other": "{{n}} इवेंट"
       },
       "unreadMark": {
-        "unread": "अपठित"
+        "unread": "अपठित",
+        "mark_unread_from_here": "यहाँ से अपठित चिह्नित करो",
+        "only_in_this_tab": "सिर्फ़ इस टैब में"
       },
       "pins": {
         "pinned_messages": "पिन किए गए संदेश",
@@ -11859,7 +11877,6 @@
       "tool_status_loaded": "इस सत्र में लोड किया गया",
       "type_to_filter": "फ़िल्टर करने के लिए टाइप करें…",
       "unknown_error": "अज्ञात त्रुटि",
-      "upload_failed_check_file_type_and_size_max_50_mb": "अपलोड विफल — फ़ाइल का प्रकार और आकार जाँचें (अधिकतम 50 MB)",
       "upload_failed_error": "अपलोड विफल: {{error}}",
       "what_can_i_do_for_you": "मैं आपके लिए क्या कर सकता हूँ?",
       "worktree_creation_returned_no_path": "वर्कट्री बनाने पर कोई पथ नहीं मिला",
@@ -13249,9 +13266,12 @@
         "bot_chat_app_tools_desc": "जिन ऐप को तुमने अनुमति दी है, वे Bot की चैट में अपने टूल जोड़ते हैं, और हर कॉल Bot की मंज़ूरी सेटिंग के हिसाब से चलती है। रोकने के लिए ऐप के पेज पर Bot का टिक हटाओ।",
         "crew_reply_status": "जवाब के नीचे कार्यकर्ताओं की स्थिति",
         "crew_reply_status_desc": "conductor के सबसे नए जवाब के नीचे एक पंक्ति बताती है कि उसके कार्यकर्ता क्या कर रहे हैं। कार्यकर्ता खोलने के लिए उस पर क्लिक करो।",
-        "crew_api_data": "Crew API से पेज पढ़ो",
-        "crew_api_data_desc": "आर्टिफ़ैक्ट की वर्ज़न सूची Crew API से पढ़ी जाती है। यह पहले जैसे ही वर्ज़न दिखाती है। बंद होने पर हर पेज आज की तरह पढ़ता है।",
+        "crew_api_data": "Crew API से आर्टिफ़ैक्ट",
+        "crew_api_data_desc": "शामिल: आर्टिफ़ैक्ट सूची, किसी आर्टिफ़ैक्ट की वर्ज़न सूची और उसकी टिप्पणियाँ। कोई पेज लोड न हो तो इसे बंद करो।",
         "kas_subagents_permissions": "सब-एजेंट बिना मंज़ूरी सिर्फ़ वही चलाता है जो उसकी चैट बिना मंज़ूरी चलाती है। शेल पहले से मंज़ूर हो, तब भी denyByDefault सूची लागू रहती है।",
+        "kas_background_jobs": "KAS बैकग्राउंड जॉब",
+        "kas_background_jobs_desc": "तुम्हारी अपनी KAS चैट में लंबी कमांड बैकग्राउंड में चली जाती है और चैट चलती रहती है। ख़त्म होने पर एजेंट नतीजा पढ़कर जवाब देता है।",
+        "kas_background_jobs_cost": "हर ख़त्म होने वाला जॉब एक टर्न शुरू करता है, जिसमें क्रेडिट लगते हैं।",
         "chat_runtime_sharing_harness_desc": "चालू होने पर इस हार्नेस की नई चैट एक बैकग्राउंड प्रोग्राम साझा करती हैं। बंद होने पर हर चैट अपना प्रोग्राम चलाती है।",
         "conductor_worker_guidance": "conductor चैट के लिए वर्कर निर्देश",
         "conductor_worker_guidance_desc": "conductor चैट {{rulesGlobal}} या वर्कस्पेस के {{rulesProject}} की conductor.md मानती है, और {{global}} या वर्कस्पेस के {{project}} के नोट वर्कर को दे सकती है। conductor विवरण देखकर हर काम के लिए एक चुनता है। फ़ाइलें सिर्फ़ नोट जोड़ती हैं, टूल या एक्सेस नहीं।",
@@ -20354,6 +20374,37 @@
       "unassigned": "किसी को नहीं सौंपा"
     },
     "membersPage": {
+      "bot_channels_trust_holds": "जब तक इस Bot की चैट सभी टूल पर भरोसा करती है, Slack मैसेज इस तक नहीं पहुँचेंगे। उन्हें आने देने के लिए सेटिंग्स में {{trust}} बंद करो।",
+      "bot_channels_open_settings": "सेटिंग्स खोलो",
+      "bot_channels_create_app": "{{channel}} ऐप बनाओ",
+      "bot_channels_create_app_body": "इस Bot के लिए अभी {{channel}} ऐप नहीं है? ज़रूरी सेटिंग पहले से भरी हुई एक ऐप बनाओ, उसे अपने वर्कस्पेस में इंस्टॉल करो, फिर नीचे उसके दो टोकन कॉपी करो।",
+      "bot_channels_title": "चैनल",
+      "bot_channels_slack": "Slack",
+      "bot_channels_connect": "{{channel}} जोड़ो",
+      "bot_channels_restart_caption": "बदलाव {{productName}} के फिर से शुरू होने के बाद लागू होते हैं।",
+      "bot_channels_status_connected": "जुड़ा हुआ",
+      "bot_channels_status_restart": "जोड़ने के लिए {{productName}} फिर से शुरू करो",
+      "bot_channels_status_denied": "तुम्हारे संगठन की चैनल नीति से बंद",
+      "bot_channels_status_hand": "config.json में सेट किया गया",
+      "bot_channels_load_error": "इस Bot के चैनल लोड नहीं हो सके।",
+      "bot_channels_dialog_add": "{{name}} को {{channel}} से जोड़ो",
+      "bot_channels_dialog_edit": "{{channel}} कनेक्शन",
+      "bot_channels_bot_token": "Bot टोकन",
+      "bot_channels_app_token": "ऐप-स्तर टोकन",
+      "bot_channels_token_kept": "सहेजा गया। इसे रखने के लिए खाली छोड़ो।",
+      "bot_channels_senders": "यह किसकी सुनता है",
+      "bot_channels_senders_hint": "Slack सदस्य ID, कॉमा से अलग। इसे सिर्फ़ अपने तक रखने के लिए सिर्फ़ अपना ID डालो। Slack में सदस्य ID कॉपी करने के लिए, किसी प्रोफ़ाइल फ़ोटो पर क्लिक करो, Profile खोलो, तीन-बिंदु वाले More मेनू पर क्लिक करो और Copy member ID चुनो।",
+      "bot_channels_save": "सहेजो",
+      "bot_channels_cancel": "रद्द करो",
+      "bot_channels_remove": "कनेक्शन हटाओ",
+      "bot_channels_remove_title": "{{channel}} कनेक्शन हटाना है?",
+      "bot_channels_remove_body": "{{productName}} रीस्टार्ट होने के बाद {{name}} {{channel}} नहीं सुनेगा। इसके सेव किए टोकन {{settings}} > {{secrets}} में रहते हैं, वहाँ से उन्हें मिटा सकते हो।",
+      "bot_channels_save_error": "कनेक्शन सहेजा नहीं जा सका",
+      "bot_channels_err_local": "इसे उस कंप्यूटर पर सेट करो जिस पर {{productName}} चल रहा है।",
+      "bot_channels_err_bot_token": "Bot टोकन xoxb- से शुरू होता है।",
+      "bot_channels_err_app_token": "ऐप-स्तर टोकन xapp- से शुरू होता है।",
+      "bot_channels_err_senders": "कम से कम एक Slack सदस्य ID जोड़ो, जैसे U0123ABC।",
+      "bot_channels_err_generic": "कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
       "drawer_delegated_working": "सौंपे गए कार्य चल रहे हैं",
       "details": "विवरण",
       "edit_member": "Bot संपादित करो",
@@ -21697,6 +21748,9 @@
       "too_many_pixels": "{{name}} {{width}} × {{height}} पिक्सेल की है, जो यहाँ HEIC फ़ोटो बदलने की {{max}} मेगापिक्सेल की सीमा से ज़्यादा है। एक छोटी JPEG एक्सपोर्ट करो और उसकी जगह वह अटैच करो।",
       "convert_failed": "यह ब्राउज़र {{name}} को JPEG में नहीं बदल सका। पेज रीलोड करके फिर से कोशिश करो, या इसे JPEG के रूप में एक्सपोर्ट करो और उसकी जगह वह फ़ाइल अटैच करो।",
       "cannot_fit": "{{name}} को JPEG के रूप में {{max}} से छोटा नहीं किया जा सका। एक छोटी JPEG एक्सपोर्ट करो और उसकी जगह वह अटैच करो।"
+    },
+    "composerUpload": {
+      "unreadable": "{{name}} की एक कॉपी इस डिवाइस पर सेव करो, फिर उसे दोबारा अटैच करो। ब्राउज़र इसे पढ़ नहीं सका। ऐसा किसी दूसरी प्रोफ़ाइल या ऐप की फ़ाइल, या अभी डाउनलोड न हुई क्लाउड फ़ाइल के साथ होता है।"
     },
     "tz": {
       "local_zone_caption": "स्थानीय · {{zone}}"

@@ -348,7 +348,7 @@ test("main.js composes the owner after the registrar and before the first window
   const grant = main.indexOf("registerComputerUseGrant({", watch);
   const init = main.indexOf("desktopAgent = initDesktopAgent({");
   const firstWindow = main.indexOf("const mainWindow = windows.createMainWindow();");
-  const connect = main.indexOf("await gateway.connect(mainWindow);");
+  const connect = main.indexOf("await gateway.connect(mainWindow, ");
   for (const [name, at] of Object.entries({ registrar, watch, grant, init, firstWindow, connect })) {
     assert.notEqual(at, -1, name);
   }

@@ -280,6 +280,12 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "mcp_report_update",
         "activity_event",
         "session_summary",
+        # A chat's background tasks (``dashboard.background_tasks``); carry ``slot``.
+        "background_task_update",
+        "background_tasks_reset",
+        "background_wake_state",
+        "background_wake_turn",
+        "background_wake_turn_end",
         # Voice
         "voice_chunk",
         "voice_complete",

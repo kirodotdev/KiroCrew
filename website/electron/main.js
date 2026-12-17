@@ -50,7 +50,7 @@ const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
-const { identityFamily } = require("./instance-guard");
+const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
 const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
@@ -75,6 +75,7 @@ const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi
 const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
+const { waitWhileGatewayStarts } = require("./gateway-wait");
 const {
   initCrewCompanion,
   shutdownCrewCompanion,
@@ -1082,7 +1083,29 @@ app.whenReady().then(async () => {
   ipcRegistrar.registerUpdater();
 
   await gateway.start();
-  await gateway.connect(mainWindow);
+  // After an upgrade, drop the old build's cached copies once the gateway
+  // answers and before the dashboard first loads, so it loads once. A clear
+  // marks a first or upgraded launch, whose gateway can answer before it can
+  // serve the dashboard, so that one load also waits while it is starting.
+  await gateway.connect(mainWindow, BACKEND_URL, {
+    beforeNavigate: async () => {
+      const cleared = await clearCacheOnUpgrade({
+        session: session.defaultSession,
+        store,
+        appVersion: app.getVersion(),
+        probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
+          .then((response) => (response.ok ? response.json() : null)).catch(() => null),
+        log: glog,
+      });
+      if (!cleared) return;
+      const { readiness, waitedMs } = await waitWhileGatewayStarts({
+        readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
+          .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
+          .catch(() => "unknown"),
+      });
+      glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
+    },
+  });
   // After the window's crew answers, so the host's first SSH use never races
   // the launch's own tunnel. Never with the preview off (no desktopSharing);
   // false (nothing started) off Linux or with no Remote Crew configured; the
@@ -1096,18 +1119,6 @@ app.whenReady().then(async () => {
   // Armed for every launch mode, including a service-managed or adopted
   // gateway, whose backend never reports a stale bundle to this process.
   shellBundleWatch.start();
-  // The gateway now answers and the dashboard is loading. After an upgrade, drop
-  // the old build's cached copies and connect again: a fresh navigation replaces
-  // the pending one, where a reload would replay the uncommitted splash.
-  const cleared = await clearCacheOnUpgrade({
-    session: session.defaultSession,
-    store,
-    appVersion: app.getVersion(),
-    probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
-      .then((response) => (response.ok ? response.json() : null)).catch(() => null),
-    log: glog,
-  });
-  if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
   // After the cache clear, so a restored window does not load from the cache it drops.
   windows.connectionWindows.restore();
 
