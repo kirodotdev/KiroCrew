@@ -33,7 +33,7 @@ from kiro_crew.messaging.renderer import (
     chunk_for_transport,
     format_overflow,
 )
-from kiro_crew.messaging.split import FENCE_OUTSIDE, iter_fence_lines, rebalance_fenced_cuts
+from kiro_crew.messaging.split import FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines, rebalance_fenced_cuts
 from kiro_crew.messaging.tables import _MAX_INDENT as _TABLE_MAX_INDENT
 from kiro_crew.messaging.tables import _cells as _table_cells
 from kiro_crew.messaging.tables import (
@@ -948,40 +948,56 @@ def build_link_dashboard_button() -> dict:
     }
 
 
-def ends_inside_code_fence(text: str, start: bool = False) -> bool:
-    """Whether *text* leaves the reader inside a ``` fenced block.
+def ends_inside_code_fence(text: str, start: bool | str = False) -> bool:
+    """Whether *text* leaves the reader inside a fenced block.
 
     Companion to ``to_slack_mrkdwn(..., in_code=...)``: a caller that converts
     text in blocks uses this to carry fence state from one block to the next.
     Counts the same toggles the converter does, so the two cannot disagree.
     """
+    return bool(open_fence_after(text, start))
+
+
+def open_fence_after(text: str, start: bool | str = False) -> str:
+    """The opener line of the fence *text* ends inside, or ``""`` when it ends outside.
+
+    Pass it as ``in_code`` for the next block: a ``~~~`` or four-backtick fence
+    closes only on a run of its own kind and length, so a bare ``True`` would read
+    the next block behind the wrong opener.
+    """
     return _fence_flags(text, start)[1]
 
 
-def _fence_flags(text: str, in_code: bool) -> tuple[list[bool], bool]:
+def _fence_flags(text: str, in_code: bool | str) -> tuple[list[bool], str]:
     """Per line of ``text.split("\\n")``: whether it is inside or on a fence line.
 
-    Also returns whether the text ends inside a fence. The grammar is the shared
-    splitter's (:func:`~kiro_crew.messaging.split.iter_fence_lines`): ``~~~`` and
-    longer backtick fences count, and a one-line ```` ```x``` ```` is inline code.
-    A text that begins in a fence is read behind a synthetic opener.
+    Also returns the opener line of the fence the text ends inside (``""`` if none).
+    The grammar is the shared splitter's
+    (:func:`~kiro_crew.messaging.split.iter_fence_lines`): ``~~~`` and longer
+    backtick fences count, and a one-line ```` ```x``` ```` is inline code. A text
+    that begins in a fence is read behind a synthetic opener: ``in_code`` is that
+    opener line, or ``True`` for a plain three-backtick one.
     """
-    source = "```\n" + text if in_code else text
-    roles = [role for _line, role in iter_fence_lines(source)]
-    if in_code:
-        roles = roles[1:]
+    carried = "```" if in_code is True else (in_code or "")
+    source = f"{carried}\n{text}" if carried else text
+    pairs = list(iter_fence_lines(source))
+    if carried:
+        pairs = pairs[1:]
     lines = text.count("\n") + 1
-    flags = [role != FENCE_OUTSIDE for role in roles[:lines]]
-    ends_inside = in_code if not roles else roles[-1] not in (FENCE_OUTSIDE, "close")
+    flags = [role != FENCE_OUTSIDE for _line, role in pairs[:lines]]
+    ends_inside = bool(carried) if not pairs else pairs[-1][1] not in (FENCE_OUTSIDE, "close")
+    opener = ""
+    if ends_inside:
+        opener = next((ln for ln, role in reversed(pairs) if role == FENCE_OPEN), carried)
     flags += [ends_inside] * (lines - len(flags))
-    return flags, ends_inside
+    return flags, opener
 
 
 def to_slack_mrkdwn(
     text: str,
     *,
     keep_tables: bool = False,
-    in_code: bool = False,
+    in_code: bool | str = False,
     redactor: Callable[[str], str] | None = None,
 ) -> str:
     """Convert LLM markdown to Slack mrkdwn format.
@@ -1004,7 +1020,9 @@ def to_slack_mrkdwn(
     mid-fence would otherwise be treated as prose and have its code lines rewritten
     by inline conversion. A fenced region can be longer than any block size, so
     choosing cut points cannot avoid this -- the state has to be carried. Use
-    :func:`ends_inside_code_fence` to compute it for the next block.
+    :func:`open_fence_after` to compute it for the next block; it returns the
+    opener line, which a ``~~~`` or four-backtick fence needs passed back as
+    ``in_code`` so only its own closer ends it.
 
     ``redactor`` is the caller's redactor, which :func:`_convert_tables` uses to
     choose a table's shape.
@@ -1580,13 +1598,13 @@ def _render_blocks(
     # Fence state is per-conversion-call, so it has to be carried across blocks: a
     # block that opens mid-``` would otherwise have its code lines rewritten as
     # prose. A fenced region can exceed the block size, so no cut point avoids it.
-    in_code = False
+    in_code: bool | str = False
     for block in blocks:
         converted = to_slack_mrkdwn(
             block, keep_tables=resolved_keep_tables, in_code=in_code, redactor=redactor
         )
         out.append(_settled_slack_emission(converted, _redact))
-        in_code = ends_inside_code_fence(block, in_code)
+        in_code = open_fence_after(block, in_code)
     return out, changed
 
 
