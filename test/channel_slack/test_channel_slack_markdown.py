@@ -113,9 +113,12 @@ def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
     assert _posted(fake)[0]["blocks"] is None and _posted(fake)[0]["text"] == "*x*"
 
 
-def test_an_edit_past_the_block_cap_goes_out_as_text() -> None:
-    body = slack_md.update_body("y" * (slack_md.MARKDOWN_MAX + 1), "markdown")
-    assert "blocks" not in body and len(body["text"]) == slack_md.MARKDOWN_MAX + 1
+def test_an_edit_past_the_block_cap_goes_out_as_mrkdwn_text() -> None:
+    tail = "y" * slack_md.MARKDOWN_MAX
+    body = slack_md.update_body("**Done** [docs](https://d.example)\n" + tail, "markdown")
+    assert body == {"text": "*Done* <https://d.example|docs>\n" + tail}
+    # mrkdwn is the caller's own text, sent as it is.
+    assert slack_md.update_body("**x**", "mrkdwn") == {"text": "**x**"}
 
 
 def test_a_block_slack_refuses_is_posted_as_its_text(

@@ -217,6 +217,8 @@ def update_body(text: str, fmt: str) -> dict[str, Any]:
     so a block message edited as mrkdwn shows the new text.
     """
     md = to_markdown(text)
-    if check_format(fmt) == FORMAT_MRKDWN or len(md) > MARKDOWN_MAX:
+    if check_format(fmt) == FORMAT_MRKDWN:
         return {"text": text}
+    if len(md) > MARKDOWN_MAX:
+        return {"text": to_mrkdwn(md)}
     return {"text": to_mrkdwn(md), "blocks": [{"type": "markdown", "text": md}]}
