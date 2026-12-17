@@ -134,6 +134,9 @@ class _ChatTurn:
     # The agent started this turn on its own between prompts: it reads the
     # session's pending turn with ``stream_unsolicited`` and sends no prompt.
     _agent_started: "bool"
+    # A turn KAS started for a background job: its approvals follow the
+    # background-turn mode rule (``tool_approval``).
+    _kas_wake: "bool"
     # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
     _agent_turn_stream: "Any"
@@ -283,6 +286,7 @@ class _ChatTurn:
     _pending_dir_tool: "dict[str, str]"
     _pending_input_digest: "dict[str, str]"
     _pending_tool_ids: "dict[str, PostToolIdentity]"
+    _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in

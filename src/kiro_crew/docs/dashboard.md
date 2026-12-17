@@ -39,6 +39,7 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Fork session**: fork a session into a new tab with full context carried over. On a sidebar row, choose **Fork chat** from its `⋮` menu or its right-click menu, or click the fork button that shows when you hover the row. The original session shows a "Forked into" line under the message the fork was made at, linking to the new session.
 - **Show or hide the side panel from the list**: on a desktop layout, clicking the row of the chat that is already open shows or hides its side panel, the same as ⌘\ (macOS) or Ctrl+\. A double-click on the title still renames the chat, and in Split View the click does nothing extra.
 - **Regenerate replies**: regenerate assistant replies with variant history navigation.
+- **Mark one reply as unread**: a finished agent reply's More menu and right-click menu have **Mark unread from here**, right after **Pin message**. It puts an Unread mark under that reply and lights the chat's unread dot. When you come back to the chat from another chat, it opens at the marked reply and clears the mark. The mark stays in this browser tab, as its **Only in this tab** tip says; nothing is sent to the gateway.
 - **Prompt history**: in an empty composer, ↑/↓ arrow keys navigate through previous prompts. Once the composer holds a draft (text or a paste chip), ↑ only moves the caret. To keep the arrow keys for moving the cursor only, turn off **Recall Sent Messages with Arrow Keys** under Settings → Chat → Composer.
 - **Prompt stash**: ⌘S (macOS) or Ctrl+S with a draft in the composer sets it aside and clears the composer; staged files and images go with it. In an empty composer the same key brings the only stashed draft back, or opens a list when there are several (↑/↓ move, Enter restores, Delete or Backspace discards, Esc closes). The **+** menu has **Stash draft** and **Restore stashed draft** too, on every device. Each chat keeps up to 10 stashed drafts in this browser, and they survive a reload.
 - **Tool purpose pills**: tool call labels show purpose text, persisted across reloads.
@@ -125,6 +126,7 @@ Terminal tabs in the chat side panel host a real shell (PTY) bound to the chat's
 | `resize` | client → server | `{cols, rows}` | Viewport size change |
 | `title` | server → client | `{text}` | Live tab title: foreground command name while one runs, else the shell cwd basename (polled ~1/s, pushed on change) |
 | `cwd` | server → client | `{path}` | The shell's full live working directory (same poll, pushed on change) |
+| `size` | server → client | `{cols, rows}` | The PTY's size, sent right before a reconnect replays the saved output; a tab that cannot measure itself yet (still opening, or hidden) resizes to it so the replay is drawn at that size |
 | `error` | server → client | `{message, code?}` | Session-level failure. `code: "displaced"` marks the one frame sent to a socket a newer connection has just replaced |
 | `pong` | server → client | — | Keepalive reply |
 

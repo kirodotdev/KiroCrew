@@ -279,6 +279,16 @@ def test_agent_started_processes_end_with_the_runtime() -> None:
     assert next(f for f in CRON_ADD_SCHEMA.fields if f.name == "timeout").max_val == 3600
 
 
+def test_the_scratch_rule_gives_the_powershell_spelling() -> None:
+    """PowerShell reads `$KIROCREW_SCRATCH` as an unset shell variable, so the
+    rule's `$KIROCREW_SCRATCH/<name>` commands land at the drive root there."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"Put scratch work in `\$KIROCREW_SCRATCH`, not `/tmp`\. "
+        r"In PowerShell, write `\$env:KIROCREW_SCRATCH`",
+    )
+
+
 def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None:
     """A session's sandbox masks every other session's scratch, so its git reads
     their live worktrees of a shared clone as prunable, and one

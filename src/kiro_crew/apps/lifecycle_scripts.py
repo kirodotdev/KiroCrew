@@ -22,7 +22,6 @@ prevent.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 from typing import Any
@@ -31,6 +30,7 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.execution import app_execution_denied
 from kiro_crew.apps.manager import apps_dir
 from kiro_crew.apps.registry import NATIVE_WINDOWS_HOOK_REFUSAL, minimal_env
+from kiro_crew.apps.registry_pipeline.checkout import _kill_process_group
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
     cgroup_scope_argv,
@@ -139,23 +139,8 @@ async def run_lifecycle_script(
             lines = output.split("\n")
             output = "\n".join(lines[-20:])
         except asyncio.TimeoutError:
-            try:
-                # killpg on POSIX, taskkill /T on Windows — via platform_compat.
-                # Async variant offloads the Windows taskkill spawn to
-                # subprocess_executor so this lifecycle-script timeout path
-                # never blocks the event loop on taskkill.exe. SIGTERM first so
-                # a script's cleanup trap can run.
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGTERM)
-            except OSError:
-                pass
-            # Bounded grace: drain pipes while the trap runs. communicate()
-            # returns once the child exits; a script that ignores the TERM
-            # outlives the grace and is escalated to a SIGKILL tree kill with
-            # a bounded, pipe-draining reap.
-            with contextlib.suppress(Exception, asyncio.TimeoutError):
-                await asyncio.wait_for(proc.communicate(), timeout=_TERM_GRACE_SECS)
-            if proc.returncode is None:
-                await platform_compat.kill_and_reap(proc)
+            # SIGTERM first so a cleanup trap can run, then SIGKILL what is left.
+            await _kill_process_group(proc, grace=_TERM_GRACE_SECS)
             return {"output": f"script timed out after {timeout}s", "failed": True}
         except asyncio.CancelledError:
             # The script runs in its own session, so once this coroutine stops

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import pinned_memory, resource_status
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ContextBuilder
@@ -72,7 +73,7 @@ def _write_config(home: Path, **memory_and_agent: object) -> None:
         data.setdefault(section, {})[field] = value
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _site_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

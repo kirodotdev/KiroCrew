@@ -3,6 +3,7 @@ import { isRelayCrewWindow } from '../utils/offlineReason'
 import { useEffect, useRef, useCallback } from 'react'
 import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
 import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
@@ -12,7 +13,7 @@ import { quietsWorkerNote } from './quietWorkerChats'
 import {
   fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
-  takeSideQueueEditForClose, abortActiveOlderFetch,
+  takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
 import { store } from '../store'
 import { TAB_ID } from '../api/tabId'
@@ -51,6 +52,7 @@ import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/f
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
+import { spawnApprovalParts } from '../utils/spawnApprovalText'
 import { SilenceWatchdog, type SilenceWatchdogHost } from '../utils/socketSilenceWatchdog'
 import { decodeFrame } from './websocket/frames'
 import { useStreamBuffers } from './websocket/streamBuffers'
@@ -85,6 +87,7 @@ import { emitAppReload, emitChannelEvent, emitComputerUseFrame, emitCronHistory,
 import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type ReconnectSnapshotWait } from './websocket/reconnectCatchUp'
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
+import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -256,6 +259,8 @@ export function useWebSocket() {
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
+      // Background-task updates missed while the socket was down are not replayed.
+      refetchAllBackgroundTasks(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -570,7 +575,8 @@ export function useWebSocket() {
               if (rid?.startsWith('spawn:')) {
                 if (data.slot) {
                   const agentId = rid.replace('spawn:', '')
-                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task: (data.tool as string || '').replace('spawn_run(', '').replace(/\)$/, ''), approval_id: rid }))
+                  const { task, reason } = spawnApprovalParts(data.tool as string || '')
+                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task, ...(reason ? { reason } : {}), approval_id: rid }))
                   if (target) dispatch(setSubagentApprovalTarget({ slot: data.slot, id: agentId, approval_target: target }))
                 }
               } else if (data.source !== 'subagent') {
@@ -1153,6 +1159,18 @@ export function useWebSocket() {
           }
           case 'heartbeat':
             break
+          case 'background_task_update':
+          case 'background_tasks_reset':
+          case 'background_wake_state':
+            applyBackgroundTaskMessage(queryClient, type, data)
+            break
+          case 'background_wake_turn':
+            // The rows the chat has now: the wake turn's are the ones after them.
+            applyBackgroundTaskMessage(queryClient, type, data, typeof data.slot === 'string' ? selectSlotMessages(store.getState(), data.slot) : [])
+            break
+          case 'background_wake_turn_end':
+            applyBackgroundTaskMessage(queryClient, type, data)
+            break
           case 'context_usage':
             dispatch(sseContextUsage(data as { slot: string; pct?: number; used_tokens?: number; window_tokens?: number; reset?: boolean }))
             break
@@ -1203,6 +1221,10 @@ export function useWebSocket() {
             if (data.slot) buffers.dropSlotChunks(data.slot)
             voice.speakTurnTail(data.slot)
             dispatch(sseChatMessage({ ...data, role: '_done' }))
+            // The turn ended: an announced wake turn is no longer running.
+            // `background_wake_turn_end` says so too, also on a queue hand-off
+            // that sends no `chat_done`.
+            clearWakeTurn(data.slot)
             turnCompletion.afterDone(data)
             voice.refreshAutoSpeakIfSilent(data.slot)
             break
@@ -1257,6 +1279,10 @@ export function useWebSocket() {
           case 'computer_use_live':
             // The desktop view's live stream state (owner sockets only).
             computerUseLiveStore.applyEvent(data)
+            break
+          case DESKTOP_AGENT_STATE_FRAME:
+            // The desktop agent's run and slot (owner sockets only).
+            handleDesktopAgentStateFrame(queryClient, data)
             break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store

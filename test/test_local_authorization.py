@@ -158,6 +158,20 @@ def test_a_token_is_refused_once_its_grant_is_revoked(store, clock):
     assert store.revoke_token("lr_unknown") is False  # an unknown token changes nothing
 
 
+def test_active_now_refuses_a_paused_an_app_off_and_a_revoked_grant(store, clock, monkeypatch):
+    grant_id = _tokens(store, clock)["grant_id"]
+    assert store.active_now(grant_id) is True
+    with monkeypatch.context() as patched:
+        patched.setattr(la, "_app_off", lambda grant: True)
+        assert store.active_now(grant_id) is False
+    assert store.update(grant_id, pause=True, bots=None, caller=SUBJECT) is not None
+    # Paused still works (it can refresh and be revoked), but may not act.
+    assert (store.works_now(grant_id), store.active_now(grant_id)) == (True, False)
+    assert store.stopped_in_memory(grant_id) is True
+    assert store.revoke_grant(grant_id, caller=SUBJECT) is True
+    assert store.active_now(grant_id) is False
+
+
 @pytest.mark.parametrize("operation", ["first_write", "revoke"])
 @pytest.mark.parametrize("fail_at", [None, "record_dir", "parent_dir"])
 def test_record_directory_sync_follows_write(

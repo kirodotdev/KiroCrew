@@ -65,6 +65,9 @@ export interface MeasureFarmProps {
   /** Rows currently mounted in the live window -- the ResizeObserver owns
    *  their heights; the farm must not offer a second opinion. */
   isMounted?: (index: number) => boolean
+  /** Rows close enough to the reader to measure now (default: every row).
+   *  Reach is contiguous around the reader, so the sweep stops at its edge. */
+  inReach?: (index: number) => boolean
   keyAt: (index: number) => string | null
   /** Write-back; returns false when identity moved and the write was dropped. */
   record: (index: number, key: string, px: number) => boolean
@@ -84,6 +87,7 @@ export function MeasureFarm({
   originIndex,
   isMeasured,
   isMounted,
+  inReach,
   keyAt,
   record,
   renderItem,
@@ -109,8 +113,8 @@ export function MeasureFarm({
   if (count > prevCountRef.current) appendedRef.current = { from: prevCountRef.current, at: Date.now() }
   prevCountRef.current = count
   // Live mirrors so the tick reads fresh values without re-arming the interval.
-  const liveRef = useRef({ enabled, paused, count, originIndex, isMeasured, isMounted, keyAt })
-  liveRef.current = { enabled, paused, count, originIndex, isMeasured, isMounted, keyAt }
+  const liveRef = useRef({ enabled, paused, count, originIndex, isMeasured, isMounted, inReach, keyAt })
+  liveRef.current = { enabled, paused, count, originIndex, isMeasured, isMounted, inReach, keyAt }
 
   // Idle detection: any scroll on the transcript marks it busy.
   useEffect(() => {
@@ -172,8 +176,10 @@ export function MeasureFarm({
       }
       const origin = Math.max(0, Math.min(live.count - 1, live.originIndex))
       // Above the reader first (that is where corrections hurt), then below.
-      for (let i = origin; i >= 0 && next.length < batchSize; i--) consider(i)
-      for (let i = origin + 1; i < live.count && next.length < batchSize; i++) consider(i)
+      // Both walks stop at the edge of reach: past it nothing is picked.
+      const near = live.inReach ?? (() => true)
+      for (let i = origin; i >= 0 && next.length < batchSize && near(i); i--) consider(i)
+      for (let i = origin + 1; i < live.count && next.length < batchSize && near(i); i++) consider(i)
       if (next.length > 0) setBatch(next)
     }, FARM_TICK_MS)
     return () => clearInterval(tick)

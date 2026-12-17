@@ -5,7 +5,7 @@ import { appPopoutPath, appPopoutRouteOf } from './appPopoutRoute'
 /**
  * Cross-window coordination for popped-out app pages.
  *
- * A "pop out" opens an app (a builtin like `/dev-fleet`, or an installed one at
+ * A "pop out" opens an app (a builtin like `/workflows`, or an installed one at
  * `/apps/<name>`) in a dedicated same-origin browser window under
  * `/popout/app/<route>`, so the user can keep chatting in the main window while
  * the app stays on screen. The window is its own JS context with its own store

@@ -1,0 +1,325 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { ExternalLink, Plus } from 'lucide-react'
+import { api } from '../../api/client'
+import type { BotChannelConnection, BotChannelSave, BotChannelsRead } from '../../api/client/agents'
+import { apiErrorCode } from '../../api/apiError'
+import { Btn, Input, PanelSectionHeader } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
+import { uiLocationCopies } from '../../guide/liveRegistry'
+import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_CHANNEL_SERVERS } from '../../utils/previewFlags'
+import { Row, RowGroup, RowIcon, RowText } from './profileRow'
+import { slackChannelCreateAppUrl } from './slackChannelManifest'
+
+type TFn = ReturnType<typeof useTranslation>['t']
+
+/** A chat user id's shape, as the fields' placeholder: an id, not copy. */
+const ID_EXAMPLE = 'U0123ABC'
+
+/** The chat apps the page can set up, with the tokens each takes, in row order.
+ *  The server's catalog (`kiro_crew/bot_channels.py`) is the authority; a type it
+ *  lists that this table does not know is not offered. */
+/** The scope Socket Mode needs on the app-level token, as SlackSetupWizard names it
+ *  (not imported: that would pull the whole wizard into this chunk). */
+const APP_TOKEN_SCOPE = 'connections:write'
+
+type TokenForm = { id: string; label: (t: TFn) => string; where: (t: TFn) => string; prefix: string }
+
+const CHANNEL_FORMS: Record<string, { label: (t: TFn) => string; tokens: TokenForm[]; createAppUrl?: (name: string) => string }> = {
+  slack: {
+    label: (t) => t('pages.membersPage.bot_channels_slack'),
+    createAppUrl: slackChannelCreateAppUrl,
+    // Where each token is found: the Slack setup wizard's own steps.
+    tokens: [
+      { id: 'bot_token', label: (t) => t('pages.membersPage.bot_channels_bot_token'), where: (t) => t('pages.settings.slackWizard.bot_token_body'), prefix: 'xoxb-' },
+      { id: 'app_token', label: (t) => t('pages.membersPage.bot_channels_app_token'), where: (t) => t('pages.settings.slackWizard.app_token_body', { scope: APP_TOKEN_SCOPE }), prefix: 'xapp-' },
+    ],
+  },
+}
+
+/** How often the group asks again while a connection waits for a restart. */
+const RESTART_POLL_MS = 15_000
+
+export const botChannelsQueryKey = (slug: string, member: string) => ['bot-channels', slug, member] as const
+
+/** A refusal's code, read as the field it names, in plain words. */
+function saveErrorText(e: unknown, t: TFn): string {
+  const code = apiErrorCode(e)
+  if (code === 'local_only') return t('pages.membersPage.bot_channels_err_local')
+  if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
+  if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
+  if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
+  return t('pages.membersPage.bot_channels_err_generic')
+}
+
+function statusLine(c: BotChannelConnection, t: TFn): string {
+  if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
+  if (!c.managed || !c.valid) return t('pages.membersPage.bot_channels_status_hand')
+  if (c.restart_needed) return t('pages.membersPage.bot_channels_status_restart')
+  return t('pages.membersPage.bot_channels_status_connected')
+}
+
+/**
+ * The Bot's Channels group on its Profile card, shown only while the
+ * Channel servers (Slack v2) Feature Preview is on and only to the owner.
+ * One row per connection (a door to its edit dialog) and one Connect row per
+ * chat app it does not have yet. Every change takes effect after a restart, so
+ * the group's caption says so, and each row says when it still waits for one.
+ * A hand-written `config.json` entry is listed, not edited.
+ */
+export default function BotChannelsSection({ slug, member, name }: { slug: string; member: string; name: string }) {
+  const on = usePreviewFlag(PREVIEW_CHANNEL_SERVERS)
+  const { t } = useTranslation()
+  const queryKey = botChannelsQueryKey(slug, member)
+  const read = useQuery({
+    queryKey,
+    queryFn: () => api.botChannels(slug, member),
+    enabled: on && !!slug && !!member,
+    retry: false,
+    // A connection waiting for a restart turns Connected when the host publishes
+    // its key file, which no event announces: ask again while one waits.
+    refetchInterval: (query) =>
+      query.state.data?.connections.some((c) => c.restart_needed) ? RESTART_POLL_MS : false,
+  })
+  const [editing, setEditing] = useState<{ kind: string; connection: BotChannelConnection | null } | null>(null)
+  if (!on || !slug || !member) return null
+  const connections = read.data?.connections ?? []
+  const offered = (read.data?.channel_types ?? []).filter(
+    (kind) => CHANNEL_FORMS[kind] && !connections.some((c) => c.channel_type === kind),
+  )
+  return (
+    <section className="flex flex-col gap-1.5" data-testid="bot-channels">
+      <PanelSectionHeader label={t('pages.membersPage.bot_channels_title')} className="px-1" />
+      <ErrorNotice
+        message={read.isError ? t('pages.membersPage.bot_channels_load_error') : null}
+        askAgent
+        testId="bot-channels-load-error"
+      />
+      {/* The channel host holds every message for a chat that trusts all tools, and
+          a Bot with no approval mode opens its chat in Trust: say so, and open the
+          Settings page on this card where that mode is changed. */}
+      <StatusNotice
+        message={read.data?.trust_holds_messages
+          ? t('pages.membersPage.bot_channels_trust_holds', { trust: t('components.approvalModePicker.trust_label') })
+          : null}
+        testId="bot-channels-trust-holds"
+        footer={
+          <Btn
+            className="mt-2"
+            onClick={() => uiLocationCopies('members.settings')[0]?.click()}
+            data-testid="bot-channels-open-settings"
+          >
+            {t('pages.membersPage.bot_channels_open_settings')}
+          </Btn>
+        }
+      />
+      {read.isSuccess && (
+        <RowGroup caption={t('pages.membersPage.bot_channels_restart_caption')} testId="bot-channels-group">
+          {connections.map((c) => {
+            const form = CHANNEL_FORMS[c.channel_type]
+            const label = form ? form.label(t) : c.channel_type
+            return c.managed && c.valid && form ? (
+              <Row
+                key={c.server}
+                icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
+                label={label}
+                sub={statusLine(c, t)}
+                onClick={() => setEditing({ kind: c.channel_type, connection: c })}
+                testId={`bot-channel-${c.channel_type}`}
+              />
+            ) : (
+              <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
+                <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
+                <RowText label={label} sub={statusLine(c, t)} />
+              </div>
+            )
+          })}
+          {offered.map((kind) => (
+            <Row
+              key={kind}
+              icon={<Plus size={16} />}
+              label={t('pages.membersPage.bot_channels_connect', { channel: CHANNEL_FORMS[kind].label(t) })}
+              onClick={() => setEditing({ kind, connection: null })}
+              testId={`bot-channel-connect-${kind}`}
+            />
+          ))}
+        </RowGroup>
+      )}
+      {editing && (
+        <BotChannelDialog
+          slug={slug}
+          member={member}
+          name={name}
+          kind={editing.kind}
+          connection={editing.connection}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+/** Split a typed list of member ids on commas and white space. */
+function senderList(text: string): string[] {
+  return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+}
+
+function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
+  slug: string
+  member: string
+  name: string
+  kind: string
+  connection: BotChannelConnection | null
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const form = CHANNEL_FORMS[kind]
+  const creating = connection === null
+  const [tokens, setTokens] = useState<Record<string, string>>({})
+  const [senders, setSenders] = useState((connection?.allow_senders ?? []).join(', '))
+  const [confirming, setConfirming] = useState(false)
+  const channel = form.label(t)
+  const settle = (data: BotChannelsRead) => {
+    queryClient.setQueryData(botChannelsQueryKey(slug, member), data)
+    onClose()
+  }
+  const save = useMutation({
+    mutationFn: (body: BotChannelSave) => api.saveBotChannel(slug, kind, body),
+    onSuccess: settle,
+  })
+  const remove = useMutation({
+    mutationFn: () => api.removeBotChannel(slug, kind, member),
+    onSuccess: settle,
+  })
+  const busy = save.isPending || remove.isPending
+  const missingToken = creating && form.tokens.some((f) => !(tokens[f.id] ?? '').trim())
+  const canSave = !busy && !missingToken && senderList(senders).length > 0
+  const submit = () => save.mutate({
+    member,
+    create: creating,
+    tokens: Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim())),
+    allow_senders: senderList(senders),
+  })
+  const error = save.error ?? remove.error
+  // Remove asks in this same dialog, as its second step: a second modal over a
+  // Radix dialog would sit outside the dialog's focus and pointer trap.
+  if (confirming) {
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose() }}>
+        <DialogContent maxWidth={460} data-testid="bot-channel-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('pages.membersPage.bot_channels_remove_title', { channel })}</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <p className="m-0 text-[13px] text-text">{t('pages.membersPage.bot_channels_remove_body', { name, channel, settings: t('nav.settings'), secrets: t('settings.tabs.secrets.label') })}</p>
+            <ErrorNotice
+              title={t('pages.membersPage.bot_channels_save_error')}
+              message={remove.error ? saveErrorText(remove.error, t) : null}
+              askAgent
+              testId="bot-channel-remove-error"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Btn disabled={busy} onClick={() => setConfirming(false)} data-testid="bot-channel-remove-back">{t('pages.membersPage.bot_channels_cancel')}</Btn>
+            <Btn danger busy={remove.isPending} onClick={() => remove.mutate()} data-testid="bot-channel-remove-confirm">
+              {t('pages.membersPage.bot_channels_remove')}
+            </Btn>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose() }}>
+      <DialogContent maxWidth={460} data-testid="bot-channel-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            {creating
+              ? t('pages.membersPage.bot_channels_dialog_add', { name, channel })
+              : t('pages.membersPage.bot_channels_dialog_edit', { channel })}
+          </DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => { e.preventDefault(); if (canSave) submit() }}
+            data-testid="bot-channel-form"
+          >
+            {creating && form.createAppUrl && (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_create_app_body', { channel })}</span>
+                <a
+                  href={form.createAppUrl(name)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium border border-accent bg-accent text-accent-fg hover:bg-accent-hover transition-all"
+                  data-testid="bot-channel-create-app"
+                >
+                  {t('pages.membersPage.bot_channels_create_app', { channel })} <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              </div>
+            )}
+            {form.tokens.map((f) => (
+              <label key={f.id} className="flex flex-col gap-1">
+                <span className="text-[13px] text-text">{f.label(t)}</span>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={tokens[f.id] ?? ''}
+                  placeholder={creating ? `${f.prefix}…` : t('pages.membersPage.bot_channels_token_kept')}
+                  aria-describedby={`bot-channel-${f.id}-hint`}
+                  onChange={(e) => { save.reset(); setTokens((prev) => ({ ...prev, [f.id]: e.target.value })) }}
+                  data-testid={`bot-channel-${f.id}`}
+                />
+                <span id={`bot-channel-${f.id}-hint`} className="text-[12px] text-muted">{f.where(t)}</span>
+              </label>
+            ))}
+            <label className="flex flex-col gap-1">
+              <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_senders')}</span>
+              <Input
+                value={senders}
+                spellCheck={false}
+                placeholder={ID_EXAMPLE}
+                aria-describedby="bot-channel-senders-hint"
+                onChange={(e) => { save.reset(); setSenders(e.target.value) }}
+                data-testid="bot-channel-allow_senders"
+              />
+              <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
+            </label>
+            {/* No hand-off: the tokens typed above live only in this dialog, and
+                the hand-off navigates to /chat and would discard them. */}
+            <ErrorNotice
+              title={t('pages.membersPage.bot_channels_save_error')}
+              message={error ? saveErrorText(error, t) : null}
+              askAgent={false}
+              testId="bot-channel-save-error"
+            />
+            <p className="m-0 text-[12px] text-muted">{t('pages.membersPage.bot_channels_restart_caption')}</p>
+          </form>
+        </DialogBody>
+        <DialogFooter>
+          {!creating && (
+            <Btn danger className="mr-auto" disabled={busy} onClick={() => setConfirming(true)} data-testid="bot-channel-remove">
+              {t('pages.membersPage.bot_channels_remove')}
+            </Btn>
+          )}
+          {/* Two buttons per row: editing has Remove beside Save, and the dialog's
+              own close button cancels. */}
+          {creating && (
+            <Btn disabled={busy} onClick={onClose} data-testid="bot-channel-cancel">{t('pages.membersPage.bot_channels_cancel')}</Btn>
+          )}
+          <Btn primary busy={save.isPending} disabled={!canSave} onClick={submit} data-testid="bot-channel-save">
+            {t('pages.membersPage.bot_channels_save')}
+          </Btn>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

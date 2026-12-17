@@ -6,8 +6,9 @@ scheduled agent turn starts; an expired answer leaves the run unstarted (retaine
 not counted) and tells the owner the edition's remedy, once per wait: a one-shot
 retried on every timer pass is told once and writes one history row, a recurring
 message job is told and writes a row at each held slot a day apart, and a Bot's
-tick writes no row. The public default answers ``None``, so every run starts as
-before.
+tick writes no row. Each held run that writes a row also logs one WARNING line, the
+gateway's default log level. The public default answers ``None``, so every run starts
+as before.
 
 The callback is the real one ``_init_cron`` builds; only the fire-time gate's pool
 and the turn itself (session acquire, stream) are stand-ins, and the cron service
@@ -19,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import logging
 import threading
 from typing import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -137,6 +139,16 @@ async def _fire(gw, job, *, trigger: str = "scheduled"):
 
 def _told(gw) -> int:
     return sum(_REMEDY in str(call.args[2]) for call in gw.dashboard_state.notify.call_args_list)
+
+
+def _warned(caplog, job_id: str) -> int:
+    """The gateway's WARNING lines for *job_id*: one per held run that writes a history row."""
+    return sum(
+        r.name == gateway_module.logger.name
+        and r.levelno == logging.WARNING
+        and f"({job_id}): the host sign-in expired" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 @contextlib.contextmanager
@@ -352,10 +364,11 @@ async def _timer_pass(svc, job_id: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_waiting_one_shot_writes_one_history_row_over_many_passes(
-    install_identity, tmp_path
+    install_identity, tmp_path, caplog
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -376,14 +389,17 @@ async def test_a_waiting_one_shot_writes_one_history_row_over_many_passes(
     assert kept is not None and kept.enabled
     assert kept.consecutive_failures == 0
     assert _told(gw) == 1
+    # The log says it as often as the history does, not on every timer pass.
+    assert _warned(caplog, job.id) == total
 
 
 @pytest.mark.asyncio
 async def test_a_recurring_job_held_two_nights_running_is_told_and_recorded_twice(
-    install_identity, tmp_path
+    install_identity, tmp_path, caplog
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -404,6 +420,7 @@ async def test_a_recurring_job_held_two_nights_running_is_told_and_recorded_twic
     kept = svc.get_job(job.id)
     assert kept.enabled and kept.consecutive_failures == 0
     assert _told(gw) == 2
+    assert _warned(caplog, job.id) == total
 
 
 @pytest.mark.asyncio
@@ -433,10 +450,11 @@ async def test_a_short_job_bounds_the_probe_by_its_own_budget(install_identity) 
     [("stale-wake", 600, 1), ("goal check-in", _DAY_SECS, 2)],
 )
 async def test_a_waiting_bot_tick_writes_no_history_row(
-    install_identity, tmp_path, kind, every_secs, told
+    install_identity, tmp_path, caplog, kind, every_secs, told
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -453,6 +471,7 @@ async def test_a_waiting_bot_tick_writes_no_history_row(
     fire.assert_not_awaited()
     assert (await svc._history.get_job_history(job.id))[1] == 0
     assert _told(gw) == told
+    assert _warned(caplog, job.id) == 0
 
 
 _HOUR_SECS = 3600

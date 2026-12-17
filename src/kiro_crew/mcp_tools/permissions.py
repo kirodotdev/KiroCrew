@@ -25,7 +25,7 @@ from kiro_crew.mcp_tools.catalog.permissions import (  # noqa: F401
 )
 
 _TIMEOUT_S = 60.0
-_FIELDS = ("action", "person", "role", "line", "replaces", "covered_by")
+_FIELDS = ("action", "person", "role", "line", "replaces", "covered_by", "items")
 
 
 def permissions(name: str, args: dict[str, Any]) -> str:

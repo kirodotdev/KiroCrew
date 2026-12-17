@@ -87,7 +87,7 @@ def test_a_failed_injection_is_recorded_and_named_in_the_note(monkeypatch) -> No
     ts = _truststore(ssl.SSLContext)
     ts.inject_into_ssl = MagicMock(side_effect=RuntimeError("boom"))
     monkeypatch.setattr(_ssl_compat, "truststore", ts)
-    assert _ssl_compat._inject_macos_system_trust() is False
+    assert _ssl_compat._inject_system_trust() is False
     note = _ssl_compat.system_trust_note()
     assert note is not None and "RuntimeError: boom" in note and "kirocrew doctor" in note
 
@@ -95,7 +95,7 @@ def test_a_failed_injection_is_recorded_and_named_in_the_note(monkeypatch) -> No
 def test_a_missing_truststore_is_recorded(monkeypatch) -> None:
     monkeypatch.setattr(_ssl_compat, "truststore", None)
     monkeypatch.setattr(_ssl_compat, "_TRUSTSTORE_IMPORT_ERROR", "No module named 'truststore'")
-    _ssl_compat._inject_macos_system_trust()
+    _ssl_compat._inject_system_trust()
     state, detail = _ssl_compat.macos_trust_state()
     assert state == _ssl_compat.TRUST_FALLBACK and "No module named" in detail
 
@@ -130,7 +130,7 @@ def test_a_built_context_clears_the_note_after_a_failed_startup_patch(monkeypatc
     ts = _truststore(ssl.SSLContext)
     ts.inject_into_ssl = MagicMock(side_effect=RuntimeError("boom"))
     monkeypatch.setattr(_ssl_compat, "truststore", ts)
-    _ssl_compat._inject_macos_system_trust()
+    _ssl_compat._inject_system_trust()
     _ssl_compat.system_trust_context()
     assert _ssl_compat.macos_trust_state() == (_ssl_compat.TRUST_SYSTEM, "")
     assert _ssl_compat.system_trust_note() is None

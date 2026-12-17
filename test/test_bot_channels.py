@@ -1,0 +1,511 @@
+"""A Bot's channel connections from the Bots page (``/api/members/{slug}/channels``).
+
+The catalog builds a ``channel_servers.servers`` entry the host's own parser accepts,
+tokens go to the vault and never come back, and the gateway gives a Bot-named entry
+to that Bot's chat (``channel_host.bot_grant``). Spec: channel-host.md, "The Bots page".
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew import bot_channels
+from kiro_crew.channel_host import bot_grant
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec, entry_fingerprint, parse_server
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_path
+
+MOMO = "momo"
+BOT_TOKEN = "xoxb-test-bot"
+APP_TOKEN = "xapp-test-app"
+OWNER = "W0177LYHHB9"
+#: An absolute interpreter path on every OS: an entry's command[0] must be one.
+PY = sys.executable
+
+
+def _request(**over):
+    body = {
+        "tokens": {"bot_token": BOT_TOKEN, "app_token": APP_TOKEN},
+        "allow_senders": [OWNER],
+    }
+    body.update(over)
+    return body
+
+
+def _entry(*, now=5.0, rev="r1", current=None, python="", **over):
+    creating = current is None
+    parsed = bot_channels.parse_request("slack", _request(**over), creating=creating)
+    return bot_channels.build_entry(
+        "slack", MOMO, MOMO, parsed, now=now, rev=rev, current=current, python=python
+    )
+
+
+def _key_file(root, server="slack-momo", bot=MOMO):
+    path = root / "keys" / server / f"{bot}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"url": "http://127.0.0.1:1", "key": "k"}), encoding="utf-8")
+
+
+class TestCatalog:
+    def test_the_entry_passes_the_hosts_parser_and_names_the_bot(self):
+        spec = parse_server("slack-momo", _entry(python=PY))
+        assert spec is not None
+        assert spec.channel_type == "slack"
+        assert spec.bots == (BotSpec(MOMO, "", (OWNER,), MOMO),)
+        assert spec.command == (PY, "-P", "-m", "kirocrew_channel_slack")
+
+    def test_the_entry_holds_this_saves_references_never_a_token(self):
+        entry = _entry()
+        text = json.dumps(entry)
+        assert BOT_TOKEN not in text and APP_TOKEN not in text
+        assert entry["env"]["SLACK_BOT_TOKEN"] == "secret://channel-slack-momo-bot_token-r1"
+        assert entry["env"]["SLACK_APP_TOKEN"] == "secret://channel-slack-momo-app_token-r1"
+        # The server reads the bot's own user id from auth.test.
+        assert "SLACK_BOT_USER_ID" not in entry["env"]
+
+    def test_an_edit_keeps_the_reference_of_a_token_left_out(self):
+        first = _entry(rev="r1")
+        edit = _entry(rev="r2", current=first, tokens={"app_token": "xapp-new"})
+        assert edit["env"]["SLACK_BOT_TOKEN"] == "secret://channel-slack-momo-bot_token-r1"
+        assert edit["env"]["SLACK_APP_TOKEN"] == "secret://channel-slack-momo-app_token-r2"
+
+    def test_an_edit_with_no_stored_token_to_keep_is_refused(self):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(current={"env": {}}, tokens={})
+        assert caught.value.code == "missing_bot_token"
+
+    @pytest.mark.parametrize(
+        ("over", "code"),
+        [
+            ({"tokens": {"bot_token": BOT_TOKEN}}, "missing_app_token"),
+            ({"tokens": {"bot_token": "xapp-wrong", "app_token": APP_TOKEN}}, "invalid_bot_token"),
+            ({"tokens": {"bot_token": "xoxb-a b", "app_token": APP_TOKEN}}, "invalid_bot_token"),
+            ({"tokens": "x"}, "invalid_tokens"),
+            ({"allow_senders": []}, "missing_allow_senders"),
+            ({"allow_senders": ["not an id"]}, "invalid_allow_senders"),
+        ],
+    )
+    def test_a_bad_request_is_refused_by_field(self, over, code):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request("slack", _request(**over), creating=True)
+        assert caught.value.code == code
+        assert BOT_TOKEN not in str(caught.value)
+
+    def test_an_edit_may_leave_the_tokens_out(self):
+        parsed = bot_channels.parse_request("slack", _request(tokens={}), creating=False)
+        assert parsed["tokens"] == {}
+
+    def test_an_unknown_channel_type_is_refused(self):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request("telegram", _request(), creating=True)
+        assert caught.value.code == "unknown_channel_type"
+
+    def test_the_read_says_whether_a_token_is_stored_and_never_returns_one(self, tmp_path):
+        rows = bot_channels.connections_for({"slack-momo": _entry()}, MOMO, MOMO, tmp_path, {})
+        assert rows == [
+            {
+                "server": "slack-momo",
+                "channel_type": "slack",
+                "managed": True,
+                "valid": True,
+                "allow_senders": [OWNER],
+                "denied": False,
+                "restart_needed": True,
+                "has_bot_token": True,
+                "has_app_token": True,
+            }
+        ]
+
+    def test_restart_needed_follows_the_entry_the_host_runs(self, tmp_path):
+        running = _entry(now=10.0)
+        _key_file(tmp_path)
+        applied = {"slack-momo": entry_fingerprint(running)}
+        row = bot_channels.connections_for({"slack-momo": running}, MOMO, MOMO, tmp_path, applied)[
+            0
+        ]
+        assert row["restart_needed"] is False
+        # Edited since the host started (a save while the gateway was starting
+        # included): a respawn rewrites the key file, but the host still runs the
+        # entry it started with, so the restart is still needed.
+        edited = _entry(now=5.0, current=running, tokens={}, allow_senders=[OWNER, "U0ABC"])
+        row = bot_channels.connections_for({"slack-momo": edited}, MOMO, MOMO, tmp_path, applied)[0]
+        assert row["restart_needed"] is True
+
+    def test_an_entry_the_policy_denied_never_asks_for_a_restart(self, tmp_path):
+        # No restart starts it while the channels policy denies it, so the row
+        # says it is denied instead of asking for one.
+        servers = {"slack-momo": _entry()}
+        row = bot_channels.connections_for(
+            servers, MOMO, MOMO, tmp_path, {}, frozenset({"slack-momo"})
+        )[0]
+        assert row["denied"] is True and row["restart_needed"] is False
+
+    def test_restart_needed_while_no_key_file_exists(self, tmp_path):
+        entry = _entry()
+        applied = {"slack-momo": entry_fingerprint(entry)}
+        row = bot_channels.connections_for({"slack-momo": entry}, MOMO, MOMO, tmp_path, applied)[0]
+        assert row["restart_needed"] is True
+
+    def test_a_hand_written_grant_with_a_bad_sender_list_is_still_listed(self, tmp_path):
+        hand = {"command": [PY], "bots": {"b": {"bot": MOMO, "allow_senders": None}}}
+        row = bot_channels.connections_for({"mine": hand}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["allow_senders"] == [] and row["valid"] is False
+
+    def test_a_hand_written_entry_is_listed_as_not_managed(self, tmp_path):
+        hand = {"command": [PY], "bots": {"b": {"bot": MOMO, "allow_senders": []}}}
+        row = bot_channels.connections_for({"mine": hand}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["managed"] is False
+
+
+class TestSettings:
+    def test_a_bot_entry_may_name_a_bot_instead_of_a_session(self):
+        spec = parse_server("s", {"command": [PY], "bots": {"b": {"bot": MOMO}}})
+        assert spec is not None and spec.bots[0].crew_bot == MOMO
+
+    def test_a_bot_entry_naming_both_is_skipped(self):
+        spec = parse_server(
+            "s", {"command": [PY], "bots": {"b": {"bot": MOMO, "session": "dashboard:x"}}}
+        )
+        assert spec is not None and spec.bots == ()
+
+    def test_a_bot_entry_naming_neither_is_skipped(self):
+        spec = parse_server("s", {"command": [PY], "bots": {"b": {}}})
+        assert spec is not None and spec.bots == ()
+
+
+def _cfg(previews: dict | None = None, servers: dict | None = None):
+    return SimpleNamespace(
+        agents={MOMO: object()},
+        channel_servers=SimpleNamespace(servers=servers or {}),
+        dashboard=SimpleNamespace(feature_previews=previews or {}),
+    )
+
+
+class TestGrant:
+    def _servers(self):
+        return {"slack-momo": _entry(now=1.0)}
+
+    def test_nothing_is_mounted_while_no_host_runs(self):
+        # The live config's grant is not enough: no host runs to answer the facade.
+        with patch("kiro_crew.channel_host.boot.host_grants", {}):
+            assert bot_grant.granted_servers(MOMO) == {}
+
+    def test_the_facade_is_mounted_from_the_running_hosts_grants_for_that_bot_only(self):
+        spec = parse_server("slack-momo", self._servers()["slack-momo"])
+        assert spec is not None
+        grants = bot_grant.grant_facades([spec], "/h")
+        assert list(grants) == [MOMO]
+        with patch("kiro_crew.channel_host.boot.host_grants", grants):
+            mounted = bot_grant.granted_servers(MOMO)
+            # Matched by the exact Bot name, never a slug two names may share.
+            other = bot_grant.granted_servers("Momo")
+        assert list(mounted) == ["slack"]
+        assert mounted["slack"]["args"][-4:] == ["--server", "slack-momo", "--bot", MOMO]
+        assert BOT_TOKEN not in json.dumps(mounted)
+        assert other == {}
+
+    def test_a_slug_bound_to_another_bot_gives_no_chat(self):
+        cfg = _cfg()
+        cfg.agents["Other"] = object()
+        with (
+            patch("kiro_crew.members.member_slug", return_value=MOMO),
+            patch(
+                "kiro_crew.members.read_dm_binding",
+                return_value={"member": "Other", "slot_key": "member-momo"},
+            ),
+        ):
+            assert bot_grant._bot_chat_session(cfg, MOMO) is None
+            assert bot_grant._bot_chat_session(cfg, "Other") == "dashboard:member-momo"
+
+    def test_the_grant_is_added_after_the_app_servers_and_a_same_name_server_wins(self):
+        facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
+        spec = {"mcpServers": {"kiro": {"command": "k"}}, "tools": ["@kiro"]}
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={"slack": facade}),
+        ):
+            out = bot_grant.with_granted_servers(spec, "dashboard:member-momo")
+            taken = bot_grant.with_granted_servers(
+                {"mcpServers": {"slack": {"command": "mine"}}}, "dashboard:member-momo"
+            )
+        assert out["mcpServers"]["slack"] == facade and out["tools"] == ["@kiro", "@slack"]
+        assert spec["mcpServers"] == {"kiro": {"command": "k"}}
+        assert taken["mcpServers"]["slack"] == {"command": "mine"}
+
+    def test_an_app_change_does_not_see_the_grant(self):
+        # The grant never enters the app-server record, so a reconcile after an
+        # app change cannot read it as taken away and reset the Bot's chat.
+        from kiro_crew import bot_chat_app_tools as tools_mod
+
+        facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={"slack": facade}),
+            patch.object(tools_mod, "bot_servers", return_value={}),
+        ):
+            key = "dashboard:member-momo"
+            try:
+                out = bot_grant.bot_chat_spec({"mcpServers": {}}, key)
+                offered = tools_mod._OFFERED.get(MOMO, ({}, {}))[0]
+            finally:
+                tools_mod._OFFERED.pop(MOMO, None)
+                tools_mod._PROJECTION_EPOCH.pop(key, None)
+                tools_mod._PROJECTION_SLUGS.pop(key, None)
+        assert "slack" in out["mcpServers"] and "slack" not in offered
+
+    def test_a_grant_resolves_to_the_bots_own_chat(self):
+        spec = ServerSpec("s", (PY,), {}, "a", (BotSpec(MOMO, "", (), MOMO),))
+        with patch.object(bot_grant, "_bot_chat_session", return_value="dashboard:member-momo"):
+            out = bot_grant.resolve_grants([spec], _cfg())
+        assert out[0].bots[0].session == "dashboard:member-momo"
+
+    def test_a_grant_naming_no_bot_is_dropped(self):
+        spec = ServerSpec("s", (PY,), {}, "a", (BotSpec(MOMO, "", (), "ghost"),))
+        out = bot_grant.resolve_grants([spec], _cfg())
+        assert out[0].bots == ()
+
+
+def _app() -> web.Application:
+    from kiro_crew.dashboard.handlers import bot_channels as route
+
+    @web.middleware
+    async def _auth(request: web.Request, handler):
+        if "app" not in request:
+            request["app"] = ""
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth])
+    route.register(app)
+    return app
+
+
+def _route_cfg(preview: bool = True) -> KiroCrewConfig:
+    cfg = KiroCrewConfig.load()
+    cfg.agents = {MOMO: KiroCrewAgentConfig(kiro_agent="kirocrew", description="Momo")}
+    cfg.dashboard.feature_previews = {"channel_servers": preview}
+    return cfg
+
+
+class _Vault:
+    def __init__(self, _home):
+        pass
+
+    store: dict[str, str] = {}
+
+    async def set_item_with_revision(self, name, _type, fields):
+        _Vault.store[name] = fields["value"]
+        return "r"
+
+    def list_names(self):
+        return list(_Vault.store)
+
+    async def delete(self, name):
+        _Vault.store.pop(name, None)
+
+
+def _patches(*, owner: bool = True, local: bool = True, preview: bool = True):
+    def answer(*_args):
+        return None if owner else web.json_response({"error": "owner only"}, status=403)
+
+    mod = "kiro_crew.dashboard.handlers.bot_channels"
+    cfg = _route_cfg(preview)
+
+    def load():
+        # Re-read the servers section from disk, as the real load would.
+        data = json.loads(config_path().read_text()) if config_path().exists() else {}
+        cfg.channel_servers.servers = (data.get("channel_servers") or {}).get("servers") or {}
+        return cfg
+
+    return [
+        patch(f"{mod}.require_owner_dashboard_request", new=AsyncMock(side_effect=answer)),
+        patch(f"{mod}.is_direct_local_request", return_value=local),
+        patch(f"{mod}.KiroCrewConfig.load", side_effect=load),
+        patch("kiro_crew.secrets.SecretVault", _Vault),
+    ]
+
+
+class _Patched:
+    def __init__(self, **kw):
+        self._ps = _patches(**kw)
+
+    def __enter__(self):
+        for p in self._ps:
+            p.start()
+        _Vault.store = {}
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self._ps):
+            p.stop()
+
+
+class TestTrustHold:
+    """The host holds every message for a chat that trusts all tools; the page says so."""
+
+    def _ask(self, approval_mode: str, *, binding=None, slots=None):
+        from kiro_crew.dashboard.handlers import bot_channels as route
+
+        cfg = SimpleNamespace(agents={MOMO: SimpleNamespace(approval_mode=approval_mode)})
+        state = SimpleNamespace(_slots=slots or {})
+        with patch("kiro_crew.members.read_dm_binding", return_value=binding):
+            return route._chat_trusts_all_tools(state, cfg, MOMO, MOMO)
+
+    def test_a_bot_with_no_approval_mode_opens_in_trust_and_is_held(self):
+        assert self._ask("") is True
+
+    def test_a_bot_set_to_ask_is_not_held(self):
+        assert self._ask("normal") is False
+
+    def test_the_open_chat_answers_over_the_record(self):
+        binding = {"member": MOMO, "slot_key": "member-momo"}
+        trusted = SimpleNamespace(_trust=True)
+        asks = SimpleNamespace(_trust=False)
+        assert self._ask("normal", binding=binding, slots={"member-momo": trusted}) is True
+        assert self._ask("", binding=binding, slots={"member-momo": asks}) is False
+
+
+class TestRoute:
+    @pytest.mark.asyncio
+    async def test_add_read_edit_remove(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                body = await put.json()
+                assert put.status == 200, body
+                assert sorted(_Vault.store.values()) == sorted([BOT_TOKEN, APP_TOKEN])
+                assert all(n.startswith("channel-slack-momo-") for n in _Vault.store)
+                first_names = dict(_Vault.store)
+                on_disk = config_path().read_text()
+                assert BOT_TOKEN not in on_disk and APP_TOKEN not in on_disk
+                got = await (await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")).json()
+                assert BOT_TOKEN not in json.dumps(got)
+                assert got["preview"] is True
+                assert got["connections"][0]["restart_needed"] is True
+                # The test Bot names no approval mode, so its chat opens in Trust.
+                assert got["trust_holds_messages"] is True
+                edit = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, **_request(tokens={}, allow_senders=[OWNER, "U0ABC"])},
+                )
+                assert edit.status == 200
+                assert _Vault.store == first_names
+                rotate = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, **_request(tokens={"bot_token": "xoxb-new"})},
+                )
+                assert rotate.status == 200
+                # The new token is stored under a new name beside the old one.
+                assert sorted(_Vault.store.values()) == sorted([BOT_TOKEN, "xoxb-new", APP_TOKEN])
+                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert gone.status == 200
+                assert (await gone.json())["connections"] == []
+        # No token is deleted: a running server or a hand-written entry may still
+        # reference one, and the owner removes them under Settings > Secrets.
+        assert len(_Vault.store) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_save_refused_at_the_config_floor_leaves_no_tokens(self):
+        from kiro_crew.config.loader_document import PendingEditBlocksSave
+
+        def refuse(*_args, **_kwargs):
+            raise PendingEditBlocksSave("config.json")
+
+        with _Patched(), patch("kiro_crew.config.loader.update_config_locked", refuse):
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert resp.status == 409
+                assert (await resp.json())["code"] == PendingEditBlocksSave.code
+        assert _Vault.store == {}
+
+    @pytest.mark.asyncio
+    async def test_a_second_add_is_refused(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                body = {"member": MOMO, "create": True, **_request()}
+                first = await client.put(f"/api/members/{MOMO}/channels/slack", json=body)
+                stored = dict(_Vault.store)
+                other = {
+                    **body,
+                    "tokens": {"bot_token": "xoxb-other", "app_token": "xapp-other"},
+                }
+                second = await client.put(f"/api/members/{MOMO}/channels/slack", json=other)
+                assert first.status == 200
+                assert second.status == 409 and (await second.json())["code"] == "exists"
+        # The refused save neither replaced the working tokens nor left its own.
+        assert _Vault.store == stored
+
+    @pytest.mark.asyncio
+    async def test_a_hand_written_entry_is_not_overwritten(self):
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        hand = {"command": [PY], "bots": {MOMO: {"bot": MOMO}}}
+        config_path().write_text(json.dumps({"channel_servers": {"servers": {"slack-momo": hand}}}))
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert resp.status == 409 and (await resp.json())["code"] == "not_managed"
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack", json={"member": MOMO, **_request()}
+                )
+                assert put.status == 409 and (await put.json())["code"] == "not_managed"
+                assert _Vault.store == {}
+        stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
+        assert stored["slack-momo"] == hand
+
+    @pytest.mark.asyncio
+    async def test_a_remote_write_is_refused_and_nothing_is_stored(self):
+        with _Patched(local=False):
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert resp.status == 403 and (await resp.json())["code"] == "local_only"
+        assert _Vault.store == {}
+
+    @pytest.mark.asyncio
+    async def test_a_non_owner_can_neither_read_nor_write(self):
+        with _Patched(owner=False):
+            async with TestClient(TestServer(_app())) as client:
+                got = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+        assert got.status == 403 and put.status == 403
+        assert _Vault.store == {}
+
+    @pytest.mark.asyncio
+    async def test_a_write_with_the_preview_off_is_refused(self):
+        with _Patched(preview=False):
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert resp.status == 409 and (await resp.json())["code"] == "preview_off"
+        assert _Vault.store == {}
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_bot_is_refused(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.get(f"/api/members/{MOMO}/channels?member=ghost")
+                assert resp.status == 404

@@ -1,11 +1,12 @@
 """The shutdown signal handlers and the bounded exit in ``gateway_runtime/exit_path.py``.
 
-``_install_shutdown_signal_handlers`` puts one handler on SIGINT and SIGTERM. The
-first signal cancels any wheel apply in flight and sets the shared shutdown event;
+``_install_shutdown_signal_handlers`` puts one handler on SIGINT, SIGTERM and, while
+it is at its default, SIGHUP. The first signal cancels any wheel apply in flight and
+sets the shared shutdown event;
 the second claims the exit and hands it to one non-daemon ``kc-force-exit``
 thread, which drains the SEL audit queue, reaps orphaned sessions, drains the
-member event log, drains SEL again and then the ``gateway.log`` queue, none of
-which may stop the exit by raising. These tests capture the installed handler and
+session's log, queued trace spans and the member event log, drains SEL again and
+then the ``gateway.log`` queue, none of which may stop the exit by raising. These tests capture the installed handler and
 drive each path with every effect replaced, joining that thread. ``_shutdown_and_exit``
 runs every drain and exits once even when the graceful teardown and the drains
 fail, and parks instead once a force exit is claimed; ``os._exit`` is replaced,
@@ -15,7 +16,6 @@ so the test process never exits.
 from __future__ import annotations
 
 import asyncio
-import errno
 import functools
 import io
 import signal
@@ -28,13 +28,16 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_gateway_helpers import _HungUpTerminal
 
 from kiro_crew import cli as cli_mod
 from kiro_crew import eventlog_hooks
 from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
+from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.tracing import provider as tracing_provider
 
 
 @pytest.fixture
@@ -44,6 +47,7 @@ def seams(monkeypatch: pytest.MonkeyPatch):
         event=MagicMock(name="shutdown_event"),
         cleanup=MagicMock(name="cleanup_orphaned_sessions"),
         drain=MagicMock(name="drain_for_shutdown"),
+        session_log=MagicMock(name="crew_log drain_for_shutdown"),
         stop_log=MagicMock(name="_stop_log_queue_listener"),
         flush=MagicMock(name="flush_audit_queue"),
     )
@@ -52,6 +56,7 @@ def seams(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(gw, "flush_audit_queue", found.flush)
     monkeypatch.setattr(session_mod, "cleanup_orphaned_sessions", found.cleanup)
     monkeypatch.setattr(eventlog_hooks, "drain_for_shutdown", found.drain)
+    monkeypatch.setattr(crew_log_emit, "drain_for_shutdown", found.session_log)
     monkeypatch.setattr(cli_mod, "_stop_log_queue_listener", found.stop_log)
     # The real threading module, with every thread and timer the handler starts
     # recorded: the force-exit thread can finish before a test could find it by
@@ -84,8 +89,19 @@ def seams(monkeypatch: pytest.MonkeyPatch):
             thread.join(5.0)
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, orch: Any = None) -> dict[Any, Any]:
-    """Install the handlers on the running loop and return them by signal."""
+#: Windows has no SIGHUP, and there the install handles SIGINT and SIGTERM only.
+_HANGUP = getattr(signal, "SIGHUP", None)
+_needs_sighup = pytest.mark.skipif(_HANGUP is None, reason="Windows has no SIGHUP")
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, orch: Any = None, *, hangup: Any = signal.SIG_DFL
+) -> dict[Any, Any]:
+    """Install the handlers on the running loop and return them by signal.
+
+    *hangup* is the SIGHUP disposition the install reads: ``SIG_DFL`` for a gateway
+    started in the foreground, ``SIG_IGN`` for one started under ``nohup``.
+    """
     handlers: dict[Any, Any] = {}
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(
@@ -95,7 +111,15 @@ def _install(monkeypatch: pytest.MonkeyPatch, orch: Any = None) -> dict[Any, Any
     )
     if orch is None:
         orch = gw.GatewayOrchestrator.__new__(gw.GatewayOrchestrator)
-    orch._install_shutdown_signal_handlers()
+    real_getsignal = signal.getsignal
+    # Process-wide, so it ends with the install, its only reader here.
+    with pytest.MonkeyPatch.context() as during_install:
+        during_install.setattr(
+            signal,
+            "getsignal",
+            lambda signum: hangup if signum == _HANGUP else real_getsignal(signum),
+        )
+        orch._install_shutdown_signal_handlers()
     return handlers
 
 
@@ -115,12 +139,46 @@ def _join_force_exit(seams: SimpleNamespace) -> threading.Thread:
 
 
 @pytest.mark.asyncio
-async def test_both_signals_share_one_handler(monkeypatch, seams) -> None:
+async def test_every_stop_signal_shares_one_handler(monkeypatch, seams) -> None:
     handlers = _install(monkeypatch)
+    stops = {signal.SIGINT, signal.SIGTERM} | ({_HANGUP} if _HANGUP is not None else set())
+    assert set(handlers) == stops
+    assert {handler.func for handler in handlers.values()} == {handlers[signal.SIGINT].func}
+    for sig, handler in handlers.items():
+        assert handler.args == (sig,)
+
+
+@_needs_sighup
+@pytest.mark.asyncio
+async def test_an_inherited_hangup_ignore_is_kept(monkeypatch, seams) -> None:
+    """Started under ``nohup``, a hangup leaves the gateway running."""
+    handlers = _install(monkeypatch, hangup=signal.SIG_IGN)
     assert set(handlers) == {signal.SIGINT, signal.SIGTERM}
-    assert handlers[signal.SIGINT].func is handlers[signal.SIGTERM].func
-    assert handlers[signal.SIGINT].args == (signal.SIGINT,)
-    assert handlers[signal.SIGTERM].args == (signal.SIGTERM,)
+
+
+@_needs_sighup
+@pytest.mark.asyncio
+async def test_a_hangup_stops_like_sigterm_and_a_repeat_is_ignored(monkeypatch, seams) -> None:
+    """A closed terminal or a killed tmux session runs the graceful stop. The hangup
+    is not a Ctrl+C the user chose, and the second one the shell's exit delivers
+    must not turn it into a force exit."""
+    event = threading.Event()
+    monkeypatch.setattr(gw, "shutdown_event", event)
+    log = MagicMock(name="logger")
+    monkeypatch.setattr(gw, "logger", log)
+    orch = gw.GatewayOrchestrator.__new__(gw.GatewayOrchestrator)
+    handlers = _install(monkeypatch, orch)
+    assert _HANGUP in handlers
+
+    handlers[_HANGUP]()
+    assert event.is_set()
+    handlers[_HANGUP]()
+
+    assert not orch._force_exit_claimed.is_set()
+    assert seams.threads == [] and seams.timers == []
+    seams.compat.hard_exit.assert_not_called()
+    log.warning.assert_called_once()
+    assert "SIGHUP" in log.warning.call_args.args
 
 
 @pytest.mark.asyncio
@@ -211,9 +269,10 @@ async def test_a_second_signal_drains_the_audit_tail_and_force_exits(
     monkeypatch, seams, capsys
 ) -> None:
     """The queued SEL tail is drained before the exit -- once before the orphan
-    sweep and once more before the gateway.log tail -- and every drain runs on
-    the dedicated non-daemon thread, not on the loop thread that runs the
-    signal handler."""
+    sweep and once more before the gateway.log tail -- and so are the session's
+    log, trace spans and the member event log, the writes the graceful exit drains.
+    Every drain runs on the dedicated non-daemon thread, not on the loop thread
+    that runs the signal handler."""
     order: list[tuple[str, int]] = []
 
     def _record(name: str) -> Any:
@@ -222,6 +281,10 @@ async def test_a_second_signal_drains_the_audit_tail_and_force_exits(
     seams.flush.side_effect = _record("sel")
     seams.cleanup.side_effect = _record("orphans")
     seams.drain.side_effect = _record("eventlog")
+    seams.session_log.side_effect = _record("session log")
+    # Stubbed here, not in ``seams``: a tracer is never on in these tests, so the
+    # real flush is a no-op everywhere else.
+    monkeypatch.setattr(tracing_provider, "flush_for_exit_blocking", _record("trace spans"))
     seams.stop_log.side_effect = _record("gateway.log")
     seams.compat.hard_exit.side_effect = _record("exit")
     orch = gw.GatewayOrchestrator.__new__(gw.GatewayOrchestrator)
@@ -236,6 +299,8 @@ async def test_a_second_signal_drains_the_audit_tail_and_force_exits(
     assert [name for name, _ in order] == [
         "sel",
         "orphans",
+        "session log",
+        "trace spans",
         "eventlog",
         "sel",
         "gateway.log",
@@ -311,6 +376,10 @@ async def test_a_repeat_signal_mid_drain_starts_no_second_drain(monkeypatch, sea
 async def test_a_failing_drain_never_blocks_the_force_exit(monkeypatch, seams) -> None:
     seams.cleanup.side_effect = OSError("pid file unreadable")
     seams.drain.side_effect = OSError("disk wedged")
+    seams.session_log.side_effect = OSError("disk wedged")
+    monkeypatch.setattr(
+        tracing_provider, "flush_for_exit_blocking", MagicMock(side_effect=RuntimeError("gone"))
+    )
     seams.stop_log.side_effect = RuntimeError("listener gone")
     handlers = _install(monkeypatch)
 
@@ -369,9 +438,17 @@ async def test_the_force_exit_is_backstopped_by_a_deadline(monkeypatch, seams) -
 
 
 def test_the_deadline_never_cuts_a_drain_keeping_to_its_bound() -> None:
+    from kiro_crew import pre_exec_stops
     from kiro_crew import sel as sel_mod
 
-    bounds = 2 * sel_mod._HARD_EXIT_FLUSH_TIMEOUT_SECS + eventlog_hooks.SHUTDOWN_DRAIN_SECONDS + 2.0
+    bounds = (
+        2 * sel_mod._HARD_EXIT_FLUSH_TIMEOUT_SECS
+        # The session log's drain, its floors included.
+        + pre_exec_stops.QUEUED_WRITE_DRAIN_DEADLINE_SECS
+        + tracing_provider.EXIT_FLUSH_SECS
+        + eventlog_hooks.SHUTDOWN_DRAIN_SECONDS
+        + 2.0
+    )
     assert gw._FORCE_EXIT_DEADLINE_SECS > bounds
 
 
@@ -479,7 +556,12 @@ async def test_the_exit_path_runs_every_drain_and_exits_once(
     orch._sign_in_refresher_task = None
     orch._shutdown = AsyncMock(side_effect=RuntimeError("teardown wedged"))
 
-    with caplog.at_level("DEBUG", logger="kiro_crew.slack.gateway"):
+    # The session's log and the member event log drain in the helper the in-place
+    # restart shares, which logs under its own name.
+    with (
+        caplog.at_level("DEBUG", logger="kiro_crew.slack.gateway"),
+        caplog.at_level("DEBUG", logger="kiro_crew.pre_exec_stops"),
+    ):
         await orch._shutdown_and_exit()
 
     no_exit._exit.assert_called_once_with(0)
@@ -620,16 +702,6 @@ async def test_the_exit_path_stops_app_backends_a_timed_out_shutdown_never_reach
     await orch._shutdown_and_exit()
 
     assert order == ["stop spawned-app", "exit"]
-
-
-class _HungUpTerminal:
-    """A stdout whose terminal has hung up: every write fails with EIO."""
-
-    def write(self, _text: str) -> int:
-        raise OSError(errno.EIO, "Input/output error")
-
-    def flush(self) -> None:
-        raise OSError(errno.EIO, "Input/output error")
 
 
 @pytest.mark.parametrize("stdout", ["writable", "hung-up"])

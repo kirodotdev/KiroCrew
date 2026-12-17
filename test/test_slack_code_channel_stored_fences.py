@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import stat
 
 import pytest
 from test_session_control_owner_dm import _state
@@ -21,6 +23,7 @@ from test_slack_code_channel_dispatch_exemption import (  # noqa: F401 - _enable
     _enabled,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.slack.code_channels.store import (
@@ -240,3 +243,28 @@ def test_a_revoked_table_that_is_not_an_object_never_reads_as_none_revoked(tmp_p
     loaded = CodeChannelStore(path=path)
     loaded.load()
     assert loaded.unreadable is True
+
+
+def test_a_store_write_is_on_disk_before_it_returns(tmp_path, monkeypatch):
+    """A write the disk never took can come back as a 0-byte file after a power cut,
+    and the store fences every session while its file cannot be read. So each
+    write syncs the file and the folder entry that names it before it returns."""
+    path = tmp_path / "routing" / "slack-code-channels.json"
+    store = CodeChannelStore(path=path)
+    store.load()
+    real_fsync = os.fsync
+    synced: list[tuple[bool, int, int]] = []
+
+    def _fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        synced.append((stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _fsync)
+    store.put_binding(
+        Binding(channel_id=CHANNEL, team_id=TEAM, session_key="chat-c", anchor_ts=ANCHOR)
+    )
+    written, folder = path.stat(), path.parent.stat()
+    assert (False, written.st_dev, written.st_ino) in synced
+    if not platform_compat.IS_WINDOWS:  # no directory descriptor to sync on Windows
+        assert (True, folder.st_dev, folder.st_ino) in synced

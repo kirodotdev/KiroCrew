@@ -82,6 +82,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
     _is_bash_shell,
+    _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
@@ -487,6 +488,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         - Client→Server: {"type":"resize","cols":N,"rows":N}
         - Client→Server: {"type":"ping"}
         - Server→Client: {"type":"pong"}
+        - Server→Client: {"type":"size","cols":N,"rows":N} -- before a
+          reconnect's replay: the PTY's size, which the replayed output was
+          drawn for.
         - Server→Client: {"type":"exit","status":N|null} -- the shell exited on
           its own; the socket closes with 4001 and the session is reaped, so
           the client closes the tab instead of redialing. ``status`` is null
@@ -788,6 +792,8 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
+            if _is_windows_powershell(shell):
+                env = platform_compat.windows_powershell_env(env)
             argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")

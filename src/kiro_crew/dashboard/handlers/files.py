@@ -94,6 +94,7 @@ from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
@@ -196,6 +197,8 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -384,7 +387,7 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,

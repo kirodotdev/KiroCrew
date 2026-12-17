@@ -302,8 +302,9 @@ _OTHER_CALLERS = [
         MAKE_SAM_A_MEMBER,
         {"action": "propose", "person": "Sam", "line": "may deploy", "replaces": []},
         {"action": "list"},
+        {"action": "move", "items": [{"lesson": "l1", "person": "Sam", "role": "member"}]},
     ],
-    ids=["role", "line", "list"],
+    ids=["role", "line", "list", "move"],
 )
 async def test_a_turn_slack_did_not_open_cannot_ask_for_a_card(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caller: Any, body: dict
@@ -1278,6 +1279,7 @@ def test_the_tool_and_the_gateway_say_the_same_sentence_and_name() -> None:
     assert catalog.TOOL_NAME == cards.TOOL_NAME == "permissions"
     assert list(tool.HANDLERS) == [cards.TOOL_NAME]
     assert "mcp_tools/permissions.py" in REFLEXIVE_TOOL_MODULES
+    assert cards.MOVE_ASK == "move my permission lessons"
 
 
 def _tool_lists(monkeypatch: pytest.MonkeyPatch, cfg: Any) -> tuple[list[dict], list[dict]]:

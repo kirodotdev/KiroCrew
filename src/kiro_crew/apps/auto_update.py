@@ -327,7 +327,9 @@ async def refresh_published() -> None:
     and nothing is updated. Discover's refresh button also drops a cache that is
     still within its TTL; doing that here would throw away a good catalog on
     every check the network is down. Registries refetch and swap
-    only on success (``refresh_registries``). Either way a check with no
+    only on success (``refresh_registries``), and a row whose store-art clone
+    failed stays backed off for the rest of its window, as the listing keeps it:
+    only a person's refresh retries it sooner. Either way a check with no
     network compares against what was last seen.
     """
     from kiro_crew.apps.registry import list_catalog_apps, refresh_registries
@@ -337,7 +339,7 @@ async def refresh_published() -> None:
     except Exception:
         logger.warning("app auto-update: catalog refresh failed", exc_info=True)
     try:
-        await refresh_registries(None)
+        await refresh_registries(None, retry_clone_failures=False)
     except Exception:
         logger.warning("app auto-update: registry refresh failed", exc_info=True)
 

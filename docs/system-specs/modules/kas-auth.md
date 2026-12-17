@@ -1208,6 +1208,11 @@ started in a new process, runs on whatever account the vault holds then.
   back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
   (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
   NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
+  From a confined shell (an agent's shell: the sandbox hides the `kas` leaf, which on
+  macOS refuses the read) a refused vault read is not that verdict: the doctor's KAS
+  vault rows, the `kas auth:` row and the LTS `sign-in:` row print the
+  `⏭  skipped — <file> is not readable from this shell` row instead, with no sign-in
+  or sign-out remedy and no issue (`doctor_checks/confinement._crew_vault_hidden`).
 - The Kiro account tab is about the account signed in to Kiro Crew. On any harness
   but Kiro CLI the card names only that sign-in and says nothing about a kiro-cli
   sign-in on the same computer, whether sessions run on it or not: with a sign-in
@@ -1259,7 +1264,11 @@ started in a new process, runs on whatever account the vault holds then.
   `portal_host` or `email` in `kiro_cli`, starts no `whoami` read, and leaves both
   `name_pending` and `name_unreadable` false. The notice uses its unnamed
   body, and the header does not take an account name from the `kiro-usage` cache
-  when sources names none. The KAS path keeps its existing name and usage reads.
+  when sources names none. The KAS path keeps its existing name and usage reads,
+  except where nothing runs kiro-cli (`crewmate_harness.kiro_cli_outside_installation`,
+  [acp-client.md](acp-client.md) § KAS bundle route): there no session runs on
+  kiro-cli's sign-in, so the stored one is reported by presence only, with no
+  `whoami` read and both `name_pending` and `name_unreadable` false.
   The relay check still runs on every harness and the answer reports it as
   `relay_runs_on_kiro_cli`: the Kiro Agent row on Agent Harness says "Using your Kiro
   CLI sign-in" on the Kiro CLI harness only when that is true (a configured bundle,

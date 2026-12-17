@@ -55,7 +55,7 @@ conductor: a session that can dispatch but cannot edit a file. Always pass
 | `folder` | no | Sidebar folder id or `/`-separated path to file it into, atomically with creation. Missing path segments are created (`mkdir -p`). The create is checked first, so a create that would be refused normally leaves no new empty folder behind (a race can still leave one). Omitted, the session is filed in the folder your own session is filed in (the top level when yours is in none); `./x` is a path below your folder and `/` is the top level. A folder you name with a project gives the new session that project; otherwise the new session works in your own project |
 | `model` | no | Model the session starts on, pinned as if the person picked it in the model dropdown (same guard; refused with `model_rejected` when the picker would refuse it). Omitted, it is filled as below |
 | `reasoning_effort` | no | Reasoning effort the session starts at, one of the five standard levels: `low`, `medium`, `high`, `xhigh`, `max`. Any other value is refused with `effort_rejected` before anything is created. Omitted, it is filled as below |
-| `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
+| `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. One that would run the session's agent without a guard its own file sets (a `preToolUse` hook, a tool limit), and that configuration does not give (the default harness, the member route, or a bot's own harness setting; a `backend` the asking session was itself created with does not count), is refused too (`backend_guards_unapplied`): leave `backend` out, or start the agent with `spawn_run` from a chat where a person can approve it. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
 | `skills` | no | Up to 32 skill keys whose triggers may fire in the new session; `skills.max_triggered` still caps them, and `skill_search` and `$key` still reach the whole skill scope. Only for a `kirocrew-worker` or a Bot's own worker (`skills_not_for_agent` otherwise). A key outside the session's skill scope refuses the create (`unknown_skills`), with nothing created. Omit for the usual trigger matching |
 | `include_lessons` | no | `false` keeps lessons out of the new session for its whole life. Only for a session that just reads and reports; one that edits, runs git or pushes needs them. Left out, the session keeps them. Not taken with `crew`. |
 | `include_memory` | no | `false` keeps stored memory out of the new session for its whole life; for a bot's worker that is the bot's preference and project documents and its briefing. Put any fact the session needs in `message`. Left out, the session keeps it; `agent.subagent_memory` does not apply here. Not taken with `crew`. |
@@ -905,7 +905,11 @@ was ended with Stop, is refused with `turn_not_failed`, so this tool cannot make
 another session produce a fresh answer on top of a good one. The other refusals
 are Resume's own: `slot_running`, `slot_stopping`,
 `slot_queue_pending`, `slot_approval_pending`, `slot_subagents_running` and
-`slot_empty`. After two failed session starts in a row the call is refused too. A third
+`slot_empty`. `slot_empty` means there is nothing to continue from: no message, reply
+or heartbeat prompt. A long turn whose own request is older than the rows the session
+keeps in memory still counts, by its tool calls. If the saved transcript does not show
+who sent that request, the continuation runs without a person's authority over session
+commands, as a Dashboard card's turn does. After two failed session starts in a row the call is refused too. A third
 identical start will not go differently, so the host needs attention first
 (the refusal says to restart the gateway). An old relay chat, which ran on a
 remote crew and is read-only now, is refused with `relay_archive_read_only`.
@@ -1292,7 +1296,11 @@ write them; the `/api/chat/tag-columns` write endpoints refuse both.
 filters on and removes its other status tags; plain labels stay. `session` takes
 the same references as `chat_session_pin`. A column that does not filter on
 exactly one status tag, or that follows live state, cannot take a card: the tool
-answers "Not moved" and writes nothing. The rules of `chat_tag` `set_state`
+answers "Not moved" and writes nothing. With a column that also needs a label
+the session lacks (match all), or that excludes the status it gives (match
+none), the session still takes that status but the board does not show the card
+there: the tool says so and names the column's filter and the tags that keep the
+card out. The rules of `chat_tag` `set_state`
 hold: the column's status must be one an agent may both add and remove, so a
 status the person reserved or made add-only cannot be entered, and one it
 cannot remove cannot be left. If the session's tags change between the tool's

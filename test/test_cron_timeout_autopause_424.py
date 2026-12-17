@@ -11,8 +11,8 @@ import asyncio
 
 import pytest
 
-from kiro_crew import cron as cron_mod
 from kiro_crew.cron import _AUTO_PAUSE_THRESHOLD, CronJob, CronService
+from kiro_crew.cron_service.service import run_execution
 
 
 @pytest.mark.asyncio
@@ -24,7 +24,7 @@ async def test_repeated_timeouts_accumulate_and_autopause(tmp_path, monkeypatch)
         coro.close()  # avoid "coroutine was never awaited" warning
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
 
     for i in range(_AUTO_PAUSE_THRESHOLD):
         assert not job.auto_paused
@@ -48,7 +48,7 @@ async def test_timeout_clears_failure_dedup_hash(tmp_path, monkeypatch):
         coro.close()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
     await svc._execute_with_timeout(job)
     # Dedup state cleared so a later distinct error isn't suppressed...
     assert job.last_failure_hash == ""
@@ -74,7 +74,7 @@ async def test_timeout_after_recorded_failure_counts_once(tmp_path, monkeypatch)
         job.record_failure()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _fail_then_timeout)
+    monkeypatch.setattr(run_execution, "_wait_awake", _fail_then_timeout)
     await svc._execute_with_timeout(job)
     assert job.consecutive_failures == 1
     assert job.last_status == "error"
@@ -104,7 +104,7 @@ async def test_a_never_started_run_does_not_consume_the_failure_budget(
         job.run_never_started = _m
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
     await svc._execute_with_timeout(job)
 
     assert job.consecutive_failures == expected_count, (

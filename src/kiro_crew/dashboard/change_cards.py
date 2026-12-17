@@ -317,9 +317,10 @@ class CardStore:
         async with self._write_lock:
             if target <= self._written_seq:
                 return
-            seq = self._seq
             try:
                 key = await asyncio.to_thread(self._store_key)
+                # Read after the await: a change made while the key loaded is in this payload.
+                seq = self._seq
                 payload = self.serialize(key)
                 await asyncio.to_thread(_write_locked, self._path, payload)
             except Exception:

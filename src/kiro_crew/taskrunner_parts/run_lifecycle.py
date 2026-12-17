@@ -689,9 +689,10 @@ def pause(self: TaskRunner, task_id: str) -> None:
     """Pause a running task. Sets status to 'pausing'; the finally block sets 'paused'."""
     run = self._runs.get(task_id)
     if not run:
+        # Names repeat (the spec stem): the running namesake, else the newest.
         matches = [r for r in self._runs.values() if r.name == task_id]
         if matches:
-            run = matches[0]
+            run = next((r for r in reversed(matches) if r.status == "running"), matches[-1])
     if not run or run.status != "running":
         return
     run.status = "pausing"

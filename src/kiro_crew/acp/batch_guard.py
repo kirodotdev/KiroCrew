@@ -830,6 +830,26 @@ class BatchWindow:
         this window does not collect them."""
         return self._scanned(text) if self._feeds() else frozenset()
 
+    def _arg_tokens(self, text: Any, edit: bool, *, starts: bool = False) -> frozenset[str]:
+        """The tokens of a call's argument *text* (:meth:`_tokens`). In a file
+        write (*edit*) a ``#`` and digits is no PR or issue number (a colour,
+        ``#333``): it is never cited, and is seen when its batch ends, as the
+        model's text is (:meth:`note_text`; *starts*: the call opens a batch)."""
+        tokens = self._tokens(text)
+        if not edit or not tokens:
+            return tokens
+        kept = frozenset(tokens_of(text, hash_numbers=False) | times_of(text))
+        self._join(self._next if starts else self._pending, tokens - kept)
+        return kept
+
+    def _join(self, bucket: set[str], tokens: Any) -> None:
+        """Add *tokens* to the text bucket *bucket*, bounded (:meth:`_bounded`)."""
+        bucket |= tokens
+        if len(bucket) > MAX_BATCH_TOKENS:
+            bounded = set(self._bounded(bucket))
+            bucket.clear()
+            bucket |= bounded
+
     def _scanned(self, text: Any) -> frozenset[str]:
         """The tokens of seen text (a prompt, model text, arguments or a result); text past
         :data:`MAX_SCANNED_TEXT_CHARS` is not read, so it marks :attr:`seen`
@@ -900,10 +920,15 @@ class BatchWindow:
         key = liveness_key(call_id)
         if not key:
             return
+        if key not in self._members:
+            # Before *starts* is read: a batch whose open members all expired ends here.
+            self._expire_open()
         member = _Member(
             klass,
             command[:MAX_CLASSIFIED_COMMAND_CHARS],
-            self._tokens(text or command),
+            self._arg_tokens(
+                text or command, edit, starts=not self._open and key not in self._members
+            ),
             creator,
             edit=edit,
             paths=paths,
@@ -966,10 +991,22 @@ class BatchWindow:
             new = _Member(
                 klass or self._members[key].klass,
                 command[:MAX_CLASSIFIED_COMMAND_CHARS],
-                self._tokens(text or command),
+                self._arg_tokens(text or command, self._members[key].edit),
                 creator,
             )
             self._members[key] = self._merged(self._members[key], new)
+
+    def forget(self, call_id: str) -> None:
+        """*call_id* is a native sub-agent's call, named so only by a frame after
+        its ``tool_call``: it leaves the batch, open or settled. Its arguments and
+        result are the sub-agent's; what it found reaches the lead in the Agent
+        call's own result. What it held until now is still seen when the batch
+        ends, as it was while it was a member."""
+        key = liveness_key(call_id)
+        member = self._members.pop(key, None)
+        self._open.pop(key, None)
+        if member is not None:
+            self._join(self._pending, member.tokens | member.output)
 
     def mark_unrecorded(self, call_id: str) -> None:
         """*call_id*'s ``tool_call`` could not be recorded; its write is refused."""
@@ -1408,6 +1445,12 @@ def note_settled(window: BatchWindow | None, call_id: str, output: Any = "") -> 
             logger.debug("batch guard: could not settle a member", exc_info=True)
 
 
+def note_child_call(window: BatchWindow | None, call_id: Any) -> None:
+    """Take a native sub-agent's call out of *window* (:meth:`BatchWindow.forget`)."""
+    if window is not None and isinstance(call_id, str) and call_id:
+        window.forget(call_id)
+
+
 def note_printed(window: BatchWindow | None, call_id: str, output: Any = "") -> None:
     """*call_id* streamed *output* before its terminal update; the call stays open."""
     if window is not None and call_id:
@@ -1574,18 +1617,20 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
     return reason
 
 
-def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> None:
+def audit_refusal(
+    event: Any, reason: str, *, request_id: str | int = "", session_key: str = ""
+) -> None:
     """Record a batch-guard refusal under its own source, outcome and mechanism.
 
     Best-effort, like ``permission_floor.audit_refusal``, whose redaction it reuses;
     the row is never the floor's, so an operator can tell a timing refusal from a
-    security one.
+    security one. It names the session, so ``debug_refusals`` lists it there.
     """
     from kiro_crew import permission_floor
 
     try:
         permission_floor.sel_mod.sel().log_tool_invocation(
-            session_key="",
+            session_key=session_key,
             source=AUDIT_SOURCE,
             tool_name=permission_floor._redacted_label(getattr(event, "title", "")),
             tool_kind=permission_floor._redacted_label(getattr(event, "tool_kind", "")),
@@ -1616,7 +1661,9 @@ async def reject(
         permission_floor._redacted_label(str(request_id)),
         permission_floor.loggable_reason(reason),
     )
-    await asyncio.to_thread(audit_refusal, event, reason, request_id=request_id)
+    await asyncio.to_thread(
+        audit_refusal, event, reason, request_id=request_id, session_key=session_key
+    )
     await transport.reject_tool(
         request_id, **host_reject_kwargs(event, reason, cause=cause_for(reason))
     )

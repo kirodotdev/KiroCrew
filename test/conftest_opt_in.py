@@ -19,6 +19,19 @@ import pytest
 from kiro_crew import platform_compat
 
 
+@pytest.fixture
+def keep_interpreter_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the reset a process does before an ``exec`` a no-op for this test.
+
+    A test that runs ``fallback_exec`` or a launcher's ``main`` in the pytest process with
+    ``os.execvpe`` patched would otherwise really set SIGPIPE and SIGXFSZ to their defaults
+    in the worker, which then dies of a write to a closed pipe.
+    """
+    from kiro_crew import inherited_signal_ignores
+
+    monkeypatch.setattr(inherited_signal_ignores, "default_interpreter_ignores", lambda: None)
+
+
 def make_escaping_link(inside: pathlib.Path, outside: pathlib.Path) -> str:
     """Create a reparse link inside ``inside`` pointing at ``outside``.
 

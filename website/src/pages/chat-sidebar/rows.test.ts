@@ -75,7 +75,7 @@ function inputs(rows: Slot[], over: InputOverrides = {}): SidebarRowInputs {
 const NO_BOOST = { idlePct: [], activePct: [], hoverPct: [], mutedColors: [] }
 /** One shell object, as the facade builds one per change of any of its members. */
 const SHELL: RowShell = {
-  connected: true, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
+  connected: true, gatewayConnecting: false, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
   installedAgents: [], memoryRows: [], tagById: {}, paletteColors: [], boost: NO_BOOST, boostFor: () => NO_BOOST, recentTintCount: 3,
   dragInFlight: false, activeDraggedKey: null, activeDraggedPinnedIndex: -1, activeDraggedDrawnIndex: -1, manualSort: false,
   guideOnRowControl: undefined,
@@ -501,6 +501,74 @@ describe('the lane order', () => {
     // Only the running set changes, so the next build re-sorts on it alone.
     const after = { ...during, sortKey: 'active-then-date' as const, local: { ...during.local, running: new Set<string>() } }
     expect(keys(buildSidebarRows(after, lifted).filteredSlots)).toEqual(['inst-a:w', 'idle', 'long'])
+  })
+
+  it('lifts the unread rows under "Unread, then newest", each part newest first, pins on top', () => {
+    const pin = local('pin', { last_turn_ts: iso(9 * DAY) })
+    const newRead = local('newRead', { last_turn_ts: iso(MINUTE) })
+    const oldUnread = local('oldUnread', { last_turn_ts: iso(3 * DAY) })
+    const newUnread = local('newUnread', { last_turn_ts: iso(10 * MINUTE) })
+    const oldRead = local('oldRead', { last_turn_ts: iso(2 * DAY) })
+    // No activity time at all: last in its part, as under "Newest".
+    const noTs = local('noTs', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    const noTsUnread = local('noTsUnread', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    // A peer row with a colliding key is never unread here.
+    const peerTwin = peer('oldUnread', { last_turn_ts: iso(5 * MINUTE) })
+    const build = (over: InputOverrides = {}) => buildSidebarRows(inputs([noTs, oldRead, newRead, pin, noTsUnread, oldUnread, peerTwin, newUnread], {
+      sortKey: 'unread-then-date',
+      ...over,
+      local: { pinned: new Set(['pin']), unread: new Set(['oldUnread', 'newUnread', 'noTsUnread', 'pin']), ...over.local },
+    }))
+    expect(keys(build().filteredSlots)).toEqual(['pin', 'newUnread', 'oldUnread', 'noTsUnread', 'newRead', 'inst-a:oldUnread', 'oldRead', 'noTs'])
+    expect(build().isLifted(newUnread)).toBe(true)
+    expect(build().isLifted(peerTwin)).toBe(false)
+    // `unreadFirst` (the held set) is what orders, not `unread`, which the chips read.
+    const held = build({ local: { unreadFirst: new Set(['newRead']) } })
+    expect(keys(held.filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    // Every other sort ignores unread.
+    expect(keys(build({ sortKey: 'date-desc' }).filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    expect(build({ sortKey: 'date-desc' }).isLifted(newUnread)).toBe(false)
+  })
+
+  it('keeps two unread rows with the same activity time in a stable order', () => {
+    const t = iso(5 * MINUTE)
+    const rows = buildSidebarRows(inputs([local('x', { last_turn_ts: t }), local('y', { last_turn_ts: t }), local('z', { last_turn_ts: iso(MINUTE) })], {
+      sortKey: 'unread-then-date', local: { unread: new Set(['x', 'y']) },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['x', 'y', 'z'])
+  })
+
+  it('re-sorts on a row turning unread only under "Unread, then newest"', () => {
+    const a = local('a', { last_turn_ts: iso(MINUTE) })
+    const b = local('b', { last_turn_ts: iso(DAY) })
+    const before = inputs([a, b], { sortKey: 'unread-then-date' })
+    const first = buildSidebarRows(before)
+    expect(keys(first.filteredSlots)).toEqual(['a', 'b'])
+    const next = buildSidebarRows({ ...before, local: { ...before.local, unread: new Set(['b']) } }, first)
+    expect(keys(next.filteredSlots)).toEqual(['b', 'a'])
+    // Under "Newest" an unread change reuses the lane order.
+    const newest = inputs([a, b])
+    const n1 = buildSidebarRows(newest)
+    const n2 = buildSidebarRows({ ...newest, local: { ...newest.local, unread: new Set(['b']) } }, n1)
+    expect(n2.laneOrder).toBe(n1.laneOrder)
+  })
+
+  it('marks only the read open chat held in the unread part, and only under "Unread, then newest"', () => {
+    const justRead = local('justRead', { last_turn_ts: iso(MINUTE) })
+    const stillUnread = local('stillUnread', { last_turn_ts: iso(DAY) })
+    const read = local('read', { last_turn_ts: iso(2 * DAY) })
+    const twin = peer('justRead', { last_turn_ts: iso(5 * MINUTE) })
+    const at = (over: InputOverrides) => {
+      const views = buildSidebarRows(inputs([justRead, stillUnread, read, twin], over)).views(scene())
+      return [justRead, stillUnread, read, twin].map(s => views.view(s, AT).heldUnread)
+    }
+    const held = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']), unreadOpenKey: 'justRead' }
+    expect(at({ sortKey: 'unread-then-date', local: held })).toEqual([true, false, false, false])
+    // Kept only because the list is held still (another chat is open): no mark.
+    expect(at({ sortKey: 'unread-then-date', local: { ...held, unreadOpenKey: 'read' } })).toEqual([false, false, false, false])
+    // Once the hold lets go (unreadFirst is unread again) no row is marked.
+    expect(at({ sortKey: 'unread-then-date', local: { unread: held.unread, unreadOpenKey: 'justRead' } })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'date-desc', local: held })).toEqual([false, false, false, false])
   })
 })
 

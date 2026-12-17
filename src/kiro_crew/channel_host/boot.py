@@ -1,0 +1,211 @@
+"""Start and stop the channel host from the gateway.
+
+Called once the built-in channel transports have started, and again at exit.
+With the ``channel_servers`` Feature Preview off (the default) neither does
+anything, and the built-in channels never depend on this package.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: The data-home folder holding the key files, cursors and each server's state.
+STATE_DIRNAME = "channel-host"
+
+#: ``dashboard.feature_previews.<this>``: the host's on/off switch, read at start.
+PREVIEW_NAME = "channel_servers"
+#: The host's name among :mod:`kiro_crew.pre_exec_stops`.
+PRE_EXEC_NAME = "channel-host"
+
+#: The switch as this gateway process read it at start (``/api/status`` reports it),
+#: so Settings can tell a saved but unapplied change from an applied one, a browser
+#: reload included. Process-wide: one gateway, one start.
+started_with_preview = False
+#: ``{server name: settings.entry_fingerprint(entry)}`` of the entries the running
+#: host was started with, empty while none runs. An entry saved since reads
+#: differently, so it is not what the host runs, a respawn of its server included.
+host_entries: dict[str, str] = {}
+#: The server names this gateway's start found denied by the ``channels`` policy:
+#: no restart starts them while the policy stands, so the Bots page says why.
+host_denied: frozenset[str] = frozenset()
+#: ``{Bot name: {alias: facade entry}}`` for the grants the running host serves
+#: (``bot_grant.grant_facades``), empty while none runs: a Bot chat mounts these,
+#: so its tools and its inbound messages change together, at a restart.
+host_grants: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def preview_at_start() -> bool:
+    """Whether this gateway started with the ``channel_servers`` switch on."""
+    return started_with_preview
+
+
+def config_applied() -> dict[str, str]:
+    """The fingerprints of the entries the running host runs (:data:`host_entries`)."""
+    return host_entries
+
+
+def config_denied() -> frozenset[str]:
+    """The server names the ``channels`` policy denied at start (:data:`host_denied`)."""
+    return host_denied
+
+
+async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> None:
+    """Start the host as a detached task on *orch*; a no-op when off or already running.
+
+    *permitted* is the gateway's ``channels`` governance gate, asked with each
+    server's ``channel_type`` (its name when unset), so a policy that denies a
+    chat app by name denies every channel server of that app, however many bots
+    it runs.
+    """
+    task = getattr(orch, "_channel_host_task", None)
+    if task is not None and not task.done():
+        return
+    from kiro_crew.edition_locks import preview_on
+
+    global started_with_preview
+    root = getattr(orch, "_cfg", None)
+    cfg = getattr(root, "channel_servers", None)
+    started_with_preview = root is not None and preview_on(PREVIEW_NAME, root)
+    # shortcut: read at start only, so a switch takes effect after a restart (its
+    # Settings row says so); a live start/stop needs the dashboard to reach the
+    # orchestrator, which config_watch cannot today.
+    if cfg is None or not started_with_preview:
+        return
+    from kiro_crew.channel_host.bot_grant import grant_facades, resolve_grants
+    from kiro_crew.channel_host.deliver import deliver_to_session, event_text, stop_session
+    from kiro_crew.channel_host.host import DROPPED, ChannelHost
+    from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
+
+    global host_entries, host_denied, host_grants
+    specs = await asyncio.to_thread(resolve_grants, parse_servers(cfg.servers), root)
+    allowed = await asyncio.to_thread(lambda: [s for s in specs if permitted(s.policy_member)])
+    for s in specs:
+        if s not in allowed:
+            logger.warning(
+                "channel host: server %r (%s) is not permitted by the channels policy",
+                s.name,
+                s.policy_member,
+            )
+    host_denied = frozenset(s.name for s in specs if s not in allowed)
+    if not allowed:
+        logger.info("channel host: on, but no server to run")
+        return
+    # What the host runs is this start-time snapshot, whatever a save wrote since.
+    host_entries = {
+        name: entry_fingerprint(raw) for name, raw in cfg.servers.items() if isinstance(raw, dict)
+    }
+    home = data_home()
+    host_grants = grant_facades(allowed, str(home))
+
+    def resolve_env(env: dict[str, str]) -> dict[str, str]:
+        return resolve_secret_uris(env, home, subject="channel server")[0]
+
+    from kiro_crew.channel_host.posture_gate import conversation_permitted
+
+    members = {s.name: s.policy_member for s in allowed}
+
+    async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
+        # Asked per message, as the built-in channels do: a deny added after the
+        # start holds new messages without a restart (the cursor stays put).
+        if not await asyncio.to_thread(permitted, members[server]):
+            logger.info("channel host: %s is denied by the channels policy; held", server)
+            return False
+        conversation = str(event.get("data", {}).get("conversation_id") or "")
+        # Asked for an empty id too: a pinned allowlist refuses it, an unpinned
+        # leaf lets it through.
+        if not await asyncio.to_thread(conversation_permitted, members[server], conversation):
+            # Dropped, as the built-in channel drops a message from a conversation
+            # the policy's posture does not list: taken, never delivered.
+            logger.info("channel host: %s conversation refused by the policy; dropped", server)
+            return DROPPED
+        return await deliver_to_session(
+            lambda: orch.dashboard_state, session_key, event_text(server, event)
+        )
+
+    async def conversation_ok(member: str, conversation: str) -> bool:
+        return await asyncio.to_thread(conversation_permitted, member, conversation)
+
+    async def stop(server: str, session_key: str, conversation: str) -> None:
+        if not await asyncio.to_thread(permitted, members[server]):
+            return
+        # A Stop from a conversation the posture does not list is dropped, as a
+        # message from it is.
+        if not await conversation_ok(members[server], conversation):
+            return
+        await stop_session(lambda: orch.dashboard_state, session_key)
+
+    async def bot_permitted(session: str, member: str) -> bool:
+        # The two gates the core send_message tool asks, for the bot's own session.
+        from kiro_crew.mcp_core_parts.governance import (
+            _vet_channel_governance,
+            _vet_messaging_governance,
+        )
+
+        def ask() -> bool:
+            return (
+                _vet_messaging_governance(session, "channel_server") is None
+                and _vet_channel_governance(session, member, "channel_server") is None
+            )
+
+        return await asyncio.to_thread(ask)
+
+    async def permitted_now(server: str) -> bool:
+        # Asked again by each server's loop, so a policy change since the start counts.
+        return await asyncio.to_thread(permitted, server)
+
+    host = ChannelHost(
+        allowed,
+        home / STATE_DIRNAME,
+        deliver,
+        resolve_env,
+        permitted_now,
+        bot_permitted,
+        stop,
+    )
+
+    async def _run() -> None:
+        try:
+            await host.run()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("channel host stopped")
+        finally:
+            # Nothing left to stop before an exec once the host has ended.
+            unregister = getattr(orch, "_channel_host_unregister", None)
+            if unregister is not None:
+                orch._channel_host_unregister = None
+                unregister()
+
+    orch._channel_host_task = asyncio.create_task(_run(), name="channel-host")
+    # The in-place restart execs without the exit path's stop: the servers would
+    # keep this pid as their parent and hold their state locks past it.
+    from kiro_crew.pre_exec_stops import register_pre_exec_stop
+
+    orch._channel_host_unregister = register_pre_exec_stop(
+        PRE_EXEC_NAME, lambda: stop_channel_host(orch)
+    )
+    logger.info("channel host: running %d server(s)", len(allowed))
+
+
+async def stop_channel_host(orch: Any) -> None:
+    """Stop the host and its servers; safe to call again (the pre-exec stops may)."""
+    global host_entries, host_denied, host_grants
+    task = getattr(orch, "_channel_host_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    host_entries = {}
+    host_denied = frozenset()
+    host_grants = {}
+    unregister = getattr(orch, "_channel_host_unregister", None)
+    if unregister is not None:
+        orch._channel_host_unregister = None
+        unregister()

@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _contained_channel_caller,
     _readmit_caller,
     _refuse_non_internal,
+    _refuse_unattested,
     _worker_binding,
 )
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
@@ -70,6 +71,7 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_vocab import merge_deliverables
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -145,7 +147,7 @@ async def api_work_report(request: web.Request) -> web.Response:
     """POST /api/work-ledger/report — this worker's status against its own item.
 
     ``status`` and ``summary`` are required; ``artifacts``, ``pr``, ``reason``,
-    ``wake_at`` and ``discussion`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
+    ``wake_at``, ``discussion`` and ``deliverables`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
     ``verdict`` and no ``state``, so no round trip through here can write a
     conductor-owned field.
 
@@ -153,6 +155,8 @@ async def api_work_report(request: web.Request) -> web.Response:
     second report (``session_control_replay``).
     """
     refused = _refuse_non_internal(request, "work_report")
+    if refused is None:
+        refused = _refuse_unattested(request, "work_report")
     if refused is not None:
         return refused
     return await session_control_replay.once(
@@ -216,6 +220,11 @@ async def _work_report(request: web.Request) -> web.Response:
     except WorkLedgerError as exc:
         _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
         return _refuse_store_error(exc)
+    try:
+        new_deliverables = work_ledger._require_deliverables(cleaned.get("deliverables"))
+    except WorkLedgerError as exc:
+        _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
+        return _refuse_store_error(exc)
     if cleaned.get("status") == "done" and not cleaned.get("artifacts") and not cleaned.get("pr"):
         # A ``done`` names what the conductor should check. One pointer is enough,
         # and a check that could not run is still a pointer when it says so.
@@ -259,6 +268,11 @@ async def _work_report(request: web.Request) -> web.Response:
         summary=cleaned.get("summary"),
         artifacts=cleaned.get("artifacts") or {},
         discussion=discussion,
+        # The list the commit would hold, at the widest stamp.
+        deliverables=merge_deliverables(
+            getattr(probe_item, "deliverables", None), new_deliverables, _WIDEST_STAMP
+        )
+        or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
         event=_WIDEST_EVENT_TEXT,
@@ -324,6 +338,7 @@ async def _work_report(request: web.Request) -> web.Response:
                     cleaned.get("reason"),
                     cleaned.get("wake_at"),
                     discussion,
+                    new_deliverables,
                 )
             except WorkLedgerError as exc:
                 _audit(caller, "work_report", "denied", resources=item_id, error=exc.code)
@@ -358,6 +373,7 @@ async def _work_report(request: web.Request) -> web.Response:
                 summary=item.summary,
                 artifacts=item.artifacts,
                 discussion=item.discussion,
+                deliverables=item.deliverables or None,
                 pr=item.pr,
                 last_report_at=item.last_report_at,
                 event=getattr(result.get("event"), "text", None),
@@ -486,6 +502,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "summary",
     "artifacts",
     "discussion",
+    "deliverables",
     "pr",
     "round",
     "last_report_at",
@@ -502,6 +519,7 @@ def _report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
 ) -> dict[str, Any]:
     return work_ledger.apply_worker_report(
         conductor_key,
@@ -513,6 +531,7 @@ def _report(
         reason=reason,
         wake_at=wake_at,
         discussion=discussion,
+        deliverables=deliverables,
     )
 
 

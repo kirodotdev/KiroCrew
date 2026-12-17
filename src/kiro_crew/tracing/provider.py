@@ -390,20 +390,44 @@ def start_span(
     return span
 
 
+#: How many :func:`shutdown` calls are flushing a tracer now, and an event set
+#: while none is, which the exit flushes wait on.
+_flushing = 0
+_none_flushing = threading.Event()
+_none_flushing.set()
+
+
 def shutdown() -> None:
     """Flush and shut down the tracer, and forget the switch (process exit, tests)."""
-    global _resolved, _state, _built
+    global _resolved, _state, _built, _flushing
     with _lock:
-        doomed, _state, _built, _resolved = _built, None, None, False
-    if doomed is not None:
-        try:
-            doomed.provider.shutdown()
-        except Exception as exc:  # a best-effort flush must never raise
-            logger.warning("tracer provider shutdown failed: %s", exc)
+        doomed = _built
+        if doomed is not None:
+            _flushing += 1
+            _none_flushing.clear()  # before ``_built`` reads None, as the exit flushes check
+        _state, _built, _resolved = None, None, False
+    if doomed is None:
+        return
+    try:
+        doomed.provider.shutdown()
+    except Exception as exc:  # a best-effort flush must never raise
+        logger.warning("tracer provider shutdown failed: %s", exc)
+    finally:
+        with _lock:
+            _flushing -= 1
+            if not _flushing:
+                _none_flushing.set()
 
 
 #: How long the gateway's exit path waits for queued spans to reach the sink.
 EXIT_FLUSH_SECS = 5.0
+
+
+def _flush_and_wait() -> None:
+    """:func:`shutdown`, then wait up to :data:`EXIT_FLUSH_SECS` for any other call
+    still flushing: the graceful exit's, when a force exit's flush comes second."""
+    shutdown()
+    _none_flushing.wait(EXIT_FLUSH_SECS)
 
 
 async def flush_for_exit() -> None:
@@ -411,15 +435,35 @@ async def flush_for_exit() -> None:
 
     The gateway leaves through ``os._exit``, which skips the SDK's own atexit
     flush, so without this the spans of the turns that ended during shutdown
-    are lost. A no-op when tracing was never on.
+    are lost. A :func:`shutdown` already flushing is waited for in the same
+    bound. A no-op when tracing was never on.
     """
     import asyncio
 
-    if _built is None:
+    if _built is None and _none_flushing.is_set():
         return
     try:
-        await asyncio.wait_for(asyncio.to_thread(shutdown), timeout=EXIT_FLUSH_SECS)
+        await asyncio.wait_for(asyncio.to_thread(_flush_and_wait), timeout=EXIT_FLUSH_SECS)
     except Exception:  # noqa: BLE001 - shutdown must not raise
+        logger.warning("trace spans did not fully flush before exit")
+
+
+def flush_for_exit_blocking() -> None:
+    """:func:`flush_for_exit` for a thread that cannot await; bounded, never raises.
+
+    The flush, and the wait for a :func:`shutdown` already flushing, run on a
+    daemon thread of its own, waited for up to :data:`EXIT_FLUSH_SECS`, so an
+    exporter that hangs is left behind.
+    """
+    if _built is None and _none_flushing.is_set():
+        return
+    flusher = threading.Thread(target=_flush_and_wait, name="kc-trace-exit-flush", daemon=True)
+    try:
+        flusher.start()
+    except RuntimeError:
+        return  # no thread can start: the spans go with the exit
+    flusher.join(EXIT_FLUSH_SECS)
+    if flusher.is_alive():
         logger.warning("trace spans did not fully flush before exit")
 
 

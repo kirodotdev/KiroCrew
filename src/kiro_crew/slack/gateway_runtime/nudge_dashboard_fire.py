@@ -453,8 +453,10 @@ async def _start_dashboard_wake_turn(
     dashboard_state = self.dashboard_state
     turn_slot = slot
 
-    def _append_nudge() -> None:
-        session_deliver.write_origin_row(turn_slot, visible, wake_origin, extra_meta=monitor_meta)
+    def _append_nudge() -> dict[str, Any]:
+        return session_deliver.write_origin_row(
+            turn_slot, visible, wake_origin, extra_meta=monitor_meta
+        )
 
     # An unattended app-owned nudge turn runs under the background
     # concurrency cap. This is the fleet's hot path — N armed loops fire
@@ -475,8 +477,9 @@ async def _start_dashboard_wake_turn(
         admission = asyncio.get_running_loop().create_future()
     # A row names a turn that ran, so a wake that waits for its start writes the
     # row only once the runner accepts it.
+    opener_row: dict[str, Any] | None = None
     if completion_hook is None and not owed_terminal:
-        _append_nudge()
+        opener_row = _append_nudge()
 
     def _settle_admission(result: MonitorDispatchResult) -> None:
         if admission is not None and not admission.done():
@@ -553,6 +556,11 @@ async def _start_dashboard_wake_turn(
         )
 
     run_kwargs: dict[str, Any] = {}
+    if opener_row is not None:
+        # The turn answers the row written above. Handed over rather than found by
+        # its text: a banner row's text is not the prompt, and a cold start's replay
+        # must leave out the row this turn answers.
+        run_kwargs["_current_message"] = opener_row
     # This turn IS the loop's delivered wake on its own slot. The directive
     # consumer treats that as self-arm provenance alongside a human-started
     # turn, so a member re-arming or revising its loop from inside a cycle

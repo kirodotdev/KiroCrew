@@ -447,7 +447,7 @@ def test_a_conductor_with_no_items_is_kept_at_any_age():
 def test_scan_is_silent_on_a_machine_with_no_ledgers():
     report = sweep.scan(older_than_days=30)
     assert report.candidates == () and report.kept == 0
-    assert "no ledger is older than the threshold" in "\n".join(sweep.render(report))
+    assert "no ledger is finished" in "\n".join(sweep.render(report))
 
 
 def test_the_bindings_directory_is_not_mistaken_for_a_conductor():

@@ -224,7 +224,7 @@ chat gets, so it reads **Sign-in unavailable** and says so, and a new chat on an
 engine that does not take secrets says the same in a notice that stays at the
 top of the chat. Saving the secret on the server's row (below) keeps it out of
 `mcp.json`. A server at the url of a vendor that has
-not admitted Kiro yet (Figma, Canva, Dropbox and Square, which the Connections page
+not admitted Kiro yet (Canva, Dropbox and Square, which the Connections page
 hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
 vendor, unless its `oauth` block names a `clientId` of your own.
 

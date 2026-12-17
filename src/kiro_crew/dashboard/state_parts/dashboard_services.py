@@ -504,6 +504,7 @@ async def request_approval(
     soft_confirm: str = "",
     soft_confirm_why: str = "",
     deny_override: dict[str, str] | None = None,
+    requester: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
@@ -511,7 +512,7 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why* and *deny_override*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *deny_override* and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -532,6 +533,7 @@ async def request_approval(
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
         deny_override=deny_override,
+        requester=requester,
     )
 
 
@@ -845,8 +847,8 @@ async def _flush_loop(self: DashboardState) -> None:
 
 def flush_slot_now(
     self: DashboardState, slot: _ChatSlot, takeover_basis: TakeoverBasis | None = None
-) -> None:
-    _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
+) -> bool:
+    return _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
 
 
 def _flush_dirty_slots(self: DashboardState) -> None:

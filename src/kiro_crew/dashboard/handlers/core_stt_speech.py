@@ -460,12 +460,12 @@ async def api_stt_transcribe(request: web.Request) -> web.Response:
             status=503,
         )
 
-    from kiro_crew.dashboard.handlers._shared import open_multipart
+    from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
 
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
-    field = await reader.next()
+    field = await next_part(reader)
     if field is None or not hasattr(field, "name") or field.name != "audio":  # type: ignore[union-attr]
         return web.json_response(
             {"error": "missing audio field", "code": _CODE_STT_MISSING_AUDIO}, status=400
@@ -475,8 +475,8 @@ async def api_stt_transcribe(request: web.Request) -> web.Response:
 
     # Use uploaded filename extension (recording.webm / .mp4 / .ogg), stripped to
     # letters and digits: the client's text must not shape the temp path (a
-    # colon names an NTFS stream on Windows). An unknown suffix is kept, so the
-    # decoder still detects its container from the content.
+    # colon names an NTFS stream on Windows). An unknown suffix is kept, and the
+    # decoder refuses it rather than guess the container from the content.
     fname = getattr(field, "filename", None) or "recording.webm"
     ext = safe_suffix(os.path.splitext(fname)[1][1:], default="webm")
     # A fresh unpublished path: stream_part_to_file writes to a sibling temp

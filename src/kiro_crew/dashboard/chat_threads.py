@@ -115,6 +115,13 @@ THREAD_INSTRUCTIONS = (
     "the way a reply in a chat thread reads."
 )
 
+#: Why the main chat, said with every redirect: without it a user reads the
+#: refusal as a setting they failed to find.
+_MAIN_CHAT_REASON = (
+    " Say why when you do: the thread panel has no approval prompt, so a thread "
+    "can't make changes by design, and no setting turns that on."
+)
+
 THREAD_BOUNDARY_PROMPT = (
     "This thread is read-only: lookups work here, but changes don't. Reading "
     "files, searching, fetching pages and read-only shell commands run without "
@@ -124,7 +131,7 @@ THREAD_BOUNDARY_PROMPT = (
     "shell commands that modify anything, and MCP tools are refused here, even "
     "when the user asks for them. Never claim that a tool is unconfigured or "
     "suggest enabling it. If the user wants a change made, tell them to ask in "
-    "the main chat."
+    "the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session with no shell tool (claude, which
@@ -136,7 +143,7 @@ THREAD_BOUNDARY_PROMPT_NO_SHELL = (
     "here. Writing or editing files, running commands, and MCP tools are "
     "refused here, even when the user asks for them. Never claim that a tool is "
     "unconfigured or suggest enabling it. If the user wants a change made, tell "
-    "them to ask in the main chat."
+    "them to ask in the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session that can list folders and view
@@ -149,7 +156,7 @@ THREAD_BOUNDARY_PROMPT_LISTING = (
     "files, running commands, and MCP tools are refused here, even when the "
     "user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the "
-    "main chat."
+    "main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session whose one tool reads a file's text
@@ -161,7 +168,7 @@ THREAD_BOUNDARY_PROMPT_FILE_READS = (
     "running commands, fetching pages, and MCP tools are refused here, even when "
     "the user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the main "
-    "chat."
+    "chat." + _MAIN_CHAT_REASON
 )
 
 THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
@@ -174,8 +181,8 @@ THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
 #: The visible fallback when the model produced no text -- the same boundary the
 #: prompt states, in the user's vocabulary.
 _NO_TEXT_FALLBACK_TOOLS = (
-    "This thread is read-only: lookups work here, but changes don't. "
-    "Ask in the main chat to take action."
+    "This thread is read-only: lookups work here, but changes don't, because a "
+    "thread has no approval prompt. Ask in the main chat to take action."
 )
 _NO_TEXT_FALLBACK_NO_TOOLS = (
     "This thread can't use tools on this agent backend. Ask in the main chat to take action."

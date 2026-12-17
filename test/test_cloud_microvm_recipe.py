@@ -7,6 +7,7 @@ function. A second copy of any of them could ship the wrong content.
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import re
@@ -867,6 +868,28 @@ class TestTheFrontPortIsOneValue:
             encoding="utf-8"
         )
         assert "remote_port=recipe_mod.GUEST_FRONT_PORT" in engine
+
+
+class TestTheGuestInitReapsOrphans:
+    """PID 1 must reap what the guest orphans.
+
+    A zombie keeps its process group, so under a PID 1 that never reaps,
+    ``pgroup_exists`` reads a group whose processes all exited as alive. Read from
+    the ASSEMBLED recipe, whose last ``ENTRYPOINT`` is the one the VM runs.
+    """
+
+    def test_tini_starts_the_hook_listener(self):
+        text = recipe_module.assemble_dockerfile("sha256:deadbeef")
+        entrypoints = [line for line in text.splitlines() if line.startswith("ENTRYPOINT ")]
+        assert json.loads(entrypoints[-1].split(None, 1)[1]) == [
+            "/usr/local/bin/tini",
+            "--",
+            "python",
+            "-m",
+            "container.microvm.hooks",
+        ]
+        # The build runs the binary the entrypoint names, so a missing one fails it.
+        assert "/usr/local/bin/tini --version" in text
 
 
 class TestTheStagedWheelCarriesNoDashboard:

@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
+from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING, TASK_KINDS
 from kiro_crew.constants import MAX_BANNER_CHARS, MAX_SHORT_STRING
 
 # Reasoning-effort vocabulary: ``effort.py`` is the single source of truth for
@@ -45,6 +45,7 @@ from kiro_crew.validation_parts.input_bounds import (
     LESSON_LIST_OFFSET_MAX,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
+    MODEL_NAME_HINT,
     REGISTERED_AGENT_NAME_RE,
     WORKSPACE_NAME_RE,
 )
@@ -62,6 +63,13 @@ from kiro_crew.validation_parts.input_bounds import (
 #: membership check into a log line or an error message.
 _BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
+#: ``spawn_run.task_kind``: a CLOSED allow-list, ``config.TASK_KINDS`` plus
+#: ``""`` (unset). A kind selects the role ``subagent_<kind>`` in the owner's
+#: ``agent.role_models`` / ``role_efforts``, never a model id or a level: the
+#: caller can only name what the work is, and the owner's pin decides what that
+#: runs on.
+_TASK_KIND_VALUES = frozenset({""} | set(TASK_KINDS))
+
 # A sub-agent brief (spawn_run's task and tasks[].task, spawn_continue's task,
 # spawn_steer's message) is a task spec, so it takes the task-spec bound, and
 # ``mcp_tools/spawn_parts/schemas.py`` advertises that bound as its maxLength.
@@ -69,13 +77,21 @@ SPAWN_RUN_TASK_ITEM_SCHEMA = ToolSchema(
     tool_name="spawn_run.tasks[]",
     fields=[
         FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
         FieldSpec("reasoning_effort", str, allowed=EFFORT_VALUES),
         FieldSpec("backend", str, max_len=MAX_SHORT_STRING, pattern=_BACKEND_NAME_RE),
         # Display name for this task's row; see ``normalize_spawn_label``.
         FieldSpec("label", str, max_len=MAX_SHORT_STRING),
         # This task is a helper job; see ``light`` on ``SPAWN_RUN_SCHEMA``.
         FieldSpec("light", bool),
+        # The kind of work; see ``task_kind`` on ``SPAWN_RUN_SCHEMA``.
+        FieldSpec("task_kind", str, allowed=_TASK_KIND_VALUES),
     ],
 )
 
@@ -121,7 +137,13 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         FieldSpec("isolate", str, max_len=MAX_SHORT_STRING),
         # Optional model override for the subagent (e.g. "deepseek-3.2").
         # When set, the subagent runs on this model instead of the gateway default.
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
         # Optional per-call reasoning-effort override for the subagent(s).
         # Batch-wide, like ``model``. ``""`` (in EFFORT_VALUES) means "unset —
         # defer to the role_efforts['subagent'] pin, else the provider default".
@@ -135,6 +157,10 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # Display only: the task the sub-agent receives is unchanged, and the
         # value is normalized to one bounded line (``normalize_spawn_label``).
         FieldSpec("label", str, max_len=MAX_SHORT_STRING),
+        # What the work IS -- 'coding', 'research', 'writing' or 'review' -- so the
+        # owner's per-kind default model and effort can
+        # apply. Only a key into those maps; an unpinned kind changes nothing.
+        FieldSpec("task_kind", str, allowed=_TASK_KIND_VALUES),
         # light=True marks a helper job (search, lookup, run-and-report,
         # summarize). While ``agent.subagent_light_tier`` is on, the gateway
         # fills a model and effort the call left unset from the ``subagent_light``
@@ -188,7 +214,13 @@ SPAWN_CONTINUE_SCHEMA = ToolSchema(
         FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
         FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
     ],
 )
 
@@ -218,9 +250,9 @@ SPAWN_STOP_SCHEMA = ToolSchema(
 SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
     tool_name="spawn_sub_agents",
     fields=[
-        # Each item is a dict with prompt (required, max MAX_MEDIUM_STRING) and
-        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation
-        # enforced in handler (no item_schema support in FieldSpec).
+        # Each item is a dict with prompt (required, max MAX_LONG_STRING) and
+        # agent_or_mode (optional, max MAX_SHORT_STRING). Per-field validation is
+        # in the handler: an item_schema would refuse the other keys it drops.
         FieldSpec(
             "agents",
             list,

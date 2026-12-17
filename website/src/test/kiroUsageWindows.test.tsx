@@ -49,7 +49,7 @@ const TODAY_PARSED = {
   plan: {
     used: 636, limit: 2_000, overage: 0, resets: '2026-08-01', plan: 'KIRO PRO+', costUsd: 0, overageRate: 0.04,
     bonusCredits: [{ name: 'Welcome bonus', used: 5, total: 500, daysLeft: 13 }],
-    stale: false, account: undefined, email: 'owner@example.com', accountType: undefined, startUrl: undefined,
+    stale: false, account: undefined, email: 'owner@example.com', accountType: undefined, startUrl: undefined, userId: undefined,
   },
   noLimit: 'no-limit',
   apiKey: 'api-key',

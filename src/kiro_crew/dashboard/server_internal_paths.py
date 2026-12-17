@@ -127,7 +127,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/slack/code-channel/tool",
         # In-app update approval (RFC OQ7 step-up). STRICT: its only legitimate
         # caller is `kirocrew update approve` on the gateway host presenting the
-        # trust/-fenced nonce plus X-Local-Secret; no browser ever posts to it —
+        # nonce from the data home's `update-approval` directory, which every agent
+        # sandbox masks, plus X-Internal-Secret; no browser ever posts to it —
         # the SPA can only ARM. Keeping it off the cookie fall-through means a
         # dashboard bearer cannot even reach the handler whose refusal is the
         # boundary, and the handler re-asserts host-locality itself because a
