@@ -145,7 +145,8 @@ what happened, not what should have. A call counts once even when it left an app
 or refusal row too. A tool call whose row recorded no tool name is left out and counted
 in the command's output. A turn that a scheduled delivery, an auto-nudge or a subagent's
 completion opened is not a user message: its tool calls are never given to the user turn
-before it, and the output counts how many were left out.
+before it, and the output counts how many were left out. A wake steered into a running
+turn opened no turn, so the calls after it stay in the turn it was steered into.
 
 Credentials are redacted from every message before it is written. An incognito or
 temporary chat, or one that cannot be read right now, is never captured: the command
