@@ -4851,6 +4851,16 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
+  It also owns the nested-repo driver probe, `nested_repo_exec_driver_reason`, and
+  `nested_repo_config_keys`, the same walk answering the nested repositories' own config
+  keys instead of a refusal; the dashboard Git panel runs it sandboxed (through its `run=`)
+  and matches the keys against its filter-driver rule
+  ([learn-cron-dashboard](learn-cron-dashboard.md)). Its `env=`
+  is the caller's own git environment: the probe pins follow that env's `GIT_CONFIG_*`
+  entries instead of replacing them, so a `safe.directory` given there still trusts the
+  same repositories. It opens each nested repository the way `status`'s child git does
+  (`GIT_DIR=.git` from its folder), so a submodule that `safe.directory` does not name is
+  read as that child reads it.
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through

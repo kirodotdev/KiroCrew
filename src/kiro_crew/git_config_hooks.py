@@ -59,6 +59,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Callable, Mapping
+from typing import Any
 
 from kiro_crew import platform_compat
 
@@ -67,6 +68,7 @@ __all__ = [
     "config_hook_disable_args",
     "config_hook_disable_args_sandboxed",
     "config_hook_disable_args_sandboxed_async",
+    "run_sandboxed_git",
 ]
 
 #: More names than this is refused rather than passed on: no real setup has this many, and each
@@ -333,38 +335,55 @@ def config_hook_disable_args(
     return _disable_args_for_names(config_hook_names(cwd, git=git, env=env, runner=runner))
 
 
+def run_sandboxed_git(
+    spawn_argv: _SpawnArgv,
+    argv: list[str],
+    *,
+    mode: str,
+    env: Mapping[str, str] | None,
+    cwd: str,
+    stdin: bytes | None = None,
+    timeout: float = _SCAN_TIMEOUT_SECS,
+) -> tuple[int, bytes, bytes]:
+    """Run one git *argv* wrapped by *spawn_argv* at *mode*/*env* in *cwd*, sync.
+
+    Returns ``(returncode, stdout, stderr)``; *stdin* is git's input (none: the null device).
+    The spawn's launcher is created AND unlinked inside this one call, so there is no tuple
+    held across an ``await`` for a cancellation to abandon -- an async caller may reach this
+    through ``run_in_executor`` without the ``shielded_prepare_off_loop`` dance. A timeout
+    raises ``subprocess.TimeoutExpired`` with the spawn's tree killed.
+    """
+    # RuntimeError from spawn_argv (no sandbox backend and no opt-in) propagates: the caller
+    # maps it like a real-call spawn failure (fail closed).
+    wrapped, scrubbed, cleanup = spawn_argv(argv, mode=mode, env=env)
+    scrubbed["GIT_TERMINAL_PROMPT"] = "0"
+    feed: dict[str, Any] = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+    try:
+        proc = _run(
+            wrapped,
+            cwd=cwd,
+            env=scrubbed,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            **feed,
+        )
+    finally:
+        if cleanup:
+            try:
+                os.unlink(cleanup)
+            except OSError:
+                pass
+    return proc.returncode, proc.stdout, proc.stderr
+
+
 def _sandboxed_runner(
     spawn_argv: _SpawnArgv, *, mode: str, env: Mapping[str, str] | None, cwd: str
 ) -> _ScanRunner:
-    """A runner that wraps each scan argv with the caller's ``spawn_argv`` and runs it, sync.
-
-    Each spawn's launcher is created AND unlinked inside this one call, so there is no tuple held
-    across an ``await`` for a cancellation to abandon -- an async caller may reach this through
-    ``run_in_executor`` without the ``shielded_prepare_off_loop`` dance.
-    """
+    """A runner that runs each scan argv through :func:`run_sandboxed_git`, sync."""
 
     def run(argv: list[str]) -> tuple[int, bytes, bytes]:
-        # RuntimeError from spawn_argv (no sandbox backend and no opt-in) propagates: the caller
-        # maps it like a real-call spawn failure (fail closed).
-        wrapped, scrubbed, cleanup = spawn_argv(argv, mode=mode, env=env)
-        scrubbed["GIT_TERMINAL_PROMPT"] = "0"
-        try:
-            proc = _run(
-                wrapped,
-                cwd=cwd,
-                env=scrubbed,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=_SCAN_TIMEOUT_SECS,
-                check=False,
-            )
-        finally:
-            if cleanup:
-                try:
-                    os.unlink(cleanup)
-                except OSError:
-                    pass
-        return proc.returncode, proc.stdout, proc.stderr
+        return run_sandboxed_git(spawn_argv, argv, mode=mode, env=env, cwd=cwd)
 
     return run
 
