@@ -15,7 +15,7 @@ import pytest
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 from conftest import requires_symlinks
-from kiro_crew import mate_config
+from kiro_crew import mate_config, platform_compat
 from kiro_crew.portability_bot_crewmates import (
     crewmate_file_notices,
     crewmate_name_held,
@@ -178,6 +178,31 @@ def test_a_bom_saved_minimal_crewmate_file_is_still_minimal(kiro: Path) -> None:
     path.write_bytes(bom + json.dumps({**minimal, "tools": ["fs_read"]}).encode("utf-8"))
 
     assert crewmate_file_state("ada") == "customised"
+
+
+def test_a_sharing_violation_on_the_crewmate_open_is_retried(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows refuses an open of a file another process holds; the agent spec reader tries again.
+    path = mate_config.mate_config_path("ada")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(mate_config.minimal_mate_spec("ada")), encoding="utf-8")
+    real_open = platform_compat.open_file_no_reparse
+    opens: list[str] = []
+
+    def held_once(target, **kwargs):
+        if Path(target).name == path.name:
+            opens.append(str(target))
+            if len(opens) == 1:
+                raise PermissionError(13, "being used by another process", str(target))
+        return real_open(target, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr("kiro_crew.atomic_write._REPLACE_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(platform_compat, "open_file_no_reparse", held_once)
+
+    assert crewmate_file_state("ada") == "minimal"
+    assert len(opens) == 2
 
 
 def _foreign_file(name: str, body: bytes) -> Path:

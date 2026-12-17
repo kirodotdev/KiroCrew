@@ -39,6 +39,7 @@ from pathlib import PurePath
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.members import MEMBERS_DIR_NAME
 from kiro_crew.portability_bot_types import (
     BOT_ARTIFACTS_DIR,
@@ -147,10 +148,15 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
     Read as a document through a no-follow open, bounded at
     :data:`MAX_CONFIG_BYTES`, never through the config loader, so the read neither
     rewrites ``config.json`` nor publishes settings. One leading UTF-8 byte-order mark
-    is dropped, as the loader drops it.
+    is dropped, as the loader drops it. On Windows a ``PermissionError`` from the open
+    is retried through :func:`~kiro_crew.atomic_write.retry_read_sharing_window`, the
+    helper the loader's own read goes through.
     """
+    path = os.path.join(mc_real, leaf)
     try:
-        fd = platform_compat.open_file_no_reparse(os.path.join(mc_real, leaf), nonblocking=True)
+        fd = retry_read_sharing_window(
+            lambda: platform_compat.open_file_no_reparse(path, nonblocking=True), path
+        )
     except OSError:
         return None
     try:

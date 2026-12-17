@@ -321,16 +321,22 @@ def _read_crewmate_file(name: str) -> tuple[str, Any]:
     :data:`MAX_CREWMATE_FILE_BYTES`, not UTF-8 or not JSON. Otherwise ``("read", doc)``
     with the parsed document. Opened without following a link and read through
     :func:`read_fd_at_most`. One leading UTF-8 byte-order mark is dropped, as the agent
-    spec reader drops it.
+    spec reader drops it. On Windows a ``PermissionError`` from the open is retried
+    through :func:`~kiro_crew.atomic_write.retry_read_sharing_window`, the helper the
+    agent spec reader's own read goes through.
     """
     import contextlib
     import stat
 
     from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import retry_read_sharing_window
     from kiro_crew.mate_config import mate_config_path
 
     try:
-        fd = platform_compat.open_file_no_reparse(mate_config_path(name), nonblocking=True)
+        path = mate_config_path(name)
+        fd = retry_read_sharing_window(
+            lambda: platform_compat.open_file_no_reparse(path, nonblocking=True), path
+        )
     except FileNotFoundError:
         return "absent", None
     except (OSError, ValueError):

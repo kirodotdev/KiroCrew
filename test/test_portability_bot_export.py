@@ -599,6 +599,26 @@ class TestRoster:
         assert _under(names, "bot-members/atlas") == CARRIED
         assert _under(names, "bot-members/nova") == CARRIED
 
+    def test_a_sharing_violation_on_the_config_open_is_retried(self, tmp_path, monkeypatch):
+        # Windows refuses an open of a file another process holds; the loader tries again.
+        _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
+        real_open = platform_compat.open_file_no_reparse
+        opens: list[str] = []
+
+        def held_once(path, **kwargs):
+            if os.path.basename(path) == "config.json":
+                opens.append(path)
+                if len(opens) == 1:
+                    raise PermissionError(13, "being used by another process", path)
+            return real_open(path, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr("kiro_crew.atomic_write._REPLACE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(platform_compat, "open_file_no_reparse", held_once)
+
+        assert portability_bot_export.load_roster(str(tmp_path)) == [("Atlas", "atlas")]
+        assert len(opens) == 2
+
     def test_an_overlay_member_id_changes_the_exported_slug(self, tmp_path):
         _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
         _write(
