@@ -50,3 +50,14 @@ def test_one_line_span_reads_the_same_in_the_plain_fallback() -> None:
 def test_inline_code_holding_a_one_line_fence_keeps_it_in_the_plain_fallback() -> None:
     assert _strip_md("Wrap it in ` ```js``` ` blocks") == "Wrap it in  ```js```  blocks"
     assert "\x00" not in _strip_md("a\x00b ```x``` ` ```y``` `")
+
+
+def test_a_key_split_by_nul_is_redacted_before_the_fallback_joins_it() -> None:
+    from kiro_crew.telegram.renderer import TelegramRenderer
+
+    secret = github_classic()
+    renderer = object.__new__(TelegramRenderer)
+    renderer._sent_tail = ""
+    safe = renderer._seam_safe(f"key {secret[:12]}\x00{secret[12:]} end")
+    assert secret not in _strip_md(safe)
+    assert secret not in _md_to_telegram_html(safe)

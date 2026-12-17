@@ -1036,7 +1036,9 @@ class TelegramRenderer(Renderer):
 
         Runs on a worker thread: both the redaction and the grade scan.
         """
-        safe = _display_safe(text)
+        # NUL is dropped before redaction: the plain fallback and the HTML pass both
+        # drop it later, and a key split by one would join after the screen.
+        safe = _display_safe(text.replace("\x00", ""))
         repaired = repaired_after_a_sent_tail(self._sent_tail, safe, _default_redactor)
         return repaired if repaired is not None else safe
 
