@@ -873,7 +873,13 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     def _save() -> tuple[Any, dict[str, int], dict[str, Any]]:
         from kiro_crew.dashboard_templates import instance as instance_store
 
-        content = _dashboard.canonical_package_content(json.dumps(package, ensure_ascii=False))
+        # Summaries are checked against the page's refresh types. When this save sends
+        # summaries but leaves refresh out, those types are the stored ones, which are
+        # only carried in below: the first check runs without the summaries, and the
+        # merged package (or, with nothing stored, the package as sent) checks them.
+        deferred = summaries_sent and not refresh_sent
+        first = {k: v for k, v in package.items() if k != "summaries"} if deferred else package
+        content = _dashboard.canonical_package_content(json.dumps(first, ensure_ascii=False))
         store = _dashboard_artifact_store()
         # ONE SAVE AT A TIME per crewmate, across the lookup and the write it decides:
         # two first saves would otherwise both find no package and create two with
@@ -898,7 +904,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         widgets = stored.get("widgets") if not widgets_sent else None
         refresh = stored.get("refresh") if not refresh_sent else None
         summaries = stored.get("summaries") if not summaries_sent else None
-        if not widgets and not refresh and not summaries:
+        if not widgets and not refresh and not summaries and not summaries_sent:
             return content
         merged = {
             **package,
@@ -948,6 +954,9 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                 snapshot_token=current.content_token,
             )
             return art, content
+        if summaries_sent and not refresh_sent:
+            # Nothing stored to carry refresh from: the summaries are checked as sent.
+            content = _dashboard.canonical_package_content(json.dumps(package, ensure_ascii=False))
         art = store.create(
             name=f"{crew_name} dashboard",
             content=content,
