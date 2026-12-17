@@ -242,7 +242,7 @@ def _require_discussion(value: Any) -> dict[str, Any] | None:
 
 
 #: A deliverable is a link a person can open, or a path on this computer.
-_DELIVERABLE_URL = re.compile(r"^https?://\S+$", re.IGNORECASE)
+_DELIVERABLE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
 #: A Windows drive path or a UNC share path (two backslashes, a server, a separator).
 _WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])")
 
@@ -282,7 +282,7 @@ def _require_deliverables(value: Any) -> list[str]:
                 code=CODE_FIELD_TOO_LONG,
                 field=where,
             )
-        if not (ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.match(ref)):
+        if not (ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.fullmatch(ref)):
             raise WorkLedgerError(
                 f"{where} must be an absolute path or an http(s) URL; got {ref[:80]!r}",
                 code=CODE_INVALID_VALUE,
