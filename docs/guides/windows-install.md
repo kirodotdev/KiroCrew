@@ -273,6 +273,15 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # persistent, no admin nee
 powershell -ExecutionPolicy Bypass -File .\make.ps1 build   # or: one run only
 ```
 
+If the script is still refused after either command, run
+`Get-ExecutionPolicy -List` in the PowerShell that refused it. The one-run
+command starts Windows PowerShell even from PowerShell 7. Check it with
+`powershell -NoProfile -Command "Get-ExecutionPolicy -List"`. A `MachinePolicy`
+or `UserPolicy` value other than `Undefined` means Group Policy sets the
+execution policy, and neither command above can change it. Ask your
+administrator, or use the [desktop installer](#desktop-installer) instead of
+building from a clone.
+
 `make.ps1` is the Windows counterpart of the Makefile — same target names, same
 artifacts (`build`, `frontend`, `backend`, `test`, `wheel`, `backend-bin`,
 `desktop`, `clean`). It exists as a separate driver because `make` is not part of
