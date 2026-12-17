@@ -43,8 +43,10 @@ unchanged. Slack caps a payload's `markdown` blocks at 12,000
 characters, so a longer post is cut into several messages in the same place
 (`message_ids` lists them), and a longer edit goes out as mrkdwn `text`. A cut falls
 between paragraphs, fenced code blocks and pipe tables, never inside one: a fence
-past the cap is closed and reopened in each part, and a table past it is posted as
-mrkdwn `text`, cut at rows, since its second half would have no header row.
+past the cap is closed and reopened in each part, and a table past it, or a fence that
+cannot be re-fenced (a code line longer than a part), is posted as plain `text`, cut at
+rows or lines, with `mrkdwn: false`, so no part renders the code's `*` or `_` as
+formatting.
 A block Slack refuses (`invalid_blocks`, `invalid_blocks_format`) is sent again as
 its text alone. `format: "mrkdwn"` on any of the three sends classic text with no
 blocks; every text-only edit sends `blocks: []`, so the message's old blocks go. A

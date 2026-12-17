@@ -293,9 +293,10 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
         (
             {"text": to_mrkdwn(part), "blocks": [{"type": "markdown", "text": part}]}
             if as_block
-            # A text-only part is a cut table or fence: sent exactly as cut, since
-            # the prose rewrite would change code it can no longer see as code.
-            else {"text": part}
+            # A text-only part is a cut table or fence: sent exactly as cut, with
+            # Slack's mrkdwn off, since a fragment without its opening fence would
+            # otherwise render its code's * and _ as formatting.
+            else {"text": part, "mrkdwn": False}
         )
         for part, as_block in split(text)
     ]

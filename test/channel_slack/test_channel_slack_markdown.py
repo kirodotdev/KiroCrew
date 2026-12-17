@@ -462,3 +462,10 @@ def test_a_backtick_run_with_no_closer_is_literal() -> None:
 
 def test_a_pipe_in_a_fallback_link_url_is_encoded() -> None:
     assert slack_md.to_mrkdwn("[q](https://e.example/?a=1|2)") == ("<https://e.example/?a=1%7C2|q>")
+
+
+def test_a_cut_fence_is_posted_with_slack_markup_off() -> None:
+    fence = '```json\n{"k": "' + "v" * 13000 + '", "s": "*pending*"}\n```\n'
+    parts = slack_md.bodies(fence, "markdown")
+    assert all(b == {"text": b["text"], "mrkdwn": False} for b in parts)
+    assert "".join(b["text"] for b in parts) == fence
