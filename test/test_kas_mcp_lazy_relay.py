@@ -249,6 +249,11 @@ class _Relay:
                 relay.servers.append(server)
                 self.proc = _Proc(server)  # type: ignore[assignment]
                 self.stopping = False
+                self.write_broken = False
+                self._write_lock = threading.Lock()
+                self._writes = queue.SimpleQueue()
+                self._writer = None
+                self._queued = 0
                 self.replayed_listen = False
                 self.ready = threading.Event()
                 self.ready_ok = False
@@ -318,7 +323,8 @@ def relay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 def test_the_handshake_is_relayed_and_written_to_the_cache(relay: _Relay, tmp_path: Path) -> None:
     relay.open()
-    assert relay.server().methods() == ["initialize", "notifications/initialized"]
+    expected = ["initialize", "notifications/initialized"]
+    wait_until(lambda: relay.server().methods() == expected, describe=relay.server().methods)
     assert relay.asker.opened == 1
     record = json.loads((tmp_path / "k1.json").read_text())
     assert record["init"]["result"] == {"answered": "initialize"}
@@ -430,8 +436,12 @@ def test_a_server_request_is_answered_only_with_the_id_it_asked(relay: _Relay) -
 
     relay.send({"jsonrpc": "2.0", "id": "s2", "result": {}})
     relay.send({"jsonrpc": "2.0", "id": "s1", "result": {"ok": True}})
-    answers = [m for m in server.received if m.get("method") is None and "id" in m]
-    assert answers == [{"jsonrpc": "2.0", "id": "s1", "result": {"ok": True}}]
+
+    def answers() -> list[Any]:
+        return [m for m in server.received if m.get("method") is None and "id" in m]
+
+    wait_until(answers, describe=answers)
+    assert answers() == [{"jsonrpc": "2.0", "id": "s1", "result": {"ok": True}}]
     assert relay.lazy.asked == set()
 
 
@@ -541,7 +551,7 @@ def test_lines_that_are_not_json_objects_pass_through(relay: _Relay) -> None:
     assert relay.servers == []
     relay.open()
     relay.send(b"[1, 2]")
-    assert b"[1, 2]" in relay.server().received
+    wait_until(lambda: b"[1, 2]" in relay.server().received, describe=relay.server().methods)
     relay.server().reply("plain")
     relay.server().lines.put(b"not json either\n")
     wait_until(lambda: b"not json either\n" in relay.out.raw, describe=lambda: relay.out.raw)
@@ -553,6 +563,7 @@ def test_a_notification_waits_for_the_handshake_answer(relay: _Relay) -> None:
     relay.send(_INIT)
     relay.send(_INITIALIZED)
     server = relay.server()
+    wait_until(server.methods, describe=server.methods)
     assert server.methods() == ["initialize"]
     assert relay.lazy.initialized_seen
 
@@ -560,6 +571,7 @@ def test_a_notification_waits_for_the_handshake_answer(relay: _Relay) -> None:
     relay.answer(1)
     wait_until(lambda: relay.lazy.backend.ready.is_set())  # type: ignore[union-attr]
     relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled"})
+    wait_until(lambda: len(server.methods()) == 2, describe=server.methods)
     assert server.methods() == ["initialize", "notifications/cancelled"]
 
 
