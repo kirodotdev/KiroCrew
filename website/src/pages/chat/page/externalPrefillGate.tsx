@@ -31,7 +31,7 @@ export const EXTERNAL_PREFILL_ARM_MS = 500
  * window regains focus or becomes visible: the click that opened the dialog, and a
  * quick second click or key press after it, cannot land on Submit.
  */
-function useSubmitArmed(open: boolean): boolean {
+function useSubmitArmed(open: boolean, held: unknown): boolean {
   const [armed, setArmed] = useState(false)
   useEffect(() => {
     setArmed(false)
@@ -50,7 +50,8 @@ function useSubmitArmed(open: boolean): boolean {
       window.removeEventListener('blur', disarm)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [open])
+    // `held` too: a send held again with changed text restarts the delay.
+  }, [open, held])
   return armed
 }
 
@@ -65,7 +66,7 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
   const marked = useExternalPrefill(activeSlot)
   const [held, setHeld] = useState<{ slot: string; run: () => unknown; text: string } | null>(null)
   const open = marked && held !== null && held.slot === activeSlot
-  const armed = useSubmitArmed(open)
+  const armed = useSubmitArmed(open, held)
   const heldRef = useRef(held); heldRef.current = held
   const activeSlotRef = useRef(activeSlot); activeSlotRef.current = activeSlot
 
@@ -83,7 +84,8 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
     const pending = heldRef.current
     setHeld(null)
     if (!pending) return
-    const result = await runConfirmedExternalPrefill(pending.slot, pending.run)
+    // When the composer no longer holds `pending.text`, the send is held again and the dialog shows the new text.
+    const result = await runConfirmedExternalPrefill(pending.slot, pending.run, pending.text)
     // A send that was refused (`false`) leaves the text in the box, still unreviewed.
     if (result !== false) clearExternalPrefill(pending.slot)
   }, [])
