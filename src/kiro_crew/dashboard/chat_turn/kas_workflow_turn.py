@@ -27,6 +27,16 @@ def _on_kiro_agent(client: Any) -> bool:
     return getattr(runtime, "acp_backend", "") in ACP_BACKENDS_NATIVE_WORKFLOWS
 
 
+def _session_has_workflows(slot_key: str) -> bool:
+    """Whether chat *slot_key*'s Kiro Agent session was started with the workflow tools.
+
+    Called only for a session on Kiro Agent, whose start loaded the module it reads.
+    """
+    from kiro_crew.kas_workflows.chat import has_kas_workflows
+
+    return has_kas_workflows(slot_key)
+
+
 def _router_sent(turn: _ChatTurn) -> bool:
     """Whether the Kiro Workflows router sent *turn*'s message, rather than a person.
 
@@ -63,11 +73,19 @@ async def _turn_kas_workflows(
     *observes_run_parent* that an observe turn reads a run on the session this claim
     created (both read by ``_turn_admit``, which reads a marker on another harness only
     when the router sent it, :func:`_router_sent`). An ordinary turn on another harness,
-    and one while the switch is off, go on at once: they build no router and name no chat.
+    and one on Kiro Agent while the switch is off and its session was started without
+    the workflow tools, go on at once: they build no router and name no chat.
     """
     on_kiro_agent = _on_kiro_agent(turn.client)
+    # The session's start read the switch again after *loaded_cfg* was read, so a
+    # session it gave the workflow tools is named whatever *loaded_cfg* says.
     if not (
-        reconnect or turn._kas_observe or (on_kiro_agent and kas_workflows_enabled(loaded_cfg))
+        reconnect
+        or turn._kas_observe
+        or (
+            on_kiro_agent
+            and (kas_workflows_enabled(loaded_cfg) or _session_has_workflows(turn.slot.key))
+        )
     ):
         return None
     # Not at module top, so the server import loads no router module (``_turn_admit``).

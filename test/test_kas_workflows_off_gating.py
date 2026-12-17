@@ -388,14 +388,7 @@ def test_a_marker_the_router_starts_on_an_idle_chat_off_kiro_agent_is_answered(
 async def test_an_ordinary_turn_on_kiro_agent_with_the_switch_off_builds_no_router():
     # Given: a chat's turn that holds a Kiro Agent session, with Kiro Workflows off
     rows: list[str] = []
-    turn = SimpleNamespace(
-        client=ChatProvider(FakeRuntime()),
-        is_new=False,
-        message="hello",
-        slot=SimpleNamespace(key="chat-1", append=lambda _role, text, _cls: rows.append(text)),
-        state=SimpleNamespace(push_slots_update=lambda: None),
-        _kas_observe=False,
-    )
+    turn = _kiro_agent_turn(FakeRuntime(), rows)
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
 
     # When: the turn reaches its workflow phase
@@ -404,6 +397,95 @@ async def test_an_ordinary_turn_on_kiro_agent_with_the_switch_off_builds_no_rout
     # Then: the turn goes on, with no row and no workflow router built
     assert flow is None and rows == []
     assert router_mod._ROUTER is None
+
+
+def _kiro_agent_turn(runtime: FakeRuntime, rows: list[str]) -> SimpleNamespace:
+    """A chat-1 turn that holds the Kiro Agent session ``acp-parent`` on *runtime*."""
+    return SimpleNamespace(
+        client=ChatProvider(runtime),
+        is_new=True,
+        message="hello",
+        slot=SimpleNamespace(
+            key="chat-1",
+            agent="",
+            _app=None,
+            linked_session_key="",
+            append=lambda _role, text, _cls: rows.append(text),
+        ),
+        state=SimpleNamespace(push_slots_update=lambda: None),
+        _kas_observe=False,
+    )
+
+
+async def _session_started_with_switch(monkeypatch, on: bool) -> None:
+    """Start chat-1's Kiro Agent session with the switch read *on* or off at that moment."""
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: on)
+    assert await kas_chat.wants_workflows("dashboard:chat-1") is on
+
+
+def _step_asks(runtime: FakeRuntime) -> bool:
+    """Whether a step's permission request, from a run chat-1's model started, is held for a person.
+
+    A request the router does not claim is refused by the reader loop.
+    """
+    from kiro_crew.kas_workflows import wire
+
+    sink = router_mod.get_router().sink_for(runtime)
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "workflowName": "x", "parentSessionId": "acp-parent"},
+    )
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "step-1"},
+    )
+    return sink.claims_step_request("step-1", "session/request_permission")
+
+
+@pytest.mark.asyncio
+async def test_a_switch_turned_on_after_admission_still_shows_a_steps_permission_request(
+    monkeypatch,
+):
+    # Given: a cold Kiro Agent chat whose turn read Kiro Workflows off at admission, and
+    # whose session then started after the owner turned it on, so it has the workflow tools
+    runtime = FakeRuntime()
+    await _session_started_with_switch(monkeypatch, on=True)
+    off = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
+
+    # When: the turn reaches its workflow phase, and a run its model starts has a step ask
+    flow = await _turn_kas_workflows(
+        _kiro_agent_turn(runtime, []), off, reconnect=False, observes_run_parent=False
+    )
+
+    # Then: the step's permission request is held for the person, not refused
+    assert flow is None
+    assert _step_asks(runtime)
+
+
+@pytest.mark.asyncio
+async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_the_switch_off(
+    monkeypatch,
+):
+    # Given: a Kiro Agent chat whose session started with Kiro Workflows on, so it has the
+    # workflow tools, after which the owner turned the switch off while the gateway ran
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    runtime = FakeRuntime()
+    await _session_started_with_switch(monkeypatch, on=True)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
+    off = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
+    turn = _kiro_agent_turn(runtime, [])
+    turn.is_new = False
+
+    # When: the chat's next turn reaches its workflow phase, and a run its model starts
+    # has a step ask
+    flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
+
+    # Then: the step's permission request is held for the person, not refused
+    assert flow is None
+    assert _step_asks(runtime)
 
 
 def test_importing_the_acp_runtime_loads_no_workflow_module():
