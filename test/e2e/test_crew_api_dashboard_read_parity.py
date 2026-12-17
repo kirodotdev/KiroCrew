@@ -295,6 +295,88 @@ def test_the_owner_versions_are_the_dashboards(
     assert owner["versions"] == ([1, 2, 3] if kind == "markdown" else [1])
 
 
+# ── the library list and an artifact's comments: the Owner routes against /api ──
+
+
+@pytest.fixture(scope="module")
+def annotated(seeded: tuple[Gateway, dict[str, str]], library: dict[str, str]) -> dict[str, str]:
+    """The library made richer: a folder, a pin, a tag, and on the markdown artifact an
+    anchored comment with a reply, a resolved thread and a document-level one."""
+    gateway, _chats = seeded
+    md, board = library["markdown"], library["canvas"]
+    folder_id = str(
+        _dashboard_post(gateway, "/api/artifact-folders", {"name": "Parity folder"})["id"]
+    )
+    for target, patch in (
+        (f"/api/artifacts/{md}/folder", {"folder": folder_id}),
+        (f"/api/artifacts/{md}", {"tags": ["parity"]}),
+        (f"/api/artifacts/{board}/pin", {"pinned": True}),
+    ):
+        reply = gateway.owner_as_dashboard("PATCH", target, patch)
+        assert reply.status == 200, (target, patch, reply.status)
+    anchored = _dashboard_post(
+        gateway,
+        f"/api/artifacts/{md}/comments",
+        {"text": "Is this the title?", "anchor": {"quote": "notes", "prefix": "# ", "suffix": ""}},
+    )
+    root_id = str(anchored["comment"]["id"])
+    _dashboard_post(
+        gateway, f"/api/artifacts/{md}/comments/{root_id}/reply", {"text": "Yes, it is."}
+    )
+    resolved = _dashboard_post(gateway, f"/api/artifacts/{md}/comments", {"text": "Done one"})
+    done_id = str(resolved["comment"]["id"])
+    _dashboard_post(gateway, f"/api/artifacts/{md}/comments/{done_id}/resolve", {})
+    _dashboard_post(gateway, f"/api/artifacts/{md}/comments", {"text": "A note on the page"})
+    return {"folder": folder_id, **library}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "?kind=canvas",
+        "?tag=parity",
+        "?q=Parity",
+        "?q=notes&content=1&snippet=1",
+        "?source=chat",
+        "?pinned=1",
+        "?pinned=0",
+        "?folder={folder}",
+        "?folder=",
+        "?session=dashboard:ui",
+        "?touched_by=dashboard:ui",
+        "?chat_folder=no-such-folder",
+    ],
+)
+def test_the_owner_library_is_the_dashboards(
+    seeded: tuple[Gateway, dict[str, str]], annotated: dict[str, str], query: str
+) -> None:
+    gateway, _chats = seeded
+    query = query.format(folder=annotated["folder"])
+    legacy, owner = _pair(gateway, f"/api/artifacts{query}", f"/v1/crew/owner/artifacts{query}")
+    assert owner == legacy
+    if not query:
+        slugs = {row["slug"] for row in owner["artifacts"]}
+        assert {annotated["markdown"], annotated["canvas"]} <= slugs
+
+
+@pytest.mark.parametrize("query", ["", "?include_app_comments=1", "?exclude_resolved=1"])
+def test_the_owner_comments_are_the_dashboards(
+    seeded: tuple[Gateway, dict[str, str]], annotated: dict[str, str], query: str
+) -> None:
+    gateway, _chats = seeded
+    slug = annotated["markdown"]
+    legacy, owner = _pair(
+        gateway,
+        f"/api/artifacts/{slug}/comments{query}",
+        f"/v1/crew/owner/artifacts/{slug}/comments{query}",
+    )
+    assert owner == legacy
+    expected = 3 if query == "?exclude_resolved=1" else 4
+    assert len(owner["comments"]) == expected, owner
+    assert any(c.get("anchor") for c in owner["comments"]), owner
+
+
 @pytest.mark.parametrize(
     "difference",
     [
