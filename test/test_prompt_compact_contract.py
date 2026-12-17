@@ -168,7 +168,13 @@ def test_cron_modes_and_session_ownership_remain_explicit() -> None:
     )
     for value in ("persistent_session=false", "minimal_context=true", "hide_in_chat=true"):
         assert value in CRON
-    assert "kirocrew cron preview <script:function> -m <message>" in CRON
+    # An agent tests a script with a real run: preview's servers cannot start inside
+    # a macOS sandbox the agent's host built.
+    _require(
+        CRON,
+        r"one-shot `cron_add` job or `cron_trigger` an existing one; both are real runs",
+        r"`kirocrew cron preview` is for the user's own terminal",
+    )
     capabilities = _section(_read(), "## KiroCrew Capabilities")  # brand-ok: exact prompt heading
     _require(
         capabilities, r"`ask_question`.*DEFAULT TO SILENCE", r"one of the ask cases \(a\)-\(e\)"

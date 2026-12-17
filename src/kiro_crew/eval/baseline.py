@@ -21,7 +21,6 @@ failure, because a score alone cannot tell a known failure from a new one.
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import sys
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.user_json import loads_user_json
 
 # Float noise from a division must not turn an exact allowed drop into a regression.
 _EPSILON = 1e-9
@@ -139,8 +139,10 @@ def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
         text = safe_read_file(path)
     except (OSError, UnicodeDecodeError) as exc:
         return None, _read_failure_class(exc)
+    # A saved run re-saved "UTF-8 with BOM" (Windows PowerShell 5.1, Notepad) starts
+    # with U+FEFF, which plain json.loads refuses; loads_user_json drops that one mark.
     try:
-        return scores_by_name(json.loads(text)), ""
+        return scores_by_name(loads_user_json(text)), ""
     except (ValueError, RecursionError):
         return None, "it is not an eval result file"
 

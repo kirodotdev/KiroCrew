@@ -377,6 +377,17 @@ export function useTranscriptPaging({
   // leave its banner at rest over a different part of the transcript.
   useLayoutEffect(() => { updatePinnedPrompt() }, [visibleDisplayItems, updatePinnedPrompt])
 
+  // The reader's own input: from the scroller's listeners in the walk effect
+  // below, and from a gesture the pinned prompt card forwards to the
+  // transcript (the card sits beside the scroller, so its wheel and touch
+  // never reach those listeners). A scroll the app writes calls neither.
+  const noteReaderInput = useCallback(() => {
+    walkLastInputAtRef.current = Date.now()
+    walkPagesSinceInputRef.current = 0
+    lastRealInputAtRef.current = Date.now()
+    sentinelPagesSinceInputRef.current = 0
+  }, [walkLastInputAtRef, walkPagesSinceInputRef, lastRealInputAtRef, sentinelPagesSinceInputRef])
+
 
 
   // A reader parked within one viewport of the absolute top while older
@@ -417,12 +428,7 @@ export function useTranscriptPaging({
     // 'it just keeps loading previous after a refresh'. Requiring one real
     // input event this session before any poll-issued fetch turns the walk
     // back into what its own comment promises: reader-initiated.
-    const noteInput = () => {
-      walkLastInputAtRef.current = Date.now()
-      walkPagesSinceInputRef.current = 0
-      lastRealInputAtRef.current = Date.now()
-      sentinelPagesSinceInputRef.current = 0
-    }
+    const noteInput = noteReaderInput
     el?.addEventListener('wheel', noteInput, { passive: true })
     el?.addEventListener('touchmove', noteInput, { passive: true })
     // A wheel and a touch are not the only ways a human scrolls. PgUp/Home/space
@@ -586,6 +592,6 @@ export function useTranscriptPaging({
     setRefusedPress(slashRefusal(res))
   }, [setRefusedPress])
   return {
-    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal,
+    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
   }
 }

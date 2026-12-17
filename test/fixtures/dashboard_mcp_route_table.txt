@@ -83,6 +83,12 @@ POST /api/agent-panel/dashboard/record api_dashboard_record
 HEAD /api/members/{slug}/panel api_member_panel
 GET /api/members/{slug}/panel api_member_panel
 POST /api/member-records/{slug} api_member_record
+HEAD /api/chat/slots/{slot}/background-tasks api_background_tasks
+GET /api/chat/slots/{slot}/background-tasks api_background_tasks
+POST /api/chat/slots/{slot}/background-tasks/move api_background_task_move
+POST /api/chat/slots/{slot}/background-tasks/{task_id}/cancel api_background_task_cancel
+HEAD /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
+GET /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
 HEAD /api/members/{slug}/dashboard api_member_dashboard
 GET /api/members/{slug}/dashboard api_member_dashboard
 POST /api/members/{slug}/dashboard/refetch api_member_dashboard_refetch

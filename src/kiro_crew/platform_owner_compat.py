@@ -6,7 +6,8 @@ Windows the SID owning another process (:func:`process_owner_sid`) -- decides wh
 the invoking account could replace a file (:func:`stat_writable_by_current_user`,
 :func:`path_writable_by_current_user`), and makes a file or directory owner-only:
 ``0o600`` / ``0o700`` on POSIX, a protected owner-only DACL on Windows
-(:func:`restrict_to_owner`, :func:`restrict_dir_to_owner`, :func:`make_owner_only_dir`).
+(:func:`restrict_to_owner`, :func:`restrict_dir_to_owner`, :func:`make_owner_only_dir`), and
+makes a folder whose ``0o700`` list also names the user (:func:`mkdir_with_user_entry`).
 
 ``kiro_crew.platform_compat`` re-exports every name here, and a patch through it
 lands here.
@@ -20,6 +21,7 @@ import stat
 import zlib
 from ctypes import wintypes
 from pathlib import Path
+from sys import version_info as _python_version
 
 from kiro_crew import windows_acl
 
@@ -38,6 +40,11 @@ logger = logging.getLogger("kiro_crew.platform_compat")
 # the file. See:
 # https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids
 _OWNER_RIGHTS_SID = "S-1-3-4"
+
+# From CPython 3.12.4 on, ``mkdir(mode=0o700)`` on Windows gives the folder a protected
+# list of SYSTEM, Administrators and OWNER RIGHTS; an earlier 3.12 ignores the mode there,
+# and the folder inherits its parent's list.
+_MKDIR_MODE_SETS_A_LIST = _python_version >= (3, 12, 4)
 
 
 _TOKEN_QUERY = 0x0008
@@ -296,6 +303,57 @@ def make_owner_only_dir(
         restrict_dir_to_owner(p)
     except OSError:
         logger.warning("SECURITY: could not restrict directory %s to owner-only", p, exc_info=True)
+
+
+def mkdir_with_user_entry(path: str | os.PathLike) -> None:
+    """``os.mkdir(path, 0o700)``, whose Windows access list also names this user.
+
+    From CPython 3.12.4 on, ``mode=0o700`` on Windows gives a protected list of
+    SYSTEM, Administrators and OWNER RIGHTS only, so a folder an elevated process
+    made is closed to the same user's normal processes. There the folder is
+    created with that list plus an inheritable entry for the current user, in the
+    create call itself: no list is written by path afterwards, and any existing
+    name, a link included, still raises ``FileExistsError``. On an earlier 3.12,
+    which ignores the mode on Windows, without a user SID, or with one no access
+    list can be built from, it is a plain ``os.mkdir(path, 0o700)``, as on POSIX.
+    """
+    from kiro_crew.platform_compat import IS_POSIX, ctypes
+
+    sid = current_user_sid() if not IS_POSIX and _MKDIR_MODE_SETS_A_LIST else None
+    if sid:  # pragma: no cover - Windows only; the Windows shards run without coverage
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+        convert.restype = wintypes.BOOL
+        kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+        kernel32.CreateDirectoryW.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        sddl = f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{sid})"
+        descriptor = ctypes.c_void_p()
+        if convert(sddl, 1, ctypes.byref(descriptor), None):
+            try:
+
+                class _SecurityAttributes(ctypes.Structure):
+                    _fields_ = [
+                        ("nLength", wintypes.DWORD),
+                        ("lpSecurityDescriptor", ctypes.c_void_p),
+                        ("bInheritHandle", wintypes.BOOL),
+                    ]
+
+                attributes = _SecurityAttributes(
+                    ctypes.sizeof(_SecurityAttributes), descriptor, False
+                )
+                if not kernel32.CreateDirectoryW(os.fspath(path), ctypes.byref(attributes)):
+                    error = ctypes.get_last_error()  # type: ignore[attr-defined]
+                    message = ctypes.FormatError(error)  # type: ignore[attr-defined]
+                    raise OSError(None, message, path, error)
+            finally:
+                kernel32.LocalFree(descriptor)
+            return
+        # No list could be built from this SID: the folder is made as before.
+    os.mkdir(path, 0o700)
 
 
 def local_user_id() -> int:

@@ -163,15 +163,20 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
         reg = _registry(state)
+        key = effective_session_key(slot)
         previous = reg["sid_by_slot"].get(slot.key)
         if previous and previous != session_id:
             bt.STORE.bind(previous, "", None)
             reg["slot_by_sid"].pop(previous, None)
             if bt.STORE.forget(previous) and preview_on():
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
+        elif not previous and preview_on():
+            # A list read before the chat had a session offered no action (Move to
+            # background included); its first session's actions need a new read.
+            _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
         reg["sid_by_slot"][slot.key] = session_id
         reg["slot_by_sid"][session_id] = slot.key
-        bt.STORE.bind(session_id, effective_session_key(slot), _listener(state, slot.key))
+        bt.STORE.bind(session_id, key, _listener(state, slot.key))
         _prune_closed(state, reg)
     except Exception:  # noqa: BLE001 -- the chat runs on without its job list
         logger.debug("background task watch failed", exc_info=True)
@@ -579,6 +584,110 @@ def gateway_stopping(state: Any) -> int:
     return count
 
 
+#: Where a gateway stop keeps its interrupted jobs for the next start, under the data home.
+INTERRUPTED_FILE = "background-tasks-interrupted.json"
+
+
+def _interrupted_path() -> Any:
+    from kiro_crew.config.paths import config_dir
+
+    return config_dir() / "state" / INTERRUPTED_FILE
+
+
+def save_interrupted(snapshot: dict[str, Any] | None = None) -> None:
+    """Write the interrupted jobs for the next gateway start. Blocking; never raises.
+
+    The exit path takes *snapshot* (``STORE.interrupted_snapshot()``) on the loop after
+    :func:`gateway_stopping` and writes it here off the loop, so the jobs it ended are
+    in the file and the next start's job list still shows them.
+    """
+    try:
+        import json
+
+        from kiro_crew.atomic_write import atomic_write
+
+        if snapshot is None:
+            snapshot = bt.STORE.interrupted_snapshot()
+        path = _interrupted_path()
+        if not snapshot:
+            # Nothing to keep: no file (and no folder) a later start would read.
+            path.unlink(missing_ok=True)
+            return
+        from kiro_crew.owner_only_files import mkdirs_owner_only
+
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps(snapshot), restrict_to_owner=True)
+        _warn_left_out("saved", snapshot.get(bt.OMITTED_KEY))
+    except Exception:  # noqa: BLE001 -- on the exit path: never raise
+        logger.debug("background tasks: interrupted jobs not saved", exc_info=True)
+
+
+def _warn_left_out(how: str, left_out: Any) -> None:
+    """One warning naming how many interrupted jobs and chats the kept bounds left out."""
+    if not isinstance(left_out, dict):
+        return
+    chats = left_out.get("chats")
+    jobs = sum(n for n in chats.values() if isinstance(n, int)) if isinstance(chats, dict) else 0
+    dropped = left_out.get("dropped_chats") if isinstance(left_out.get("dropped_chats"), int) else 0
+    if jobs or dropped:
+        logger.warning(
+            "background tasks: %s interrupted jobs without %d job(s) past %d per chat "
+            "and %d chat(s) past %d chats",
+            how,
+            jobs,
+            bt.INTERRUPTED_PER_CHAT,
+            dropped,
+            bt.INTERRUPTED_CHATS,
+        )
+
+
+def read_interrupted() -> Any:
+    """The interrupted jobs a gateway stop saved, as read; None when none. Blocking.
+
+    Only reads the file, so it may run off the loop; the record takes the rows on
+    the loop (:func:`load_interrupted`). Never raises.
+    """
+    try:
+        import json
+
+        path = _interrupted_path()
+        if not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 -- an unreadable file restores nothing
+        logger.debug("background tasks: interrupted jobs not read", exc_info=True)
+        return None
+
+
+def load_interrupted(saved: Any = None) -> int:
+    """Put *saved* (or the file, read now) into the record; how many. On the loop only."""
+    try:
+        count = bt.STORE.restore_interrupted(read_interrupted() if saved is None else saved)
+        _warn_left_out("restored", bt.STORE.interrupted_snapshot().get(bt.OMITTED_KEY))
+        return count
+    except Exception:  # noqa: BLE001 -- a bad file restores nothing
+        logger.debug("background tasks: interrupted jobs not loaded", exc_info=True)
+        return 0
+
+
+def interrupted_loaded(state: Any) -> None:
+    """Tell each open chat with interrupted jobs to read its list again. Never raises.
+
+    The load runs off the loop after the gateway already answers, so a dashboard
+    may have read the list before it ended and keeps that answer until told.
+    """
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        if not preview_on():  # the list shows them only with the preview on
+            return
+        for slot_key, slot in list(state._slots.items()):
+            if bt.STORE.interrupted(effective_session_key(slot)):
+                _broadcast(state, WS_TASKS_RESET, {"slot": slot_key})
+    except Exception:  # noqa: BLE001 -- the next read still shows them
+        logger.debug("background tasks: interrupted reset not sent", exc_info=True)
+
+
 def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
     def died(runtime: object, _death: object) -> None:
         try:
@@ -743,4 +852,7 @@ __all__ = [
     "timed_grant_active",
     "gateway_stopping",
     "wake_turn_started",
+    "load_interrupted",
+    "read_interrupted",
+    "save_interrupted",
 ]
