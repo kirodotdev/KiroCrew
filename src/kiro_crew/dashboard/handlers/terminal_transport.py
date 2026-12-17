@@ -352,6 +352,13 @@ async def _replace_terminal_ws(
         # PTY output continues to the current owner while output_bytes records
         # what this unpublished candidate still needs.
         try:
+            # The replay was drawn for the PTY's size. A client that cannot
+            # measure itself yet takes it, so its later fit is a resize the shell
+            # redraws for, not a reflow of output parsed at another width.
+            await asyncio.wait_for(
+                ws.send_str(json.dumps({"type": "size", "cols": sess.cols, "rows": sess.rows})),
+                timeout=_TAKEOVER_REPLAY_SEND_TIMEOUT_S,
+            )
             if retained_output:
                 await asyncio.wait_for(
                     ws.send_bytes(retained_output),
