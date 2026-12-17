@@ -18,8 +18,9 @@ Nothing in Kiro Crew can replace a harness's message list -- no backend offers a
 set-messages call, and ``/compact`` summarizes inside the harness process. The one
 place a keep-list COULD land is the transcript Crew re-injects after a recycle
 (``context.build_session_replay``), and today that replay admits ``user`` /
-``assistant`` / ``inject`` rows only (``context.RECALL_ROLES``): every tool call
-and every tool result is already dropped. So a live keep-list would only ever
+``assistant`` / ``inject`` rows and the sub-agent reports and wakes that opened a
+turn only (``context_assembly.replay.REPLAY_ROLES``): every tool call and every
+tool result is already dropped. So a live keep-list would only ever
 DISPLACE text inside the same 80 000-character budget, and whether that trade is
 worth making is a question about data nobody has yet. This point produces that
 data and changes no byte of the replay.
@@ -444,18 +445,17 @@ def replay_roles() -> frozenset[str]:
     role set ``context.build_session_replay`` admits. It is the role filter ONLY --
     that function also applies per-role row quotas and a character budget, which is
     why the arm built from this is named ``chars_today_eligible``. Function-local
-    because ``context`` is the whole prompt builder and this module is reached from
-    the compaction path; a failed import falls back to the three roles that
-    definition has always held, which keeps the comparison available rather than
-    losing the row.
+    because this module is reached from the compaction path; a failed import falls
+    back to the roles that definition holds, which keeps the comparison available
+    rather than losing the row.
     """
     try:
-        from kiro_crew.context import RECALL_ROLES
+        from kiro_crew.context_assembly.replay import REPLAY_ROLES
 
-        return frozenset(RECALL_ROLES)
+        return frozenset(REPLAY_ROLES)
     except Exception:
         logger.debug("compaction.keep: replay roles unreadable; using the shipped set")
-        return frozenset({"user", "assistant", "inject"})
+        return frozenset({"user", "assistant", "inject", "subagent", "nudge"})
 
 
 @dataclass(slots=True)

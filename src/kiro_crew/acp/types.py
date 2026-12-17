@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re as _re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -705,6 +706,10 @@ class JsonRpcMessage:
     #: IS the sole owner). Not part of the wire format -- ``from_dict`` never
     #: sets it.
     fanout_no_owner: bool = False
+    #: ``time.monotonic()`` when the frame was built, which for a parsed frame is
+    #: when it arrived: a frame held until its session is known keeps its arrival
+    #: time. Not part of the wire format.
+    received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -1158,6 +1163,11 @@ class AcpEvent:
     #: resolves it against its workspace root. ``""`` elsewhere: a
     #: relative target is then not covered.
     spec_write_cwd: str = ""
+    #: session_cwd: on a permission request, the folder the host started or bound
+    #: the session in (``AcpSessionHandle._bound_cwd``, ``AcpClient._work_dir``),
+    #: never the agent's text. The read-only tier keeps auto-approving a Windows read
+    #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
+    session_cwd: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
     #: once Crew checks its ``deniedCommands`` / write ``deniedPaths``, with those
     #: denies (``AcpSessionHandle.kas_spec_denies``, a

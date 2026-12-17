@@ -8,7 +8,7 @@
         "image": true
       }
     },
-    "agent_version": "0.6.0",
+    "agent_version": "0.7.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -23,13 +23,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "I'll call the probe c"
+        "text": "I'll call"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "I'll call the probe c",
+      "text": "I'll call",
       "thinking": false
     }
   },
@@ -38,13 +38,28 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "odeword tool for"
+        "text": " the probe server"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "odeword tool for",
+      "text": " the probe server",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "'s codeword tool for"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "'s codeword tool for",
       "thinking": false
     }
   },
@@ -138,28 +153,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " was"
+        "text": " was denied. Let me retry"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " was",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " denied. Let me retry"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " denied. Let me retry",
+      "text": " was denied. Let me retry",
       "thinking": false
     }
   },
@@ -183,13 +183,28 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " exactly once as"
+        "text": " once"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " exactly once as",
+      "text": " once",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " as"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " as",
       "thinking": false
     }
   },
@@ -346,7 +361,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2455,
+      2428,
       200000
     ],
     "usage_cost": null
@@ -355,10 +370,10 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      75,
-      212,
-      5904,
-      1064
+      91,
+      183,
+      5880,
+      1037
     ],
     "stop_reason": "end_turn"
   }

@@ -315,7 +315,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         await self._route_completion(
             info,
             announce=wave.announce,
-            body=report.body,
+            body=wave.body,
             title=report.title,
             sub_meta=wave.sub_meta,
             carried=wave.carried,

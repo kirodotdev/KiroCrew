@@ -14,7 +14,9 @@ from __future__ import annotations
 import functools
 
 import pytest
+from windows_sim import read_sharing_violation, read_text_sharing_violation
 
+from kiro_crew import atomic_write
 from kiro_crew import ledger_wake as lw
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger
@@ -182,6 +184,25 @@ class TestRateLimit:
         lw.note_wake(CONDUCTOR, ITEM, now=1000.0)
         lw._rate_path(CONDUCTOR).write_text("[]", encoding="utf-8")
         assert lw.within_rate_limit(CONDUCTOR, ITEM, now=1000.0)
+
+    def test_a_rate_file_that_cannot_be_read_is_not_written_over(self, monkeypatch):
+        """A refused read is not an empty map: a rewrite from one drops every other item."""
+        lw.note_wake(CONDUCTOR, ITEM, token="tok-a", now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        before = path.read_bytes()
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        # Held open by another program for longer than the read retry waits.
+        with (
+            read_sharing_violation(match=str(path), times=10_000),
+            read_text_sharing_violation(match=str(path), times=10_000),
+        ):
+            assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
+            assert lw.forget_items(CONDUCTOR, [ITEM]) is False
+        assert path.read_bytes() == before
+        # Once the hold ends, the charge lands beside the other item's.
+        assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is True
+        assert lw.already_woke(CONDUCTOR, ITEM, "tok-a")
+        assert set(lw._read_rate(CONDUCTOR)) == {ITEM, OTHER_ITEM}
 
     def test_the_budget_lives_in_watch_state_not_in_fenced_control_state(self):
         """Disposable state must not sit where deletion is deliberately prevented.
@@ -373,8 +394,8 @@ class TestTwoWatchesShareOneRateFile:
         armed = [True]
         answers: list[bool] = []
 
-        def read(conductor_key):
-            snapshot = real_read(conductor_key)
+        def read(conductor_key, **kwargs):
+            snapshot = real_read(conductor_key, **kwargs)
             if armed:
                 armed.clear()
                 answers.append(other_watch())

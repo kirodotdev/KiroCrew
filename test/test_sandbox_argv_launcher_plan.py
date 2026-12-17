@@ -844,6 +844,18 @@ class TestBuildLauncherScript:
             for nr in links:
                 assert _seccomp_verdict(machine, nr, 0) == _SECCOMP_ALLOW, (machine, nr)
 
+    def test_x86_64_filter_holds_for_the_x32_numbers_of_the_same_calls(self):
+        """The x32 ABI reaches each call as 0x40000000 | nr under the x86_64 audit
+        arch, so those numbers get the native verdicts; other x32 calls run."""
+        x32 = 0x4000_0000
+        for nr in (165, 166, 272, 308, 155):
+            assert _seccomp_verdict("x86_64", x32 | nr, 0) == _SECCOMP_EPERM, nr
+        assert _seccomp_verdict("x86_64", x32 | 62, -1) == _SECCOMP_EPERM
+        assert _seccomp_verdict("x86_64", x32 | 62, 0x0000_0000_FFFF_FFFF) == _SECCOMP_EPERM
+        assert _seccomp_verdict("x86_64", x32 | 62, 1234) == _SECCOMP_ALLOW
+        assert _seccomp_verdict("x86_64", x32 | 62, -1234) == _SECCOMP_ALLOW
+        assert _seccomp_verdict("x86_64", x32 | 0, 0) == _SECCOMP_ALLOW
+
     @_POSIX_ONLY
     def test_launcher_refuses_when_seccomp_cannot_be_installed(self, monkeypatch, tmp_path):
         """An arch with no syscall table, or a libc without prctl(2), must make

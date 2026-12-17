@@ -649,6 +649,11 @@ _MS_REC = 16384
 _SHAPE = _MS_RDONLY | _MS_REMOUNT | _MS_BIND | _MS_REC
 
 
+def _kernel_escaped(path: Path) -> bytes:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path)).encode()
+
+
 def _mount_shapes(libc) -> list[tuple[str, int]]:
     """Each mount as (the path its target reached, its bind/remount/read-only bits)."""
     return [(call.target_path, call.flags & _SHAPE) for call in libc.calls]
@@ -665,7 +670,7 @@ def drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     sub.mkdir(parents=True)
     docs.mkdir(parents=True)
     info = tmp_path / "mountinfo"
-    escaped = str(sub).replace(" ", "\\040").encode()
+    escaped = _kernel_escaped(sub)
     info.write_bytes(
         b"22 1 0:21 / / rw - ext4 /dev/root rw\n"
         b"30 22 0:5 / /proc rw - proc proc rw\n"
@@ -738,7 +743,7 @@ class TestSealOperatorReadonly:
         unreachable = locked / "inner"
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(unreachable).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(unreachable) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(tmp_path, payload(operator_readonly_dirs=[str(drive["root"])]), libc=libc)
@@ -766,7 +771,7 @@ class TestSealOperatorReadonly:
         unreachable.mkdir(parents=True)
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(unreachable).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(unreachable) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(
@@ -811,7 +816,7 @@ class TestSealOperatorReadonly:
         hidden.mkdir(parents=True)
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(hidden).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(hidden) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(

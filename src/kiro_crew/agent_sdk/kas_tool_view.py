@@ -354,7 +354,16 @@ def worker_deny_records(value: Any) -> tuple[dict[str, Any] | str, ...]:
 def unjudged_denies_for_command(
     entries: tuple[dict[str, Any] | str, ...], command: str | None
 ) -> tuple[str, ...]:
-    """Worker denies without a definite no-match, using structured classification."""
+    """Worker denies without a definite no-match, using structured classification.
+
+    The shared judge reads each command of a chain on its own, so an entry whose
+    text holds an ungrantable character as regex syntax (a grouped alternation's
+    ``|``, a ``$`` assertion, a named group: ``Pattern.syntax_ungrantable``) can
+    name a chain as a whole that no command of it matches (``(fetch|grab) [a-z]+
+    .*run`` names ``fetch x | run``, ``touch [a-z]+ .*done($)`` names ``touch x |
+    touch done``). Such a conditional entry also holds the command unless the whole
+    of it and every leading piece are a definite no-match
+    (``allowed_commands.denied_text_match``)."""
     from kiro_crew.acp.kas_spec_denies import deny_entry_text
     from kiro_crew.platform.spec_denied_gate import shell_denies_match
 
@@ -364,6 +373,28 @@ def unjudged_denies_for_command(
         if not isinstance(item, dict)
         or not item["conditional"]
         or shell_denies_match((item["entry"],), command) is not False
+        or _may_name_whole(item["entry"], command)
+    )
+
+
+def _may_name_whole(entry: Any, command: str | None) -> bool:
+    """Whether *entry*, holding an ungrantable character as regex syntax, may name
+    *command* as a whole or by a leading piece: an unknown answer (a spent match
+    budget, an ASCII read against a non-ASCII command) counts as naming it."""
+    from kiro_crew import platform_compat
+    from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import deny_readings
+
+    pattern = allowed_commands.parse_deny(entry)
+    if pattern is None or not pattern.syntax_ungrantable:
+        return False
+    budget = allowed_commands.match_budget()
+    return any(
+        allowed_commands.denied_text_match(
+            (entry,), reading, budget=budget, fold_first_word=platform_compat.IS_WINDOWS
+        )
+        is not False
+        for reading in deny_readings(command)
     )
 
 
@@ -412,15 +443,18 @@ def deny_sentences(
         out.append(
             f"Agent {agent} sets {' and '.join(judged)}, which this backend does not "
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
-            "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
-            "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
-            "character, PowerShell's --%, # or [[ in a chain"
+            "and each command of a plain chain (&&, ||, ;, |), with a plain redirect "
+            "(> out.log, 2>&1) taken off when the command holds no quote, backslash, # "
+            "or non-ASCII character. It does not judge any other command, such as "
+            "one with $(...), a backtick, any other redirect, a newline, "
+            "a trailing &, a tab, a ( ) group, or a chain holding a quote, a backslash, "
+            "a non-ASCII character, PowerShell's --%, # or [["
             + (
                 "."
                 if shell_refused
                 else (
-                    ", so this Bot's worker refuses such a command unless it is read-only."
+                    ", so this Bot's worker refuses such a command, and any command with "
+                    "a redirect, unless it is read-only."
                     if worker
                     else ", so such a command runs without a refusal."
                 )

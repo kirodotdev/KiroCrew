@@ -466,6 +466,7 @@ def _bg_slot(key: str) -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = False
+    slot._queue = []
     return slot
 
 

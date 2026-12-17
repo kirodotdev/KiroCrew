@@ -9,6 +9,7 @@ every recall reports stays a cache hit.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import subprocess
 import sys
@@ -365,5 +366,74 @@ def test_the_lesson_reads_use_the_key_index(store) -> None:
         plan = store.db.execute(
             "EXPLAIN QUERY PLAN " + lessons._lesson_rows_sql(store, "key")
         ).fetchall()
+    details = [row[3] for row in plan]
+    assert len([d for d in details if "(key>? AND key<?)" in d]) == 2, details
+
+
+#: Keys ``LIKE 'lesson.%'`` matches (ASCII case folds) and look-alikes it does not.
+_LESSON_KEY_FORMS = (
+    "lesson.plain",
+    "Lesson.mixed",
+    "LESSON.upper",
+    "lEsSoN.zigzag",
+    "lesson.",
+    "lesson.日本語",
+    "lesson.%_literal",
+    "lessons.plural",
+    "lesson",
+    "lesson_x",
+    "learn.other",
+    "m.lesson.x",
+    "ŀesson.unicode",
+    "İesson.dotted",
+    "ｌesson.fullwidth",
+    "LESSON\u0130.tail",
+)
+
+
+def test_has_any_lesson_matches_like_for_every_key_form(store) -> None:
+    from kiro_crew.vector_memory_runtime import lessons
+
+    _seed(store)
+    value_json = store.get_lessons()[0]["value_json"]
+    with store._db_lock:
+        store.db.execute(f"UPDATE {store._sem_rel} SET is_deleted = 1 WHERE key LIKE 'lesson.%'")
+        store.db.commit()
+    assert store.has_any_lesson() is False
+    hits = []
+    for key in _LESSON_KEY_FORMS:
+        _raw_semantic_row(store, key, value_json)
+        with store._db_lock:
+            like_rows = store.db.execute(
+                "SELECT key, value_json FROM semantic_memory "
+                "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+            ).fetchall()
+        expected = any(
+            lessons._renderable_lesson_text(json.loads(row["value_json"]), row["key"])
+            for row in like_rows
+        )
+        assert store.has_any_lesson() is expected, key
+        if expected:
+            hits.append(key)
+        with store._db_lock:
+            store.db.execute(f"UPDATE {store._sem_rel} SET is_deleted = 1 WHERE key = ?", (key,))
+            store.db.commit()
+    assert hits == [k for k in _LESSON_KEY_FORMS if k.lower().startswith("lesson.")]
+    assert len(hits) == 7, hits
+
+
+def test_has_any_lesson_reads_through_the_key_index(store, monkeypatch) -> None:
+    sqls = []
+    real = store._fetch_all_locked
+
+    def recording(sql, params=(), **kwargs):
+        sqls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", recording)
+    store.has_any_lesson()
+    assert len(sqls) == 1
+    with store._db_lock:
+        plan = store.db.execute("EXPLAIN QUERY PLAN " + sqls[0]).fetchall()
     details = [row[3] for row in plan]
     assert len([d for d in details if "(key>? AND key<?)" in d]) == 2, details

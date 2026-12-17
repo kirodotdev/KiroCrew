@@ -514,6 +514,19 @@ with an atomic replace, and are keyed by hook id — registering the same id aga
 overwrites the previous summary. A registration is not consumed by a call; it
 keeps being injected until it is overwritten or ages out.
 
+A registration is keyed by its session key, not by the source that calls it
+back. Any webhook token that clears the transport gate and presents that key
+resumes it. The turn runs on what was recorded at registration: a hook
+registered from a Bot's session runs as that Bot, on its memory store, with its
+context restored. The agent a call is routed to (the source's destination, or
+the body's `agent`) replaces only the agent template; the member and the store
+stay. So hand the session key only to the system that should call back, and
+revoke a caller's token when it should no longer call. When you no longer need a
+registration's context, remove it with **Delete context** on the Webhooks page's
+Activity tab, or with `DELETE /api/webhooks/contexts/{hook_id}`, where
+`{hook_id}` is the session key minus `hook:`. The next call on that key gets no
+restored context.
+
 ### Freshness horizons
 
 How much of the stored context is injected depends on how old it is, measured
@@ -622,6 +635,15 @@ That is why the transport gate exists, and why you should not dismantle it:
 - The `hook:` prefix requirement is a namespace guard: it keeps a webhook caller
   from steering its turn into one of your dashboard or Slack sessions by naming
   that session's key.
+- **A registration is not tied to one source.** The `hook:` prefix limits which
+  sessions a token can reach; it does not decide which source may resume a
+  registration. Any token that clears the gate and presents a registered session
+  key resumes it as the member, and on the memory store, recorded at
+  registration (see [Carrying context across calls](#carrying-context-across-calls-register_hook)).
+  Hand a session key only to the system that should call back. The memory spec's
+  [Hooks section](https://github.com/kirodotdev/KiroCrew/blob/main/docs/system-specs/modules/memory-skills-hooks.md#hooks-hookspy-and-hook_runtime)
+  states the same contract: a registration owns its member and store, and the
+  token checks stay independent of memory routing.
 
 ## Known limitations
 

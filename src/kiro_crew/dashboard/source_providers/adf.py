@@ -545,16 +545,51 @@ def _md_wrap_emphasis(mark: str, inner: str, before: str, after: str) -> str:
     neither is safe at both ends the mark is dropped and the text kept: that
     loses an italic, where emitting the delimiter anyway would show it as
     content and lose the italic as well.
+
+    Whitespace at either edge of *inner* is emitted outside the delimiters (see
+    :func:`_md_edge_whitespace`), so it is the character the rules above read.
     """
     if not inner:
         return ""
+    head, inner, tail = _md_edge_whitespace(inner)
+    if not inner:
+        return head
+    before, after = head[-1:] or before, tail[:1] or after
     if mark == "strong":
-        return f"**{inner}**"
+        return f"{head}**{inner}**{tail}"
     if before != "*" and after != "*":
-        return f"*{inner}*"
+        return f"{head}*{inner}*{tail}"
     if not before.isalnum() and not after.isalnum():
-        return f"_{inner}_"
-    return inner
+        return f"{head}_{inner}_{tail}"
+    return f"{head}{inner}{tail}"
+
+
+# The characters the panel's parser counts as whitespace beside a delimiter run:
+# micromark tests the JavaScript ``\s`` class. Python's own whitespace set is not
+# the same (it lacks U+FEFF and adds U+001C-U+001F and U+0085), and an edge split
+# on a character the parser reads as text breaks a mark that rendered unsplit.
+_MD_EDGE_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _md_edge_whitespace(text: str) -> tuple[str, str, str]:
+    """Split *text* into (leading whitespace, core, trailing whitespace).
+
+    CommonMark will not open an emphasis or strikethrough delimiter that is
+    followed by whitespace, nor close one that follows it, so a mark wrapped
+    around ``Note: `` renders as the literal ``**Note: **``. A space typed after
+    a bolded label while bold is still on sits inside the mark, so callers wrap
+    only the core and emit the edges outside the delimiters. Text that is only
+    whitespace comes back whole as the leading part, with an empty core, and
+    gets no delimiters at all. Whitespace here is :data:`_MD_EDGE_WHITESPACE`.
+    """
+    core = text.strip(_MD_EDGE_WHITESPACE)
+    if not core:
+        return text, "", ""
+    start = len(text) - len(text.lstrip(_MD_EDGE_WHITESPACE))
+    return text[:start], core, text[start + len(core) :]
 
 
 def _md_emit_emphasis(items: list[tuple[str, frozenset[str]]], *, before: str = "") -> str:
@@ -599,9 +634,11 @@ def _md_emit_emphasis(items: list[tuple[str, frozenset[str]]], *, before: str = 
         )
         if best_end < len(items):
             next_text, next_marks = items[best_end]
+            lead = next_text[:1]
             # A marked neighbour opens with a delimiter, which is punctuation for
-            # the underscore rule and an asterisk for the run-merging one.
-            following = "*" if next_marks else next_text[:1]
+            # the underscore rule and an asterisk for the run-merging one, unless
+            # it opens with whitespace: that is emitted ahead of its delimiter.
+            following = lead if not next_marks or (lead and lead in _MD_EDGE_WHITESPACE) else "*"
         else:
             following = ""
         piece = _md_wrap_emphasis(best_mark, inner, last, following)
@@ -625,18 +662,21 @@ def _adf_apply_marks(text: str, marks: list[dict[str, Any]]) -> str:
     elif "code" in kinds:
         out = _md_inline_code(text)
     else:
-        out = _md_escape_inline(text)
-        if "strong" in kinds:
+        # The delimiters wrap only the core. Its edge whitespace goes outside
+        # them, as in _md_wrap_emphasis, and still sits inside a link's label.
+        head, out, tail = _md_edge_whitespace(_md_escape_inline(text))
+        if out and "strong" in kinds:
             out = f"**{out}**"
-        if "em" in kinds:
+        if out and "em" in kinds:
             # Asterisk, not underscore: CommonMark refuses to open or close an
             # underscore emphasis INTRAWORD, so an italic node between two plain
             # ones would render as `a_b_c` with the underscores visible and the
             # italic lost. Asterisk has no such restriction, and `***x***` still
             # nests correctly when a strong mark wraps the same text.
             out = f"*{out}*"
-        if "strike" in kinds:
+        if out and "strike" in kinds:
             out = f"~~{out}~~"
+        out = f"{head}{out}{tail}"
     for mark in marks:
         if str(mark.get("type") or "") != "link":
             continue
@@ -913,14 +953,52 @@ def _adf_list_to_markdown(node: dict[str, Any], *, _depth: int, ordered: bool) -
 
 
 def _adf_task_list_to_markdown(node: dict[str, Any], *, _depth: int) -> str:
-    """Render an ADF task list as a GFM checklist."""
+    """Render an ADF task list as a GFM checklist.
+
+    ADF nests a task list DIRECTLY in its parent list, after the item it hangs
+    under, since a taskItem holds inline content only. It is rendered through
+    _adf_to_markdown, so the depth cap still applies, and indented under that
+    item. An empty item renders nothing, unless a list hangs under it: then it
+    keeps its checkbox, with a no-break space for text, since ``- [ ]`` alone
+    renders as literal text and a bare ``-`` under a line of text is read as a
+    heading underline.
+
+    Each item's blocks are collected and joined once, so any number of lists
+    under one item costs their size. The list's total, with the checkbox line
+    each such empty item keeps, is held to the payload ceiling as it grows, as
+    _md_guard_line_expansion holds each indent.
+    """
+    entries: list[tuple[str, list[str]]] = []
+    size = 0
+    for child in projection._as_list(node.get("content")):
+        if str(child.get("type") or "") == "taskList":
+            nested = _adf_to_markdown(child, _depth=_depth + 1)
+            if not nested:
+                continue
+            if entries:
+                block = _md_hang_indent(nested, "  ")
+                if entries[-1][1] == [""]:
+                    # An empty item above keeps a checkbox line: marker, no-break space, newline.
+                    size += len(entries[-1][0]) + 2
+                entries[-1][1].append(block)
+            else:
+                block = nested
+                entries.append(("", [block]))
+        else:
+            state = str(projection._as_dict(child.get("attrs")).get("state") or "").upper()
+            marker = "- [x] " if state == "DONE" else "- [ ] "
+            block = _md_hang_indent(_adf_item_body(child, _depth=_depth + 1), marker)
+            entries.append((marker, [block]))
+        size += len(block) + 1 if block else 0
+        if size > sanitize._MAX_PAYLOAD_BYTES:
+            raise SourceProviderError("Jira issue content is too large to render.")
     lines: list[str] = []
-    for item in projection._as_list(node.get("content")):
-        state = str(projection._as_dict(item.get("attrs")).get("state") or "").upper()
-        marker = "- [x] " if state == "DONE" else "- [ ] "
-        rendered = _md_hang_indent(_adf_item_body(item, _depth=_depth + 1), marker)
-        if rendered:
-            lines.append(rendered)
+    for marker, (text, *nested_blocks) in entries:
+        if nested_blocks and not text:
+            text = marker + "\u00a0"
+        if text:
+            lines.append(text)
+        lines.extend(nested_blocks)
     return "\n".join(lines)
 
 

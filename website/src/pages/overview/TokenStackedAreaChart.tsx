@@ -12,7 +12,7 @@ import type {
   UsageSeriesMetric,
   UsageSeriesPayload,
 } from '../../api/client'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, Toggle } from '../../components/ui'
 import { useSessionPalette } from '../../hooks/useSessionPalette'
@@ -309,9 +309,9 @@ export function TokenStackedAreaChart({ metric = 'credits' }: { metric?: UsageSe
       <div>
         {controls}
         <ErrorNotice title={i18nT('pages.overview.usageSeriesChart.load_failed')} message={err} messagePlacement="below" askAgent />
-        <Btn className="mt-3 min-h-11 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) { setRetriedKey(seriesKey); void refetch() } }}>
+        <HiddenWhileWaiting message={err}><Btn className="mt-3 min-h-11 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) { setRetriedKey(seriesKey); void refetch() } }}>
           {isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.overview.usageSeriesChart.retry')}
-        </Btn>
+        </Btn></HiddenWhileWaiting>
       </div>
     )
   }

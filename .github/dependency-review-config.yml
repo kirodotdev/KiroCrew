@@ -171,6 +171,10 @@ allow-dependencies-licenses:
   #   (test/real_adapters/strands-requirements.txt): BSD-3-Clause, plus Google's
   #   protobuf notice detected as a separate scancode id.
   #   https://github.com/protocolbuffers/protobuf/blob/main/LICENSE
+  # - pydantic-monty-runtime (PyPI), via strands-harness's pydantic-monty in the
+  #   Strands Python project: MIT AND Python-2.0.1 AND Apache-2.0, its own MIT
+  #   code plus the CPython license stack for the CPython parts it carries.
+  #   https://github.com/pydantic/monty/blob/main/LICENSE
   - pkg:npm/%40anthropic-ai/claude-agent-sdk                    # Anthropic commercial terms -- CI-only, via claude-agent-acp
   - pkg:npm/%40anthropic-ai/claude-agent-sdk-darwin-arm64       # same -- platform binary of the above
   - pkg:npm/%40anthropic-ai/claude-agent-sdk-darwin-x64         # same -- platform binary of the above
@@ -197,6 +201,7 @@ allow-dependencies-licenses:
   - pkg:npm/%40bytecodealliance/preview2-shim       # Apache-2.0 WITH LLVM-exception -- CI-only, via the Strands CLI
   - pkg:npm/json-schema-typed                       # BSD-2-Clause AND JSON -- CI-only, via the Strands CLI
   - pkg:pypi/protobuf                               # BSD-3-Clause (+ protobuf notice) -- CI-only, Strands Python project
+  - pkg:pypi/pydantic-monty-runtime                # MIT AND Python-2.0.1 AND Apache-2.0 -- CI-only, Strands Python project
 
   # heic-to is LGPL-3.0-or-later: libheif and the libde265 HEVC decoder (both
   # LGPL-3.0) compiled to JavaScript. It is the one SHIPPED exception in this

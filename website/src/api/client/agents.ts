@@ -65,6 +65,39 @@ export interface MemberHeldLimit {
  *  spread verbatim from the backend dataclass; only the fields the page reads
  *  are typed here, and extras pass through untyped by design so a new backend
  *  field is not a frontend break. */
+/** One of a Bot's channel connections (`GET /api/members/{slug}/channels`). */
+export interface BotChannelConnection {
+  server: string
+  channel_type: string
+  /** Written by the Bots page; a hand-written entry is shown read-only. */
+  managed: boolean
+  /** The channel host accepts the entry as written. */
+  valid: boolean
+  allow_senders: string[]
+  /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
+  denied?: boolean
+  /** The host has not started this entry as it is now. */
+  restart_needed: boolean
+  has_bot_token?: boolean
+  has_app_token?: boolean
+}
+
+export interface BotChannelsRead {
+  preview: boolean
+  channel_types: string[]
+  connections: BotChannelConnection[]
+  /** The Bot's chat trusts all tools, so the channel host holds its messages. */
+  trust_holds_messages?: boolean
+}
+
+/** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
+export interface BotChannelSave {
+  member: string
+  create: boolean
+  tokens: Record<string, string>
+  allow_senders: string[]
+}
+
 export interface MemberRosterRow {
   /** Crew name — the display identity and the agent the DM thread pins to. */
   name: string
@@ -324,6 +357,9 @@ export interface MemberGoals {
   removed_goal: { id: string; text: string; at: number } | null
   /** The goal a write added or changed (write answers only). */
   goal_id?: string
+  /** Each control character, joiner or bidi control a goal or milestone save took out
+   *  of the text as typed, by code point (`U+200D`; write answers only, absent when none). */
+  dropped_characters?: string[]
   /** The credits the Bot's work used (GET only; a write answer omits it). `null`
    *  when the gateway could not read it, `pending` while it is read the first time. */
   spend?: GoalSpend | null
@@ -693,6 +729,17 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
     saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
       put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
+    // A Bot's channel connections (Profile card > Channels, behind the
+    // channel_servers preview). Owner only; writes from the gateway's own machine
+    // only. A read never carries a token, only whether one is stored.
+    botChannels: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/channels?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<BotChannelsRead>,
+    saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
+    removeBotChannel: (slug: string, kind: string, member: string) =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     memberGoals: (() => {

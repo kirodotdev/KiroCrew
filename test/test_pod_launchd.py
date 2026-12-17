@@ -14,10 +14,12 @@ import subprocess
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import launchd
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_lifecycle
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.testing.clock import ManualClock
 
 
 def _cp(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess:
@@ -296,6 +298,24 @@ def test_orphan_homes_skips_a_pod_with_an_installed_plist(cfg, monkeypatch):
     assert rt.orphan_homes(cfg) == ["orphan"]
 
 
+def test_a_home_a_gateway_started_by_hand_serves_is_still_reclaimed_on_macos(cfg, monkeypatch):
+    """Pins the gap macOS keeps for now: neither its listing nor its teardown probes
+    the HOME's ``gateway.lock``, so a held HOME with no plist is listed and deleted.
+    The probe window after ``launchd.stop`` needs a run on a real Mac; that fix flips
+    both assertions."""
+    monkeypatch.setattr(rt, "IS_MACOS", True)
+    monkeypatch.setattr(rt, "active_names", lambda c: set())
+    monkeypatch.setattr(rt.launchd, "stop", lambda c, n: _cp(returncode=0))
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    reaped: list[str] = []
+    monkeypatch.setattr(rt, "cleanup_home", lambda c, n: reaped.append(n))
+    cfg.home_dir("served").mkdir(parents=True)
+    with gateway_lock.GatewayLock(cfg.home_dir("served")):
+        assert rt.orphan_homes(cfg) == ["served"]
+        rt.stop_pod(cfg, "served")
+    assert reaped
+
+
 # dispatch: the runtime must route to launchd on darwin and nowhere else
 def test_runtime_dispatches_to_launchd_on_macos(cfg, monkeypatch):
     monkeypatch.setattr(rt, "IS_MACOS", True)
@@ -419,7 +439,7 @@ def test_stop_pod_does_not_reap_the_home_on_a_failed_unload(cfg, monkeypatch):
 
 
 def test_stop_pod_reports_a_surviving_home_instead_of_claiming_zero_residue(cfg, monkeypatch):
-    """cleanup_home deletes with ignore_errors, so its failure is SILENT.
+    """cleanup_home deletes without ever raising, so its failure is SILENT.
 
     On systemd, ExecStopPost owns teardown and a failure shows up as a unit
     failure. Here nothing would notice, so stop_pod must verify rather than trust

@@ -494,15 +494,15 @@ async def steer_into_running_turn(
     peer path, whose text did not come through a channel.
 
     ``owner_origin`` says the text was sent by the OWNER's dashboard request
-    (``is_owner_dashboard_request``), which ``user_origin`` does not: a channel
-    user allow-listed for ``/kirocrew dashboard`` holds a dashboard token too, and
-    the composer passes ``user_origin=True`` for them. Two readers, both narrower
-    than the flags above. The running turn's ``_turn_owner_sent`` is cleared at
-    admission for a steer that is not the owner's, since the model can act on the
-    injected text before the RPC returns and a crew-scoped session read it then
-    makes would carry the owner's authority. The requeue reads it for
-    ``directive_owner_origin`` on the queue entry. Defaults to FALSE: the owner's
-    mark is the one thing a caller cannot acquire by saying nothing.
+    (``is_host_owner_dashboard_request``; a Shared Crew teammate's request is not the
+    owner's), which ``user_origin`` does not: a channel user allow-listed for
+    ``/kirocrew dashboard`` holds a dashboard token too, and the composer passes
+    ``user_origin=True`` for them. Two readers, both narrower than the flags above. The
+    running turn's ``_turn_owner_sent`` is cleared at admission for a steer that is not
+    the owner's, since the model can act on the injected text before the RPC returns and
+    a crew-scoped session read it then makes would carry the owner's authority. The
+    requeue reads it for ``directive_owner_origin`` on the queue entry. Defaults to
+    FALSE: the owner's mark is the one thing a caller cannot acquire by saying nothing.
 
     ``admission`` is the containment that held when the caller's gate cleared this
     send (``session_control.containment_meta``). It is recorded for the REQUEUE,
@@ -1481,11 +1481,11 @@ def queue_for_next_turn(
 
     *directive_owner_origin* marks the entry as the OWNER's words
     (``_directive_owner_origin``): the request that queued it passed
-    ``is_owner_dashboard_request``, which a dashboard token minted for a channel
-    user does not. The drain reduces the consumed entries' marks into the
-    successor turn's ``_turn_owner_sent``, the one thing a crew-scoped session
-    read accepts. Only the composer and the responsive path pass it, and only
-    for the owner; every other producer leaves it False.
+    ``is_host_owner_dashboard_request``, which a dashboard token minted for a
+    channel user or a Shared Crew teammate does not. The drain reduces the consumed
+    entries' marks into the successor turn's ``_turn_owner_sent``, the one thing a
+    crew-scoped session read accepts. Only the composer and the responsive path
+    pass it, and only for the owner; every other producer leaves it False.
 
     *send_id* is the client-minted ``meta.sendId`` the plain send path persists
     on its user row, already passed through ``normalize_send_id`` by the caller.

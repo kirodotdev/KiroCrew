@@ -455,11 +455,14 @@ async def api_session_directive(request: web.Request) -> web.Response:
             status=400,
         )
     if tool in session_environment.LOCAL_ONLY_CORE_TOOLS:
-        # The replay's remote-workspace guard would read the choices store on this
-        # loop; look it up in a thread and hand the replay the answer.
+        # Both reads run off this loop: placement first, then the replay, which reads
+        # that answer (its thread starts in a copy of this context) and, for
+        # set_project, the mapped-drive table.
         remote = await asyncio.to_thread(session_environment.session_runs_remotely, session_key)
         with session_environment.known_placement(session_key, remote):
-            derived = mcp_core.derive_directive(tool, raw_args, session_key)
+            derived = await asyncio.to_thread(
+                mcp_core.derive_directive, tool, raw_args, session_key
+            )
     else:
         derived = mcp_core.derive_directive(tool, raw_args, session_key)
     if derived is None:
@@ -684,10 +687,10 @@ def _subagent_activity_at(
     return latest
 
 
-def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
+def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     """Why this sleep should return early, or None to keep sleeping.
 
-    Exactly two reasons, and the narrowness is the design:
+    Exactly three reasons, and the narrowness is the design:
 
     ``"user"``
         The End-wait button parked an explicit request naming this ``wait_id``,
@@ -700,6 +703,19 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         tool call is the absence of one, so without this the user's correction
         sits in the backend's steer queue until the sleep elapses — up to the
         tool's 1800s ceiling — while the agent sleeps through it.
+
+    ``"queued"``
+        The slot's queue holds an entry no earlier sleep in this turn has
+        already ended for. A queued entry (a cron or build notice, a sub-agent
+        completion, a message sent in queue mode) reaches the agent only once
+        its turn ends, and a sleeping turn cannot end, so the agent would sleep
+        through the very result it is waiting for. Only an entry the turn's
+        end may start counts (``turn_end_starts``, the drain's own rule), so a
+        card held for a person or behind running sub-agents does not end a
+        sleep for a message that will not come. Each entry ends one sleep:
+        the ids are remembered in ``slot._wait_queue_seen`` until the turn
+        ends, so a model that calls `wait` again sleeps normally rather than
+        getting a `wait` that returns instantly.
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -728,7 +744,22 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         # Not the sleep this slot is tracking (contested identity, stale ping).
         return None
     steered_at = _provider_steer_stamp(provider)
-    return "steer" if steered_at > slot._wait_steer_baseline else None
+    if steered_at > slot._wait_steer_baseline:
+        return "steer"
+    return "queued" if _queued_ids(state, slot) - slot._wait_queue_seen else None
+
+
+def _queued_ids(state, slot) -> frozenset[str]:
+    from kiro_crew.dashboard.chat_runner import turn_end_starts
+
+    return turn_end_starts(state, slot)
+
+
+def _forget_wait(slot) -> None:
+    slot._wait_state = None
+    slot._end_wait_request = None
+    slot._wait_last_ping = 0.0
+    slot._wait_steer_baseline = 0.0
 
 
 def _provider_steer_stamp(provider: Any) -> float:
@@ -778,10 +809,7 @@ def _service_wait_ping(
         # Only the wait that owns the state may retire it, so a late final ping
         # from a previous sleep cannot blank the countdown of the current one.
         if slot._wait_state and slot._wait_state.get("wait_id") == wait_id:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     # ── Ambiguous-identity guard ──
@@ -810,20 +838,14 @@ def _service_wait_ping(
         # the wrong sleep. Re-detection closed it again a ping later, so the
         # attribution flapped open every window instead of staying shut.
         if slot._wait_state is not None or slot._end_wait_request is not None:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     prev = slot._wait_state
     if prev and prev.get("wait_id") != wait_id:
         if now - slot._wait_last_ping < window:
             slot._wait_contested = True
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             logger.info("two concurrent waits share session %s; countdown suppressed", session_key)
             state.push_slots_update()
             return
@@ -858,21 +880,22 @@ def _service_wait_ping(
         # Heartbeat only. Held OFF the wire payload so the deadline the browser
         # counts down against stays byte-identical between pushes.
         slot._wait_last_ping = now
-    reason = _wait_end_reason(slot, wait_id, provider)
+    reason = _wait_end_reason(state, slot, wait_id, provider)
     if reason is not None:
         ended_by = getattr(slot, "_end_wait_by", "") if reason == "user" else ""
         # Consume exactly once. Leaving it set would make the NEXT wait in this
         # session return instantly, which is the failure mode a session-scoped
         # boolean flag would have had.
-        slot._end_wait_request = None
-        slot._wait_state = None
-        slot._wait_last_ping = 0.0
-        slot._wait_steer_baseline = 0.0
+        _forget_wait(slot)
+        if reason == "queued":
+            slot._wait_queue_seen = slot._wait_queue_seen | _queued_ids(state, slot)
         reply["end_wait"] = wait_id
         # Advisory, for the tool's result text only: a tool that predates this
         # field honours ``end_wait`` alone exactly as before.
         if ended_by:
             reply["end_wait_by"] = ended_by
+        if reason == "queued":
+            reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()
 

@@ -32,6 +32,17 @@ from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.security import paths_lists
 from kiro_crew.testing.wait import async_wait_until, await_until
 
+try:
+    from kiro_crew.browser_harness import user_browser_proof
+except ImportError:  # prove.py's run with the fix reverted
+    user_browser_proof = None  # type: ignore[assignment]
+
+
+def _held_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every port a fake ``DevToolsActivePort`` names is held outside the agent's sandbox."""
+    if user_browser_proof is not None:
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+
 
 @pytest.fixture
 def short_home() -> Any:
@@ -283,7 +294,11 @@ async def test_the_daemon_is_started_in_isolated_mode(
     monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
     with pytest.raises(supervisor.BrowserUnavailable):
         await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/s")
-    assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
+    if supervisor.platform_compat.IS_LINUX:
+        launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+        assert seen[0][1:] == ["-I", str(launcher)]
+    else:
+        assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
 
 
 def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
@@ -299,9 +314,9 @@ def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
 def test_the_daemon_env_pins_name_and_hidden_roots(short_home: Path) -> None:
     tmp_path = short_home
     sup = HarnessSupervisor(tmp_path, base_env={"PATH": "/usr/bin", "BU_CDP_WS": "ws://evil"})
-    env = sup._daemon_env("http://127.0.0.1:9999")
+    env = sup._daemon_env()
     assert env["BU_NAME"] == supervisor.DAEMON_NAME != "default"
-    assert env["BU_CDP_URL"] == "http://127.0.0.1:9999"
+    assert "BU_CDP_URL" not in env
     assert "BU_CDP_WS" not in env
     assert Path(env["BH_HOME"]) == tmp_path / supervisor.IPC_LEAF
     assert Path(env["BH_RUNTIME_DIR"]) == sup.runtime_dir()
@@ -1193,7 +1208,7 @@ async def test_a_launch_cancelled_mid_start_stops_the_child_it_spawned(
         task = asyncio.ensure_future(sup._launch_chromium_port(["chromium"], tmp_path))
     else:
         sup._shutdown_stray_daemon = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
-        sup._daemon_env = lambda _url: {}  # type: ignore[method-assign]
+        sup._daemon_env = lambda: {}  # type: ignore[method-assign]
         sup._ipc_ping = _never  # type: ignore[method-assign]
         task = asyncio.ensure_future(sup._start_daemon(Path("python"), "ws://relay"))
     await await_until(waiting, what="the launcher to reach its wait")
@@ -1330,6 +1345,7 @@ def _auto_fallback_sup(
         return chrome_url["url"]
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
 
     async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
@@ -1463,6 +1479,7 @@ def _win_auto_sup(
         return f"ws://127.0.0.1:1/devtools/browser/{kind}" if kind in live else None
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
     real_launch = sup._launch_chromium
     real_user_url = sup._user_browser_ws_url

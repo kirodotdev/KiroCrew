@@ -411,6 +411,43 @@ describe('DockMatesSection', () => {
     expect(handoff.prompts[0]).toContain('/api/members -> HTTP 503')
   })
 
+  // A re-read of a roster that never loaded clears `error` while it runs (a
+  // failed read re-reads every 30s): the notice and its hand-off hold through
+  // it, and go only once a read succeeds.
+  it('keeps the load failure notice up while the failed roster re-reads', async () => {
+    const members = vi.spyOn(api, 'members').mockRejectedValue(failedRequest('roster unavailable', '/api/members', 503))
+    const { qc } = renderDock(undefined)
+    expect(await screen.findByTestId('dock-mates-load-error')).toHaveTextContent("Couldn't load your starred bots.")
+    const read = deferred<Awaited<ReturnType<typeof api.members>>>()
+    members.mockReturnValue(read.promise)
+    const calls = members.mock.calls.length
+    await settleCache(() => { void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY }) })
+    expect(members).toHaveBeenCalledTimes(calls + 1)
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    const notice = screen.getByTestId('dock-mates-load-error')
+    expect(notice).toHaveTextContent("Couldn't load your starred bots.")
+    fireEvent.click(within(notice).getByRole('button', { name: /ask.*agent/i }))
+    expect(handoff.prompts[0]).toContain('/api/members -> HTTP 503')
+    await settleCache(() => read.resolve(membersReply([row('a', { starred: true })])))
+    await waitFor(() => expect(screen.queryByTestId('dock-mates-load-error')).toBeNull())
+  })
+
+  // Also on a rail that mounts during the re-read (a phone drawer opening),
+  // which has not seen the refusal yet and so cannot tell it from a failure.
+  it('keeps a guest refused the roster free of the notice while the roster re-reads', async () => {
+    const members = vi.spyOn(api, 'members').mockRejectedValue(new ApiError(403, 'owner only', '{"code":"owner_only"}'))
+    const { qc, showSurface } = renderDock(undefined)
+    await waitFor(() => expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.status).toBe('error'))
+    members.mockReturnValue(new Promise<never>(() => {}))
+    await settleCache(() => { void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY }) })
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.queryByTestId('dock-mates-load-error')).toBeNull()
+    await settleCache(() => showSurface('tiles'))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.queryByTestId('dock-mates-load-error')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it.each(['section', 'tiles'] as const)('shows no rows and no notice on the %s when a guest is refused the roster', async surface => {
     const members = vi.spyOn(api, 'members').mockRejectedValue(new ApiError(403, 'owner only', '{"code":"owner_only"}'))
     renderDock(undefined, { surface })

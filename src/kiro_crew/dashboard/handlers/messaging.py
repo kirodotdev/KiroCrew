@@ -74,6 +74,9 @@ from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     cron_note_transition,
     recorded_cron_item,
 )
+from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
+    grep_line_indexes,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _pip_install_channel_available,
     body_not_object_error,
@@ -129,6 +132,7 @@ from kiro_crew.dashboard.messaging_api.channel_config_writes import (  # noqa: F
     _write_env_updates_locked,
 )
 from kiro_crew.dashboard.messaging_api.channel_delivery import (  # noqa: F401
+    _caller_agents,
     _channel_delivery_key,
     _channel_target_transport,
     _ChannelSendFailed,
@@ -140,8 +144,10 @@ from kiro_crew.dashboard.messaging_api.channel_delivery import (  # noqa: F401
     _owner_dm_target,
     _send_to_channel_target,
     _vet_app_messaging,
+    _vet_caller_messaging,
     _vet_channel_send,
     _vet_channel_target,
+    _vet_sender_messaging,
 )
 from kiro_crew.dashboard.messaging_api.channel_folder_backfill import (  # noqa: F401
     api_channel_folder_backfill,

@@ -50,6 +50,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _claude_adapter_disk_version: str
     # Fields first set by a member an owner module defines, declared so the class names them.
     _claude_shipped_restrictions: frozenset[tuple[str, str]]
+    _claude_shipped_hold: Any
+    _claude_project_hold_by_hold: bool
     _adopted_substitute_model: str
 
     #: This backend seeds (and must re-seed) a per-session settings file.
@@ -108,7 +110,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # that file out of its setting sources, carrying Crew's settings inline in
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
+        # True when that file is another open Crew session's seed and the folder's
+        # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
+        self._claude_project_tier_by_hold = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # Whether the last exclusion's project rules were past the argv budget even
+        # without Crew's own file asks, and whether a start was refused for sending
+        # such settings over stdin beside the launcher's own ``--settings``. The
+        # refusal is kept for the client's life: the launcher does not change.
+        self._claude_rules_past_budget = False
+        self._claude_stdin_settings_refused = False
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False
@@ -309,8 +320,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         Crew does not own (``_exclude_foreign_local_settings``, or a shared-runtime
         session's ``_session_mcp_excludes_local``): no owner's yes makes the folder's
         own settings load then. A str, so the shared runtime's harness-state read
-        (``AcpSessionProvider._harness_state_text``) forwards it.
+        (``AcpSessionProvider._harness_state_text``) forwards it. ``""`` when the
+        folder's settings hold decides ``settings.json`` (``_claude_project_tier_by_hold``).
         """
+        if getattr(self, "_claude_project_tier_by_hold", False) is True:
+            return ""
         if getattr(self, "_claude_local_settings_excluded", False) is True or (
             getattr(self, "_session_mcp_excludes_local", False) is True
         ):
@@ -333,7 +347,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         """``"held"`` / ``"loaded"`` per :attr:`local_memory_held`, else ``""``. A str,
         so the shared runtime's harness-state read forwards it (``AcpProvider``)."""
         held = self.local_memory_held
-        return "" if held is None else ("held" if held else "loaded")
+        if held is None:
+            return ""
+        return "held" if held else "loaded"
 
     @property
     def local_memory_held(self) -> bool | None:

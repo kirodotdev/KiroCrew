@@ -650,8 +650,15 @@ async def _cron_run_sequence(
                     if _seq_stopped:
                         _seq_stopped = f"Sequence step {agent!r}: {_seq_stopped}"
                 except Exception as _seq_exc:
-                    if _seq_reload_cause is None and _cron_turn_reloads(
-                        _seq_exc, prompt_dispatched=_seq_dispatched
+                    # As on the single-agent site, a step whose run the reaper or a
+                    # Cancel took is not run again: their kill is what made it raise.
+                    _seq_torn_down = self.cron_svc is not None and self.cron_svc.run_teardown(
+                        job.id
+                    ) in ("cancelled", "reaped")
+                    if (
+                        not _seq_torn_down
+                        and _seq_reload_cause is None
+                        and _cron_turn_reloads(_seq_exc, prompt_dispatched=_seq_dispatched)
                     ):
                         if acp_error_after_tool_activity(_seq_exc):
                             # Unlike the single-agent site, which re-runs on the
@@ -676,7 +683,9 @@ async def _cron_run_sequence(
                         )
                     # A re-run backs off too, as the single-agent site's re-entered
                     # turn does, while its own prompt has not gone out.
-                    elif _cron_turn_backs_off(job, _seq_exc, prompt_dispatched=_seq_dispatched):
+                    elif not _seq_torn_down and _cron_turn_backs_off(
+                        job, _seq_exc, prompt_dispatched=_seq_dispatched
+                    ):
                         job._transient_attempts = getattr(job, "_transient_attempts", 0) + 1  # type: ignore[attr-defined]
                         _seq_retry = "backoff"
                         logger.warning(

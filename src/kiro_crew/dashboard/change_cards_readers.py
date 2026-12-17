@@ -171,9 +171,10 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.user_json import loads_user_json
 
     try:
-        data = json.loads(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
+        data = loads_user_json(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):
@@ -220,6 +221,7 @@ def _mcp_scopes(name: str) -> dict[str, str]:
     the name is absent; one that cannot be read is :data:`_MCP_SCOPE_UNREADABLE`.
     """
     from kiro_crew.dashboard.handlers.mcp import _config_entry_for, _uninstall_scope_files
+    from kiro_crew.user_json import strip_utf8_bom
 
     key: bytes | None = None
     out: dict[str, str] = {}
@@ -229,7 +231,7 @@ def _mcp_scopes(name: str) -> dict[str, str]:
             # on every rebuild; the uninstall strips it with the scopes above.
             continue
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = strip_utf8_bom(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, UnicodeDecodeError):

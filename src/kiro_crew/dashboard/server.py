@@ -715,7 +715,12 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
+SECONDARY_LOOPBACK_FOR = {
+    "127.0.0.1": "::1",
+    "::1": "127.0.0.1",
+    "0.0.0.0": "::1",
+    "::": "127.0.0.1",
+}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list
@@ -1339,10 +1344,10 @@ async def start_dashboard(
         # ``_register_instances_hooks`` for why ordering matters.
         _register_instances_hooks(app, state, _dashboard_sock.getsockname()[1])
         _register_browser_harness_lifecycle(app, state)
-        # The computer-use driver child stops with the gateway and before a restart.
-        from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+        # Computer Use's driver child and private desktop stop with the gateway.
+        from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
 
-        _cu_driver_lifecycle.register(app)
+        _cu_lifecycle_hooks.register(app)
         _register_connections_warm_lifecycle(app, state)
         _register_workflow_lifecycle(app, state)
         _register_crewmate_prune_gate(app, state)
@@ -1691,6 +1696,10 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
+        # A background job that ran under the grant that just ended stops too.
+        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
+
+        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

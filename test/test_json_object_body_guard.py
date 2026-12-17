@@ -249,6 +249,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # The desktop live view's posts (visibility, ack): a session key, a client id
     # and one flag or frame number, so the route caps the body at 4 KiB.
     "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # The desktop agent's ask: one `new` flag, so the route caps the body at 4 KiB.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_ask": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
@@ -519,8 +524,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a profile name and one line of why
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # the reviewed version's signature
+    "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an action, a person, a role or one line of at most 200 characters, line numbers
+    "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),

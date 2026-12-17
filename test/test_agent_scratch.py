@@ -488,8 +488,8 @@ class TestScratchRootOverride:
         # The Windows system directories (%SystemRoot%/%WINDIR%, %ProgramData%,
         # %ProgramFiles%, %ProgramFiles(x86)%) are owned by SYSTEM/Administrators/
         # TrustedInstaller; the validator must refuse each one (and anything under it) BEFORE
-        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home is
-        # POSIX-shaped and misses them.
+        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home
+        # refuses only each folder itself; this tree check refuses what is under it.
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SystemRoot", "C:\\Windows")
         monkeypatch.setenv("ProgramData", "C:\\ProgramData")

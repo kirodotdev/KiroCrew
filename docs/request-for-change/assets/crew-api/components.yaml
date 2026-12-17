@@ -121,6 +121,7 @@ components:
       - model_not_found
       - method_not_supported
       - response_in_progress
+      - chat_busy
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
@@ -1579,7 +1580,8 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat, and no route outside the chat list accepts it.
+            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
+            and the `chat` parameter of GET /v1/crew/events accept it.
         object:
           const: chat
         instance:
@@ -1676,6 +1678,16 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/ChatInstance'
+    ChatItemList:
+      description: One page of a chat's message items. Amendment, 2026-12-15, proposed.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/MessageItem'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
@@ -2583,6 +2595,45 @@ components:
           type: boolean
         projections:
           type: object
+    EntryTokenRequest:
+      type: object
+      description: Other form fields are ignored, as an OAuth token endpoint ignores unrecognized
+        request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+      required:
+      - grant_type
+      - client_id
+      - client_secret
+      properties:
+        grant_type:
+          const: client_credentials
+        client_id:
+          type: string
+          pattern: ^ent_
+        client_secret:
+          type: string
+          pattern: ^ecs_
+    EntryToken:
+      type: object
+      required:
+      - access_token
+      - token_type
+      - expires_in
+      - scope
+      - grant_id
+      properties:
+        access_token:
+          type: string
+        token_type:
+          const: Bearer
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        crew_endpoint:
+          type: string
+        grant_id:
+          type: string
+          pattern: ^grt_
     GrantSelf:
       type: object
       required:
@@ -2608,9 +2659,10 @@ components:
           - remote
           - local
           - installed
+          - entry
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
             this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
-            the owner turned an installed App on; no request can choose it.'
+            the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
         scopes:
           type: array
           items:
@@ -2739,6 +2791,23 @@ components:
         type: number
     X-Crew-Quota-Reset:
       description: When the quota resets, Unix seconds.
+      schema:
+        type: integer
+    X-Crew-RateLimit-Limit:
+      description: 'Amendment, 2026-12-16, proposed. On POST /v1/crew/bots/{bot_id}/wake: the size of the hourly
+        wake limit with fewer wakes left, the Bot''s (bot_wakes) or the caller''s in all (grant_wakes); the Bot''s on
+        a tie. Sent on each 202 and on each 429 of that route, to the machine owner
+        and to an app alike. Apart from X-Crew-Quota-*, which is the daily credit quota.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Remaining:
+      description: 'Amendment, 2026-12-16, proposed. The wakes left in that limit now, after this request.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Reset:
+      description: 'Amendment, 2026-12-16, proposed. When the oldest wake that limit counts leaves the hour, in
+        Unix seconds, rounded up; now when it counts none. On a 429 with limit bot_wakes or grant_wakes, Retry-After
+        counts the whole seconds up to that instant, plus one.'
       schema:
         type: integer
     Retry-After:
@@ -3627,6 +3696,56 @@ components:
                   message: The grant's notification limit was reached (10 per hour by default); with Retry-After.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    WakeTooManyRequests:
+      description: '429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or
+        no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns).
+        Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+        X-Crew-Quota-Limit:
+          $ref: '#/components/headers/X-Crew-Quota-Limit'
+        X-Crew-Quota-Remaining:
+          $ref: '#/components/headers/X-Crew-Quota-Remaining'
+        X-Crew-Quota-Reset:
+          $ref: '#/components/headers/X-Crew-Quota-Reset'
+        X-Crew-RateLimit-Limit:
+          $ref: '#/components/headers/X-Crew-RateLimit-Limit'
+        X-Crew-RateLimit-Remaining:
+          $ref: '#/components/headers/X-Crew-RateLimit-Remaining'
+        X-Crew-RateLimit-Reset:
+          $ref: '#/components/headers/X-Crew-RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rate_limited:
+              summary: Too many wakes in the last hour (limit bot_wakes or grant_wakes); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: rate_limited
+                  message: too many wakes in the last hour
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 3001
+                  limit: bot_wakes
+            concurrency_limit:
+              summary: Too many sessions are live (limit turns); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: concurrency_limit
+                  message: too many sessions are live
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 5
+                  limit: turns
     TooManyRequestsNoQuota:
       description: '429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential
         endpoints: no quota headers.'

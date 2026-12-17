@@ -1151,7 +1151,10 @@ echo "Verified SHA-256."
 # (both branches install into the same tree a running gateway was loaded
 # from); the closing restart hint is printed only then, and only a run without
 # it ends with exit 3 on a host that cannot run the KAS engine.
+# _KC_VENV_PER_HOME turns 1 when that tree is the data home's own managed venv,
+# so the hint asks which home a running unit serves (see _rg_unit_up).
 _KC_REPLACED_INSTALL=0
+_KC_VENV_PER_HOME=0
 # The memory index (memory.index.mode) needs the memory-index extra, whose
 # usearch wheels need glibc 2.28+ on Linux, so it is never a core dependency.
 # Each branch calls this once its install is committed, with the pip command
@@ -1268,6 +1271,7 @@ else
   # ever reach the interpreter.
   _DATA_HOME_FOR_VENV="${KIROCREW_HOME:-$HOME/.kiro/crew}"
   VENV="${KIROCREW_VENV:-${_DATA_HOME_FOR_VENV%/}-venv}"
+  if [ -z "${KIROCREW_VENV:-}" ]; then _KC_VENV_PER_HOME=1; fi
   _OLD_VENV="${_DATA_HOME_FOR_VENV%/}/venv"
   echo "Installing into managed venv at $VENV ..."
   # One update lease for this layout. The shadow-venv update engine
@@ -1536,6 +1540,8 @@ except OSError:
         pass
 ' "$VENV" "$_VENV_CURRENT" || echo "WARNING: could not update $_VENV_CURRENT; continuing." >&2
   fi
+  # The tree the shared launcher names before this run re-points it (see _rg_unit_up).
+  _KC_PREV_LAUNCHER="$(readlink "$HOME/.local/bin/kirocrew" 2>/dev/null || true)"
   mkdir -p "$HOME/.local/bin"
   ln -sf "$VENV/bin/kirocrew" "$HOME/.local/bin/kirocrew"
   BIN="$HOME/.local/bin"
@@ -1816,8 +1822,26 @@ fi
 # the alias points at, and a command naming kirocrew would restart that unit.
 # Properties are read as Key=value lines, without --value, which systemd 219
 # does not have.
+#
+# The unit must also have loaded the tree this run replaced. A managed venv
+# belongs to one data home (_KC_VENV_PER_HOME=1), so the unit's home must be
+# this run's: the KIROCREW_HOME its Environment= names (a leading ~ read
+# against its HOME=), else the default home under its HOME=; a unit whose
+# ExecStart program is in $VENV/bin (directly, through the ${VENV}-current
+# link this run points there, or through ~/.local/bin/kirocrew as that link
+# pointed before this run re-pointed it) counts whatever
+# home it names. A pipx venv is the account's, and a KIROCREW_VENV the caller
+# chose may serve any home, so there the unit's HOME= must be $HOME. Homes and
+# program directories are compared canonically. A user unit that names no HOME=
+# has this account's; a quoted HOME=, or none on a system unit, is read as
+# another account's. A running unit (any state but inactive or failed) that
+# loaded another tree sets _rg_other: `kirocrew restart` would restart that
+# unit, so the caller then names no command. Only an active or reloading
+# unit gets its scope's command. A home set only in the override file is not
+# in Environment=, so such a unit is read by its HOME= alone.
 _rg_unit_up() {
-  _rg_show="$(systemctl "$@" show -p Id -p ActiveState kirocrew.service 2>/dev/null || true)"
+  _rg_show="$(systemctl "$@" show -p Id -p ActiveState -p Environment -p ExecStart \
+    kirocrew.service 2>/dev/null || true)"
   _rg_show="
 $_rg_show
 "
@@ -1827,18 +1851,89 @@ Id=kirocrew.service
 "*) ;;
     *) return 1 ;;
   esac
+  _rg_state=""
+  _rg_env=""
   case "$_rg_show" in
     *"
-ActiveState=active
-"*|*"
-ActiveState=reloading
-"*) return 0 ;;
+ActiveState="*)
+      _rg_state="${_rg_show#*"
+ActiveState="}"
+      _rg_state="${_rg_state%%"
+"*}"
+      ;;
   esac
+  case "$_rg_state" in
+    ""|inactive|failed) return 1 ;;
+  esac
+  case "$_rg_show" in
+    *"
+Environment="*)
+      _rg_env="${_rg_show#*"
+Environment="}"
+      _rg_env="${_rg_env%%"
+"*}"
+      ;;
+  esac
+  _rg_env=" $_rg_env "
+  case "$_rg_env" in
+    *" HOME="*)
+      _rg_acct="${_rg_env#* HOME=}"
+      _rg_acct="${_rg_acct%% *}"
+      ;;
+    *' "HOME='*) _rg_acct="" ;;
+    *)
+      _rg_acct=""
+      if [ "$*" = --user ]; then _rg_acct="$HOME"; fi
+      ;;
+  esac
+  _rg_home="$_rg_acct"
+  _rg_mine="$HOME"
+  if [ "$_KC_VENV_PER_HOME" = 1 ]; then
+    _rg_mine="$_DATA_HOME"
+    case "$_rg_env" in
+      *" KIROCREW_HOME="*)
+        _rg_home="${_rg_env#* KIROCREW_HOME=}"
+        _rg_home="${_rg_home%% *}"
+        case "$_rg_home" in
+          "~"|"~/"*)
+            if [ -n "$_rg_acct" ]; then _rg_home="$_rg_acct${_rg_home#"~"}"; else _rg_home=""; fi
+            ;;
+        esac
+        ;;
+      *KIROCREW_HOME=*|*" [unprintable] "*) _rg_home="" ;;
+      *) [ -z "$_rg_acct" ] || _rg_home="$_rg_acct/.kiro/crew" ;;
+    esac
+    case "$_rg_show" in
+      *"
+ExecStart={ path="*)
+        _rg_bin="${_rg_show#*"
+ExecStart={ path="}"
+        _rg_bin="${_rg_bin%%" ;"*}"
+        _rg_vbin="$(_canon_dir "$VENV/bin")"
+        _rg_dir="$(_canon_dir "${_rg_bin%/*}")"
+        if [ "${_rg_bin##*/}" = kirocrew ] && [ "$_rg_dir" = "$(_canon_dir "$HOME/.local/bin")" ]; then
+          case "${_KC_PREV_LAUNCHER:-}" in /*) _rg_dir="$(_canon_dir "${_KC_PREV_LAUNCHER%/*}")" ;; *) _rg_dir="" ;; esac
+        fi
+        if [ -n "$_rg_vbin" ] && [ "$_rg_dir" = "$_rg_vbin" ]; then
+          _rg_home="$_DATA_HOME"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$_rg_home" ]; then _rg_home="$(_canon_dir "$_rg_home")"; fi
+  if [ -n "$_rg_home" ] && [ "$_rg_home" = "$(_canon_dir "$_rg_mine")" ]; then
+    case "$_rg_state" in
+      active|reloading) return 0 ;;
+    esac
+    return 1
+  fi
+  _rg_other=1
   return 1
 }
 
 _running_gateway_restart_command() {
   _rg_uid="$(id -u 2>/dev/null || true)"
+  _rg_other=0
   if command -v systemctl >/dev/null 2>&1; then
     _rg_system=0
     _rg_user=0
@@ -1860,6 +1955,9 @@ _running_gateway_restart_command() {
       echo "systemctl --user restart kirocrew"
       return 0
     fi
+  fi
+  if [ "$_rg_other" = 1 ]; then
+    return 1
   fi
   if [ -n "$_rg_uid" ] && command -v launchctl >/dev/null 2>&1 \
      && launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" >/dev/null 2>&1; then

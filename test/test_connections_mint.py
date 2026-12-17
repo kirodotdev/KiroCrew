@@ -1069,13 +1069,13 @@ async def test_post_refuses_anything_that_is_not_a_shipped_provider(
         await client.close()
 
 
-@pytest.mark.parametrize("slug", ["figma", "sentry"])
+@pytest.mark.parametrize("slug", ["canva", "sentry"])
 @pytest.mark.parametrize("route", ["/api/connections/mint", "/api/connections/test"])
 @pytest.mark.asyncio
 async def test_a_provider_the_gallery_hides_is_never_started(
     monkeypatch: pytest.MonkeyPatch, route: str, slug: str
 ):
-    # figma is vendor-blocked and sentry launch-gated: registry entries the gallery
+    # canva is vendor-blocked and sentry launch-gated: registry entries the gallery
     # never shows, so a stale tab or a hand-built request must not start a sign-in
     # or a Test session for either.
     assert registry.get_provider(slug) is not None

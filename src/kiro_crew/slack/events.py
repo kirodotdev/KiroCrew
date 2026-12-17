@@ -178,7 +178,7 @@ from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient as 
 from kiro_crew.slack.stream_window import note_thread_message
 from kiro_crew.slack.thread_opener import leave_unanswered
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key, handle_message_transport
-from kiro_crew.slack.web_api import async_web_client
+from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 from kiro_crew.start_priority import person_priority
 from kiro_crew.stats import Stats
 from kiro_crew.transcribe import audio_exceeds_secs, batch_duration_cap_secs
@@ -217,7 +217,7 @@ async def init_socket_mode(
     if not await prepare_slack(orch, declared_yolo=declared_yolo):
         return
 
-    web_client = async_web_client(orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     # slack.shared_access checks each listed id with this client (users.info).
     install_shared_access(web_client)
     orch._socket_client = WSSocketModeClient(
@@ -1698,6 +1698,7 @@ async def _route_message(
                 thread_ts,
                 msg_ts,
                 sender_id,
+                team_id=team_id,
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
                 # Same approval gating as the native path: respects the

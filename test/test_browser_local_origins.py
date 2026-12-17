@@ -60,7 +60,19 @@ def test_coercer_keeps_only_loopback_or_a_dev_name_with_explicit_port() -> None:
         "app.localhost:5173",  # *.localhost subdomain
         "0x7f000001:5173",  # alternate IPv4 encoding
         "127.0.0.2:5173",  # other loopback address: not one of the three spellings
-        "192.168.1.10:5173",  # LAN
+        "192.168.1.10:5173",  # LAN (RFC 1918): kept
+        "10.0.0.1:80",  # a home router: kept
+        "172.16.5.4:443",  # kept
+        "10.0.0.1",  # an address needs a port too
+        "169.254.169.254:80",  # link-local: the cloud metadata service
+        "100.64.0.1:80",  # CGNAT is not RFC 1918
+        "172.32.0.1:80",  # just past 172.16.0.0/12
+        "192.169.0.1:80",  # just past 192.168.0.0/16
+        "11.0.0.1:80",  # a public address is never a local origin
+        "010.0.0.1:80",  # leading zero: the browser reads it as octal
+        "10.0.0.256:80",
+        "0x0a000001:80",  # hex encoding of 10.0.0.1
+        "167772161:80",  # decimal encoding of 10.0.0.1
         "*:5173",
         "*.test:80",  # wildcard name
         "myapp.test",  # a name needs a port too
@@ -79,6 +91,9 @@ def test_coercer_keeps_only_loopback_or_a_dev_name_with_explicit_port() -> None:
         "localhost:3000",
         "127.0.0.1:8080",
         "[::1]:4200",
+        "192.168.1.10:5173",
+        "10.0.0.1:80",
+        "172.16.5.4:443",
         "myapp.test:80",
         "app.lvh.me:3000",
         "kubernetes.docker.internal:6443",
@@ -94,9 +109,9 @@ def test_loader_applies_the_coercer() -> None:
     from kiro_crew.config.loader import _build_dashboard_config
 
     dash = _build_dashboard_config(
-        set(), {"browser_local_origins": ["localhost:5173", "10.0.0.5:80"]}
+        set(), {"browser_local_origins": ["localhost:5173", "10.0.0.5:80", "169.254.169.254:80"]}
     )
-    assert dash.browser_local_origins == ["localhost:5173"]
+    assert dash.browser_local_origins == ["localhost:5173", "10.0.0.5:80"]
     assert _build_dashboard_config(set(), {}).browser_local_origins == []
 
 
@@ -453,3 +468,83 @@ def test_a_name_entry_is_capped_at_the_length_the_settings_editor_accepts() -> N
     assert spec["max_item_len"] == BROWSER_LOCAL_ORIGIN_MAX_LEN
     fits = "a" * (BROWSER_LOCAL_ORIGIN_MAX_LEN - len(".test:80")) + ".test:80"
     assert coerce_browser_local_origins([fits, "b" + fits]) == [fits]
+
+
+# --- a listed private-network address (a router's admin page) -------------------
+
+_LAN_LISTED = frozenset({"10.0.0.1:80", "192.168.1.20:5000", f"10.0.0.205:{GATEWAY_PORT}"})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://10.0.0.1/",
+        "http://10.0.0.1:80/at_a_glance.jst",  # where the router's login redirects
+        "HTTP://10.0.0.1/at_a_glance.jst",
+        "http://192.168.1.20:5000/",
+    ],
+)
+def test_a_listed_private_address_opens_and_its_redirect_landing_is_admitted(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    from kiro_crew.browser_harness import url_gate
+    from kiro_crew.dashboard.handlers import browser_ops
+
+    assert url_gate.url_allowed(url, _LAN_LISTED, GATEWAY_PORT) is True
+    monkeypatch.setattr(browser_ops, "_local_origins_and_port", lambda: (_LAN_LISTED, GATEWAY_PORT))
+    assert browser_ops.committed_url_allowed(url) is True
+
+    calls: list[str] = []
+    monkeypatch.setattr(mod, "_post_command", _recording_post(calls))
+    monkeypatch.setattr(mod, "_allowed_local_origins", lambda: _LAN_LISTED)
+    out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
+    assert calls == [url] and out.startswith("Browser navigate:")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://10.0.0.1:8080/",  # listed address, unlisted port
+        "https://10.0.0.1/",  # https defaults to 443, not the listed 80
+        "http://10.0.0.2/",  # a neighbour on the same LAN
+        "http://010.0.0.1/",  # octal spelling: the browser reads 8.0.0.1
+        "http://0x0a000001/",  # hex spelling of the listed address
+        "http://167772161/",  # decimal spelling of the listed address
+        "http://10.0.0.1.nip.io/",  # a name that answers the address is not the entry
+        "http://user@10.0.0.1/",  # userinfo names no origin
+        "http://169.254.169.254/latest/meta-data/",  # metadata stays refused
+        f"http://10.0.0.205:{GATEWAY_PORT}/api/spawn",  # the gateway on its LAN address
+    ],
+)
+def test_everything_but_the_listed_private_origin_stays_refused(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    from kiro_crew.browser_harness import url_gate
+    from kiro_crew.dashboard.handlers import browser_ops
+
+    # Two of these are public targets in their own right, judged as such: a NAME
+    # (DNS judges where it points) and an octal spelling the browser reads as 8.0.0.1.
+    # Neither may ever match the listed 10.0.0.1:80.
+    if url not in ("http://10.0.0.1.nip.io/", "http://010.0.0.1/"):
+        assert url_gate.url_allowed(url, _LAN_LISTED, GATEWAY_PORT) is False
+        monkeypatch.setattr(
+            browser_ops, "_local_origins_and_port", lambda: (_LAN_LISTED, GATEWAY_PORT)
+        )
+        assert browser_ops.committed_url_allowed(url) is False
+        assert _refused(monkeypatch, url, _LAN_LISTED).startswith("Error:")
+    assert url_gate.target_is_allowed_local(url, _LAN_LISTED, GATEWAY_PORT) is False
+
+
+def test_a_private_address_is_refused_when_nothing_is_listed() -> None:
+    from kiro_crew.browser_harness import url_gate
+
+    assert url_gate.url_allowed("http://10.0.0.1/", frozenset(), GATEWAY_PORT) is False
+    assert url_gate.url_allowed("http://10.0.0.1/", _LAN_LISTED, None) is False
+
+
+def test_a_listed_private_address_is_never_mapped_to_loopback() -> None:
+    from kiro_crew.config.sections import browser_local_hostnames
+
+    assert browser_local_hostnames(["10.0.0.1:80", "myapp.test:80", "localhost:5173"]) == {
+        "myapp.test"
+    }

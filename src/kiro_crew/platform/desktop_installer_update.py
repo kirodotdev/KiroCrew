@@ -96,6 +96,8 @@ STAGING_DIR = "desktop-update"
 RESULT_FILE = "desktop_update_result.json"
 HELPER_LOG = "desktop-update.log"
 GATEWAY_OUTPUT = "desktop-update-gateway"
+#: Carries the gateway's own ``PSModulePath`` past the helper to its successor.
+SUCCESSOR_MODULE_PATH_ENV = "KC_GATEWAY_PSMODULEPATH"
 
 #: Error codes; the text that goes with each is the exception's message.
 ERR_NOT_WINDOWS = "not_windows"
@@ -391,6 +393,8 @@ def desktop_app_running(root: Path | None = None) -> bool:
     root = install_dir() if root is None else root
     if root is None:
         return False
+    from kiro_crew.platform_compat import windows_powershell_env
+
     paths = "\n".join(str(root / name) for name in APP_EXECUTABLES)
     try:
         proc = subprocess.run(
@@ -400,7 +404,7 @@ def desktop_app_running(root: Path | None = None) -> bool:
             encoding="utf-8",
             errors="replace",
             timeout=_APP_PROBE_TIMEOUT_SECS,
-            env=dict(os.environ, KC_APP_PATHS=paths),
+            env=windows_powershell_env(os.environ, KC_APP_PATHS=paths),
             stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError, DesktopUpdateError):
@@ -581,8 +585,12 @@ def verify_digest(path: Path, release: FeedRelease) -> None:
 
 #: Reads the signature of the file in $env:KC_SIG_PATH. The path travels in the
 #: environment, never in the script text, so no path can break the quoting.
+#: In Constrained Language Mode, which refuses the GetNameInfo call here and the
+#: installer helper's calls too, it prints only the language mode.
 _SIGNATURE_SCRIPT = (
     "$ErrorActionPreference='Stop';"
+    "$m=[string]$ExecutionContext.SessionState.LanguageMode;"
+    "if($m -ne 'FullLanguage'){@{language_mode=$m}|ConvertTo-Json -Compress;exit 0};"
     "$s=Get-AuthenticodeSignature -LiteralPath $env:KC_SIG_PATH;"
     "$n='';if($s.SignerCertificate){$n=$s.SignerCertificate.GetNameInfo('SimpleName',$false)};"
     "[pscustomobject]@{status=[string]$s.Status;signer=$n;"
@@ -601,7 +609,9 @@ def _powershell() -> str:
 
 def read_signature(path: Path) -> dict[str, Any]:
     """``{"status", "signer", "timestamped"}`` from ``Get-AuthenticodeSignature``."""
-    env = dict(os.environ, KC_SIG_PATH=str(path))
+    from kiro_crew.platform_compat import windows_powershell_env
+
+    env = windows_powershell_env(os.environ, KC_SIG_PATH=str(path))
     try:
         proc = subprocess.run(
             [_powershell(), "-NoProfile", "-NonInteractive", "-Command", _SIGNATURE_SCRIPT],
@@ -621,6 +631,14 @@ def read_signature(path: Path) -> dict[str, Any]:
         result = None
     if proc.returncode != 0 or not isinstance(result, dict):
         raise DesktopUpdateError(ERR_SIGNATURE, "The signature could not be read.")
+    mode = result.get("language_mode")
+    if mode:
+        raise DesktopUpdateError(
+            ERR_SIGNATURE,
+            f"Windows PowerShell runs in {mode} mode on this computer. The update from the"
+            " gateway needs FullLanguage, and nothing was installed. Open the desktop app:"
+            " its own updater installs updates. Or install the new version by hand.",
+        )
     return result
 
 
@@ -853,7 +871,11 @@ def require_rights(scope: str, *, is_admin: Callable[[], bool] = _is_admin) -> N
 
 @dataclass(frozen=True)
 class HelperPlan:
-    """Everything the helper needs; rendered into its script as literals."""
+    """Everything the helper needs, rendered into its script as literals.
+
+    A restarting helper also reads the gateway's ``PSModulePath`` from its
+    environment (``SUCCESSOR_MODULE_PATH_ENV``).
+    """
 
     wait_pids: tuple[int, ...]
     installer: str
@@ -907,6 +929,10 @@ function Finish($ok, $err) {
 function Restart-Gateway {
   if ($RestartArgv.Count -eq 0) { return }
   try {
+    # The successor gets the gateway's own PSModulePath back, or none when it
+    # had none; every cmdlet below is loaded already (Log ran first).
+    if ($null -ne $env:KC_GATEWAY_PSMODULEPATH) { $env:PSModulePath = $env:KC_GATEWAY_PSMODULEPATH } else { Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue }
+    Remove-Item Env:KC_GATEWAY_PSMODULEPATH -ErrorAction SilentlyContinue
     # Windows PowerShell joins -ArgumentList with spaces, so each argument is
     # quoted; none holds a quote (checked before it got here). The console
     # output goes to files of its own: gateway.log is the gateway's own log,
@@ -1091,8 +1117,16 @@ def helper_argv(plan: HelperPlan) -> list[str]:
 def _spawn_detached(argv: list[str], env: dict[str, str] | None = None) -> int:
     """Start *argv* so it outlives this process; return its pid.
 
-    *env*, when given, is the whole environment of the new process.
+    *env*, when given, is the whole environment of the new process, else this
+    process's; either way without ``PSModulePath`` (``windows_powershell_env``), and
+    with the program lookup Kiro Crew's own starts keep, which ``os.environ`` does
+    not hold (platform-compat.md, "Windows program lookup").
     """
+    from kiro_crew import platform_compat
+
+    child_env = platform_compat.windows_powershell_env(os.environ if env is None else env)
+    if _on_windows() and platform_compat._NO_CWD_LOOKUP not in os.environ:
+        child_env[platform_compat._NO_CWD_LOOKUP] = platform_compat._NO_CWD_LOOKUP_OURS
     # A hidden console, not DETACHED_PROCESS: Windows PowerShell started with no
     # console at all exits 0 without running its command (measured on Windows
     # Server 2022), which would look like a hand-off that silently did nothing.
@@ -1105,7 +1139,7 @@ def _spawn_detached(argv: list[str], env: dict[str, str] | None = None) -> int:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
-        env=env,
+        env=child_env,
     )
     try:
         # Out of the job a service manager may hold the gateway in, so stopping
@@ -1262,7 +1296,16 @@ def hand_off(
         restart_cwd=os.getcwd() if restart else "",
         gateway_output=_gateway_output() if restart else "",
     )
-    env = {**os.environ, **platform_compat.kept_for_reexec()} if restart else None
+    env = None
+    if restart:
+        env = {**os.environ, **platform_compat.kept_for_reexec()}
+        # The helper runs without PSModulePath (windows_powershell_env), and its
+        # environment becomes the successor's, so this gateway's own value
+        # travels under another name for Restart-Gateway to put back.
+        env.pop(SUCCESSOR_MODULE_PATH_ENV, None)
+        for key, value in list(env.items()):
+            if key.upper() == "PSMODULEPATH":
+                env[SUCCESSOR_MODULE_PATH_ENV] = value
     pid = spawn(helper_argv(plan), env=env)
     logger.info(
         "Desktop update %s handed to installer helper pid %d (waits for %s)",

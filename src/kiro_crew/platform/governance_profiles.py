@@ -318,22 +318,46 @@ def _fallback_profile(name: str, why: str = "") -> Profile:
     cannot be loaded; the declared fallback is still intersected with the ceiling,
     so it can only narrow it. Absent the declaration the public default is
     unchanged (deny-all).
+    """
+    declared = _declared_fallback()
+    if declared is not None:
+        return replace(declared, name=name, fallback_reason=why)
+    return replace(deny_all_profile(name), fallback_reason=why)
+
+
+def _declared_fallback() -> Optional[Profile]:
+    """The policy's declared ``fallback`` profile, or None for the deny-all default.
 
     Read best-effort through ``current_context()``: if the context or ceiling is
-    not composed yet (early boot, tests), fall back to deny-all — the safe
-    direction. The lookup mirrors the runtime-unrecoverable escalation below,
-    which reads ``current_context().governance`` the same way.
+    not composed yet (early boot, tests), None — deny-all, the safe direction. The
+    lookup mirrors the runtime-unrecoverable escalation below, which reads
+    ``current_context().governance`` the same way.
     """
     try:
         from kiro_crew.platform.context import current_context
 
         ceiling = getattr(current_context(), "governance", None)
-        declared = getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
-        if declared is not None:
-            return replace(declared, name=name, fallback_reason=why)
+        return getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
     except Exception:
         logger.debug("fallback profile lookup unavailable; using deny-all", exc_info=True)
-    return replace(deny_all_profile(name), fallback_reason=why)
+        return None
+
+
+# The stems this process last recorded a declared-fallback substitution for. A
+# reload runs on every context install (the ceiling token), so the same broken files
+# are reloaded many times; each set is recorded once, and again after it changes.
+_AUDITED_FALLBACK_STEMS: "frozenset[str]" = frozenset()
+_AUDITED_FALLBACK_LOCK = threading.Lock()
+
+
+def _note_declared_fallback(stems: "frozenset[str]") -> bool:
+    """Remember *stems* (empty: nothing substituted under a declared fallback) and
+    say whether they are a non-empty set this process has not just recorded."""
+    global _AUDITED_FALLBACK_STEMS
+    with _AUDITED_FALLBACK_LOCK:
+        changed = stems != _AUDITED_FALLBACK_STEMS
+        _AUDITED_FALLBACK_STEMS = stems
+    return changed and bool(stems)
 
 
 # Monotonic counter of profile-layer RECOMPOSES, bumped by ``ProfileStore._ensure_fresh``
@@ -988,6 +1012,16 @@ class ProfileStore:
                 # current_context() unavailable (pre-boot / tests) — the boot floor
                 # covers boot; nothing to escalate here.
                 logger.debug("runtime unrecoverable escalation skipped", exc_info=True)
+        declared = frozenset(fallback_stems) if _declared_fallback() is not None else frozenset()
+        if _note_declared_fallback(declared):
+            stems = ",".join(sorted(declared))
+            logger.warning(
+                "profile(s) %s replaced by the policy's declared fallback, not deny-all, "
+                "until fixed",
+                stems,
+            )
+            # The helper's own line would say "FAILED OPEN"; the declared fallback applies.
+            audit_governance_degraded("fallback_profile", scope=stems, log_warning=False)
 
     def unrecoverable_files(self) -> Tuple[str, ...]:
         """File names that were PRESENT but whose bind could not be recovered.
@@ -1272,7 +1306,9 @@ def any_configured_profile_has_say(ref: str) -> bool:
 
 def reset_store() -> None:
     """Test helper — drop the cached profiles so the next access reloads."""
-    global _PROFILE_GENERATION, _STORE
+    global _AUDITED_FALLBACK_STEMS, _PROFILE_GENERATION, _STORE
+    with _AUDITED_FALLBACK_LOCK:
+        _AUDITED_FALLBACK_STEMS = frozenset()
     # One critical section for the same reason a publication is: a reader must not
     # see the fresh store's answers carrying the old generation.
     with _PROFILE_GENERATION_LOCK:

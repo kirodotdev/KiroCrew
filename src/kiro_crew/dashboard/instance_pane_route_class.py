@@ -136,6 +136,10 @@ _ALLOW_SHELL: frozenset[tuple[str, str]] = frozenset(
 #: minting route lands beside its siblings when a human classifies it.
 _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
     {
+        # Entry grants (crew_api_entry_grants): making one answers its client
+        # secret, and the exchange answers an access token.
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/v1/crew/token"),
         # The remote terminal: both routes start an unsandboxed shell on the
         # remote host, and a shell can run the remote's own token mint as a
         # verified local process, which hands back an owner credential that
@@ -187,6 +191,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         #  - downloaded runtimes.
         ("POST", "/api/kas-bundle/install"),
         ("POST", "/api/browser/install"),
+        ("POST", "/api/strands-python-env/install"),
         ("POST", "/api/feishu/sdk/install"),
         # Reads that return stored script-hook commands, or a cron job's script
         # body, as stored: no credential scan runs on them.
@@ -283,6 +288,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/slack/shared-access"),
         ("PUT", "/api/slack/shared-access"),
         ("POST", "/api/slack/shared-access/users"),
+        ("PUT", "/api/slack/shared-access/users/{user_id}"),
         ("DELETE", "/api/slack/shared-access/users/{user_id}"),
         # Slack owner claim binds a Slack user as the owner, the same
         # owner-equivalent access as shared-access; the whole surface is denied.

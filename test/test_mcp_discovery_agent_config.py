@@ -531,6 +531,11 @@ class TestManagedToolsInProcessNamesOnly:
         monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
         monkeypatch.setattr(app_agent_tools, "declared_tools", app_agent_tools.shipped_tools)
         monkeypatch.setattr(code_channel_tools, "_toggle_on", lambda: True)
+        # The permissions tool too: the full build omits it while nobody is on the
+        # Slack shared list, and the names-only build names it without reading that.
+        import kiro_crew.mcp_tools.permissions as permission_tools
+
+        monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
         full = [t["name"] for t in core._list_tools()]
         got = _managed_tools_in_process("kirocrew-core")
         assert got == full

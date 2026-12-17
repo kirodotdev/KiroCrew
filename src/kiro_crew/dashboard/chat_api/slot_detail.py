@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         refused_durable_ids,
         remember_unknown_row_fields,
+        require_owner_for_dashboard_caller,
         slot_history_key,
         slot_not_found,
         stop_declined_armed,
@@ -55,11 +56,14 @@ if TYPE_CHECKING:
 
 async def api_chat_slots(request: web.Request) -> web.Response:
     """GET /api/chat/slots — list all chat slots."""
+    # A dashboard session that is neither the owner nor a teammate is refused
+    # here as the WebSocket refuses it, so every dashboard user past this point
+    # gets the check status. App-token callers receive source links but
+    # neither cached status nor provider work.
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
-    # Credential-backed check status is owner-only for PRIVATE repos. For a
-    # PUBLIC repo the lifecycle is world-visible, so an authenticated
-    # dashboard-user (non-owner) may see it too. App-token callers receive
-    # source links but neither cached status nor provider work.
     from kiro_crew.dashboard.handlers.source_providers import (
         ensure_gitlab_hosts_loaded,
         is_owner_dashboard_request,
@@ -136,11 +140,10 @@ async def api_chat_slots(request: web.Request) -> web.Response:
         payloads, request.query.get("crew", ""), agent=request.get("internal_auth") is True
     )
     if include_check_status:
-        # Only the OWNER's GET drives provider work. Both the visibility probe
-        # and the status refresh run the operator's `gh`/`glab` credentials, so
-        # a non-owner request must trigger NEITHER — it renders the
-        # owner-populated caches read-only via the fail-closed is_repo_public
-        # gate in _project_source_links. Issue links carry no check status, so
+        # Only the owner's or a teammate's GET drives provider work. Both the
+        # visibility probe and the status refresh run the operator's `gh`/`glab`
+        # credentials, so an app-token or internal caller must trigger NEITHER;
+        # it gets the bare source links. Issue links carry no check status, so
         # skip them (the fetch is pull-request-only).
         urls = [
             link["url"]
@@ -200,6 +203,9 @@ async def api_chat_slots_unrestored(request: web.Request) -> web.Response:
     them would ship a list of session keys to every caller of this route for no
     purpose, and a field with no consumer is a field nothing keeps honest.
     """
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_unrestored")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     notice = getattr(state, "unrestored_slot_notice", None)
     if not isinstance(notice, dict):

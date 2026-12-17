@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { isDiffText } from '../utils/diffUtils'
 import { PierrePatch } from '../pierre'
+import { showInvisible } from '../utils/invisibleText'
 
 /** Compact defaults for inline tool-input previews: these render inside
  *  dense activity rows and approval popups, so headers, gutters, and hunk
@@ -49,16 +50,21 @@ function unescapeJsonWhitespace(s: string): string {
  *  the payload's kind. The clamped-payload view needs it: it renders the two
  *  halves of ONE JSON payload, and the tail begins mid-line, so sniffed on its
  *  own it would fall to plain text and skip the unescape the Formatted toggle
- *  above it promises. */
-export function ToolInputText({ text, raw = false, jsonish }: { text: string; raw?: boolean; jsonish?: boolean }): ReactNode {
+ *  above it promises.
+ *
+ *  `escapeHidden` draws hidden characters as their code (`showInvisible`), after
+ *  the unescape, so a carriage return JSON wrote as `\r` is drawn as its code too.
+ *  The diff branch draws every carriage return too: only the text says it is a diff. */
+export function ToolInputText({ text, raw = false, jsonish, escapeHidden = false }: { text: string; raw?: boolean; jsonish?: boolean; escapeHidden?: boolean }): ReactNode {
+  const drawn = (s: string) => (escapeHidden ? showInvisible(s) : s)
   const trimmed = text.trimStart()
   // JSON-like highlighting — works on truncated JSON too
   if (jsonish ?? (trimmed.startsWith('{') || trimmed.startsWith('['))) {
-    if (text.length > 50_000) return <span>{text}</span>
+    if (text.length > 50_000) return <span>{drawn(text)}</span>
     // Formatted mode unescapes \n / \t so a multi-line command value renders
     // across real lines in the <pre whitespace-pre-wrap> host. Raw
     // mode leaves the payload verbatim for faithful pre-approval inspection.
-    const jsonText = raw ? text : unescapeJsonWhitespace(text)
+    const jsonText = drawn(raw ? text : unescapeJsonWhitespace(text))
     const parts: ReactNode[] = []
     const re = /("(?:[^"\\]*(?:\\.[^"\\]*)*)")\s*:|("(?:[^"\\]*(?:\\.[^"\\]*)*)")|(true|false|null)|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g
     let last = 0
@@ -81,7 +87,7 @@ export function ToolInputText({ text, raw = false, jsonish }: { text: string; ra
   if (isDiffText(text)) {
     return (
       <div className="pierre-surface pierre-transparent">
-        <PierrePatch patch={text} options={INLINE_DIFF_OPTIONS} />
+        <PierrePatch patch={drawn(text)} options={INLINE_DIFF_OPTIONS} />
       </div>
     )
   }
@@ -90,5 +96,5 @@ export function ToolInputText({ text, raw = false, jsonish }: { text: string; ra
   // spans also inherit). Do not wrap in `text-muted`: that dims input/output
   // panels for tools that don't trip the JSON regex (edge whitespace, partial
   // streams, non-JSON shell output).
-  return <span>{text}</span>
+  return <span>{drawn(text)}</span>
 }

@@ -697,6 +697,10 @@ class TestSidecarFiles:
         _cli_half(kiro_home, other, log_bytes=8, age_days=40)
         own = backup.parent / f"{other}.lock"
         own.write_bytes(b"o")
+        # Aged with its session: the move loop's revival check stats every staged
+        # file against a wall-clock instant, and refuses one stamped after it.
+        aged = _NOW - 40 * _DAY
+        os.utime(own, (aged, aged))
         index = _index(active={"abcd"})
 
         selected = session_storage.select_reclaimable(index, 30, now=_NOW)

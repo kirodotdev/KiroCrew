@@ -98,8 +98,9 @@ class DenyOverrideOffer:
 #: only keys. The rest get ``""``, the card's generic line, because no family line
 #: fits: the SSM read rules only read a command's output, the SSM run rules run
 #: commands on remote instances, and the export rules set keys rather than read
-#: or send them.
+#: or send them. The bcdedit rule changes how Windows starts, which no family names.
 _FAMILY_BY_RULE_ID: dict[str, str] = {
+    "local-destructive-win-bcdedit-change": "",
     "credential-exfil-s3-cp": "file_upload",
     "credential-exfil-s3-mv": "file_upload",
     "credential-exfil-s3-sync": "file_upload",
@@ -131,6 +132,9 @@ _FAMILY_BY_RULE_PREFIX: tuple[tuple[str, str], ...] = (
     ("local-destructive-chmod-", "permissions"),
     ("local-destructive-chown-", "permissions"),
     ("local-destructive-git-reset-", "discard_changes"),
+    ("local-destructive-win-icacls-", "permissions"),
+    ("local-destructive-win-takeown-", "permissions"),
+    ("local-destructive-win-", "wipe"),
     ("pipe-to-shell-", "download_run"),
     ("sql-", "database"),
 )
@@ -276,19 +280,27 @@ def turn_opens_in_chat_mode(actor: str, owner_origin: object, *, others_wrote: b
     return actor in _BACKGROUND_TURN_ACTORS and not others_wrote
 
 
-def note_turn_opener(slot: Any, actor: str, owner_origin: object) -> None:
+def note_turn_opener(
+    slot: Any, actor: str, owner_origin: object, *, background: bool = False
+) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
     A turn that does not and is not a background turn marks the chat
     (``_others_wrote``), so its later background turns keep today's refusal. Under
     the Shared Crew preview a background turn never follows: a teammate can arm a
-    loop on the owner's chat.
+    loop on the owner's chat. *background* names one of the chat's own background
+    turns whose actor says only that the agent started it: a turn Kiro Agent starts
+    when one of the chat's background jobs ends (``dashboard.background_tasks``).
     """
+    is_background = background or actor in _BACKGROUND_TURN_ACTORS
     others = getattr(slot, "_others_wrote", False) is True
-    if actor in _BACKGROUND_TURN_ACTORS and not others:
+    if is_background and not others:
         others = not _crew_is_owners_alone()
-    slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
-    if not slot._turn_mode_opener and actor not in _BACKGROUND_TURN_ACTORS:
+    if background:
+        slot._turn_mode_opener = not others
+    else:
+        slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
+    if not slot._turn_mode_opener and not is_background:
         slot._others_wrote = True
 
 

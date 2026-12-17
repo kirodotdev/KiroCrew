@@ -220,19 +220,22 @@ ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 POST_ACTION_SETTLE_SECS = 0.15
 
 # ── Observation channels ──
-# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone
-# and ``gate.permitted_observation_channels`` now returns all of these
-# unconditionally. Retained as the shared names the renderers and the screenshot
-# relay agree on, and as the seam an edition would narrow.
-# ``gate.apply_observation_ceiling`` is a pass-through today.
+# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
+# ``gate.permitted_observation_channels`` returns all of these, less
+# ``OBS_SCREENSHOT`` for a desktop agent session while the keystone
+# ``desktop_agent_screenshots`` leaf is not literally ``true``, and
+# ``gate.apply_observation_ceiling`` drops a screenshot only in that case. Nothing
+# else is narrowed. Retained as the shared names the renderers and the screenshot
+# relay agree on.
 OBS_A11Y_TREE = "a11y_tree"
 OBS_SCREENSHOT = "screenshot"
 OBS_OCR = "ocr"
 OBS_WINDOW_TITLES = "window_titles"
 OBS_FILE_PATHS = "file_paths"
 OBS_ELEMENT_VALUES = "element_values"
-# Every channel name; what ``permitted_observation_channels`` returns and what
-# the Settings snapshot enumerates.
+# Every channel name; what ``permitted_observation_channels`` returns for every
+# session but a desktop agent one with its screenshots off, and what the Settings
+# snapshot enumerates.
 ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
@@ -242,15 +245,21 @@ ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_ELEMENT_VALUES,
 )
 
-# Seam text, unreachable today: ``permitted_observation_channels`` returns every
-# channel, so no screenshot is suppressed and this note is never emitted. Kept so
-# an edition that narrows observations again announces the omission (a model
-# that asked for pixels and got none retries in a loop unless told why).
+# The note a ``computer_get_state`` that asked for pixels carries when the
+# ``screenshot`` channel is withheld, so the model stops asking (a model that asked
+# for pixels and got none retries in a loop unless told why). ``permitted_observation_
+# channels`` withholds it for one reason today, the desktop agent's screenshot switch
+# being off, which has its own note below; this one is the seam for an edition that
+# narrows observations again.
 OBS_SUPPRESSED_KEY = "screenshot_suppressed_by"
 OBS_SUPPRESSED_BY_POLICY = "policy"
 OBS_SUPPRESSED_NOTE = (
     "Screenshot suppressed: your organization's security policy does not permit "
     "screen capture. The accessibility tree above is the full available detail."
+)
+OBS_SUPPRESSED_DESKTOP_NOTE = (
+    "Screenshot not taken: screenshots are off for the desktop agent. The "
+    "accessibility tree above is the full available detail."
 )
 GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 
@@ -275,6 +284,13 @@ STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: because on macOS and Windows the hold also keeps the screen saver and the
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+#: Run a private desktop on a Linux gateway with no desktop session. Owner-only and
+#: default off: only the Start and Stop setup actions write it, because the apps
+#: Computer Use opens there run outside the agent's sandbox.
+STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
+#: Let the desktop agent's ``computer_*`` results carry screenshots. Owner-only and
+#: default off: only a literal JSON ``true`` turns it on (``enable_state``).
+STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a
@@ -1237,15 +1253,15 @@ class BackendStatus:
 class PermissionProbe:
     """ADVISORY macOS permission hints for the Settings UI.
 
-    Never a gate. ``responsible_hint`` names the process a user should actually
-    grant, because macOS attributes a TCC grant to the responsible parent of
-    the process tree (the packaged app, or the terminal that launched a dev
-    gateway) rather than to the sidecar that asks.
+    Never a gate. The app a user should actually grant is not part of a driver's
+    answer: macOS attributes a TCC grant to the process it holds responsible for the
+    tree (the packaged app, or the terminal that launched a dev gateway) rather than
+    to the sidecar that asks, and
+    :func:`~kiro_crew.computer_use.permissions.responsible_app` reads that.
     """
 
     accessibility: str = PERMISSION_UNKNOWN
     screen_recording: str = PERMISSION_UNKNOWN
-    responsible_hint: str = ""
 
 
 @dataclass(frozen=True)

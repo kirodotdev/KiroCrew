@@ -131,6 +131,18 @@ def test_mkdirs_owner_only_creates_every_missing_level_0700(tmp_path: Path) -> N
     oof.mkdirs_owner_only(tmp_path / "a" / "b")  # idempotent
 
 
+def test_mkdirs_owner_only_resolves_link_dotdot_like_the_kernel(tmp_path: Path) -> None:
+    """``link/..`` is the link target's parent, so a later open of the path finds it."""
+    (tmp_path / "disk" / "data").mkdir(parents=True)
+    (tmp_path / "backup").mkdir()
+    (tmp_path / "backup" / "current").symlink_to(tmp_path / "disk" / "data")
+    path = tmp_path / "backup" / "current" / ".." / "snapshots"
+    oof.mkdirs_owner_only(path)
+    assert (tmp_path / "disk" / "snapshots").is_dir()
+    assert _mode(tmp_path / "disk" / "snapshots") == 0o700
+    assert not (tmp_path / "backup" / "snapshots").exists()
+
+
 def test_mkdirs_owner_only_refuses_a_file_at_the_name(tmp_path: Path) -> None:
     (tmp_path / "f").write_text("x", encoding="utf-8")
     with pytest.raises(FileExistsError):

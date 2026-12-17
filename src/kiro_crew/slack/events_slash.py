@@ -268,6 +268,7 @@ async def _handle_conductor(
     from kiro_crew.slack import conductor_thread, slash_context  # local: see its docstring
     from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
     from kiro_crew.slack.features import conductor_mode_offered
+    from kiro_crew.slack.message_gate import turn_admitted
 
     goal = args.strip()
     channel, team = slash_context.room.get()
@@ -294,6 +295,10 @@ async def _handle_conductor(
     if why:
         conductor_thread._audit(caller_id, "denied", f"channel={channel}", why)
         await respond(f"❌ {why}")
+        return
+    if not turn_admitted(
+        orch, channel=channel, sender_id=caller_id, thread_ts=None, entry="conductor"
+    ):
         return
     try:
         parent = await slack.post_message(channel, f"Conductor: {published_goal(goal)}")
@@ -804,6 +809,13 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # os._exit() below skips the dashboard cleanup hook and atexit, so the writes
+        # still queued in memory (the session's log, trace spans, the member event
+        # log) would die with the process: drained here, bounded, before the SEL and
+        # gateway.log tails, as the exit path orders them.
+        from kiro_crew.pre_exec_stops import drain_queued_writes
+
+        await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
         # the same reason as the SEL flush that follows.

@@ -15,10 +15,13 @@ What was told is kept in ``plan-credit-alerts.json`` under the config directory,
 does not tell the same crossing again. The record keeps one entry per account, under a
 digest of the account (:func:`account_key`, so no e-mail or user id is stored), for at
 most :data:`MAX_ACCOUNTS` accounts. Each entry holds the plan period and the
-percentages told in it. A new plan period (the reading's ``resets`` date changes) or a
-used-credit count that falls back under a told percentage starts that account's list
-over. One account's crossings never silence another's, and a switch to another account
-and back does not tell the first account's crossings again.
+percentages told in it. A new plan period (the reading's ``resets`` date changes) starts
+that account's list over, and a used-credit count that falls back under a told
+percentage makes that percentage tellable again. A reading with no ``resets`` date says
+nothing of the period: it stays in the one the entry holds, and an entry that holds no
+date yet takes the next dated reading's date without starting over. One account's
+crossings never silence another's, and a switch to another account and back does not
+tell the first account's crossings again.
 
 Only a current reading that names its account counts: an unavailable one, a stale one
 dimmed after a failed refresh, one without a plan size, or one that names no account
@@ -135,8 +138,12 @@ def decide(
         return None, record
     percent = used / plan * 100
     period = str(usage.get("resets") or "")
+    held = record.get("period") if record.get("account") == account else ""
+    if not period and isinstance(held, str):
+        period = held  # no date: the reading is in the period the entry holds
     told = [t for t in record.get("told", []) if isinstance(t, (int, float))]
-    if record.get("account") != account or record.get("period") != period:
+    # An entry that holds no date yet ("") takes this reading's date without starting over.
+    if record.get("account") != account or held not in ("", period):
         # What another account, or another period, was told says nothing about this one.
         told = []
     # A count that fell back under a told percentage (a refund, or a reset the
