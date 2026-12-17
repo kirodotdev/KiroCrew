@@ -38,9 +38,9 @@ PINNED = "/home/u/.local/bin/kiro-cli"
 
 
 @pytest.fixture(autouse=True)
-def _posix_step(monkeypatch):
+def _posix_step(_floor_monkeypatch):
     """The notice text here is the POSIX spelling; the Windows one has its own test."""
-    monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
 
 
 def _header(path: Path) -> dict:
@@ -79,7 +79,7 @@ def test_the_new_capture_and_an_unknown_version_are_silent(version):
 
 def test_a_path_with_a_space_is_quoted_for_the_shell(tmp_path, monkeypatch):
     binary = "/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
-    monkeypatch.setattr(kas_version_floors, "_KIRO_CLI_CASKROOMS", (str(tmp_path / "none"),))
+    monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: None)
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
     assert step.splitlines()[-1] == f"'{binary}' update"
 
@@ -112,7 +112,11 @@ def test_a_copy_in_a_folder_the_person_cannot_write_is_updated_with_sudo(tmp_pat
 
 def test_a_cask_app_in_applications_is_updated_by_homebrew(tmp_path, monkeypatch):
     binary = "/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
-    monkeypatch.setattr(kas_version_floors, "_KIRO_CLI_CASKROOMS", (str(tmp_path),))
+    brew = tmp_path / "bin" / "brew"
+    brew.parent.mkdir()
+    brew.write_text("", encoding="utf-8")
+    (tmp_path / "Caskroom" / "kiro-cli").mkdir(parents=True)
+    monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: str(brew))
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
     assert step.splitlines()[-1] == "brew upgrade --cask kiro-cli"
 

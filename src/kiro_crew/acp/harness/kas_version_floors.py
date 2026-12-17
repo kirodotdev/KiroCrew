@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import sys
 from collections.abc import Mapping
 
@@ -21,12 +22,6 @@ KAS_AGENT_PROMPT_MIN_KIRO_CLI: tuple[int, int, int] = (2, 33, 1)
 
 #: Whether the notices spell their step for Windows.
 _ON_WINDOWS = sys.platform == "win32"
-
-#: Where Homebrew keeps the kiro-cli cask (Apple silicon, then Intel).
-_KIRO_CLI_CASKROOMS: tuple[str, ...] = (
-    "/opt/homebrew/Caskroom/kiro-cli",
-    "/usr/local/Caskroom/kiro-cli",
-)
 
 
 def kiro_cli_update_step(
@@ -51,10 +46,7 @@ def kiro_cli_update_step(
     if is_bundled_kiro_cli(binary, environ):
         return "To update that copy, update the Kiro Crew app, then restart it."
     real = os.path.realpath(binary).replace("\\", "/").lower()
-    # A cask installs ``Kiro CLI.app`` into /Applications, so its real path names no
-    # Caskroom: the cask's own folder says Homebrew owns it.
-    cask_app = ".app/" in real and any(os.path.isdir(room) for room in _KIRO_CLI_CASKROOMS)
-    if "/caskroom/" in real or cask_app:
+    if "/caskroom/" in real or (".app/" in real and _kiro_cli_cask_installed()):
         command = "brew upgrade --cask kiro-cli"
     elif "/.toolbox/" in real:
         command = "toolbox update kiro-cli"
@@ -72,6 +64,22 @@ def kiro_cli_update_step(
         if os.path.isdir(folder) and not os.access(folder, os.W_OK):
             command = f"sudo {command}"
     return f"To update that copy, run this, then {then}:\n{command}"
+
+
+def _kiro_cli_cask_installed() -> bool:
+    """Whether Homebrew holds a kiro-cli cask, read beside the ``brew`` on ``PATH``.
+
+    A cask installs ``Kiro CLI.app`` into the Applications folder, so that copy's
+    real path names no Caskroom; the cask's own folder says Homebrew owns it.
+    Blocking: one ``PATH`` lookup and one stat.
+    """
+    brew = shutil.which("brew")
+    if not brew:
+        return False
+    # The prefix ``brew`` is linked from (``<prefix>/bin/brew``): its real path is
+    # inside the Homebrew repository, which holds no Caskroom.
+    prefix = os.path.dirname(os.path.dirname(brew))
+    return os.path.isdir(os.path.join(prefix, "Caskroom", "kiro-cli"))
 
 
 def _below(version: tuple[int, int, int] | None, minimum: tuple[int, int, int], binary: str) -> str:

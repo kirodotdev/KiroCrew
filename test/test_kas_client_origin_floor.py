@@ -27,9 +27,9 @@ PINNED = "/home/u/.local/bin/kiro-cli"
 
 
 @pytest.fixture(autouse=True)
-def _posix_step(monkeypatch):
+def _posix_step(_floor_monkeypatch):
     """The notice text here is the POSIX spelling; the Windows one has its own test."""
-    monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
 
 
 @pytest.mark.parametrize("version", [(2, 37, 1), (3, 1, 0), (3, 3, 0)])

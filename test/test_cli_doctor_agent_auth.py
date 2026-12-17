@@ -1446,7 +1446,9 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "your Kiro CLI selection stays on kiro-cli's v2 engine" in out
-        assert "Fix: run `kiro-cli update`, then restart Kiro Crew." in out
+        assert "Fix: To update that copy, run this, then restart Kiro Crew:" in out
+        # The step line names the doctor's own binary (its shell spelling is per platform).
+        assert "/opt/kiro-cli" in out.split("Fix: To update that copy", 1)[1]
         assert "switch agent.acp_backend to kiro" not in out
         assert len(issues) == 1 and issues[0].startswith("kiro-cli is too old for its v3")
 

@@ -33,9 +33,9 @@ LABEL = "2.27.0 to 3.x"
 
 
 @pytest.fixture(autouse=True)
-def _posix_step(monkeypatch):
+def _posix_step(_floor_monkeypatch):
     """The notice text here is the POSIX spelling; the Windows one has its own test."""
-    monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
 
 
 def test_the_range_is_the_one_the_label_names():
@@ -69,7 +69,9 @@ def test_a_caller_that_knows_the_file_names_it_and_its_step():
         ACP_BACKEND_KIRO, "2.23.1", binary="/opt/kc/kiro-cli", update_step="Run X."
     )
     assert issue.startswith("kiro-cli 2.23.1 at /opt/kc/kiro-cli is outside the tested range")
-    assert issue.endswith(" Run X.")
+    assert issue == (
+        "kiro-cli 2.23.1 at /opt/kc/kiro-cli is outside the tested range 2.27.0 to 3.x. Run X."
+    )
     newer = untested_version_issue(
         ACP_BACKEND_KIRO, "4.0.0", binary="/opt/kc/kiro-cli", update_step="Run X."
     )

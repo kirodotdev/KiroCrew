@@ -303,9 +303,11 @@ def untested_version_issue(
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
         update_step or f"To install the tested release, run '{fix}', then start a new chat."
     )
-    where = f" at {binary}" if binary else ""
+    name = _NOTICE_NAMES.get(backend, backend)
+    if binary:
+        return f"{name} {agent_version} at {binary} is outside the tested range {tested}. {advice}"
     return (
-        f"{_NOTICE_NAMES.get(backend, backend)} {agent_version}{where} is outside the tested "
+        f"{name} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
     )
 

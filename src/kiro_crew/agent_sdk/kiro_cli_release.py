@@ -8,6 +8,8 @@ importing this one costs nothing.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 
 def kiro_cli_tested_range_label() -> str:
     """The tested kiro-cli range, in the words the untested-release notice uses."""
@@ -27,6 +29,16 @@ def kiro_cli_untested_version_notice(version: str) -> str:
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 
     return untested_version_issue(ACP_BACKEND_KIRO, version)
+
+
+def kiro_cli_update_step(binary: str, environ: Mapping[str, str]) -> str:
+    """The step that updates the kiro-cli at *binary*, as the chat notices give it.
+
+    Blocking: reads the binary's real path.
+    """
+    from kiro_crew.acp.harness.kas_version_floors import kiro_cli_update_step as step
+
+    return step(binary, environ)
 
 
 def kas_relay_engine_version(cli: tuple[int, int, int]) -> tuple[int, int, int] | None:

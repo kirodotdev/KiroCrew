@@ -498,7 +498,13 @@ def _report_kas_backend(issues: list[str]) -> None:
         # A Kiro CLI pick runs on KAS only where kiro-cli offers v3; here the gateway
         # keeps it on kiro-cli's v2 engine, which kiro-cli is retiring.
         print(f"  engine:      ❌ {gap}; your Kiro CLI selection stays on kiro-cli's v2 engine")
-        print("               Fix: run `kiro-cli update`, then restart Kiro Crew.")
+        from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
+
+        # The step names this binary: a bare ``kiro-cli`` in a shell can be another copy.
+        first, *rest = kiro_cli_update_step(binary, os.environ).splitlines()
+        print(f"               Fix: {first}")
+        for line in rest:
+            print(f"               {line}")
         issues.append(
             f"kiro-cli cannot run its v3 (KAS) engine: {gap}"
             if refused
