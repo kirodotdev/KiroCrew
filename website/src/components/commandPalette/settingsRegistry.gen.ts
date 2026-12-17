@@ -2862,7 +2862,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.artifacts-via-crew-api",
     "label": "Artifacts via Crew API",
     "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments, and a check of the open chat's finished turns. Turn this off if a covered page fails to load.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

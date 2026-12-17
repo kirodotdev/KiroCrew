@@ -11,6 +11,8 @@ import { readRelay, type RelaySender } from '../../pages/chat/sessionRelay'
 import type { KnowledgeEnvelopeMark } from '../../utils/knowledgeEnvelope'
 import { queueEntryAuthor } from '../../api/sharedCrewUi'
 import type { PublicPrincipal } from '../../api/sharedCrew'
+import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
+import { overlayRows, startCrewApiItemsRead } from './crewApiOverlay'
 
 const SKIP_ROLES = new Set(['chunk', 'done'])
 export const filterMessages = (msgs: ChatMessage[]) => msgs.filter(m => !SKIP_ROLES.has(m.role))
@@ -207,7 +209,11 @@ export type SlotQueueItem = { sendId?: string; content: string; queueId: string;
  *  "[object Object]" in the chat, which is worse than the field being absent. */
 export const workflowText = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export async function fetchSlotDetail(key: string, limit?: number) {
+export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean }) {
+  // `crewApi` (the chat switch only): with the `crew_api_data` preview on, also
+  // check the page's finished turns against the Crew API items. Off, and for every
+  // other caller, the read below is the whole of it.
+  if (opts?.crewApi && readPreviewFlag(PREVIEW_CREW_API_DATA)) return fetchSlotDetailCheckedByCrewApi(key, limit)
   // A limit takes the handler's most-recent-N slice. `undefined` is the
   // handler's read-everything shape; none of `refreshSlot`, `switchSlot` and
   // `warmSlotCache` take it -- a window that misses the rows they hold is
@@ -220,6 +226,25 @@ export async function fetchSlotDetail(key: string, limit?: number) {
   const readStartedAt = Date.now()
   const d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
   return { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
+}
+
+/** `fetchSlotDetail` with the Crew API check (`store/chat/crewApiOverlay`): the items
+ *  read runs beside the page read, and the page returns as soon as the `/api` read
+ *  does. The check runs when the items arrive and only counts; it never changes or
+ *  delays the page. */
+async function fetchSlotDetailCheckedByCrewApi(key: string, limit?: number) {
+  const readStartedAt = Date.now()
+  const items = startCrewApiItemsRead(key)
+  const d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
+  const page = { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
+  // The check only counts, so a throw in it (an item of an unexpected shape) is
+  // dropped rather than surfacing as an unhandled rejection.
+  if (items) {
+    void items.read
+      .then(read => overlayRows(items.chatId, page.messages, page.running, page.hasMore, read))
+      .catch(() => undefined)
+  }
+  return page
 }
 
 /** One slot-detail response in the store's shape. Shared by `fetchSlotDetail`

@@ -1,0 +1,30 @@
+{
+  "rows": [
+    { "role": "user", "content": "list files", "cls": "", "ts": "2026-12-17T00:00:00Z", "meta": { "mid": "u1" } },
+    { "role": "tool", "content": "Tool: shell", "cls": "", "ts": "2026-12-17T00:00:01Z", "meta": { "mid": "t1", "tool_call_id": "c1", "tool_name": "shell", "input": "ls" } },
+    { "role": "tool", "content": "Approved: shell", "cls": "", "ts": "2026-12-17T00:00:01Z", "meta": { "mid": "t2", "tool_call_id": "c1" } },
+    { "role": "tool", "content": "Tool: shell", "cls": "", "ts": "2026-12-17T00:00:02Z", "meta": { "mid": "t3", "tool_call_id": "c1", "tool_name": "shell", "input": "ls -la" } },
+    { "role": "tool", "content": "Tool: shell", "cls": "", "ts": "2026-12-17T00:00:03Z", "meta": { "mid": "t4", "tool_call_id": "c1", "tool_name": "shell", "output": "a.txt" } },
+    { "role": "tool", "content": "Tool: search", "cls": "", "ts": "2026-12-17T00:00:04Z", "meta": { "mid": "t5", "tool_call_id": "c2", "tool_name": "search", "mcp_server": "docs", "input": "{\"q\":\"x\"}" } },
+    { "role": "tool", "content": "Refused: search — not allowed", "cls": "", "ts": "2026-12-17T00:00:05Z", "meta": { "mid": "t6", "tool_call_id": "c2" } },
+    { "role": "tool", "content": "Refused: delete — not allowed", "cls": "", "ts": "2026-12-17T00:00:06Z", "meta": { "mid": "t7" } },
+    { "role": "assistant", "content": "Session reloaded.", "cls": "", "ts": "2026-12-17T00:00:07Z", "meta": { "mid": "n1", "kind": "session_reload" } },
+    { "role": "assistant", "content": "one file", "cls": "", "ts": "2026-12-17T00:00:08Z", "meta": { "mid": "a1" } },
+    { "role": "user", "content": "again", "cls": "", "ts": "2026-12-17T00:01:00Z", "meta": { "mid": "u2" } },
+    { "role": "tool", "content": "Tool: shell", "cls": "", "ts": "2026-12-17T00:01:01Z", "meta": { "mid": "t8", "tool_call_id": "c1", "tool_name": "shell", "input": "ls", "output": "a.txt" } },
+    { "role": "user", "content": "show sizes too", "cls": "", "ts": "2026-12-17T00:01:01Z", "meta": { "mid": "s1", "steer": true } },
+    { "role": "tool", "content": "Tool: shell", "cls": "", "ts": "2026-12-17T00:01:02Z", "meta": { "mid": "t9", "tool_call_id": "c1", "tool_name": "shell", "output": "a.txt 3B" } },
+    { "role": "assistant", "content": "still one", "cls": "", "ts": "2026-12-17T00:01:02Z", "meta": { "mid": "a2" } }
+  ],
+  "items": [
+    { "type": "message", "role": "user", "status": "completed", "content": [{ "type": "input_text", "text": "list files" }] },
+    { "type": "mcp_call", "server_label": "builtin", "name": "shell", "arguments": "ls -la", "output": "a.txt", "error": null },
+    { "type": "mcp_call", "server_label": "docs", "name": "search", "arguments": "{\"q\":\"x\"}", "output": null, "error": "search — not allowed" },
+    { "type": "mcp_call", "server_label": "builtin", "name": "delete — not allowed", "arguments": "", "output": null, "error": "delete — not allowed" },
+    { "type": "message", "role": "assistant", "status": "completed", "content": [{ "type": "output_text", "text": "one file", "annotations": [] }] },
+    { "type": "message", "role": "user", "status": "completed", "content": [{ "type": "input_text", "text": "again" }] },
+    { "type": "mcp_call", "server_label": "builtin", "name": "shell", "arguments": "ls", "output": "a.txt 3B", "error": null },
+    { "type": "message", "role": "user", "status": "completed", "content": [{ "type": "input_text", "text": "show sizes too" }] },
+    { "type": "message", "role": "assistant", "status": "completed", "content": [{ "type": "output_text", "text": "still one", "annotations": [] }] }
+  ]
+}

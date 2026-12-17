@@ -336,7 +336,7 @@ export const switchSlot = createAsyncThunk<
       const limit = slotSwitchFetchLimit({ cached })
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit))
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
