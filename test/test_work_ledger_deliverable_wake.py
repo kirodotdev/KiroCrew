@@ -168,20 +168,29 @@ def test_the_paths_show_in_the_ledger_read_and_survive_a_later_report(clock):
     assert row["deliverables"][0]["seq"] == 1
 
 
-def test_the_push_names_a_report_that_added_a_deliverable():
-    """The rendered board drives the pull-forward; only the newest report's rows count."""
-    stamp = "2026-12-17T00:00:30+00:00"
-    added = {
-        "item_id": "it_1",
-        "status": "progress",
-        "last_report_at": stamp,
-        "deliverables": [{"seq": 1, "ref": "/tmp/a.png", "at": stamp}],
-    }
-    later = {**added, "last_report_at": "2026-12-17T00:01:00+00:00"}
-    done = {**added, "status": "done"}
-    items = conductor_wake._board_items({"items": [added, later, done]})
-    assert [status for _id, _stamp, status in items] == [
-        conductor_wake.DELIVERABLE_PUSH,
-        "progress",
-        "done",
-    ]
+def test_the_push_names_an_item_whose_deliverable_seq_rose():
+    """Read from the rows' ``seq``, so a plain report folded into the same publication
+    cannot hide a new row, and a re-publication names nothing."""
+    registry = conductor_wake._Registry()
+
+    def board(*seqs: int) -> dict:
+        return {
+            "items": [
+                {
+                    "item_id": f"it_{n}",
+                    "status": "progress",
+                    "deliverables": [{"seq": seq, "ref": "/tmp/a.png", "at": "t"}] if seq else [],
+                }
+                for n, seq in enumerate(seqs)
+            ]
+        }
+
+    def risen(value: dict, order=None) -> list[str]:
+        return registry.note_seqs("b", conductor_wake._board_seqs(value), order)
+
+    assert risen(board(1, 0)) == [], "first sight names nothing"
+    assert risen(board(1, 0)) == []
+    assert risen(board(1, 2)) == ["it_1"]
+    # A delta carrying only it_0, whose row rose; it_1 is held.
+    assert risen(board(3), order=["it_0", "it_1"]) == ["it_0"]
+    assert registry.seqs["b"] == {"it_0": 3, "it_1": 2}

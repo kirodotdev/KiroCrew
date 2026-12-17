@@ -5,8 +5,8 @@ the ``work`` fold advances on the crew-log bus -- a worker's ``work/recorded`` r
 landed and was folded -- and only when that report's status is one the conductor must
 act on (:func:`~kiro_crew.work_vocab.wake_statuses`: ``done``, ``blocked``,
 ``question``, and ``reply`` while ``work_ledger.remote_dispatch`` is on) or when the
-report named a ``deliverable``, whatever its status, which always waits out the batch
-window (:func:`_reports_deliverable`). And it is pulled forward when a worker's
+report added a ``deliverable`` row, whatever its status, which always waits out the
+batch window (:meth:`_Registry.note_seqs`). And it is pulled forward when a worker's
 ``work_report`` / ``work_brief`` call never reached the ledger because the harness could not deliver it
 (:func:`wake_for_undelivered_report`, :mod:`kiro_crew.work_ledger_undelivered`): the
 worker meant to say something, and the conductor would otherwise hear nothing at all.
@@ -99,7 +99,6 @@ from kiro_crew import ledger_wake, work_preview
 from kiro_crew.work_vocab import (
     WORK_FOLD_NAME,
     WORK_REMOTE_DISPATCH_STATUSES,
-    WORK_WAKE_STATUSES,
     wake_statuses,
 )
 
@@ -136,10 +135,32 @@ class _Registry:
     def __init__(self) -> None:
         self.boards: "dict[str, dict[str, str]]" = {}
         self.live: "dict[str, set[str]]" = {}
+        self.seqs: "dict[str, dict[str, int]]" = {}
 
     def forget(self, board: str) -> None:
         self.boards.pop(board, None)
         self.live.pop(board, None)
+        self.seqs.pop(board, None)
+
+    def note_seqs(
+        self, board: str, seqs: "dict[str, int]", order: "list[str] | None"
+    ) -> "list[str]":
+        """Record each item's newest deliverable ``seq``; the items whose ``seq`` rose.
+
+        Compared against the last recorded number, not the newest report's stamp, so a
+        plain report folded into the same publication cannot hide a new row. With
+        nothing held for *board* this is first sight: it records and names nothing.
+        *order* as for :meth:`note_live`: ``None`` is the whole board, a list a delta.
+        """
+        held = self.seqs.get(board)
+        if held is None:
+            if order is None:
+                self.seqs[board] = dict(seqs)
+            return []
+        kept = held if order is None else {i: n for i, n in held.items() if i in set(order)}
+        risen = [item_id for item_id, seq in seqs.items() if seq > kept.get(item_id, 0)]
+        self.seqs[board] = dict(seqs) if order is None else {**kept, **seqs}
+        return risen
 
     def note_live(self, board: str, flags: "dict[str, bool]", order: "list[str] | None") -> None:
         """Record which of *board*'s items can still report.
@@ -260,30 +281,27 @@ def _board_items(value: Any) -> "list[_Item]":
         stamp = _report_stamp(item)
         if _repeats_status(item) or not isinstance(status, str):
             status = ""
-        if _reports_deliverable(item) and status not in WORK_WAKE_STATUSES:
-            status = DELIVERABLE_PUSH
         out.append((item_id if isinstance(item_id, str) else "", stamp, status))
     return out
 
 
-#: The status :func:`_board_items` gives an item whose newest report named a
-#: deliverable and carried no waking status of its own. Not a worker status.
-DELIVERABLE_PUSH = "deliverable"
+def _board_seqs(value: Any) -> "dict[str, int]":
+    """Per item of a rendered board, its newest deliverable ``seq`` (``0`` for none).
 
-
-def _reports_deliverable(item: "dict[str, Any]") -> bool:
-    """Whether *item*'s newest report added a deliverable.
-
-    The store stamps a report's new rows with that report's ``last_report_at``, so
-    the newest row carrying the item's stamp is that report's. A later report in the
-    same second reads the same; the probe's per-row ``seq`` keeps it from waking twice.
+    Tolerant of shape for the reason :func:`_board_items` is.
     """
-    rows = item.get("deliverables")
-    stamp = item.get("last_report_at")
-    if not isinstance(rows, list) or not rows or not isinstance(stamp, str) or not stamp:
-        return False
-    newest = rows[0]
-    return isinstance(newest, dict) and newest.get("at") == stamp
+    items = value.get("items") if isinstance(value, dict) else None
+    out: "dict[str, int]" = {}
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("item_id"), str):
+            continue
+        rows = item.get("deliverables")
+        newest = rows[0] if isinstance(rows, list) and rows else None
+        seq = newest.get("seq") if isinstance(newest, dict) else 0
+        out[item["item_id"]] = seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+    return out
 
 
 def _repeats_status(item: "dict[str, Any]") -> bool:
@@ -368,6 +386,12 @@ def _event_news(event: Any) -> "tuple[list[_Item] | None, list[str] | None]":
     return (_board_items(value), order) if carried else (None, None)
 
 
+def _event_seqs(event: Any) -> "dict[str, int] | None":
+    """:func:`_board_seqs` for the items one ``work`` event carries; ``None`` if none."""
+    carried, value, _order = _event_board(event)
+    return _board_seqs(value) if carried else None
+
+
 def _event_live(event: Any) -> "dict[str, bool] | None":
     """:func:`_board_live` for the items one ``work`` event carries; ``None`` if none."""
     carried, value, _order = _event_board(event)
@@ -422,6 +446,7 @@ async def _observe_board(
     items: "list[_Item] | None",
     order: "list[str] | None" = None,
     live: "dict[str, bool] | None" = None,
+    seqs: "dict[str, int] | None" = None,
 ) -> None:
     """Fold *board*'s latest stamps into the registry and fire for what moved.
 
@@ -460,6 +485,9 @@ async def _observe_board(
 
     *live* is :func:`_board_live` for the same news. It is recorded before anything
     fires, so the push a report causes already knows who else can still report.
+
+    *seqs* is :func:`_board_seqs` for the same news. An item whose newest deliverable
+    ``seq`` rose is pushed for whatever its status, always through the batch window.
     """
     _registry.sweep(_watched(svc))
     if not work_ledger_loop_id(svc, board):
@@ -470,19 +498,20 @@ async def _observe_board(
         if not ready:
             return
         items, order, live = _board_items(value), None, _board_live(value)
+        seqs = _board_seqs(value)
     if live is not None:
         _registry.note_live(board, live, order)
     if order is not None:
         _first, reported = _registry.observe_delta(board, items, order)
     else:
         _first, reported = _registry.observe(board, items)
+    risen = _registry.note_seqs(board, seqs, order) if seqs is not None else []
+    for item_id in risen:
+        # Always through the window, even for the only item that can still report:
+        # a worker saving several files back to back is then heard once.
+        await _fire(svc, board, item_id, batch=True)
     remote_dispatch: bool | None = None
     for item_id, status in reported:
-        if status == DELIVERABLE_PUSH:
-            # Always through the window, even for the only item that can still report:
-            # a worker saving several files back to back is then heard once.
-            await _fire(svc, board, item_id, batch=True)
-            continue
         if remote_dispatch is None and status.strip() in WORK_REMOTE_DISPATCH_STATUSES:
             # Only a preview status pays for the config read, and off the loop: it is
             # file I/O, and every other report decides without it.
@@ -678,6 +707,7 @@ def _observe_event(event: Any) -> "Any | None":
             return None
         items, order = _event_news(event)
         live = _event_live(event)
+        seqs = _event_seqs(event)
         from kiro_crew import autonudge
 
         svc = autonudge.get_instance()
@@ -687,7 +717,7 @@ def _observe_event(event: Any) -> "Any | None":
         if running is None:
             return None
         future = asyncio.run_coroutine_threadsafe(
-            _observe_board(svc, board, items, order, live), running
+            _observe_board(svc, board, items, order, live, seqs), running
         )
     except Exception:  # pragma: no cover - the fold worker must not see this
         logger.debug("conductor wake: could not schedule a board observation")
@@ -715,6 +745,7 @@ def dispose_all() -> None:
     _subscriptions.joining.clear()
     _registry.boards.clear()
     _registry.live.clear()
+    _registry.seqs.clear()
 
 
 def reset_for_tests() -> None:
