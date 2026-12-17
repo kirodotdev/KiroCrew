@@ -60,7 +60,8 @@ _EMPHASIS_RUN = re.compile(r"(?:[*_~`]|\|\|)+")
 # code span back as its source after its last pass, the way the HTML ``<code>``
 # span shows it. The screen reads that span as ``x``, so it can only over-redact.
 # Group 1 is the content of a fence with a body on its own lines; group 2 is
-# the body of a same-line span. Every reader takes the text through :func:`telegram_fallback_fence_text`,
+# the body of a same-line span. Every reader takes the text through
+# :func:`telegram_fallback_fence_text`,
 # which trims a same-line body the way the HTML ``<code>`` span shows it, so the
 # redaction readings see what the reader will see.
 TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|([^\n]*))```", re.DOTALL)
