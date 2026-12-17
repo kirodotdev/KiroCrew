@@ -218,7 +218,9 @@ def readable_totals(db: sqlite3.Connection, scope: Scope) -> dict[str, int]:
     document is ``(source_id, content_hash)``, as ``aggregate_stats`` counts it.
     """
     cond, params = hidden_item_sql("i", scope)
-    unowned = "(i.source_id IS NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = i.source_id))"
+    unowned = (
+        "(i.source_id IS NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = i.source_id))"
+    )
     doc = (
         "CASE WHEN i.content_hash IS NOT NULL AND i.content_hash != '' "
         "THEN COALESCE(i.source_id, '') || char(31) || i.content_hash END"
@@ -388,7 +390,9 @@ def readable_adjacency(
     return adjacency
 
 
-def visible_among_entities(db: sqlite3.Connection, entity_ids: Iterable[str], scope: Scope) -> set[str]:
+def visible_among_entities(
+    db: sqlite3.Connection, entity_ids: Iterable[str], scope: Scope
+) -> set[str]:
     """The ids of *entity_ids* some document *scope* may read mentions.
 
     Through the ``mentions(entity_id, item_id)`` index, so it reads only the
@@ -444,9 +448,7 @@ def readable_walk(
             )
         readable_items = visible_ids_among(db, sorted({r[2] for r in rows if r[2]}), scope)
         reached = {
-            (r[1] if r[0] in frontier else r[0])
-            for r in rows
-            if not r[2] or r[2] in readable_items
+            (r[1] if r[0] in frontier else r[0]) for r in rows if not r[2] or r[2] in readable_items
         }
         visited |= frontier
         frontier = visible_among_entities(db, reached - visited, scope)

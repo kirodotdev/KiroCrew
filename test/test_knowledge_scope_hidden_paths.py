@@ -101,8 +101,15 @@ async def test_an_entity_graph_does_not_walk_a_hidden_relation(library):
 def test_search_does_not_follow_a_hidden_relation_to_a_global_document(library):
     store, ids, _ = library
     _left, _right, g2_item = _hidden_link(store, ids)
-    retriever = HybridRetriever(store, embedder=lambda q: [1.0, 0.0, 0.0], embed_sig=ANY_EMBEDDING_SPACE)
-    found = {i for i, _ in retriever._graph_search("Leftnode", scope=audience.scope_for(audience.GLOBAL_ONLY))}
+    retriever = HybridRetriever(
+        store, embedder=lambda q: [1.0, 0.0, 0.0], embed_sig=ANY_EMBEDDING_SPACE
+    )
+    found = {
+        i
+        for i, _ in retriever._graph_search(
+            "Leftnode", scope=audience.scope_for(audience.GLOBAL_ONLY)
+        )
+    }
     assert g2_item not in found
     assert g2_item in {i for i, _ in retriever._graph_search("Leftnode")}
 
