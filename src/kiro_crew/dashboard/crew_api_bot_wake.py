@@ -17,7 +17,9 @@ What this route serves:
   characters and a space (:func:`_label`), so it cannot close the text it sits in.
 * The turn runs on a session of its own that belongs to the grant, as a
   ``POST /v1/responses`` turn of a grant does (``crew_api_app_turn``): every tool call
-  waits for the owner, and the Bot reads its memory and writes none (``incognito``).
+  waits for the owner, except a call on the list of a grant of kind ``installed`` that
+  holds ``turns.unattended`` (``crew_api_unattended``), and the Bot reads its memory
+  and writes none (``incognito``).
   The owner's wake runs the same way on a session of no grant.
 * One running turn and one waiting ref for each (caller, Bot) pair. ``started``: no
   wake of this pair was running and the turn starts now. ``queued``: one is running,
@@ -53,8 +55,9 @@ a ref waiting marks that caller's stream lost (:func:`lose_running_wakes`, befor
 ``close_event_waits``): the app was answered 202 and the end may never be written.
 
 shortcut: no ``bot.reply`` event, no ``deferred`` status (a local Bot is always
-reachable), no ``wake_tools`` list (a local grant has no bundle, so every tool call
-waits for the owner). Add them with the app-room conversation the spec describes.
+reachable), no ``wake_tools`` list (a local grant has no bundle, so a wake runs
+unasked only the calls its grant's ``turns.unattended`` list allows). Add them with
+the app-room conversation the spec describes.
 """
 
 from __future__ import annotations
