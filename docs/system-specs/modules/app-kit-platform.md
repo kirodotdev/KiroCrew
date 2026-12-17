@@ -9868,8 +9868,9 @@ session's own provider reports (`provider.session_id`, never `mapped_sid`, whose
 `discarded_sid` fallback names a conversation the map emptied), the provider's `cwd`, and
 the session manager's `conversation_provider` and `get_agent` for its key; only for a
 provider in the `persistent` memory mode with an id and an agent, on a session the map
-labels `PROVIDER_LABEL_DEFAULT` (Kiro CLI's, the harness whose ended session leaves a
-transcript a resume loads; the built-in offered a follow-up on it alone), it sets
+labels `PROVIDER_LABEL_DEFAULT` or `PROVIDER_LABEL_KAS` (the harnesses whose ended session
+leaves what a resume loads: Kiro CLI's transcript, and the record KAS keeps when the
+session's process is killed or the session is closed, `kas_record_retirement`), it sets
 `set_keep_transcript(True)` on the provider's ACP session provider (`client`) before the
 destroy and writes the record (`app_turn_transcripts.record`, §44) whose id
 `PooledTurn.resume` answers; a failed write loses the resume, never the task.
