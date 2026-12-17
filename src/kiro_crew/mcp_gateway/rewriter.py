@@ -1132,7 +1132,8 @@ def rewrite_agents(
                 {} if path.parent == mate_source_dir else crew_added_stubs(spec, wrap_kwargs)
             )
             if crew_stubs:
-                new_spec[CREW_ADDED_KEY] = crew_stubs
+                # A new dict: ``new_spec`` may be the parsed source itself.
+                new_spec = {**new_spec, CREW_ADDED_KEY: crew_stubs}
                 wrapped += len(crew_stubs)
                 _collect_target_env(crew_stubs, target_env, target_key_owners)
             target = overlay_dir / overlay_name

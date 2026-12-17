@@ -139,6 +139,38 @@ class TestOverlay:
         assert fresh[0]["mine.json"] == 2
         assert cached == fresh
 
+    def test_a_kept_overlay_still_publishes_its_added_stubs_targets(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pass that cannot read the source keeps its overlay, and that overlay's targets."""
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+
+        (agents_dir / "mine.json").write_text(json.dumps(_custom()), encoding="utf-8")
+        kwargs: dict[str, Any] = {
+            "source_dir": agents_dir,
+            "overlay_dir": tmp_path / "overlay",
+            "socket_path": tmp_path / "gw.sock",
+            "work_dir": tmp_path / "wd",
+            "stub_servers": frozenset(_CREW),
+        }
+        _results, fresh = rewrite_agents(**kwargs)
+        crew_keys = {k for k in fresh if "KIROCREW_CORE" in k or "KIROCREW_CRON" in k}
+        assert crew_keys, fresh
+        import kiro_crew.agent_discovery as discovery
+
+        real = discovery.read_agent_spec_strict
+
+        def _unreadable(path: Path, **kw: Any) -> Any:
+            if Path(path).name == "mine.json":
+                raise OSError("transient read failure")
+            return real(path, **kw)
+
+        monkeypatch.setattr(discovery, "read_agent_spec_strict", _unreadable)
+        (tmp_path / "overlay" / rewriter_mod._FINGERPRINT_NAME).unlink()
+        _results, kept = rewrite_agents(**kwargs)
+        assert (tmp_path / "overlay" / "mine.json").is_file(), "the overlay is kept"
+        assert crew_keys <= set(kept), sorted(kept)
+
     def test_crews_own_agent_gets_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         overlay = _rewrite(agents_dir, tmp_path, _custom(name="kirocrew-worker"))
         assert CREW_ADDED_KEY not in overlay
@@ -296,6 +328,25 @@ class TestKasSession:
             else:
                 await runtime.load_session("", "acp-1", agent="mine", session_key="chat-1")
         assert seen.get("crew_stub_names") == frozenset({"kirocrew-core"})
+
+    @pytest.mark.parametrize("declared", ["absent", "null", "empty"])
+    def test_an_agent_that_declares_no_server_still_gets_the_added_stubs(
+        self, agents_dir: Path, tmp_path: Path, declared: str
+    ) -> None:
+        spec = _custom()
+        if declared == "absent":
+            del spec["mcpServers"]
+        else:
+            spec["mcpServers"] = None if declared == "null" else {}
+        overlay = _rewrite(agents_dir, tmp_path, spec)
+        assert sorted(overlay[CREW_ADDED_KEY]) == list(_CREW)
+        work = tmp_path / "work"
+        work.mkdir()
+        pooled, *_rest = setup_mod._pooled_session_servers_and_ref_spec(
+            tmp_path / "overlay", "mine", "kas", work
+        )
+        assert _names(pooled) == set(_CREW)
+        assert setup_mod._kas_crew_stub_names("kas", pooled) == frozenset(_CREW)
 
     def test_another_host_mounts_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         _rewrite(agents_dir, tmp_path, _custom())

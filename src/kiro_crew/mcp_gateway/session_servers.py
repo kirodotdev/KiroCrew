@@ -726,7 +726,9 @@ def pooled_session_servers(
     )
     if not isinstance(spec, dict):
         return []
-    servers = spec.get("mcpServers")
+    # An agent that declares no server has no ``mcpServers`` map in its overlay
+    # (absent or null), and can still carry Crew's added stubs.
+    servers = spec.get("mcpServers") or {}
     if not isinstance(servers, dict):
         return []
     added = spec.get(CREW_ADDED_KEY) if crew_added else None
