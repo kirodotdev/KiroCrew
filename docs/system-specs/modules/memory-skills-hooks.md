@@ -7465,7 +7465,9 @@ where it is off is not told to pin anything.
   A record's text is shown (listing, unpin row) only while its incarnation matches the
   pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
   can give (mode, chat, transcript, store, memory writes off, room on the metadata
-  line for one more pin) before anything is written. A fact or an episode is then saved through Crew's own
+  line for one more pin) before anything is written, as well as the refusal for memory
+  writes the `task` profile of an agent the caller's session runs as turns off (see
+  [governance](governance.md), "Profile resolution + binding"). A fact or an episode is then saved through Crew's own
   merge-only writer (`memory_provider.builtin`) and pinned; for a directive the route
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
