@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from kiro_crew import session_map_sids
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
-from kiro_crew.session_map import SessionMap
+from kiro_crew.session_map import SESSION_MAP_FILENAME, SessionMap
 
 KAS = PROVIDER_LABEL_KAS
 
@@ -81,3 +83,20 @@ def test_a_kiro_agent_sid_is_kept_when_the_chat_moves_to_another_harness(session
     session_map.set("dashboard:chat-1", "cli-1", provider=PROVIDER_LABEL_DEFAULT)
     # Then: the Kiro Agent id stays, so a run it parented still finds the chat
     assert session_map.sids_by_key() == {"dashboard:chat-1": ("cli-1", "kas-1")}
+
+
+def test_a_saved_entry_whose_provider_is_not_a_string_is_replaced(tmp_path, monkeypatch):
+    # Given: a map file whose entry has a valid id and a provider that is a list,
+    # as a hand edit or a damaged file can leave it
+    monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
+    (tmp_path / SESSION_MAP_FILENAME).write_text(
+        json.dumps({"dashboard:chat-1": {"sid": "old-1", "provider": []}}), encoding="utf-8"
+    )
+    session_map = SessionMap()
+
+    # When: the chat's next session is mapped
+    session_map.set("dashboard:chat-1", "new-1", provider=KAS)
+    session_map.flush()
+
+    # Then: the new mapping is saved, and the old id is not kept as a Kiro Agent one
+    assert SessionMap().sids_by_key() == {"dashboard:chat-1": ("new-1",)}

@@ -55,10 +55,13 @@ def note_replaced_sid(entry: dict, sid: str) -> None:
 
     Called by :meth:`SessionMap.set` under the map lock, before it writes *sid* and its
     provider, so the entry's ``provider`` still names the session being replaced; an
-    id is kept only when that is Kiro Agent's. The list is rebound, never changed in
-    place, so a lock-free reader sees the old list or the new one.
+    id is kept only when that is Kiro Agent's. A ``provider`` that is not a string (a
+    hand-edited or damaged map file) names no harness, so nothing is kept and the save
+    goes on. The list is rebound, never changed in place, so a lock-free reader sees the
+    old list or the new one.
     """
-    if entry.get("provider") not in _RUN_PARENT_PROVIDERS:
+    provider = entry.get("provider")
+    if not isinstance(provider, str) or provider not in _RUN_PARENT_PROVIDERS:
         return
     old = entry.get("sid") or entry.get("discarded_sid")
     if not isinstance(old, str) or not old or old == sid:

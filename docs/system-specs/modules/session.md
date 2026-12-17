@@ -4188,6 +4188,8 @@ So `set` keeps the id it replaces, the mapped one or the one a clear left in
 Only an id whose entry's `provider` names a harness with its own workflow engine
 (`kas`) goes into the list, since no other session parents a run; the mapped id
 and `discarded_sid` are kept on every harness.
+A `provider` that is not a string (a hand-edited or damaged map file) names no
+harness, so its id is not kept and the new mapping is saved.
 `SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
 `discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
 but that reader uses the list.
