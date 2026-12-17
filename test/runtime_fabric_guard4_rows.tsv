@@ -191,7 +191,7 @@ kiro_crew.crew_log.projection_budget	slot_fold_cell_bytes	336d63786c169c87	main	
 kiro_crew.crew_log.projection_readers	_read_workers_locked	998615019cb69d6d	shaped	L8b	P1: `by_slot = None` off (its listing is built only behind the switch), so the call is main's `worker_units(child, units_in_succession(child))`	kiro_crew.crew_log.projection_readers:_read_workers_locked	d8ace15dae519dd9	c4716bad5fa5e2f3
 kiro_crew.crew_log.projection_readers	units_in_succession	559527bc6aff85e7	ungated	?	same-as-main (reason 2) (ungated-read-2.md)	kiro_crew.crew_log.projection_readers:units_in_succession	c2085d7ec6200fa7	536ea86d43f274f0
 kiro_crew.crew_log.projection_work	_item_limit	660fcd8ca55decec	shaped	L8a	P3: a helper whose off branch returns main's literal (off `return WORK_ITEM_LIMIT`, 256 = work_vocab.WORK_STORED_ITEM_LIMIT, main's constant at its three call sites projection_work.py:378, 408, 440; main :365, 395, 427)			
-kiro_crew.crew_log.projection_work	_work_step	e5682c4cd0bd87cd	ungated	?	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.crew_log.projection_work:_work_step	ed6e6d22898c24b8	622ffeb290b9c2bb
+kiro_crew.crew_log.projection_work	_work_step	2c84f57555814bc5	ungated	?	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.crew_log.projection_work:_work_step	e61052942ade56f6	622ffeb290b9c2bb
 kiro_crew.crew_log.session_tree	SessionTree.__init__	b51b001fa6872573	ungated	L8b	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.crew_log.session_tree:SessionTree.__init__	41f32f901594784b	93b73278acbf8364
 kiro_crew.crew_log.session_tree	SessionTree._records_with_fault	4a330e07008e415a	shaped	L8b	I2: state written off and read only on (self.spare_evicted stays False off (`... or bool(hit_cap and runtime_fabric_on())`); _hit_cap renamed hit_cap)	kiro_crew.crew_log.session_tree:SessionTree._records_with_fault	c124b22a49ffd8d3	ffd54789575b58e1
 kiro_crew.crew_log.session_tree	SessionTree.reading	6fde378db6876624	ungated	L8b	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.crew_log.session_tree:SessionTree.reading	f0fa04aa63ede3cb	4a21544eb18c4651
@@ -411,7 +411,7 @@ kiro_crew.ledger_wake	_read_rate	587e6759645d0905	ungated	L8a	SAME (unread-rows-
 kiro_crew.ledger_wake	_read_shared	18c144e8b50959a7	shaped	L8a	P3: off it returns _read_rate(conductor_key), main's call at the two read sites (main ledger_wake.py:682, 706)			
 kiro_crew.ledger_wake	_write_rate	f8aee9916d556dd0	main	L8a		kiro_crew.ledger_wake:_write_rate	f8aee9916d556dd0	e3b0c44298fc1c14
 kiro_crew.ledger_wake	already_woke	9035b532c1c53050	ungated	L8a	SAME (unread-rows-1.md row 26)	kiro_crew.ledger_wake:already_woke	7e30d4074e050e28	c84d516e19e57fc4
-kiro_crew.ledger_wake	note_wake	232212ab6cd69ffa	shaped	L8a	P3: `tracked = _max_tracked_items()` is _MAX_TRACKED_ITEMS off (ledger_wake.py:661-665), main's constant at both reads; `current = _read_rate(conductor_key)` is main's line off	kiro_crew.ledger_wake:note_wake	4a8ad49dde4de63e	cc37561617775924
+kiro_crew.ledger_wake	note_wake	f3f071356bfd0013	shaped	L8a	P3: `tracked = _max_tracked_items()` is _MAX_TRACKED_ITEMS off (ledger_wake.py:661-665), main's constant at both reads; `current = _read_rate(conductor_key)` is main's line off	kiro_crew.ledger_wake:note_wake	dd8fc3d07458517a	cc37561617775924
 kiro_crew.ledger_wake	repeats_wait	15f6b1dcacd22e26	main	L8a		kiro_crew.ledger_wake:repeats_wait	15f6b1dcacd22e26	e3b0c44298fc1c14
 kiro_crew.ledger_wake	wake_turn_text	0fd4876efc03ac60	main	L8a		kiro_crew.ledger_wake:wake_turn_text	0fd4876efc03ac60	e3b0c44298fc1c14
 kiro_crew.ledger_wake	within_rate_limit	aa6901cd24264173	ungated	L8a	SAME (unread-rows-1.md row 28)	kiro_crew.ledger_wake:within_rate_limit	804964593d3ae8e3	f2b47dabfd0959a1
@@ -542,7 +542,7 @@ kiro_crew.mcp_tools.table	ToolTable.validate	35720bf0a5417ded	main	?		kiro_crew.
 kiro_crew.mcp_tools.workflows	_step_receipt	0bcbdbbb76b8dee7	shaped	L5b-2	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `''` off)			
 kiro_crew.mcp_tools.workflows	workflow_run	124a5289e08c0194	ungated	L5b-2	SAME (unread-rows-2.md row 53)	kiro_crew.mcp_tools.workflows:workflow_run	2a9231b2c3281b70	ebbe126080c8e5b5
 kiro_crew.mcp_work	_call_tool	ff4a38b9876a2b19	ungated	L8a	SAME (unread-rows-2.md row 54)	kiro_crew.mcp_work:_call_tool	92d9d4fe6fa16f4e	3e685524804e753d
-kiro_crew.mcp_work	_call_tool_inner	5b25d49d73a52da2	shaped	L8a	P3: a helper whose off branch returns main's literal (_route_timeout() is _LEDGER_READ_TIMEOUT_S off (mcp_work.py:158-165); the return annotation is wider only)	kiro_crew.mcp_work:_call_tool_inner	fbf50ae75a6ddb13	188bda94a4652bb4
+kiro_crew.mcp_work	_call_tool_inner	e003fba8f18d955d	shaped	L8a	P3: a helper whose off branch returns main's literal (_route_timeout() is _LEDGER_READ_TIMEOUT_S off (mcp_work.py:158-165); the return annotation is wider only)	kiro_crew.mcp_work:_call_tool_inner	0b3d8c40f3733098	188bda94a4652bb4
 kiro_crew.mcp_work	_fit_answers	323a3e23daaee4de	main	L8a		kiro_crew.mcp_work:_fit_answers	323a3e23daaee4de	e3b0c44298fc1c14
 kiro_crew.mcp_work	_read_fields	1cd8f65ec61b7329	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _READ_FIELDS`: main's constant, main's call, or its input unchanged)			
 kiro_crew.mcp_work	_read_query	db9aef335d1d652c	ungated	L8a	SAME (unread-rows-2.md row 55)	kiro_crew.mcp_work:_read_query	8959abd0e4a0cebc	a2e2820b293c25e1
@@ -580,7 +580,7 @@ kiro_crew.metrics.chat_runtime_share	tenants_bucket	384ca82c0071e6cc	shaped	L1	P
 kiro_crew.notifications.resource_pressure	note_watchdog_sizes	2a87fdc260002a5f	ungated	?	SAME (unread-rows-2.md row 66)	kiro_crew.notifications.resource_pressure:note_watchdog_sizes	2203688652e51a06	de1acf6f830d2a30
 kiro_crew.permission_floor	refusal_for	1005c6cac11362e0	shaped	L1	equals main once single-use locals are inlined	kiro_crew.permission_floor:refusal_for	151cc02bfab87a7d	ddaaab4f9319877f
 kiro_crew.platform.governance_profiles	resolve_active_scope	6a9c1465f70c038c	main	L7b		kiro_crew.platform.governance_profiles:resolve_active_scope	6a9c1465f70c038c	e3b0c44298fc1c14
-kiro_crew.probes.work_ledger	WorkLedgerProbe._item_observations	c41d7564177a8f9b	ungated	L8a	SAME (unread-rows-2.md row 67)	kiro_crew.probes.work_ledger:WorkLedgerProbe._item_observations	7481c6939942b613	e3cdb41e1a20ef71
+kiro_crew.probes.work_ledger	WorkLedgerProbe._item_observations	7efc77662fc7c453	ungated	L8a	SAME (unread-rows-2.md row 67)	kiro_crew.probes.work_ledger:WorkLedgerProbe._item_observations	a8f5a83702016544	e3cdb41e1a20ef71
 kiro_crew.probes.work_ledger	_repeats_status	9ce8a6773a77691e	shaped	L8a	P3: off it returns ledger_wake.repeats_status(previous.kind, previous.status, event.status), main's test at probes/work_ledger.py:505			
 kiro_crew.providers.acp	AcpProvider.is_session_sharing_eligible	8e08092bac273b7d	main	L1b		kiro_crew.providers.acp:AcpProvider.is_session_sharing_eligible	8e08092bac273b7d	e3b0c44298fc1c14
 kiro_crew.providers.acp	AcpProvider.new_conversation	2d4abbe9ab78b99d	ungated	L1b	SAME (unread-rows-2.md row 68)	kiro_crew.providers.acp:AcpProvider.new_conversation	18c37a85f2ea8bc3	e556450dfb227809
