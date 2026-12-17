@@ -518,6 +518,7 @@ class WorkLedgerConfig:
             "as crew_busy when less is free. The default covers the largest measured "
             "worker session process tree. Used only with remote_dispatch on; a "
             "value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_disk_gb: float = field(
@@ -529,6 +530,7 @@ class WorkLedgerConfig:
             "measured size of one self-contained clone with its dependencies. Used "
             "only with remote_dispatch on; a value that is not a positive number "
             "uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_retire_minutes: float = field(
@@ -539,6 +541,7 @@ class WorkLedgerConfig:
             "conductor's next ledger read retires that binding and leaves the item "
             "unbound for redispatch on another crew. Used only with remote_dispatch "
             "on; a value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_tags: list[str] = field(

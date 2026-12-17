@@ -481,6 +481,10 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     "max": float(hi),
                 }
             value = stored
+        elif "exclusive_min" in spec and not spec["exclusive_min"] < value <= hi:
+            return _deny(
+                f"must be more than {spec['exclusive_min']} and at most {hi}", f"{path_key}={value}"
+            )
         elif value < lo or value > hi:
             return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
     elif spec["type"] == "str":
