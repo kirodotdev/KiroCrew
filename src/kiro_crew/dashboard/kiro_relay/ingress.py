@@ -199,15 +199,31 @@ class RelayIngress:
         )
 
 
+#: The app's relay ingress: the one holder, read by the sharing gate
+#: (``caller.relay_team_may_reach``) and by the relay client
+#: (``relay_client.provider.gateway_ingress``). Kept here, in the light ingress
+#: module, so the boot path publishes it without importing the relay client;
+#: ``relay_client.provider.publish_gateway_ingress`` writes through to it when the
+#: tunnel starts.
+_published_ingress: RelayIngress | None = None
+
+
+def published_relay_ingress() -> RelayIngress | None:
+    """The relay ingress published at app build, or None when the relay is not selected."""
+    return _published_ingress
+
+
 def install_relay_ingress(app: Any, cfg: Any) -> RelayIngress:
     """Build the app's relay ingress from *cfg* and publish it before any request.
 
     Built off unless the relay is selected (``edition_locks.relay_selected``), and
     ``team_capable`` from the lease settings the relay client starts with. When the
-    relay is selected the ingress is published for the relay client here, at app
+    relay is selected the ingress is published for the sharing gate here, at app
     build, so a chat or route that runs before the tunnel starts already sees the
-    relay on and unbound (``caller.relay_team_may_reach``), never "no relay".
+    relay on and unbound (``caller.relay_team_may_reach``), never "no relay". No
+    relay client module is imported here.
     """
+    global _published_ingress
     from kiro_crew.edition_locks import relay_selected
     from kiro_crew.remote_control.hosting import personal_sign_in
 
@@ -218,11 +234,7 @@ def install_relay_ingress(app: Any, cfg: Any) -> RelayIngress:
         team_capable=not personal_sign_in(cfg.tunnel),
     )
     app[RELAY_INGRESS_APP_KEY] = ingress
-    if selected:
-        # Import only when selected; non-relay boots load no client.
-        from kiro_crew.relay_client.provider import publish_gateway_ingress
-
-        publish_gateway_ingress(ingress)
+    _published_ingress = ingress if selected else None
     return ingress
 
 

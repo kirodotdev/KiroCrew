@@ -229,14 +229,12 @@ class TestCrewReachableByOthers:
     def test_a_team_relay_binding_counts_before_any_teammate_is_seen(self, monkeypatch):
         # Given: the relay client holds a host connection as a team Crew, and
         # nobody but the operator has been seen.
-        import sys
         from types import SimpleNamespace
 
         from kiro_crew.dashboard.kiro_relay.caller import CrewKind
 
         ingress = SimpleNamespace(enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When: chat recall asks whether anyone else can reach this Crew.
         # Then: it withholds the memories.
@@ -245,7 +243,6 @@ class TestCrewReachableByOthers:
     def test_a_personal_relay_binding_alone_does_not_count(self, monkeypatch):
         # Given: the relay client holds a personal binding (the owner's own Remote
         # Control), and nobody but the operator has been seen.
-        import sys
         from types import SimpleNamespace
 
         from kiro_crew.dashboard.kiro_relay.caller import CrewKind
@@ -253,8 +250,7 @@ class TestCrewReachableByOthers:
         ingress = SimpleNamespace(
             enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.PERSONAL)
         )
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: the Crew still reads as private.
         assert kas_memory.crew_reachable_by_others() is False
@@ -269,12 +265,10 @@ class TestCrewReachableByOthers:
     ):
         # Given: the relay holds no binding (boot before the first lease, or a
         # dropped connection), and nobody but the operator has been seen.
-        import sys
         from types import SimpleNamespace
 
         ingress = SimpleNamespace(enabled=enabled, binding=None, team_capable=not personal_sign_in)
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: only a config that could lease as a team reads as shared.
         assert kas_memory.crew_reachable_by_others() is shared
@@ -289,14 +283,11 @@ class TestCrewReachableByOthers:
     ):
         # Given: the real relay ingress, on and not bound yet, built the way the
         # gateway builds it at start; nobody but the operator has been seen.
-        import sys
-        from types import SimpleNamespace
 
         from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
 
         ingress = RelayIngress(enabled=True, **kwargs)
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: only a Crew whose start settings could lease as a team reads shared.
         assert kas_memory.crew_reachable_by_others() is shared
@@ -309,15 +300,12 @@ class TestCrewReachableByOthers:
     ):
         # Given: a team-capable relay ingress, on and not bound yet; nobody but the
         # operator seen; the gateway booted with or without --no-tunnel.
-        import sys
-        from types import SimpleNamespace
 
         from kiro_crew import tunnel
         from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
 
         ingress = RelayIngress(enabled=True, team_capable=True)
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr(tunnel, "_publish_disabled", no_tunnel)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: with --no-tunnel no relay can bind, so the Crew stays private.
@@ -325,15 +313,13 @@ class TestCrewReachableByOthers:
 
     def test_a_team_binding_answers_shared_even_with_no_tunnel(self, monkeypatch):
         # Given: a --no-tunnel gateway whose relay ingress somehow holds a team binding.
-        import sys
         from types import SimpleNamespace
 
         from kiro_crew import tunnel
         from kiro_crew.dashboard.kiro_relay.caller import CrewKind
 
         ingress = SimpleNamespace(enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
         monkeypatch.setattr(tunnel, "_publish_disabled", True)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: the live binding wins over the boot flag.

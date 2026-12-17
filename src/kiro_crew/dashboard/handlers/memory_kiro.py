@@ -37,14 +37,11 @@ Every answer passes the memory redactor, keys of data-keyed maps included.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 
 from aiohttp import web
 
 from kiro_crew.dashboard import kiro_memory_engine as engine
-
-logger = logging.getLogger("kiro_crew.dashboard.handlers.memory_kiro")
 
 #: The engine's own limits (``_kiro/memory/list`` in the pinned engine).
 MAX_QUERY_CHARS = 200
@@ -54,25 +51,6 @@ MAX_TOKEN_CHARS = 4096
 MEMORY_TYPES = frozenset({"USER_PREFERENCE", "SEMANTIC", "UNKNOWN"})
 SORTS = frozenset({"createdAt", "updatedAt"})
 DIRECTIONS = frozenset({"asc", "desc"})
-
-
-def _audit(request: web.Request, operation: str, outcome: str, reason: str = "") -> None:
-    """One SEL row for a refused caller, naming the subject the request claimed, as
-    ``source_providers._audit_source_api`` does. A successful read writes none, as the
-    other memory reads do (``memory_edit.api_memory_records``, ``memory_provider``'s item
-    list): they audit refusals and writes, not reads."""
-    try:
-        from kiro_crew.sel import sel
-
-        sel().log_api_access(
-            caller=str(request.get("user") or "anonymous"),
-            operation=f"memory.kiro.{operation}",
-            outcome=outcome,
-            source="dashboard",
-            error=reason,
-        )
-    except Exception:  # noqa: BLE001 - an audit hiccup never fails the request
-        logger.debug("kiro memory audit failed", exc_info=True)
 
 
 def _caller_refusal(request: web.Request, operation: str) -> None:
@@ -94,7 +72,15 @@ def _caller_refusal(request: web.Request, operation: str) -> None:
             local = False
         if local:
             return
-    _audit(request, operation, "denied")
+        # The owner, but not at this machine: a fresh sign-in cannot change that,
+        # so never the stale-session relabel.
+        raise web.HTTPForbidden(
+            text='{"error": "Only the owner, at this machine, may use this route.", '
+            '"code": "owner_only"}',
+            content_type="application/json",
+        )
+    # The refusal is audited once, by the dashboard's denial middleware, which
+    # names the verified caller (a relayed one included) and runs off this path.
     denied = _owner_denial_response(request, "Only the owner may use this route.")
     refusal = web.HTTPUnauthorized if denied.status == 401 else web.HTTPForbidden
     raise refusal(text=denied.text, content_type="application/json")

@@ -21,9 +21,6 @@ from kiro_crew.dashboard.handlers import memory_kiro as handlers
 from kiro_crew.shared_crew.contracts import Provenance
 from kiro_crew.testing.synthetic_credentials import github_classic
 
-#: The handler's own audit writer, kept before the fixtures stub it.
-REAL_AUDIT = handlers._audit
-
 #: The real sharing gate, kept before the fixtures stub it.
 REAL_REACHABLE = __import__("kiro_crew.acp.kas_memory", fromlist=["x"]).crew_reachable_by_others
 
@@ -71,7 +68,6 @@ def recorder(monkeypatch):
     rec = Recorder()
     monkeypatch.setattr(handlers.engine, "borrow", rec.borrow)
     monkeypatch.setattr(handlers.engine, "send", rec.send)
-    monkeypatch.setattr(handlers, "_audit", lambda *a, **k: None)
     return rec
 
 
@@ -181,31 +177,25 @@ async def test_a_caller_who_is_not_the_owner_here_learns_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_caller_is_audited_by_the_subject_it_claimed(
+async def test_a_refused_caller_writes_no_audit_row_of_its_own(
     monkeypatch, state, recorder, gates
 ) -> None:
-    """The real ``_audit``: the row names the teammate, never a placeholder caller."""
+    """The denial middleware audits the refusal once; the handler never reaches the SEL."""
     from kiro_crew import sel as sel_module
 
-    rows: list[dict] = []
-    monkeypatch.setattr(
-        sel_module, "sel", lambda: SimpleNamespace(log_api_access=lambda **k: rows.append(k))
-    )
-    monkeypatch.setattr(handlers, "_audit", REAL_AUDIT)
+    opened: list[str] = []
+
+    def recording_sel():
+        opened.append("sel")
+        return SimpleNamespace(log_api_access=lambda **k: opened.append("row"))
+
+    monkeypatch.setattr(sel_module, "sel", recording_sel)
     request = make_request(
         state, "/api/memory/kiro", owner=True, owner_subject="U_TEAMMATE", session=""
     )
     with pytest.raises((handlers.web.HTTPForbidden, handlers.web.HTTPUnauthorized)):
         await handlers.api_memory_kiro_list(request)
-    assert rows == [
-        {
-            "caller": "U_TEAMMATE",
-            "operation": "memory.kiro.list",
-            "outcome": "denied",
-            "source": "dashboard",
-            "error": "",
-        }
-    ]
+    assert opened == [] and recorder.sent == []
 
 
 @pytest.mark.asyncio
@@ -253,6 +243,25 @@ async def test_an_unreadable_config_counts_as_switch_off(
         handlers.api_memory_kiro_list, owner_request(state, "/api/memory/kiro")
     )
     assert body == {"available": False, "reason": "switch_off"} and recorder.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler, path, match", ROUTES)
+async def test_the_owner_away_from_this_machine_is_not_told_to_sign_in_again(
+    monkeypatch, state, recorder, gates, handler, path, match
+) -> None:
+    """A verified owner who is not local gets a 403, never the stale-session 401."""
+    from kiro_crew.dashboard.handlers import source_providers
+
+    def stale(_request):
+        return handlers.web.json_response({"code": "stale_session_reauth"}, status=401)
+
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", stale)
+    relayed(monkeypatch, Provenance.KIRO_RELAY)
+    with pytest.raises(handlers.web.HTTPForbidden) as refused:
+        await handler(owner_request(state, path, match))
+    assert json.loads(refused.value.text)["code"] == "owner_only"
+    assert recorder.sent == []
 
 
 @pytest.mark.asyncio
@@ -498,7 +507,6 @@ async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
 ) -> None:
     """The real sharing gate: a team relay binding or an unreadable tailnet
     allowlist reads as shared before any teammate is seen; a private Crew does not."""
-    import sys
 
     from kiro_crew.acp import kas_memory
     from kiro_crew.dashboard.kiro_relay.caller import CrewKind
@@ -512,8 +520,7 @@ async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
         personal = reach == "relay_not_bound_personal_sign_in"
         binding = SimpleNamespace(crew_kind=CrewKind.TEAM) if reach == "team_relay" else None
         ingress = SimpleNamespace(enabled=True, binding=binding, team_capable=not personal)
-        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
-        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
     status, body = await body_of(handler, owner_request(state, path, match))
     if reach in ("private", "relay_not_bound_personal_sign_in"):
         assert status == 200 and body["available"] is True and len(recorder.sent) == 1

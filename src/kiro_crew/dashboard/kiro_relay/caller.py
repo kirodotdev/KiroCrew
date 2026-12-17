@@ -14,7 +14,6 @@ from __future__ import annotations
 import enum
 import hmac
 import re
-import sys
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote_to_bytes
 
@@ -243,14 +242,14 @@ def relay_team_may_reach() -> bool:
     the lease settings the running client started with could bind as a team. A
     Crew that leases on its own Kiro sign-in stays private. A personal binding,
     the relay off, or a gateway booted with ``--no-tunnel`` (no tunnel starts,
-    so no relay binds) is False. Reads in-memory state only, so it is safe on the
-    event loop. Read through ``sys.modules``: a boot with the relay off never
-    loads the client.
+    so no relay binds) is False. Reads the ingress the gateway published at app
+    build (``ingress.published_relay_ingress``): in-memory state only, so it is
+    safe on the event loop and loads no relay client.
     """
+    from kiro_crew.dashboard.kiro_relay.ingress import published_relay_ingress
     from kiro_crew.tunnel import publish_disabled
 
-    relay = sys.modules.get("kiro_crew.relay_client.provider")
-    ingress = relay.gateway_ingress() if relay is not None else None
+    ingress = published_relay_ingress()
     if ingress is None or getattr(ingress, "enabled", False) is not True:
         return False
     binding = getattr(ingress, "binding", None)
