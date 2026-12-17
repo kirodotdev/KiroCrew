@@ -773,21 +773,26 @@ async def get_entity_graph(request: web.Request) -> web.Response:
     result = await asyncio.to_thread(store.get_entity_subgraph, entity_id, depth)
     scope = await caller_scope(request)
     if result is not None and scope:
-        result = await asyncio.to_thread(_graph_within, store, result, entity_id, scope)
+        result = await asyncio.to_thread(_graph_within, store, result, entity_id, scope, depth)
     if result is None:
         return web.json_response({"error": "entity not found"}, status=404)
     return web.json_response(result)
 
 
-def _graph_within(store, graph: dict, entity_id: str, scope: audience.Scope) -> dict | None:
-    """*graph*'s readable nodes, with edges built from readable relation rows only.
+def _graph_within(
+    store, graph: dict, entity_id: str, scope: audience.Scope, depth: int = 2
+) -> dict | None:
+    """The nodes of *graph* that readable relations reach within *depth*, and their edges.
 
-    None when *entity_id* itself is not readable, so it answers as absent.
+    The walk follows readable relation rows only, so a node that only a hidden
+    relation links in is left out. None when *entity_id* itself is not
+    readable, so it answers as absent.
     """
     seen = audience.visible_entity_ids(store.db, scope)
     if entity_id not in seen:
         return None
-    nodes = [n for n in graph["nodes"] if n["id"] in seen]
+    reach = audience.readable_walk(store.db, scope, {entity_id}, depth)
+    nodes = [n for n in graph["nodes"] if n["id"] in reach]
     node_ids = {n["id"] for n in nodes}
     return {"nodes": nodes, "edges": audience.readable_edges(store.db, scope, node_ids, seen)}
 
@@ -799,15 +804,16 @@ async def get_entity_items(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     name = request.match_info["name"]
-    rows = await asyncio.to_thread(_entity_items_rows, store, name)
-    items = [store._serialize_item(r) for r in rows]
     scope = await caller_scope(request)
+    rows = await asyncio.to_thread(_entity_items_rows, store, name, scope)
+    items = [store._serialize_item(r) for r in rows]
     if scope:
+        # The query already left hidden items out; this rewrites each citation.
         items = await asyncio.to_thread(lambda: audience.scoped_item_rows(store.db, items, scope))
     return web.json_response(items)
 
 
-def _entity_items_rows(store, name: str) -> list:
+def _entity_items_rows(store, name: str, scope: audience.Scope = audience.EVERYTHING) -> list:
     """FTS lookup for an entity name. Runs on a worker thread, never the loop.
 
     Off-loop for two reasons: a legacy database migrates its FTS index on first
@@ -821,16 +827,21 @@ def _entity_items_rows(store, name: str) -> list:
     merely both present. For a CJK name the segmentation makes the phrase address
     the individual characters the index stores, which quoting the whole run
     cannot.
+
+    *scope* is applied in the query, before the ``LIMIT``, so newer hidden items
+    cannot use up the 50 and leave a readable match out.
     """
     store.ensure_fts_index_current()
     segmented = fts5_segment_for_index(name).strip()
     if not segmented:
         return []
     phrase = '"' + segmented.replace('"', '""') + '"'
+    hidden_sql, hidden_params = audience.hidden_item_sql("i", scope)
     return store.db.execute(
         "SELECT i.* FROM items i JOIN items_fts f ON i.rowid = f.rowid "
-        "WHERE items_fts MATCH ? AND i.status = 'active' ORDER BY i.updated_at DESC LIMIT 50",
-        (phrase,),
+        f"WHERE items_fts MATCH ? AND i.status = 'active' AND NOT {hidden_sql} "  # noqa: S608
+        "ORDER BY i.updated_at DESC LIMIT 50",
+        (phrase, *hidden_params),
     ).fetchall()
 
 
@@ -971,11 +982,15 @@ async def get_full_graph(request: web.Request) -> web.Response:
     seen: set[str] | None = None
     if scope:
         # Only entities some readable document mentions, ranked the same way.
+        # Ranked by readable relations only: a hidden relation must not lift a node.
         seen = await asyncio.to_thread(lambda: audience.visible_entity_ids(store.db, scope))
-        pool = nodes_by_degree if source_id_param else list(graph.nodes)
+        adjacency = await asyncio.to_thread(
+            lambda: audience.readable_adjacency(store.db, scope, seen)
+        )
+        pool = allowed_entities if source_id_param else set(graph.nodes)
         nodes_by_degree = sorted(
             (n for n in pool if n in seen),
-            key=lambda n: graph.degree(n) if graph.has_node(n) else 0,
+            key=lambda n: len(adjacency.get(n, ())),
             reverse=True,
         )[:limit]
     if not nodes_by_degree:

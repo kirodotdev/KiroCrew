@@ -210,6 +210,34 @@ def hidden_item_ids(db: sqlite3.Connection, scope: Scope) -> frozenset[str]:
     return frozenset(row[0] for row in rows)
 
 
+def readable_totals(db: sqlite3.Connection, scope: Scope) -> dict[str, int]:
+    """Active items and documents *scope* may read, and how many no registered source owns.
+
+    Counted by holder, the rule :func:`hidden_item_sql` states: an item a
+    hidden source owns but a readable source also holds is counted. A
+    document is ``(source_id, content_hash)``, as ``aggregate_stats`` counts it.
+    """
+    cond, params = hidden_item_sql("i", scope)
+    unowned = "(i.source_id IS NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = i.source_id))"
+    doc = (
+        "CASE WHEN i.content_hash IS NOT NULL AND i.content_hash != '' "
+        "THEN COALESCE(i.source_id, '') || char(31) || i.content_hash END"
+    )
+    row = db.execute(
+        f"SELECT COUNT(*), COUNT(DISTINCT {doc}), "  # noqa: S608 -- fixed SQL text
+        f"COALESCE(SUM(CASE WHEN {unowned} THEN 1 ELSE 0 END), 0), "
+        f"COUNT(DISTINCT CASE WHEN {unowned} THEN {doc} END) "
+        f"FROM items i WHERE i.status = 'active' AND NOT {cond}",
+        params,
+    ).fetchone()
+    return {
+        "items": int(row[0]),
+        "documents": int(row[1]),
+        "unowned_items": int(row[2]),
+        "unowned_documents": int(row[3]),
+    }
+
+
 def item_is_hidden(db: sqlite3.Connection, item_id: str, scope: Scope) -> bool:
     """Whether *item_id* exists and every holder of it is one *scope* leaves out."""
     if not scope or not db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
@@ -343,6 +371,86 @@ def readable_edges(
                 "weight": r["weight"],
             }
     return list(edges.values())
+
+
+def readable_adjacency(
+    db: sqlite3.Connection, scope: Scope, entity_ids: set[str] | None = None
+) -> dict[str, set[str]]:
+    """Each entity's neighbours over the relation rows *scope* may read, both ways.
+
+    The store's graph also holds relations read out of hidden documents, so a
+    scoped walk or degree is taken from this instead of from that graph.
+    """
+    adjacency: dict[str, set[str]] = {}
+    for r in readable_relation_rows(db, scope, entity_ids):
+        adjacency.setdefault(r["source_id"], set()).add(r["target_id"])
+        adjacency.setdefault(r["target_id"], set()).add(r["source_id"])
+    return adjacency
+
+
+def visible_among_entities(db: sqlite3.Connection, entity_ids: Iterable[str], scope: Scope) -> set[str]:
+    """The ids of *entity_ids* some document *scope* may read mentions.
+
+    Through the ``mentions(entity_id, item_id)`` index, so it reads only the
+    mentions of the ids asked about, not the whole table.
+    """
+    ids = sorted(set(entity_ids))
+    if not scope:
+        return set(ids)
+    cond, params = hidden_item_sql("i", scope)
+    seen: set[str] = set()
+    for start in range(0, len(ids), _ID_CHUNK):
+        chunk = ids[start : start + _ID_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        seen.update(
+            row[0]
+            for row in db.execute(
+                f"SELECT DISTINCT m.entity_id FROM mentions m JOIN items i ON i.id = m.item_id "  # noqa: S608
+                f"WHERE m.entity_id IN ({marks}) AND NOT {cond}",
+                [*chunk, *params],
+            ).fetchall()
+        )
+    return seen
+
+
+def readable_walk(
+    db: sqlite3.Connection, scope: Scope, start: Iterable[str], depth: int
+) -> set[str]:
+    """Every readable entity within *depth* readable relations of *start*, *start* included.
+
+    The indexed walk ``get_neighbors`` does, one hop at a time through the
+    ``source_id`` and ``target_id`` indexes, keeping a relation only when
+    :func:`readable_relation_rows` would: both ends readable, and read out of a
+    readable document or none. *start* ids that are not readable drop out.
+    """
+    visited: set[str] = set()
+    frontier = visible_among_entities(db, start, scope)
+    for _ in range(depth):
+        if not frontier:
+            break
+        ids = sorted(frontier)
+        rows: list[tuple[str, str, str | None]] = []
+        for begin in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[begin : begin + _ID_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows.extend(
+                db.execute(
+                    f"SELECT source_id, target_id, source_item_id FROM entity_relations "  # noqa: S608
+                    f"WHERE source_id IN ({marks}) UNION ALL "
+                    f"SELECT source_id, target_id, source_item_id FROM entity_relations "
+                    f"WHERE target_id IN ({marks})",
+                    [*chunk, *chunk],
+                ).fetchall()
+            )
+        readable_items = visible_ids_among(db, sorted({r[2] for r in rows if r[2]}), scope)
+        reached = {
+            (r[1] if r[0] in frontier else r[0])
+            for r in rows
+            if not r[2] or r[2] in readable_items
+        }
+        visited |= frontier
+        frontier = visible_among_entities(db, reached - visited, scope)
+    return visited | frontier
 
 
 def scoped_bundle(

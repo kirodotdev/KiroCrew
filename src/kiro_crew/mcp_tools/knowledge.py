@@ -436,7 +436,9 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         # (source_locations, for items surviving a cross-source dedup collapse).
         rows = store.db.execute(_SOURCE_COUNTS_SQL).fetchall()
         stats = store.aggregate_stats()
-        hidden = _caller_scope(store.db).source_ids(store.db)
+        scope = _caller_scope(store.db)
+        hidden = scope.source_ids(store.db)
+        readable = knowledge_audience.readable_totals(store.db, scope) if hidden else None
         audiences = knowledge_audience.source_audiences(store.db)
     except knowledge_store.sqlite3.OperationalError as exc:
         if "no such" not in str(exc):
@@ -454,15 +456,27 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         )
     finally:
         store.db.close()
-    if hidden:
-        # Another bot's sources are left out, and so is their size: the totals
-        # are summed from the sources this caller may read.
+    if hidden and readable is not None:
+        # Another bot's sources are left out, and so is their size. The totals
+        # count the items this caller may read, by holder: an item a hidden
+        # source owns but a readable source holds is in them.
         rows = [row for row in rows if row["id"] not in hidden]
-        per_source = [s for s in stats.per_source if s.source_id not in hidden]
+        per_source = [
+            s for s in stats.per_source if s.source_id is not None and s.source_id not in hidden
+        ]
+        if readable["unowned_items"]:
+            per_source.append(
+                knowledge_store.SourceContentStats(
+                    source_id=None,
+                    name="(no source)",
+                    documents=readable["unowned_documents"],
+                    items=readable["unowned_items"],
+                )
+            )
         stats = knowledge_store.ContentStats(
             sources=len(rows),
-            documents=sum(s.documents for s in per_source),
-            items=sum(s.items for s in per_source),
+            documents=readable["documents"],
+            items=readable["items"],
             per_source=tuple(per_source),
         )
     mcp_core.sel().log_tool_invocation(

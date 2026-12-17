@@ -14,7 +14,13 @@ from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from .._sqlite_compat import fts5_cjk_match_groups, is_cjk_char, sqlite3
-from .audience import EVERYTHING, Scope, cite_readable_holders, hidden_item_sql
+from .audience import (
+    EVERYTHING,
+    Scope,
+    cite_readable_holders,
+    hidden_item_sql,
+    readable_walk,
+)
 from .embedder import embedder_signature
 from .store import KnowledgeStore
 
@@ -640,14 +646,21 @@ class HybridRetriever:
             if ent:
                 entity_ids.add(ent["id"])
 
-        if not entity_ids:
+        if scope and scope.source_ids(self.store.db):
+            # Seeds and the walk come from readable entities and relations only:
+            # a hidden relation must not pull Global documents into the results.
+            # Indexed, a hop at a time, like get_neighbors: no full-table read.
+            all_entity_ids = readable_walk(self.store.db, scope, entity_ids, 2)
+            if not all_entity_ids:
+                return []
+        elif not entity_ids:
             return []
-
-        # Expand via graph neighbors (depth=2)
-        all_entity_ids = set(entity_ids)
-        for eid in entity_ids:
-            for neighbor in self.store.get_neighbors(eid, depth=2):
-                all_entity_ids.add(neighbor["id"])
+        else:
+            # Expand via graph neighbors (depth=2)
+            all_entity_ids = set(entity_ids)
+            for eid in entity_ids:
+                for neighbor in self.store.get_neighbors(eid, depth=2):
+                    all_entity_ids.add(neighbor["id"])
 
         # Count item mentions.
         #

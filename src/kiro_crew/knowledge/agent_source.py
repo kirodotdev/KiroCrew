@@ -33,6 +33,7 @@ from datetime import datetime
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.sel import sel
 
+from .audience import normalize_audience
 from .ingestion import (
     DUPLICATE_JOB_STATUS,
     FileTooLargeError,
@@ -142,7 +143,7 @@ def ensure_agent_source(store: KnowledgeStore, member_id: str | None = None) -> 
     uri = agent_source_uri(member_id)
     existing = store.get_source_by_uri(uri)
     if existing:
-        return existing["id"], False
+        return _same_audience(existing, member_id), False
     try:
         source_id = store.add_source(
             name=AGENT_SOURCE_NAME,
@@ -156,8 +157,24 @@ def ensure_agent_source(store: KnowledgeStore, member_id: str | None = None) -> 
         # Lost a race on the UNIQUE uri -- re-read and treat as pre-existing.
         existing = store.get_source_by_uri(uri)
         if existing:
-            return existing["id"], False
+            return _same_audience(existing, member_id), False
         raise
+
+
+class AgentSourceAudienceMismatch(ValueError):
+    """The row at an Auto-added uri is for other readers than the caller."""
+
+
+def _same_audience(row: dict, member_id: str | None) -> str:
+    """*row*'s id when it is for *member_id* (None: Global), else raise.
+
+    A restored bundle can put a Global row at a bot's Auto-added uri, or a bot's
+    row at the Global one. Reusing it would file the document in front of the
+    wrong readers, so the add is refused instead.
+    """
+    if normalize_audience(row.get("audience")) != (member_id or None):
+        raise AgentSourceAudienceMismatch(row["id"])
+    return row["id"]
 
 
 def agent_source_uri(member_id: str | None) -> str:
@@ -500,7 +517,14 @@ async def _add_agent_document(
     # Off the loop: the get-or-create takes the guarded knowledge connection,
     # and a contended take here busy-waits every task for the whole busy
     # timeout (the watchdog heartbeat included).
-    source_id, _created = await asyncio.to_thread(ensure_agent_source, store, member_id)
+    try:
+        source_id, _created = await asyncio.to_thread(ensure_agent_source, store, member_id)
+    except AgentSourceAudienceMismatch:
+        return {
+            "status": "error",
+            "error": "The Auto-added source here is for other readers, so this document "
+            "was not added. The owner can remove that source on the Knowledge page.",
+        }
 
     text = _redact_for_ingest(text)
     title = _redact_for_ingest(title)

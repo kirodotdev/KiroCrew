@@ -350,7 +350,8 @@ async def agent_remove_source(request: web.Request) -> web.Response:
             status=403,
         )
     await _audited_write(
-        partial(store.delete_source_cascade, source_id),
+        # "own": an entity this source never mentioned (a bundle import's) stays.
+        partial(store.delete_source_cascade, source_id, prune="own"),
         event="agent_source.delete",
         fields={"source_id": source_id, "member": reader.member_id},
     )
