@@ -100,6 +100,29 @@ describe('importedItemCount', () => {
     expect(importedItemCount(undefined)).toBe(0)
   })
 
+  const REPORT_LINES = [
+    'bot Ana (not whole: binding)',
+    'bot Ana (notice: starting_abilities_only)',
+    'bot dashboards (not carried: the archive was made before Bot stores)',
+    'bots (3 more not listed)',
+    'bots (failed: OSError)',
+  ]
+
+  it('does not count the per-Bot report lines the summary lists in report_items', () => {
+    expect(importedItemCount(['config (restored)', ...REPORT_LINES], REPORT_LINES)).toBe(1)
+  })
+
+  it('leaves out only exact report_items entries, never an item by its wording', () => {
+    // An applied item that shares an opener with a report line still counts.
+    expect(importedItemCount(['sessions/x (failed: e)', 'config (restored)'], REPORT_LINES)).toBe(2)
+    expect(importedItemCount(['sessions/x (failed: e)'])).toBe(1)
+  })
+
+  it('counts every item the openers do not exclude when an older backend sends no report_items', () => {
+    expect(importedItemCount(['config (restored)', ...REPORT_LINES])).toBe(1 + REPORT_LINES.length)
+    expect(importedItemCount(['config (restored)', 'crons (skipped: x)'], 'not a list')).toBe(1)
+  })
+
   // Every non-applied shape portability.py emits, verbatim. Each used to be
   // counted as imported while the panel listed the same file as left untouched.
   it.each([
@@ -712,5 +735,153 @@ describe('PortabilityTab replace-import confirmation', () => {
     const { fetchMock, view } = await askToReplace()
     view.unmount()
     expect(fetchMock.mock.calls.some(([url]) => url.includes('/import'))).toBe(false)
+  })
+})
+
+describe('PortabilityTab Bot results before the per-Bot lines', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+    __resetUiPrefsSyncForTests()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+    __resetUiPrefsSyncForTests()
+  })
+
+  async function importWith(summary: Record<string, unknown>) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+        : { ok: true, summary },
+    ), { status: 200 })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    await screen.findByText(/Import complete/)
+  }
+
+  function refusedLines(): string[] {
+    return screen.queryAllByTestId('portability-import-refused').map(n => n.textContent ?? '')
+  }
+
+  function countLine(count: number): HTMLElement {
+    return screen.getByText(i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count }))
+  }
+
+  const whole = { slug: 'bea', roster: 'added', binding: 'rebuilt', crewmate_file: 'written', dashboard: 'restored', reasons: [], notices: [] }
+
+  it('leaves the per-Bot report lines out of the count', async () => {
+    await importWith({
+      items: ['config (restored)', 'sessions/x (failed: e)', 'bots (failed: OSError)'],
+      report_items: ['bots (failed: OSError)'],
+      refused_merges: ['bots'],
+      bots_failed: 'OSError',
+    })
+    expect(countLine(2)).toBeTruthy()
+    // A failed Bot step shows only the refused line; the exception name is only in its items line.
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('OSError'))).toBe(false)
+  })
+
+  it('reports a Bot that did not arrive whole only as Bots left unchanged', async () => {
+    const line = 'bot Ada (not whole: binding not rebuilt: no_member_id)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', binding: 'not_rebuilt', reasons: ['no_member_id'] }],
+    })
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('Ada'))).toBe(false)
+    expect(countLine(1)).toBeTruthy()
+  })
+
+  it('shows no line for an archive Bot the roster step chose not to add', async () => {
+    const line = 'bot Ada (not whole: roster skipped: name_taken)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', roster: 'skipped', reasons: ['name_taken'], part_reasons: { roster: 'name_taken' } }],
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+    expect(countLine(1)).toBeTruthy()
+  })
+
+  it('reports a Bot skipped because the archive config did not install as Bots left unchanged', async () => {
+    const line = 'bot Ada (not whole: roster skipped: config_rejected)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{ ...whole, bot: 'Ada', slug: 'ada', roster: 'skipped', reasons: ['config_rejected'], part_reasons: { roster: 'config_rejected' } }],
+    })
+    expect(refusedLines().some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+  })
+
+  it('reports a Bot on an agent file the import did not write only as Bots left unchanged', async () => {
+    const line = 'bot Comet (not whole: crewmate file not written: held_by_other_bot)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      refused_merges: ['bots'],
+      bots: [{
+        ...whole, bot: 'Comet', slug: 'comet', roster: 'imported', crewmate_file: 'not_written',
+        reasons: ['held_by_other_bot'], part_reasons: { crewmate_file: 'held_by_other_bot' }, in_roster: true,
+      }],
+    })
+    const refused = refusedLines()
+    expect(refused.some(t => t.includes('left unchanged') && t.includes('bots'))).toBe(true)
+    expect(refused.some(t => t.includes('Comet'))).toBe(false)
+    expect(screen.queryByTestId('portability-import-agent-file-held')).toBeNull()
+  })
+
+  it('shows no line for a Bot notice', async () => {
+    const line = 'bot Bea (notice: rules_not_carried)'
+    await importWith({
+      items: ['config (restored)', line],
+      report_items: [line],
+      bots: [{ ...whole, bot: 'Bea', notices: ['rules_not_carried'] }],
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+  })
+
+  it('shows no line for withheld Bot chats, Bot dashboards an old archive lacks or the Bot counts past the cap', async () => {
+    const lines = [
+      'bots (3 more not listed)',
+      'bot dashboards (not carried: the archive was made before Bot stores)',
+      'bots (2 more had rules or goals that were not carried)',
+      'bots (1 more had added abilities that were not carried)',
+    ]
+    await importWith({
+      items: ['config (restored)', ...lines],
+      report_items: lines,
+      bots: [{ ...whole, bot: 'Bea' }],
+      bots_more: 3,
+      bot_transcripts_orphaned: [{ slug: 'cid', generation: 1, candidates: [] }],
+      bot_transcripts_orphaned_more: 5,
+      sessions_added: 1,
+      sessions_skipped_existing: 0,
+      sessions_member_withheld: 1,
+      bot_dashboards_not_carried: true,
+      member_records_not_carried_more: 2,
+      crewmate_files_customised_more: 1,
+    })
+    expect(refusedLines()).toEqual([])
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+    // The chats line counts the chats; it says nothing of the withheld Bot chats.
+    expect(screen.getAllByTestId('portability-import-chats').map(n => n.textContent)).toEqual([
+      i18nT('pages.overview.portabilityTab.import_chats_result', { added: 1, existing: 0 }),
+    ])
+    expect(countLine(1)).toBeTruthy()
   })
 })

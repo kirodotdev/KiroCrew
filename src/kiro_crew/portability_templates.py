@@ -58,20 +58,32 @@ def _installed_specs(agents_dir: Path | None = None) -> list[tuple[dict[str, Any
 def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     """``(crew, kiro_agent)`` for each crew row in *config_path* that names a template.
 
+    The ``config.local.json`` beside *config_path* is merged over it first, as the
+    loader merges it.
+
     The two config-level selectors that also name a template, ``agent.default_agent``
     and ``session.pool_agent``, are listed under those keys in place of a crew name.
     A name listed here must already exist on whichever machine applies the config,
     unless the bundle carries that template (:func:`bundled_agent_templates`, an
     opted-in export) and the import installs it. The templates Kiro Crew
     writes itself (``OWNED_KIRO_AGENT_FILES``) are left out: every install
-    regenerates them. An unreadable, malformed or pathologically nested file
-    answers ``[]``: this feeds a warning, never a refusal.
+    regenerates them. An unreadable or malformed file, or one that is not an object,
+    counts as empty, and a pathologically nested one answers ``[]``: this feeds a
+    warning, never a refusal.
     """
+    from kiro_crew.config.resolution import _deep_merge
+
+    data: dict = {}
     try:
-        data = json.loads(strip_utf8_bom(config_path.read_text(encoding="utf-8")))
-        rows = data.get("agents")
-    except (OSError, ValueError, AttributeError, RecursionError):
+        for path in (config_path, config_path.with_name("config.local.json")):
+            with contextlib.suppress(OSError, ValueError):
+                # As the loader: a name that is no regular file is no config.
+                doc = path.is_file() and json.loads(strip_utf8_bom(path.read_text("utf-8")))
+                if isinstance(doc, dict):
+                    data = _deep_merge(data, doc)
+    except RecursionError:
         return []
+    rows = data.get("agents")
     named = [
         (str(crew), row.get("kiro_agent"))
         for crew, row in (rows.items() if isinstance(rows, dict) else ())
@@ -111,19 +123,31 @@ def unbundled_agent_templates(bundled_stems: Iterable[str] = ()) -> tuple[list[s
     return [_clip(n) for n in kept], len(names) - len(kept)
 
 
-def missing_crew_templates(config_path: Path) -> tuple[list[dict[str, str]], int]:
+def missing_crew_templates(
+    config_path: Path, not_installed: Iterable[str] = frozenset()
+) -> tuple[list[dict[str, str]], int]:
     """Crew rows in *config_path* whose ``kiro_agent`` template is not installed here.
 
     Returns ``(rows, more)``, bounded like :func:`unbundled_agent_templates`.
 
     Matches a spec by its ``name`` field or file stem, the same test the config
-    loader applies when it resolves a crew's template.
+    loader applies when it resolves a crew's template, in both folders the loader
+    reads agents from: the agents directory and the crewmate folder
+    (``config.paths.mate_agents_dir``), so a Bot running on its own crewmate file
+    is not listed. For each name in *not_installed*, the crewmate-folder spec at
+    ``mate_config.mate_config_path(name)`` is left out whole (neither its stem nor
+    its ``name`` counts); the agents directory is read in full.
     """
+    from kiro_crew.config.paths import mate_agents_dir
+    from kiro_crew.mate_config import mate_config_path
+
     refs = crew_template_refs(config_path)
     if not refs:
         return [], 0
+    left_out = {mate_config_path(name) for name in not_installed}
+    mate_specs = [row for row in _installed_specs(mate_agents_dir()) if row[1] not in left_out]
     installed: set[str] = set()
-    for data, path in _installed_specs():
+    for data, path in [*_installed_specs(), *mate_specs]:
         installed.add(path.stem)
         if isinstance(data, dict) and isinstance(data.get("name"), str):
             installed.add(data["name"])
