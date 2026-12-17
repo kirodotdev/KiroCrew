@@ -48,5 +48,5 @@ def _forget_workspace_fallback():
         if before is None:
             os.environ.pop(_ENV, None)
         else:
-            os.environ[_ENV] = before
+            os.environ[_ENV] = before  # flake-ok: restores the value this test began with
     _forget()
