@@ -138,13 +138,22 @@ def _service_cmd(args: argparse.Namespace) -> int:
                 # unit crash-loops in ``activating``: the stop "ran" but ended
                 # nothing the mark is for. Take back a mark this call wrote and
                 # exit 1 naming the holder, as ``kirocrew stop`` does.
-                from kiro_crew.cli_server_stop import _refuse_if_gateway_outlived_service_stop
+                from kiro_crew import cli_server_stop
 
                 try:
-                    _refuse_if_gateway_outlived_service_stop()
+                    cli_server_stop._refuse_if_gateway_outlived_service_stop()
                 except SystemExit:
                     if marked and not earlier:
                         kept_grants.withdraw_user_stop()
+                    # The unit was disabled and stopped, so record it before
+                    # the exit, as ``_stop`` writes its row before this check.
+                    sel().log_api_access(
+                        caller="cli",
+                        operation="service_disable",
+                        outcome="error",
+                        source="cli",
+                        resources=f"rc={rc} reason=gateway_outlived_service_stop",
+                    )
                     raise
         else:
             rc = service_controller.enable_service()

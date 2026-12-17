@@ -352,7 +352,8 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "disable_service", lambda cb: (0, True))
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
         monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda h: None)
-        monkeypatch.setattr(cli_server, "sel", MagicMock())
+        sel = MagicMock()
+        monkeypatch.setattr(cli_server, "sel", sel)
         if holder_pid is None:
             assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 0
             assert mark.exists()
@@ -361,6 +362,12 @@ class TestTheUserStopMark:
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert exc.value.code == 1
         assert mark.exists() == earlier  # a mark from before this call is not ours to remove
+        # The unit was disabled and stopped, so the exit still leaves an audit row.
+        assert _audits(sel)[-1] == (
+            "service_disable",
+            "error",
+            "rc=0 reason=gateway_outlived_service_stop",
+        )
 
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.
