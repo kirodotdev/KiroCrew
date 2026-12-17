@@ -282,6 +282,20 @@ describe('Session Environments configuration preview', () => {
     expect(screen.getAllByLabelText('Profile ID').map(input => (input as HTMLInputElement).value)).toEqual(['dev', 'profile-1'])
   })
 
+  it.each([['Coder', ''], ['Sprites', 'Fly.io Sprites'], ['boxd', 'boxd']])(
+    'gives two new %s profiles their own row ids on a plain-HTTP dashboard', async (_provider, radio) => {
+      stubPlainHttpCrypto()
+      stored = { session_environments: { coder_url: 'https://coder.example.test', profiles: [], sprites_profiles: [], boxd_profiles: [] } }
+      await mounted()
+      if (radio) fireEvent.click(screen.getByRole('radio', { name: radio }))
+      addVisible()
+      addVisible()
+      const rows = [...document.querySelectorAll('[data-profile-row]')].map(row => row.getAttribute('data-profile-row'))
+      expect(rows).toHaveLength(2)
+      expect(rows.every(id => typeof id === 'string' && id.length > 0)).toBe(true)
+      expect(new Set(rows).size).toBe(2)
+    })
+
   it('says which live chats a removed profile strands, before saving', async () => {
     // Named as the list shows it, with the ID the chats are bound by.
     const WARN = /Chats still on this profile: 1\. Once you save, they can't run until Development \(ID dev\) is added back\./
