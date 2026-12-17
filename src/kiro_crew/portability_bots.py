@@ -439,7 +439,7 @@ def merge_roster_step(
     ``settings_kept``), ``portability_bot_roster.merge_roster`` keeps the archive Bots
     that are already here and adds the ones that are free (unless its locked write
     judges no Bot, when it skips them all), and only those are
-    imported. When *config_installed* (this Merge installed the archive's config
+    imported. When *config_installed* (this Merge installed the config
     into an install that had none), that config is the roster and all of it is
     imported. Otherwise no Bot is imported: when the archive carried a config
     naming Bots that could not be installed, each of them gets a roster row
