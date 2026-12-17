@@ -72,6 +72,7 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
                 "must be a custom record type: letters, digits and _ only, as "
                 "ctx.crew_log_append(type, ...) takes",
             )
+        assert isinstance(type_name, str)  # custom_type_name_ok holds only for a str
         if type_name in out:
             raise _refuse(f"{path}.type", f"{type_name!r} is already refreshed by another entry")
         every = entry.get("every_min")

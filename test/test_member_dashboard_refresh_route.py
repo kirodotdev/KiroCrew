@@ -11,6 +11,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.dashboard.handlers import member_dashboard_refresh as route
+from kiro_crew.testing.clock import ManualClock
 
 
 def _wire(monkeypatch) -> list[tuple]:
@@ -44,19 +45,19 @@ def _press(app: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
 def test_a_press_runs_the_scripts_and_a_second_press_inside_30s_is_refused(monkeypatch) -> None:
     ran = _wire(monkeypatch)
-    clock = [1000.0]
-    monkeypatch.setattr(route.time, "monotonic", lambda: clock[0])
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
     state = SimpleNamespace(crons=object())
     app = {"state": state}
     status, body = _press(app)
     assert status == 200 and body["started"] == 1 and body["wait_s"] == 30
     assert ran == [(state.crons, "ada-bot", "ada")]
-    clock[0] += 5
+    clock.advance(5)
     for _ in range(5):  # a burst of presses starts nothing more
         status, body = _press(app)
         assert status == 429 and body["code"] == "refresh_too_soon" and body["wait_s"] == 25
     assert len(ran) == 1
-    clock[0] += 25
+    clock.advance(25)
     status, _body = _press(app)
     assert status == 200 and len(ran) == 2
 

@@ -133,7 +133,7 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
         logger.warning("page refresh for %s: the pinned page does not parse", slug)
         return record.instance_version, []
     entries = package.get("refresh") or []
-    return record.instance_version, [e for e in entries if isinstance(e, Mapping)]
+    return record.instance_version, [dict(e) for e in entries if isinstance(e, Mapping)]
 
 
 def _write_scripts(slug: str, version: int, entries: list[dict[str, Any]]) -> set[Path]:

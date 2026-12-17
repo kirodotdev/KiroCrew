@@ -27,7 +27,7 @@ describe('DashboardRefreshBar', () => {
 
   it('shows each source and holds the button after a press', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci', { at: new Date(Date.now() - 3 * 60_000).toISOString() }), source('tickets'), source('deploys', { failed_at: '2026-01-01T00:00:00Z' })],
+      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('deploys', { failed_at: '2026-01-01T00:00:00Z' })],
       wait_s: 0,
     })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
