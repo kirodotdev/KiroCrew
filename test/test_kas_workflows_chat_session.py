@@ -215,6 +215,18 @@ def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
     assert chat.agent_allows_workflows(agents, "mine") is False
 
 
+def test_a_glob_of_many_stars_that_never_matches_is_read_in_linear_time():
+    # Given: an agent whose only tool entry is n "*" and a "z" no tool name or tag ends
+    # in, matched against names up to 12 characters long ("execute_bash")
+    from conftest import assert_rejected_without_backtracking
+
+    def no_workflows(pattern: str) -> None:
+        assert chat.agent_allows_workflows([{"id": "mine", "tools": [pattern]}], "mine") is False
+
+    # When / Then: each n gives no workflows, at a cost that grows linearly with n
+    assert_rejected_without_backtracking(no_workflows, lambda n: "*" * n + "z")
+
+
 @pytest.mark.parametrize(
     "excluded",
     [

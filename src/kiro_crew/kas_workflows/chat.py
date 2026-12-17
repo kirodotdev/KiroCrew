@@ -252,13 +252,37 @@ def _matches(tool: _StepTool, pattern: str) -> bool:
     entry equals the id, the id's shell pair, or a tag. Nothing else: the list read
     is the projected one Kiro Agent filters its tools with.
     """
-    import re
-
     words = (tool.id, *tool.tags)
     if "*" in pattern or "?" in pattern:
-        regex = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
-        return any(re.fullmatch(regex, word) for word in words)
+        return any(_glob_matches(pattern, word) for word in words)
     return pattern in words or _PLATFORM_ALIASES.get(pattern) == tool.id
+
+
+def _glob_matches(pattern: str, word: str) -> bool:
+    """Whether *word* matches *pattern* whole: ``*`` any run of characters, ``?`` any one.
+
+    Walks both strings once and, on a mismatch, goes back only to the last ``*``, so
+    it takes at most ``len(pattern) * len(word)`` steps. A regex with one ``.*`` per
+    ``*`` instead tries every way of splitting the word between them: for a glob with
+    many ``*`` and a suffix that never matches, enough to stall the event loop that
+    session create and load run on.
+    """
+    p = w = 0
+    star = -1  # where the last ``*`` read is in the pattern, -1 before any
+    star_end = 0  # where the run that ``*`` stands for ends in the word
+    while w < len(word):
+        if p < len(pattern) and pattern[p] == "*":
+            star, star_end = p, w
+            p += 1
+        elif p < len(pattern) and pattern[p] in ("?", word[w]):
+            p += 1
+            w += 1
+        elif star >= 0:
+            star_end += 1
+            p, w = star + 1, star_end
+        else:
+            return False
+    return pattern[p:].strip("*") == ""
 
 
 def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
