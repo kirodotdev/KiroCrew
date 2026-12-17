@@ -181,6 +181,11 @@ async def _cron_run_single(
 
     # The deny-rule refusals this run has not told the owner about yet.
     _deny_hits: list[tuple[str, str, bool]] = []
+    # The live stream record of the job's tab this run opened: its slot key and turn.
+    _live_run: tuple[str, int] | None = None
+    # Imported here: this function runs on the gateway's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream
+
     try:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -487,6 +492,9 @@ async def _cron_run_single(
         _directive_refusals: list[str] = []
         _directives: set[str] = set()
         _prompt_dispatched = True
+        # A Crew API reader of the job's tab follows this run: its turns run here, not
+        # in the tab's slot, so no turn opens there.
+        _live_run = crew_api_chat_stream.open_run(self.dashboard_state, session_key)
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
@@ -494,6 +502,7 @@ async def _cron_run_single(
             directive_refusals=_directive_refusals,
             directives_completed=_directives,
             on_resume=lambda: settle_turn(self.sessions, session_key),
+            live_tab=(self.dashboard_state, _live_run[0]) if _live_run is not None else None,
             # The gate resolves this session's governance profile, as it does
             # for a chat turn, and refuses when it cannot evaluate. The agent is
             # the job's alias or the member it selected (captured before a
@@ -770,6 +779,10 @@ async def _cron_run_single(
                 # job a fresh one, and leave this key registered.
                 job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                if _live_run is not None:
+                    # The dead attempt's record ends here; the retry opens its own, or none.
+                    crew_api_chat_stream.close_turn(self.dashboard_state, *_live_run, "incomplete")
+                    _live_run = None
                 return await retry(job)
             except Exception as _retry_exc:
                 _returned = getattr(job, "_cron_rerun_returned", None)
@@ -922,6 +935,18 @@ async def _cron_run_single(
         _cron_deny_allow.end_run(job.id)
         _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises
+        if _live_run is not None:
+            # After the result's rows are in the tab; a Cancel's run is a stopped turn.
+            _teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+            crew_api_chat_stream.close_turn(
+                self.dashboard_state,
+                *_live_run,
+                (
+                    ("incomplete" if _stopped_early else "completed")
+                    if _result_delivered
+                    else "cancelled" if _teardown == "cancelled" else "failed"
+                ),
+            )
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
         # flag but never landed, or whose backend compacted the session,
