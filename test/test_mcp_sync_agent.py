@@ -492,7 +492,7 @@ class TestExactNameCollisionIsDecidedByTheMarker:
         sidecar.write_text(json.dumps({"mcpServers": {"owned": stamp(dict(stale))}}))
         assert md.register_servers_for_cc(to_sync, mcp_json_path=sidecar) is True
         written = json.loads(sidecar.read_text())["mcpServers"]["owned"]
-        assert without_marker(written) == {"url": "https://new.example.net/mcp"}
+        assert without_marker(written) == {"type": "http", "url": "https://new.example.net/mcp"}
 
     def test_a_remote_with_no_sidecar_entry_is_still_registered(self, tmp_path):
         """A name absent from the sidecar is registered with its hints, and stamped.
@@ -516,10 +516,28 @@ class TestExactNameCollisionIsDecidedByTheMarker:
         written = json.loads(sidecar.read_text())["mcpServers"]["fresh"]
         assert is_marked(written)
         assert without_marker(written) == {
+            "type": "http",
             "url": "https://fresh.example.net/mcp",
             "scopes": ["read:me"],
             "clientId": "cid",
         }
+
+    def test_a_declared_sse_remote_keeps_its_transport(self, tmp_path):
+        """Claude Code needs the type, and an SSE server is not streamable HTTP."""
+        from kiro_crew.mcp_discovery import McpServerInfo, register_servers_for_cc
+        from kiro_crew.mcp_provenance import without_marker
+
+        sidecar = tmp_path / "cc.json"
+        remote = McpServerInfo(
+            name="legacy",
+            url="https://legacy.example.net/sse",
+            declared_type="sse",
+            source="discovered",
+        )
+        with TestGlobalWritesAreOwnershipGated._own({"legacy"}):
+            assert register_servers_for_cc([remote], mcp_json_path=sidecar) is True
+        written = json.loads(sidecar.read_text())["mcpServers"]["legacy"]
+        assert without_marker(written) == {"type": "sse", "url": "https://legacy.example.net/sse"}
 
 
 class TestAPresentButUnreadableEntryIsNotACreate:

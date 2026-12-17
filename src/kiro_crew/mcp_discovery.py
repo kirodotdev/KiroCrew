@@ -877,7 +877,11 @@ def register_servers_for_cc(
 
     for s in servers:
         if s.is_remote:
-            entry: dict = {"url": s.url}
+            # Claude Code skips a remote entry that has no "type" ("has a url
+            # but no type"), so the transport must be explicit. A declared SSE
+            # server keeps its transport; every other remote is streamable HTTP.
+            transport = "sse" if s.declared_type == "sse" else "http"
+            entry: dict = {"type": transport, "url": s.url}
             if s.headers:
                 entry["headers"] = s.headers
             if s.name in _managed:
