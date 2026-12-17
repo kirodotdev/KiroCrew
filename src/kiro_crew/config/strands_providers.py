@@ -77,6 +77,60 @@ _PRESET_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
 _TEXT_FIELDS = ("id", "preset", "wire", "base_url", "key", "region")
 
+#: Extra request headers an entry may send, by the rules in the RFC's "Secret
+#: headers": names the SDK, the transport or the key route own are refused, and
+#: every value is a vault reference. The gate module carries a copy of the name
+#: rule; a test runs the same cases on both.
+MAX_HEADERS = 8
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+_RESERVED_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "cookie",
+        "host",
+        "content-type",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "upgrade",
+    }
+)
+_RESERVED_HEADER_PREFIXES = ("anthropic-", "openai-", "x-stainless-", "proxy-", "sec-")
+#: A resolved header value: printable ASCII, so no CR or LF can split the request,
+#: and no space at either end, which the HTTP library refuses with the value in its
+#: error text.
+_HEADER_VALUE_RE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,4094}[\x21-\x7e])?")
+#: The key-file names the headers travel under: the names list is a plain flag, each
+#: value a vault value withheld from the agent's shells like the key.
+HEADER_NAMES_FLAG = "KIROCREW_STRANDS_HEADER_NAMES"
+HEADER_VALUE_PREFIX = "KIROCREW_STRANDS_HEADER_"
+
+
+def strands_header_name_issue(name: str) -> str:
+    """Why *name* may not be an entry's extra header, or ``""``."""
+    if not _HEADER_NAME_RE.fullmatch(name):
+        return "is not letters, digits and dashes (up to 64)"
+    lowered = name.lower()
+    if lowered in _RESERVED_HEADER_NAMES or lowered.startswith(_RESERVED_HEADER_PREFIXES):
+        return "is a header the provider key or the SDK sets"
+    return ""
+
+
+def strands_header_value_issue(value: str) -> str:
+    """Why a resolved header *value* cannot be sent, or ``""``. Never quotes it."""
+    if not _HEADER_VALUE_RE.fullmatch(value):
+        return (
+            "is empty, longer than 4096 characters, has a space at either end, or is not "
+            "printable ASCII on one line"
+        )
+    return ""
+
 
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
@@ -90,6 +144,10 @@ def coerce_strands_provider_entry(raw: object) -> dict[str, Any] | None:
     models = raw.get("models")
     entry["models"] = (
         [m for m in (_text(v) for v in models) if m] if isinstance(models, list) else []
+    )
+    headers = raw.get("headers")
+    entry["headers"] = (
+        {str(k).strip(): _text(v) for k, v in headers.items()} if isinstance(headers, dict) else {}
     )
     return entry
 
@@ -144,6 +202,32 @@ def strands_provider_entry_issue(entry: dict[str, Any]) -> str:
         return f"lists more than {_MAX_MODELS} models"
     if not all(isinstance(m, str) and _MODEL_RE.fullmatch(m) for m in models):
         return "lists a model id with a space or a character a model id never has"
+    return _headers_issue(wire, entry.get("headers") or {})
+
+
+def _headers_issue(wire: str, headers: object) -> str:
+    """Why an entry's ``headers`` cannot run, or ``""``. Names a header, never a value."""
+    if not isinstance(headers, dict):
+        return "has headers that are not an object of names and vault references"
+    if not headers:
+        return ""
+    if wire not in _URL_NAME:
+        return f"has headers, which the {wire} wire does not take"
+    if len(headers) > MAX_HEADERS:
+        return f"has more than {MAX_HEADERS} headers"
+    seen: set[str] = set()
+    for name, ref in headers.items():
+        issue = strands_header_name_issue(name) if isinstance(name, str) else "is not a name"
+        if issue:
+            return f"has a header name that {issue}"
+        if name.lower() in seen:
+            return f"names the header {name!r} twice"
+        seen.add(name.lower())
+        vault = ref[len(SECRET_URI_PREFIX) :] if isinstance(ref, str) else ""
+        if not isinstance(ref, str) or not ref.startswith(SECRET_URI_PREFIX):
+            return f"holds the value of header {name!r} in plain text; save it under Settings > Secrets"
+        if not vault or vault != vault.strip():
+            return f"names no usable vault entry for header {name!r}"
     return ""
 
 
@@ -202,17 +286,27 @@ def merge_strands_providers_patch(
     return merged
 
 
+def _is_plaintext(value: object) -> bool:
+    return (
+        isinstance(value, str) and bool(value.strip()) and not value.startswith(SECRET_URI_PREFIX)
+    )
+
+
 def strands_providers_plaintext_ids(raw: object) -> tuple[str, ...]:
-    """The ids of entries whose ``key`` is plain text, for the publish floor."""
+    """The ids of entries whose ``key`` or a header value is plain text, for the publish floor."""
     if not isinstance(raw, list):
         return ()
     return tuple(
         str(e.get("id", ""))
         for e in raw
         if isinstance(e, dict)
-        and isinstance(e.get("key"), str)
-        and e["key"].strip()
-        and not e["key"].startswith(SECRET_URI_PREFIX)
+        and (
+            _is_plaintext(e.get("key"))
+            or (
+                isinstance(e.get("headers"), dict)
+                and any(_is_plaintext(v) for v in e["headers"].values())
+            )
+        )
     )
 
 
@@ -247,7 +341,14 @@ def strands_entry_key_names(entry: dict[str, Any], *, bearer: bool) -> dict[str,
         # otherwise win over the entry's own region.
         names["AWS_REGION"] = entry["region"]
         names["AWS_DEFAULT_REGION"] = entry["region"]
+    for n, ref in enumerate((entry.get("headers") or {}).values(), start=1):
+        names[f"{HEADER_VALUE_PREFIX}{n}"] = ref
     return names
+
+
+def strands_entry_header_names(entry: dict[str, Any]) -> list[str]:
+    """The entry's header names, in the order :func:`strands_entry_key_names` numbers them."""
+    return list((entry.get("headers") or {}).keys())
 
 
 def strands_provider_model_rows(

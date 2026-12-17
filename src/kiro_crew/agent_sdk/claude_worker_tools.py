@@ -47,12 +47,12 @@ def claude_mcp_server_rule(server: str) -> str:
     return _rule(server)
 
 
-def claude_spawn_ask_rules(session_key: str, agent: str) -> tuple[str, ...]:
+def claude_spawn_ask_rules(session_key: str, agent: str, app: str = "") -> tuple[str, ...]:
     """The sub-agent ask rules a claude session envelope built for *session_key*'s *agent*
-    carries (``acp.claude_spawn_asks.claude_spawn_ask_rules``, profile included)."""
+    under *app* carries (``acp.claude_spawn_asks.claude_spawn_ask_rules``, profile included)."""
     from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules as _rules
 
-    return _rules(session_key, agent, with_profile=True)
+    return _rules(session_key, agent, with_profile=True, app=app)
 
 
 #: kiro-cli built-in -> every claude built-in that does its job. Kept apart from

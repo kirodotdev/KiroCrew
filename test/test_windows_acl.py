@@ -909,6 +909,32 @@ class TestDescribeParsesARealAcl:
         reader(_FakeDlls(acl_buf=buf, sids={_OWNER_PTR: SYSTEM, 7: ME}, names={7: ("local", "")}))
         assert windows_acl.describe(Path("C:/x")).writers[0].name == "local"
 
+    def test_the_owner_and_dacl_read_keeps_every_entry_and_looks_up_no_name(self, reader) -> None:
+        """A read-only, inherit-only or unknown-type entry is kept, unlike describe's writers."""
+        buf = _build_acl(
+            (
+                (windows_acl.ACCESS_ALLOWED_ACE_TYPE, 0x10, 0x1, b"\x07aa"),
+                (windows_acl.ACCESS_DENIED_ACE_TYPE, windows_acl.INHERIT_ONLY_ACE, 0x2, b"\x08"),
+                (9, 0, 0x10000, b"\x09c"),
+            )
+        )
+        fake = reader(_FakeDlls(acl_buf=buf, sids={_OWNER_PTR: ME, 7: ADMINS, 8: SYSTEM}))
+        fake.LookupAccountSidW = lambda *a: pytest.fail("looked up an account name")
+
+        assert windows_acl.read_owner_and_dacl(Path("C:/x")) == (
+            ME,
+            [
+                (windows_acl.ACCESS_ALLOWED_ACE_TYPE, 0x10, 0x1, ADMINS),
+                (windows_acl.ACCESS_DENIED_ACE_TYPE, windows_acl.INHERIT_ONLY_ACE, 0x2, SYSTEM),
+                (9, 0, 0x10000, ""),
+            ],
+        )
+        reader(_FakeDlls(null_dacl=True, sids={_OWNER_PTR: ME}))
+        assert windows_acl.read_owner_and_dacl(Path("C:/x")) == (ME, None)
+        reader(_FakeDlls(rc=5))
+        with pytest.raises(windows_acl.AclUnavailable):
+            windows_acl.read_owner_and_dacl(Path("C:/x"))
+
 
 class TestDescribeFailsClosed:
     """Every read that cannot complete must raise, never return a clean result."""

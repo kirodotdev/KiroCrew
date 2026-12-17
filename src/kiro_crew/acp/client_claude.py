@@ -62,9 +62,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # The permission mode the caller asked for (``AcpClient._permission_mode``):
-        # None = nothing asked for a mode, so _write_claude_local_settings seeds no
-        # defaultMode and the session starts in the mode the user's own settings
-        # name. With KIROCREW_CC_PIN_INHERITED_MODE on, _pin_claude_starting_mode
+        # None = nothing asked for a mode, so _write_claude_local_settings seeds
+        # defaultMode "default" unless another settings file picks the mode, and then
+        # seeds none and the session starts in that file's mode. With
+        # KIROCREW_CC_PIN_INHERITED_MODE on, _pin_claude_starting_mode
         # then moves a session carrying Crew's tools that starts in "auto" or
         # "bypassPermissions" to "default". A Side Chat session
         # (``_side_read_only``) starts with only the read built-ins and no MCP
@@ -140,6 +141,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # report that lands in a mode the session may not hold stops the captured
         # process before its reader can dispatch an agent-started turn.
         self._claude_confirmed_mode: str | None = None
+        # The mode the session's latest bounded mode report names, written by
+        # _track_claude_starting_mode and _read_message; only the unasked-call audit reads it.
+        self._claude_reported_mode: str | None = None
         self._claude_mode_watched = False
         self._claude_mode_restore_due = False
         # Set by the installed-policy deny hook for the process it queued to stop,

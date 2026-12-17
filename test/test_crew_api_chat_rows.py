@@ -316,6 +316,14 @@ def test_only_a_listed_creator_is_a_parent(ancestor: bool) -> None:
     assert child["parent_id"] == expected
 
 
+def test_a_tab_the_owner_nested_names_no_parent() -> None:
+    """``via: "nest"`` is the sidebar's display nesting; the parent created nothing."""
+    edge = {"slot": "parent", "key": "parent", "via": "nest"}
+    built = _build([_row("parent"), _row("child", parent=edge)])
+    child = next(row for row in built if row["id"] == rows_mod.chat_id(KEY, "dashboard:child"))
+    assert child["parent_id"] is None
+
+
 def test_a_parent_the_list_does_not_show_is_null() -> None:
     slots = {"parent": _slot(), "child": _slot(), "orphan": _slot(), "hidden": _slot()}
     rows = [

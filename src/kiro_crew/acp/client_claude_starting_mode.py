@@ -152,10 +152,11 @@ async def _pin_claude_starting_mode(self: ClaudeAcpClient, resp: dict) -> str | 
     sent none is left alone. There a reported mode that is the one Crew
     requested (the ``auto`` opt-in) is the session's own and is kept; any
     other approving mode is pinned, so a requested ``auto`` that resumes in
-    ``bypassPermissions`` is moved too. With no request the seed names no
-    ``defaultMode``, so a ``session/new`` starts in the mode the user's own
-    settings name (a ``~/.claude`` ``auto``, for one). A ``session/load``
-    starts in the mode its transcript was left in, whatever was requested.
+    ``bypassPermissions`` is moved too. With no request the seed names
+    ``default`` unless another settings file picks the mode, so a
+    ``session/new`` starts in ``default`` or in the mode the user's own settings
+    name (a ``~/.claude`` ``auto``, for one). A ``session/load`` starts in the
+    mode its transcript was left in, whatever was requested.
 
     The exclusion is never taken when Crew requested a mode of its own, or
     when the installed adapter is below

@@ -107,8 +107,8 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     the sweep's own idle-runtime reapers, narrowed by a predicate -- this
     gate never calls ``release_subagent_runtime`` itself, keeping those
     reapers the module's only such path outside the paired parent-end
-    sites. A busy runtime is never killed mid-turn (killing live
-    work is the defect this change exists to remove); instead the reapers
+    sites. A busy runtime is never killed mid-turn, because that would
+    kill live work; instead the reapers
     DISPLACE it out of the claimable slot -- popped from the registry (or
     the ``_bg`` slot) and parked on a drain list -- so a new acquisition
     spawns a replacement under the live account rather than demuxing
@@ -847,9 +847,9 @@ async def _retire_kiro_bg_runtime(
             return complete
         if should_retire is None and spawned_under(runtime, live):
             return complete
-        if should_retire is not None and not should_retire(runtime):
-            return complete
         if should_retire is not None:
+            if not should_retire(runtime):
+                return complete
             # Proven wrong-account: free the slot NOW so the next
             # acquisition spawns under the live account, and park the
             # runtime on the existing drain list -- busy or idle alike.

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
+        _APPROVER_PRESENT,
         _HOST_SEARCH_BUILTIN_TOOLS,
         _READ_ONLY_TOOL_KINDS,
         GateTier,
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
         sensitive_path_refusal,
         sensitive_write_path_refusal,
         share_read_asks,
+        share_read_needs_card,
         target_paths,
         title_is_trusted_mcp_identity,
         untruncated_shell_title,
@@ -1273,14 +1275,23 @@ def _spec_command_granted(call: ToolCall, names: tuple[str, ...]) -> bool:
     by :mod:`kiro_crew.platform.allowed_commands`, which accepts only the syntax
     both engines read alike and matches it in linear time; any other grants nothing.
     Every file a redirect opens must pass Crew's floors
-    (:func:`kiro_crew.platform.redirect_floor.redirects_clear`).
+    (:func:`kiro_crew.platform.redirect_floor.redirects_clear`), and, where a person
+    can answer, one the read-only row's share test (:func:`share_read_needs_card`)
+    leaves to the card, whole or after a ``::`` (PowerShell's ``FileSystem::``),
+    keeps the prompt.
     """
     if not call.spec_granted_commands or "execute_bash" not in names or not call.is_shell:
         return False
     from kiro_crew.platform.redirect_floor import redirects_clear
 
     return _command_matches_any(call.command, call.spec_granted_commands) and redirects_clear(
-        call.command, call.spec_write_cwd
+        call.command,
+        call.spec_write_cwd,
+        lambda target: _APPROVER_PRESENT.get()
+        and any(
+            share_read_needs_card(name, project_dir=call.session_cwd)
+            for name in (target, target.rsplit("::", 1)[-1])
+        ),
     )
 
 

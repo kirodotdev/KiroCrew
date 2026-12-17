@@ -549,15 +549,10 @@ export default function AutoImprovementPage() {
                     {DRAFTED_STATUSES.has(f.status) ? (
                       <Clickable
                         // CONFIRM first. This pushes to the configured branch and a published
-                        // commit cannot be recalled, yet the control sat at identical weight
-                        // beside the harmless Discuss icon with no label and no prompt. The
-                        // prompt names the BRANCH, because "which branch" is the fact that
-                        // makes the action safe or not. Catalog copy, not a literal:
-                        // `englishIdentity` forbids a hardcoded confirm string, since those
-                        // are call arguments the i18n codemod never saw. Raised by the UX
-                        // review.
+                        // commit cannot be recalled, so the question names the BRANCH: "which
+                        // branch" is the fact that makes the push safe or not.
                         onClick={async () => {
-                          if (committing.current || commitFinding.isPending) return
+                          if (committing.current) return
                           const target = {
                             fp: f.fp,
                             repo: config?.target_display,
@@ -565,12 +560,11 @@ export default function AutoImprovementPage() {
                             clone: config?.clone,
                             branch: config?.branch,
                           }
-                          const targetBranch = branch
                           committing.current = true
                           try {
                             if (await confirm({
                               title: i18nT('autoImprovement.commitFinding'),
-                              body: i18nT('autoImprovement.commitConfirm', { branch: targetBranch }),
+                              body: i18nT('autoImprovement.commitConfirm', { branch }),
                               confirmLabel: i18nT('autoImprovement.commitFinding'),
                             }) !== true) return
                             await commitFinding.mutateAsync(target)
@@ -634,8 +628,9 @@ export default function AutoImprovementPage() {
                     "a run is in progress") previously produced no visible change at all:
                     the pulse stopped and nothing else happened. Scoped to the row whose
                     commit failed via `variables`, so a stale error cannot sit under an
-                    unrelated finding. Mirrors what `SetupPanel` already does for clone. */}
-                {/* No hand-off: the setup panel on this page can hold unsaved input. */}
+                    unrelated finding. Mirrors what `SetupPanel` already does for clone.
+                    No hand-off: the setup panel above holds an unsaved repository URL,
+                    which the hand-off to /chat would drop. */}
                 {commitFinding.isError && commitFinding.variables?.fp === f.fp ? (
                   <ErrorNotice
                     variant="inline"

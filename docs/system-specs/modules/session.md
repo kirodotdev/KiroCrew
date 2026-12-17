@@ -7859,7 +7859,8 @@ exists); the gateway's post-bind sizing task then grows them with
 adds background permits and leaves the person reserve as it is). The same task then
 re-reads the host's available memory every 60 s while memory, not the cores, sets the
 `auto` width (`start_gate_widening`), and grows the queues again each time the width
-rises, so a gateway that boots while memory is short does not keep that moment's
+rises, logging the widths then in force (`Cold-start concurrency widened: …`) whenever
+they moved, so a gateway that boots while memory is short does not keep that moment's
 widths. The cached reading's memory figure only rises
 (`session_start_sizing.refresh_host_capacity`), so nothing narrows and no width passes
 what the cores give. `agent.spawn_min_memory_gb` gates sub-agent starts only: for any

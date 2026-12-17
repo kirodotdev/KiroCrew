@@ -296,6 +296,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "4096",
         _BOUNDED_EXPLICIT,
     ),
+    # Moving a tool call to the background takes one tool-call id (at most 256
+    # characters), so 4 KB is ample.
+    "handlers/background_tasks.py::api_background_task_move": ("4096", _BOUNDED_SIZED_TO_BODY),
     # agents.py tranche.
     "agent_admin/agent_config.py::api_agent_config": ("None", _UNBOUNDED_USER_CONTENT),
     "agent_admin/default_agent.py::api_default_agent": ("None", _CONTROL_FIELDS_CAP_PENDING),
@@ -581,6 +584,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         _UNBOUNDED_USER_CONTENT,
     ),
     "handlers/workflows.py::api_workflow_definition_run": ("None", _UNBOUNDED_USER_CONTENT),
+    "handlers/workflows.py::api_workflow_definition_apps": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/workflows.py::api_workflow_author": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run_intent": ("None", _UNBOUNDED_USER_CONTENT),

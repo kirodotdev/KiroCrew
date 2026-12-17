@@ -756,7 +756,7 @@ jobs:
           mkdir -p "$HOME/.codex"
           cat > "$HOME/.codex/config.toml" <<'EOF'
           model_provider = "bedrock-signer"
-          model = "openai.gpt-6.1-sol"
+          model = "openai.gpt-6.2-sol"
           model_reasoning_effort = "medium"
 
           # Pin the sandbox mode HERE rather than on the `codex exec` command

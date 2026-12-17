@@ -2233,7 +2233,9 @@ left dock's `star_order` (below), and every other row follows in the chosen
 sort's held order. The client stamps a send on the row bound to the
 sending slot (`noteUserChat`: `has_dm_message` and `last_active_ts`), so a
 Bot the user just messaged lists and moves without waiting for the crew
-log's push or a refetch. There is no separate record of the user's own sends: a
+log's push or a refetch. A Side Chat question is not a send into that chat
+(`sideConversationWire` in `sendTurn.ts`), so it stamps nothing and leaves the
+slot's "steer not recorded" notice in place. There is no separate record of the user's own sends: a
 plain session is the default custom agent and is nobody's conversation, and a
 chat with a Bot is its DM thread. The star, origin and status filters
 narrow the rows the roster shows, so choosing an origin does not reach a hidden
@@ -6912,7 +6914,14 @@ only of keys that grant, such as `allowedPaths` and `allowedCommands`, which is 
 an entry that also limits, such as `denyByDefault`, keeps its grants as its exceptions) is never a reason
 to stay and is never dropped (`mate_restriction_carry.carry_restrictions`, `mate_held_rules.split_policy`):
 each one the worker keeps exactly is written into the Bot's file and runs on KAS
-(`mate_spec_policy.layer_policy`); each other one, and every one of a Bot whose
+(`mate_spec_policy.layer_policy`). A hook written as a hook document (the array
+form) is written as the object-form entry Crew fires the same way, with its
+`timeout` in seconds as `timeout_ms`, and one switched off (`enabled: false`) is
+left out, since it runs nowhere (`mate_spec_policy.object_form_hooks`); an `agent`
+action, a trigger with no object-form event, `confirm: true` and a document with a
+name of its own have no such entry (the object form has no slot for the name the
+`hooks` governance list knows it by, `<agent>/<Event>/<name>`).
+Each other one, and every one of a Bot whose
 worker backend applies none of them (`applies_restrictions`), is **held** instead,
 never written in a form that would stop the worker from starting. A held
 restriction is recorded with the capability it speaks about (`migrated.json`
@@ -7081,7 +7090,14 @@ each rule is carried or held under its own capability (`mate_held_rules._pieces`
 An earlier release held such a whole block under every capability (`ANY`), so one
 deny in it made every call of the Bot ask, Trust included; a Bot held on every call
 is checked once more (`migrated.json` `held_every_call_rechecked`), and a hold that
-read no longer needs is dropped after its deny is written into the file. The two loosenings are cured
+read no longer needs is dropped after its deny is written into the file. An earlier
+release also held each array-form hook entry, a `*` matcher one on every call, and
+that recheck kept such a hold while it listed the Bot, so a Bot held on every call is
+checked once more under its own marker (`held_array_hooks_rechecked`), with the same
+rules. A recheck whose hold asks for the calls the recorded one asked for (the
+same capabilities and paths, however worded) and covers each limit the file
+lacks owes no notice: the worker asks as it did. A Bot this release moves is listed under every recheck marker at once: its
+carry ran on this build, so no recheck reads it again. The two loosenings are cured
 first: a server the source switched off is written `{"disabled": true}`, and a
 grant the worker would gain is taken out of the file (`_strip_grants`), so
 nothing the old agent lacked is ever granted; the user gets it only through

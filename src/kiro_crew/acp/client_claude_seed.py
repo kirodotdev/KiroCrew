@@ -33,12 +33,14 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import model_registry, pinned_fs
 from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.claude_settings_sources import (
+    a_source_chooses_default_mode,
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
 from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
     _CLAUDE_GATE_ASK_RULES,
+    _CLAUDE_PINNED_MODE,
     _CLAUDE_SCHEDULER_ASK_RULES,
     _claude_carries_gate_asks,
     _prepare_claude_credential_asks,
@@ -395,6 +397,12 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     perms: dict[str, Any] = {}
     if self._permission_mode:
         perms["defaultMode"] = self._permission_mode
+    elif not a_source_chooses_default_mode(Path(self._work_dir)):
+        # With no file naming a mode, claude-agent-acp 0.101.0 and later start the
+        # session in ``auto``, where Claude's classifier decides every call no ask rule
+        # below names (an MCP call, for one) without asking Crew's gate. The asking mode
+        # keeps the start the adapter had before.
+        perms["defaultMode"] = _CLAUDE_PINNED_MODE
     # Same resolution as the wire array: a project-only agent's disabledTools
     # are a restriction, and resolving only the user level would drop them. A
     # crewmate's worker reads its own per-session spec, keyed by the session.

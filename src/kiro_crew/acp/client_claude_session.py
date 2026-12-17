@@ -24,8 +24,8 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
 ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
-``_claude_write_asks``, ``_include_memory``, ``_model``, ``_permission_mode``,
-``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
+``_claude_write_asks``, ``_governance_app``, ``_include_memory``, ``_model``,
+``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
 ``_work_dir``, ``memory_mode``.
@@ -46,6 +46,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
+    project_file_keeps_its_mode,
     read_claude_settings_bytes,
 )
 from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surface)
@@ -473,8 +474,9 @@ def _exclude_foreign_local_settings(
     """Leave a project-owned ``settings.local.json`` out of this session.
 
     The project's file stays exactly as it is: never written, and read only
-    for its ``permissions.deny`` and ``permissions.ask`` rules (below), never
-    for its mode. The
+    for its ``permissions.deny`` and ``permissions.ask`` rules (below), and for
+    whether it names a mode that does not escalate, which Crew's inline
+    ``default`` then leaves alone. The
     session loads only the ``user`` setting source and carries Crew's
     payload inline as ``options.settings`` (the flag tier). Neither the
     project's ``settings.local.json`` nor a checked-in
@@ -559,6 +561,10 @@ def _exclude_foreign_local_settings(
         return False
     if not isinstance(inline, dict):
         return False
+    if not requested and project_file_keeps_its_mode(local_settings):
+        # The session starts in that file's own mode (``plan``, ``dontAsk``), so
+        # Crew's inline ``default`` must not outrank it.
+        inline.get("permissions", {}).pop("defaultMode", None)
     project_rules: list[tuple[str, str]] = []
     by_hold = False
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
@@ -1153,7 +1159,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
 
         carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
         key, agent = getattr(self, "_session_key", "") or "", getattr(self, "_agent", "") or ""
-        carried_asks.extend(claude_spawn_ask_rules(key, agent, with_profile=True))
+        app = getattr(self, "_governance_app", "") or ""
+        carried_asks.extend(claude_spawn_ask_rules(key, agent, with_profile=True, app=app))
         if _claude_carries_gate_asks(self):
             carried_asks.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in carried_asks)
     if carried_asks:

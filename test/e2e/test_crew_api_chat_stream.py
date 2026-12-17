@@ -14,6 +14,13 @@ reader; no reader gets the incognito chat's text; the stream ends with
 reply is regenerated (the same crew-log turn number), the first run's cursor is
 ``410 response_ended``.
 
+A second gateway, its engine the packaged backend behind
+``e2e.crew_api_contract_gated_engine`` so a tool call waits for an answer, runs one turn
+whose tool call waits on an approval. A live reader sees the call's ``mcp_call`` item
+and the approval's ``mcp_approval_request`` item, whose id is the one
+``GET /v1/crew/owner/approvals`` lists, before the turn ends; once the owner allows it
+through the Owner route, the call ends ``completed`` and the stream ends.
+
 Gated like the other real-gateway modules (``docs/ci/e2e-gate.md``): ``KIROCREW_E2E``
 lifts the skip, and the module runs with ``-n0``.
 """
@@ -30,8 +37,9 @@ from typing import Any
 
 import aiohttp
 import pytest
+from e2e import crew_api_contract_gated_engine as gated_engine
 from e2e.crew_api_contract_gateway import Gateway
-from e2e.test_crew_api_chat_list_events import _dash, _listed_ids
+from e2e.test_crew_api_chat_list_events import _dash, _json, _listed_ids
 from e2e.test_gateway_boot_matrix import _booted
 
 from kiro_crew.testing.fake_acp_backend import (
@@ -244,3 +252,85 @@ async def test_every_reader_gets_the_turns_chat_chunk_text(
             }
         )
     )
+
+
+@pytest.fixture(scope="module")
+def gated(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, Path]]:
+    target = tmp_path_factory.mktemp("chat-stream-command") / "never-created"
+
+    def launcher(directory: Path) -> Path:
+        return gated_engine.launcher(directory, f"touch {target}")
+
+    with _booted("minimal", launcher) as (handle, client):
+        served = Gateway(handle)
+        served.cookie_client = client  # type: ignore[attr-defined]
+        yield served, target
+
+
+def _done_items(events: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    return [
+        e["item"]
+        for e in events
+        if e["type"] == "response.output_item.done" and e["item"]["type"] == kind
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn_ends(
+    gated: tuple[Gateway, Path],
+) -> None:
+    gateway, target = gated
+    headers = {"Authorization": f"Bearer {gateway.owner_credential}"}
+    before = await asyncio.to_thread(gateway._chat_ids)
+    key = (
+        await asyncio.to_thread(_dash, gateway, "POST", "/api/chat/slots", {"agent": "default"})
+    )["key"]
+    (chat,) = (await asyncio.to_thread(gateway._chat_ids)) - before
+    async with aiohttp.ClientSession(headers=headers) as session:
+        await asyncio.to_thread(
+            _dash, gateway, "POST", "/api/chat?ws=1", {"slot": key, "message": "two [[GATED]]"}
+        )
+        deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
+        while True:
+            reader = _Reader(session, _url(gateway, chat))
+            await asyncio.wait_for(reader.status_ready.wait(), deadline - time.monotonic())
+            if reader.status == 200:
+                break
+            await reader.task
+            assert time.monotonic() < deadline, "the turn never started"
+        deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
+        while not _done_items(reader.events, "mcp_approval_request"):
+            assert not reader.task.done(), reader.events
+            assert time.monotonic() < deadline, f"no approval item came: {reader.events}"
+            await asyncio.sleep(0.05)  # flake-ok: polls a list another task fills
+        waiting = list(reader.events)
+        listed = await asyncio.to_thread(gateway._owner_call, "GET", "/v1/crew/owner/approvals")
+        (approval_id,) = [row["id"] for row in _json(listed, 200, "approvals")["data"]]
+        decided = await asyncio.to_thread(
+            gateway._owner_call,
+            "POST",
+            f"/v1/crew/owner/approvals/{approval_id}/decision",
+            {"decision": "allow"},
+        )
+        _json(decided, 200, "the owner's answer")
+        await asyncio.wait_for(reader.task, FALLBACK_TIMEOUT_SECS)
+    await asyncio.to_thread(_dash, gateway, "DELETE", f"/api/chat/slots/{key}")
+
+    terminal = ("response.completed", "response.failed", "response.incomplete")
+    assert not [e for e in waiting if e["type"] in terminal]
+    added = [e["item"]["type"] for e in waiting if e["type"] == "response.output_item.added"]
+    assert added.index("mcp_call") < added.index("mcp_approval_request"), added
+    (approval,) = _done_items(waiting, "mcp_approval_request")
+    assert approval["id"] == approval_id and approval_id.startswith("apr_")
+    assert f"touch {target}" in approval["arguments"]
+    events = reader.events
+    assert events[: len(waiting)] == waiting
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    (call,) = _done_items(events, "mcp_call")
+    assert call["status"] == "completed" and f"touch {target}" in call["arguments"]
+    assert events[-1]["type"] == "response.completed"
+    output = [item["type"] for item in events[-1]["response"]["output"]]
+    assert output[:2] == ["mcp_call", "mcp_approval_request"], output
+    # The gated engine reports the command and runs nothing.
+    assert not target.exists()
+    print(json.dumps({"events": len(events), "output": output}))

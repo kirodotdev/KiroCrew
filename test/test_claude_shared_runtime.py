@@ -566,12 +566,14 @@ def test_a_claude_chat_takes_the_runtime_arm_only_with_a_placement(tmp_path, mon
     refused = _claude_chat_provider(tmp_path, "dashboard:chat-2-1790000000")
     assert asyncio.run(acp_lifecycle._chat_takes_shared_runtime(refused)) is False
     assert refused._prejoined_chat_share is None
-    # The chat's own choices travel with its session start.
+    # The chat's own choices travel with its session start, the app it runs under included.
+    shared.owning_app = "notes"
     assert _harness_session_options(shared) == {
         "permission_mode": "acceptEdits",
         "side_read_only": True,
         "include_memory": False,
         "model": "",
+        "governance_app": "notes",
     }
 
 

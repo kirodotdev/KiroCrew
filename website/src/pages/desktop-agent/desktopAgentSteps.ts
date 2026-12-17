@@ -78,6 +78,9 @@ export interface DesktopAgentFeed {
   reply: string
   /** The reply is still streaming. */
   streaming: boolean
+  /** The request row this feed follows, as one comparable value ('' before
+   *  the first): a feed that follows another request is another turn's. */
+  request?: string
 }
 
 /** The Computer Use tool *text* names, or null. Plain string reads: the name is
@@ -190,7 +193,9 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
       if (text) { reply = text; streaming = row.role === 'streaming' }
     }
   }
-  return { steps, reply, streaming }
+  const asked = start > 0 ? messages[start - 1] : undefined
+  const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
+  return { steps, reply, streaming, request }
 }
 
 /** One row of the step list: a run of consecutive steps that read the same
