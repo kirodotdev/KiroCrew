@@ -125,6 +125,10 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # The path's DELETE deletes, under its own name (crew_api_files.DELETE_OPERATION).
     "/v1/files": "crew_api.files.create",
     "/v1/files/{file_id}": "crew_api.files.delete",
+    # The path's GET lists, under its own name (crew_api_workflows.LIST_OPERATION).
+    "/v1/crew/workflows/runs": "crew_api.workflows.runs.start",
+    "/v1/crew/workflows/runs/{run_id}": "crew_api.workflows.runs.read",
+    "/v1/crew/workflows/runs/{run_id}/cancel": "crew_api.workflows.runs.cancel",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -168,6 +172,10 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/notifications"),
         ("POST", "/v1/files"),
         ("DELETE", "/v1/files/{file_id}"),
+        ("GET", "/v1/crew/workflows/runs"),
+        ("POST", "/v1/crew/workflows/runs"),
+        ("GET", "/v1/crew/workflows/runs/{run_id}"),
+        ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
     }
 )
 

@@ -300,6 +300,8 @@ GET /v1/crew/owner/approvals/{approval_id}
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/workflows/runs
+GET /v1/crew/workflows/runs/{run_id}
 GET /v1/models
 GET /v1/responses/{response_id}
 GET /v1/responses/{response_id}/input_items
@@ -624,6 +626,8 @@ POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/workflows/runs
+POST /v1/crew/workflows/runs/{run_id}/cancel
 POST /v1/files
 POST /v1/responses
 POST /v1/responses/{response_id}/cancel
@@ -656,5 +660,6 @@ PUT /api/members/{slug}/goals/schedules
 PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
+PUT /api/workflows/definitions/{workflow_ref}/apps
 PUT /v1/crew/owner/bots/{slug}/goals/key-results
 PUT /v1/crew/owner/bots/{slug}/goals/long-term

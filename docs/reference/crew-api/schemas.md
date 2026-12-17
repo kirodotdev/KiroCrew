@@ -845,7 +845,7 @@ Only saved workflows the user marked "allow third parties"; source and intent ar
 | `workflow` | string | yes |  |
 | `args` | object | no |  |
 | `input` | string | no |  |
-| `budget_total` | integer | no | Token ceiling; cannot exceed the grant quota. |
+| `budget_total` | integer | no | Not served yet: a request that sends it is 400 invalid_request. |
 
 ## Deleted
 

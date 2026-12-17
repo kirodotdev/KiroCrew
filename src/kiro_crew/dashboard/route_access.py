@@ -356,6 +356,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # No check of its own (handlers/workflows.py): any caller the gateway auth
     # middleware admits, the internal secret included. Reads config.json, writes nothing.
     ("GET", "/api/workflows/engine"): RouteAccess("workflows.engine.read", UNSTABLE),
+    # Owner dashboard only (handlers/workflows.py ``api_workflow_definition_apps``): the
+    # owner allows Crew API apps to run a saved workflow's current revision, or stops it.
+    ("PUT", "/api/workflows/definitions/{workflow_ref}/apps"): RouteAccess(
+        "workflows.definition_apps.set", UNSTABLE
+    ),
     # Kiro Workflows on Kiro Agent (handlers/kas_workflows.py ``_refusal``). The owner gate,
     # which a Shared Crew teammate passes too; 403 for an app token and an internal
     # caller. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
@@ -580,6 +585,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # test: test_crew_api_files.py.
     ("POST", "/v1/files"): RouteAccess("crew_api.files.create", PREVIEW),
     ("DELETE", "/v1/files/{file_id}"): RouteAccess("crew_api.files.delete", PREVIEW),
+    # The machine owner, and an app credential that holds workflows.run and
+    # workflows:run (crew_api_scopes judges it); an app only its own runs. Contract
+    # test: test_crew_api_workflows.py.
+    ("GET", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.list", PREVIEW),
+    ("POST", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.start", PREVIEW),
+    ("GET", "/v1/crew/workflows/runs/{run_id}"): RouteAccess(
+        "crew_api.workflows.runs.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"): RouteAccess(
+        "crew_api.workflows.runs.cancel", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
