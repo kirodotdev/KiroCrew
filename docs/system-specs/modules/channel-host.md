@@ -35,8 +35,9 @@ against a fake Slack, and the live scripts a person runs against real Slack, are
 `send_message`, `reply_in_thread` and `update_message` post a bot's text as one Block
 Kit `markdown` block, so standard Markdown and pipe tables render, with its mrkdwn
 reading in `text` for notifications, search and clients without blocks
-(`markdown.py`: `[label](url)` back to `<url|label>`, `**`/`~~` to `*`/`~`, a heading
-to a bold line, table rows one per line). The block renders Slack's own `<url|label>`
+(`markdown.py`: each `[label](url)` outside code becomes `<url|label>`, the label's
+`&`, `<` and `>` escaped and a `|` in the URL written `%7C`; every other character is
+as written). The block renders Slack's own `<url|label>`
 links, `<@U…>` mentions and `<#C…>` channels as Slack elements, so the text goes in
 unchanged. Slack caps a payload's `markdown` blocks at 12,000
 characters, so a longer post is cut into several messages in the same place

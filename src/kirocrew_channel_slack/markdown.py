@@ -22,23 +22,13 @@ FORMATS = (FORMAT_MARKDOWN, FORMAT_MRKDWN)
 #: Errors Slack gives a block it will not take; the post is then sent as text.
 BLOCK_REFUSALS = frozenset({"invalid_blocks", "invalid_blocks_format"})
 
-# A Slack ``<...>`` token: a ``<url|label>`` link, an autolink, a mention or a
-# channel. The block renders each as Slack does, so the text goes in unchanged.
-_SLACK_TOKEN = re.compile(r"<[^<>\s][^<>\n]*>")
-# A Markdown ``[label](url)`` link and a heading line, for the mrkdwn fallback.
-# A bare destination may hold one level of balanced parentheses, as in
+# A Markdown ``[label](url)`` link, the one thing the mrkdwn fallback rewrites. A
+# bare destination may hold one level of balanced parentheses, as in
 # ``Draft_(2026).pdf``.
 _MD_LINK = re.compile(
     r"\[((?:\\.|[^\]\\\n])+)\]"
     r"\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):(?:[^()\s]|\([^()\s]*\))+))\)"
 )
-_HEADING = re.compile(r"#{1,6}[ \t]+(.+)")
-# A bare URL, held out of the fallback's emphasis rewrite like a link.
-# It stops before a ``**`` or ``~~`` that ends a word (the close of emphasis around
-# it); one inside the URL, as in ``src/**/x``, stays part of it.
-_BARE_URL = re.compile(r"(?:https?|mailto):(?:(?!(?:\*\*|~~)(?:[\s.,;:!?)]|$))[^\s<>])+")
-# What the fallback keeps whole: a Markdown link (converted), a Slack token, a URL.
-_TOKEN = re.compile(f"(?P<md>{_MD_LINK.pattern})|{_SLACK_TOKEN.pattern}|{_BARE_URL.pattern}")
 
 
 def check_format(fmt: str) -> str:
@@ -121,70 +111,29 @@ def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     return "".join(out)
 
 
-#: A ``**`` or ``~~`` pair that is emphasis: it opens before a non-space and not after
-#: a word, and closes after a non-space and not before a word, so ``2**10`` stays.
-_PAIRS = {
-    marker: re.compile(
-        rf"(?<![\w{re.escape(marker[0])}]){re.escape(marker)}(?=\S)"
-        rf".+?(?<=\S){re.escape(marker)}(?![\w{re.escape(marker[0])}])"
-    )
-    for marker in ("**", "~~")
-}
-
-
 def _slack_escape(text: str) -> str:
     """*text* as it must appear inside a Slack ``<url|label>``: ``&``, ``<``, ``>``."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _mrkdwn_line(line: str) -> str:
-    """One line of prose as mrkdwn: emphasis pairs rewritten, tokens kept whole."""
-    heading = _HEADING.fullmatch(line)
-    start = heading.start(1) if heading else 0
-    body = line[start:]
-    tokens = list(_TOKEN.finditer(body))
-    # Pairs are found on a copy where each token reads as one word, so a pair may
-    # wrap a link (``**[a](u)**``) but never starts or ends inside one.
-    shadow = _TOKEN.sub(lambda m: "x" * len(m.group(0)), body)
-    swap: dict[int, str] = {}
-    for marker, pair in _PAIRS.items():
-        for m in pair.finditer(shadow):
-            # A heading is one bold line: its own bold markers go.
-            new = "" if heading and marker == "**" else marker[0]
-            swap[m.start()] = swap[m.end() - 2] = new
-    out: list[str] = []
-    i, k = 0, 0
-    while i < len(body):
-        if k < len(tokens) and tokens[k].start() == i:
-            link = _MD_LINK.fullmatch(tokens[k].group("md") or "")
-            if link:
-                label = re.sub(r"\\([\[\]])", r"\1", link.group(1))
-                out.append("<{}|{}>".format(link.group(2) or link.group(3), _slack_escape(label)))
-            else:
-                out.append(tokens[k].group(0))
-            i = tokens[k].end()
-            k += 1
-        elif i in swap:
-            out.append(swap[i])
-            i += 2
-        else:
-            out.append(body[i])
-            i += 1
-    joined = "".join(out)
-    return f"*{joined}*" if heading else joined
+def _slack_link(m: re.Match[str]) -> str:
+    label = re.sub(r"\\([\[\]])", r"\1", m.group(1))
+    # A | would end the URL inside <url|label>; %7C is the same URL.
+    url = (m.group(2) or m.group(3)).replace("|", "%7C")
+    return f"<{url}|{_slack_escape(label)}>"
 
 
 def _mrkdwn_prose(span: str) -> str:
-    # Each line on its own: tokens and headings never cross a line.
-    return "\n".join(_mrkdwn_line(line) for line in span.split("\n"))
+    return _MD_LINK.sub(_slack_link, span)
 
 
 def to_mrkdwn(md: str) -> str:
-    """The mrkdwn reading of Markdown *md*, for the ``text`` fallback.
+    """The ``text`` fallback for Markdown *md*: each ``[label](url)`` outside code as
+    Slack's ``<url|label>``, every other character as written.
 
-    Notifications and clients without blocks show ``text`` as mrkdwn, so Markdown
-    links become ``<url|label>`` (Slack's own ``<...>`` tokens stay as they are), ``**bold**`` and ``~~strike~~`` to ``*bold*`` and
-    ``~strike~``, and a heading to a bold line. Table rows stay one per line.
+    Notifications and clients without blocks read ``text`` as mrkdwn, where a Markdown
+    link would show raw. Nothing else is rewritten: each wider rewrite (emphasis,
+    headings) changed literal text somewhere a review could find.
     """
     return _outside_code(md, _mrkdwn_prose)
 
