@@ -1000,4 +1000,98 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     expect(fx.sendTurn).toHaveBeenLastCalledWith({ slot: SLOT, message: 'the other one', steer: true })
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
   })
+
+  /** A run that ended done, its reply (*answer*, none when '') under the
+   *  mark, then the panel summoned in typing mode with *words* in its focused
+   *  field. */
+  async function focusedFieldAfterARun(words: string, answer = 'It is 4.') {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      if (answer) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply(answer) }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    act(() => shortcut())
+    await viewIs('pill')
+    await waitFor(() => expect(document.activeElement).toBe(field()))
+    type(words)
+    return view
+  }
+
+  // The earlier run's steps and reply are still the feed, and the send's own
+  // end is not that run's ending: no mark comes back with its reply.
+  it.each([
+    ['an ask refused as busy', () => i18nT('desktopAgent.panel.busy'), 0, () => {
+      vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+        async () => { calls.push('ask'); return { ok: false as const, error: 'desktop_agent_busy' } },
+        async () => { calls.push('ask'); return askOk },
+      ))
+    }],
+    ['a send the chat refused', () => 'Session is gone', 1, () => {
+      fx.sendTurn.mockImplementation(firstThen(
+        async () => { calls.push('sendTurn'); return { status: 'refused', reason: 'Session is gone', body: {} } },
+        sendDispatched,
+      ))
+    }],
+  ])('after an earlier run ended: %s shows the pill, not that run\'s mark', async (_how, message, sentBefore, arrange) => {
+    arrange()
+    await focusedFieldAfterARun('open Notes')
+    bareEnter()
+    await waitFor(() => expect(fx.disarmForSend).toHaveBeenCalled())
+    await viewIs('pill')
+    expect(screen.getByText(message())).toBeInTheDocument()
+    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
+    await bareEnterSendsAgain('open Notes', sentBefore)
+  })
+
+  it('after an earlier run ended: a Stop that answers after its send gave the words back still leaves the pill', async () => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }),
+      async () => { calls.push('ask'); return askOk },
+    ))
+    let answerStop: (value: DesktopAgentState) => void = () => {}
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(firstThen(
+      () => new Promise<DesktopAgentState>(resolve => { answerStop = resolve }),
+      async () => state('idle'),
+    ))
+    // An earlier run that ended on its steps alone: no reply reads its State's
+    // running as answered.
+    const view = await focusedFieldAfterARun('open Notes', '')
+    bareEnter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    // The gateway's frame for the hold `ask` set running reaches the panel.
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    // The words come back while the run still reads live; the Stop's answer
+    // ends it a render later.
+    await act(async () => { answerAsk(askOk) })
+    expect(screen.getByTestId('desktop-agent-mark-face')).toBeInTheDocument()
+    await act(async () => { answerStop(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
+    await viewIs('pill')
+    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    await bareEnterSendsAgain('open Notes')
+  })
+
+  it('after an earlier run ended: a Stop while ask is out shows the pill, and the panel stays', async () => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }),
+      async () => { calls.push('ask'); return askOk },
+    ))
+    await focusedFieldAfterARun('open Notes')
+    bareEnter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await act(async () => { answerAsk(askOk) })
+    await viewIs('pill')
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    await bareEnterSendsAgain('open Notes')
+  })
 })
