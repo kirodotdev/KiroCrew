@@ -77,7 +77,8 @@ JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that 
 counts every assertion it would have checked as failed, so its scenario's score falls.
 A scenario that checked nothing because its only assertions are `judge` ones and
 `--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
-takes a file an earlier run wrote; `--max-drop` is the fall in a score, as a fraction
+takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
+a byte-order mark; `--max-drop` is the fall in a score, as a fraction
 from 0 to 1, that is still allowed (default `0`: any fall counts).
 
 With a baseline, one line names each scenario whose score fell by more than
