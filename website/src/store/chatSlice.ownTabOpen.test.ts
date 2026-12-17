@@ -53,6 +53,20 @@ describe('lastOwnTabOpen', () => {
     expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
   })
 
+  it('drops the record of a resume that answers after the user moved on', async () => {
+    const { api } = await import('../api/client')
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const store = makeStore()
+    await store.dispatch(switchSlot({ key: 'X', gesture: true }))
+    const resuming = store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
+    await store.dispatch(switchSlot({ key: 'Y', gesture: true }))
+    answer({ ok: true, key: 'Z', messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' })
+    await resuming
+    expect(store.getState().chat.activeSlot).toBe('Y')
+    expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+  })
+
   it('records nothing for an open of the session already on screen', async () => {
     const store = makeStore()
     await store.dispatch(switchSlot({ key: 'X', gesture: true }))

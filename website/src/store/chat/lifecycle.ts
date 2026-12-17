@@ -786,6 +786,9 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       const latest = action.meta.requestId === state.lastResumeRequestId
       const entry = state.pendingResumes?.[action.meta.requestId]
       if (entry) delete state.pendingResumes![action.meta.requestId]
+      // Only the landing below may keep this resume's own-tab ask; an answer
+      // that does not take the view must not leave it for a later switch.
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       // A resume that resolved to a surface ChatPage cannot display must not
       // mutate this slice at all: consuming the history row while the notice
       // says "can't be opened" reads as data loss, and switching activeSlot
