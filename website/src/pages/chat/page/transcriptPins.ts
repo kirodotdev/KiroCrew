@@ -152,13 +152,8 @@ export function useTranscriptPins({
   // Single chat only: split view draws its sessions as panes, a crew window
   // covers this transcript, and an embedded chat is not the page the keyboard
   // drives.
-  // The next-prompt control above the composer shows on the same condition,
-  // and only while the turn minimap reports it is not drawn (`setTurnRailDrawn`
-  // is the minimap's `onDrawnChange`; no minimap mounted reads false).
-  const turnStepActive = !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot
-  const [turnRailDrawn, setTurnRailDrawn] = useState(false)
   const turnStepAnnouncement = useTurnStepper({
-    active: turnStepActive,
+    active: !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot,
     turns: chatNav.sections,
     windowed: slotHasMore && cursorIsForActiveSlot,
     scrollerRef,
@@ -482,19 +477,11 @@ export function useTranscriptPins({
   const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
     ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
     : null)
-  // While the pinned card's jump or a search hit's waits for older messages
-  // and their rows, it says so (a far hit can take many pages); the line goes
-  // with the pending jump.
-  const pageWalkShown = !!pendingPinnedJump && (!!pendingPinnedJump.landUnderCard || pendingPinnedJump.origin === 'search')
-  const pinStatus = pinNotice
-    ?? (pageWalkShown ? i18nT('pages.chatPage.loading_earlier_messages') : null)
-    ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
     clearChatPinsError()
-    // Dismissing the loading line ends the jump it describes; other jumps stay pending.
-    setPendingPinnedJump(jump => (jump?.landUnderCard || jump?.origin === 'search' ? null : jump))
   }, [clearChatPinsError])
   // Only the answer times out. A failure stays until the user dismisses it or
   // hands it to the agent — an error that vanishes after eight seconds is the
@@ -509,7 +496,7 @@ export function useTranscriptPins({
   }, [pinStatus, chatPinsError, clearChatPinsError])
 
   return {
-    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, turnStepActive, turnRailDrawn, setTurnRailDrawn, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
+    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   }
 }
