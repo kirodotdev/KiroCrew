@@ -5912,7 +5912,10 @@ Before granting, the gate judges each file a redirect opens
 `sensitive_write_path_refusal` and a `<` source `sensitive_path_refusal`, a
 relative one joined to the session's directory (`spec_write_cwd`); a relative
 target with no absolute session directory, or inside a chain, where a `cd` moves
-the directory the shell opens it in, keeps the prompt. A redirect is not held to
+the directory the shell opens it in, keeps the prompt. So does a redirect file
+that names a network share the `read-only` row would leave to the card
+(`hooks.share_read_needs_card`, see *Windows reads of an unfamiliar network share ask*):
+only where a person can answer, with that row's exemptions. A redirect is not held to
 `allowedPaths`, as kiro-cli does not hold it. kiro-cli 3.3.0's v2 engine asks
 for every redirect to a file; this row reads the v3 engine KAS runs.
 A chain is the one composed shape that can be granted
@@ -7019,7 +7022,8 @@ resolves or opens the path. The surfaces that would approve the same read
 card-free after the gate asks apply the same test: the dashboard's Reads mode and
 the card's `is_read_only` flag (so the card offers no Reads grant that would not
 cover the call), a KAS workflow step's Reads mode, and the CLI `--approval reads`
-mode. A cron job that reads such a share waits on its approval. With nobody to ask,
+mode; the `spec-builtin-grant` row asks it of each file a granted command's
+redirect opens. A cron job that reads such a share waits on its approval. With nobody to ask,
 where a withheld approval is a refusal, nothing changes: a gate call outside
 `approver_present` (a webhook turn, a headless task, a background turn with no
 approver, a channel turn outside `interactive` mode or whose user gets no
