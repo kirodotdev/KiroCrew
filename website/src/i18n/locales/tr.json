@@ -12062,7 +12062,11 @@
         "show_details": "Ayrıntıları göster",
         "state_partial": "Kısmen teslim edildi",
         "state_some_failed": "Bazıları başarısız",
-        "stopped": "Durduruldu"
+        "stopped": "Durduruldu",
+        "partial_result": "Kısmi sonuç",
+        "chip_partial_one": "{{count}} ajan kısmi sonuç verdi",
+        "chip_partial_other": "{{count}} ajan kısmi sonuç verdi",
+        "state_some_partial": "Bazı sonuçlar kısmi"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "bağlantı kararsız — yeniden deneniyor…",

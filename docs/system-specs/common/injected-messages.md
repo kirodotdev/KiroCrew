@@ -180,7 +180,10 @@ Usage: <credits> credits · <elapsed>
   `failed ❌`, `stopped by user ⏹`). Every reader (`subagentCompletion.ts`,
   `system_notices.py`) accepts both forms. A wave's final chunk reads
   `wave finished: <n> completed · <n> failed · <n> stopped of <n> agents.`; its
-  emoji form is `<n> ✅ · <n> ❌ · <n> ⏹`.
+  emoji form is `<n> ✅ · <n> ❌ · <n> ⏹`. Its `completed` count includes the
+  members that ended partial (no closing reply); when there are any, a sentence
+  after the tally names how many, after the never-started sentence when both are
+  present.
 - The detail is the trimmed result when it fits. When the completion copy dropped
   content, it is a summary plus a `result_path` pointer, so
   the parent reads the full transcript on demand (`read`, `grep`, `spawn_status`)

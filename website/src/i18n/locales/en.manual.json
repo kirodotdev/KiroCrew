@@ -5914,7 +5914,11 @@
         "chip_stopped_one": "{{count}} agent stopped",
         "chip_stopped_other": "{{count}} agents stopped",
         "state_some_failed": "Some failed",
-        "state_partial": "Partly delivered"
+        "state_partial": "Partly delivered",
+        "partial_result": "Partial result",
+        "chip_partial_one": "{{count}} agent gave a partial result",
+        "chip_partial_other": "{{count}} agents gave a partial result",
+        "state_some_partial": "Some partial results"
       },
       "subagentProgressBar": {
         "collapse_agent_list": "Collapse subagent list",

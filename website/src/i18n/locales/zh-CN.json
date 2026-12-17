@@ -10296,7 +10296,10 @@
         "chip_failed_other": "{{count}} 个代理失败",
         "chip_stopped_other": "{{count}} 个代理已停止",
         "state_some_failed": "部分失败",
-        "state_partial": "部分已送达"
+        "state_partial": "部分已送达",
+        "partial_result": "部分结果",
+        "chip_partial_other": "{{count}} 个代理只给出部分结果",
+        "state_some_partial": "部分结果不完整"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "连接不稳定 — 正在重试…",

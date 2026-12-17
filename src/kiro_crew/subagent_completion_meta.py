@@ -82,6 +82,7 @@ def single_completion_meta(
     agent_name: str = "",
     task: str = "",
     note: str = "",
+    partial: bool = False,
     requested_model: str = "",
     resolved_model: str = "",
     credits: float | None = None,
@@ -119,6 +120,11 @@ def single_completion_meta(
     rule. The four token counts are the run's sums over its turns, each added
     only above zero (``emit_tokens``). A credit-billed harness that reports no
     tokens (kiro-cli) therefore adds none of the five keys.
+
+    ``partial`` marks an ``ok`` run that ended PARTIAL (``SubagentEnding``): it
+    called tools and ended with no closing reply, or kept streamed output after
+    a generate failure. The key is added only when true, so a reader treats an
+    absent key as a finished answer.
     """
     meta: dict = {
         "kind": "single",
@@ -130,6 +136,8 @@ def single_completion_meta(
         "requestedModel": requested_model,
         "resolvedModel": resolved_model,
     }
+    if partial:
+        meta["partial"] = True
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value
@@ -159,6 +167,7 @@ def wave_final_meta(
     failed: int,
     stopped: int,
     total: int,
+    partial: int = 0,
     credits: float | None = None,
 ) -> dict:
     """Structured facts for the FINAL chunk of a wave digest — the only chunk
@@ -175,6 +184,11 @@ def wave_final_meta(
     wave, so a reader adds up a wave's completion messages without counting a
     member twice. A member whose line the 60,000-character body cut drops is
     still in the sum. A digest carries no ``elapsed``.
+
+    ``ok`` counts the members that succeeded; ``partial`` counts the completed
+    members that ended PARTIAL, apart from ``ok``. The key is added only above
+    zero, so a wave with no partial member carries the same dict as before and a
+    reader treats an absent key as zero.
     """
     meta: dict = {
         "kind": "batch",
@@ -186,6 +200,8 @@ def wave_final_meta(
         "stopped": stopped,
         "total": total,
     }
+    if partial > 0:
+        meta["partial"] = partial
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value

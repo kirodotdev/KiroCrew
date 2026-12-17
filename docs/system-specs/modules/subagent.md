@@ -3839,6 +3839,20 @@ in full through `spawn_status`) carries no figure. A wave chunk is skipped only
 when every member it delivers was collected that way; a chunk that is delivered
 includes its collected members in the sum.
 
+**Partial keys.** A completed run whose `SubagentInfo.ending` is
+`SubagentEnding.PARTIAL` (it called tools and ended with no closing reply, or kept
+its streamed output after a generate failure) is not drawn as a success. Its
+single-completion meta carries `partial: true` beside `outcome: "ok"`; the key is
+absent otherwise. A wave's final meta counts such members in `partial`, apart from
+`ok`, which then counts only the members that succeeded; the key is present only
+above zero, so a wave with no partial member and a saved digest without the key
+read as before. The tally sentence of the digest still counts them under
+`completed`, because `WAVE_RE` (`subagentCompletion.ts`) and `_SUBAGENT_WAVE_RE`
+(`system_notices.py`) anchor on it; the sentence after it says how many of the
+completed runs ended partial. The card draws a partial run with the warning glyph
+and chip, and a wave's partial members in a chip of their own
+(`SubagentCompletionCard.tsx`, issue #54514).
+
 ## Completion Injection
 
 Subagent results are routed back to the **originating session** via

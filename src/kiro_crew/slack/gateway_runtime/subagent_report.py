@@ -302,9 +302,18 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # The card reads this; the frontend regexes are a fallback.
     # Reassigned for the wave-digest shapes below when this member's
     # completion is folded into a batch chunk instead of injected alone.
+    from kiro_crew.subagent_ending import SubagentEnding
+
     sub_meta = single_completion_meta(
         agent_id=info.id,
         outcome=single_outcome,
+        # A completed run that ended without a finished answer: the card does
+        # not draw it as a plain success.
+        partial=(
+            single_outcome == OUTCOME_OK
+            and not _flush_only
+            and info.ending is SubagentEnding.PARTIAL
+        ),
         agent_name=info.agent or "",
         task=task_text,
         requested_model=info.requested_model or info.model or "",
@@ -398,6 +407,11 @@ def _subagent_wave_digest(
                     # refusal is not counted; resubmitting it would only
                     # be refused again.
                     "not_run": 0,
+                    # Completed members that ended PARTIAL (no closing reply,
+                    # or streamed output kept after a generate failure). They
+                    # stay in ``ok`` for the parent-read tally sentence, and the
+                    # card meta counts them apart from the succeeded ones.
+                    "partial": 0,
                     "fail_lines": [],
                     "ok_lines": [],
                     "held_ok_deliveries": [],
@@ -485,6 +499,8 @@ def _subagent_wave_digest(
             else:
                 _kept = " (partial: backend failed to generate the final response)"
             _partial = info.ending is SubagentEnding.PARTIAL
+            if _partial:
+                bp["partial"] = bp.get("partial", 0) + 1
             _member_line = (
                 f"— `{info.id}` completed{_kept if _partial else ''} · {task_text}"
                 f"{_model_tag} · {usage}" + (f"\n  → {result_path}" if result_path else "")
@@ -743,11 +759,22 @@ def _subagent_wave_digest(
                     if bp.get("not_run")
                     else ""
                 )
+                # Completed members that ended partial are counted in
+                # "completed" above, so the sentence the card regexes anchor
+                # on keeps its shape; this one says which of them are not
+                # finished answers.
+                _partial_line = (
+                    f"{bp['partial']} of the completed runs ended partial, "
+                    f"without a closing reply: check their lines below before "
+                    f"treating their work as done. "
+                    if bp.get("partial")
+                    else ""
+                )
                 if _nested_live:
                     _completion_line = (
                         f"These {bp['total']} sub-agents finished: "
                         f"{bp['ok']} completed · {bp['err']} failed · "
-                        f"{bp['stopped']} stopped. {_not_run_line}"
+                        f"{bp['stopped']} stopped. {_not_run_line}{_partial_line}"
                         f"Their results are below. "
                         f"NOTE: a sub-agent in this wave spawned further "
                         f"work that is still running; that nested work "
@@ -762,7 +789,7 @@ def _subagent_wave_digest(
                         f"wave finished: "
                         f"{bp['ok']} completed · {bp['err']} failed · "
                         f"{bp['stopped']} stopped of {bp['total']} agents. "
-                        f"{_not_run_line}"
+                        f"{_not_run_line}{_partial_line}"
                         f"All results delivered.\n"
                         f"This run is complete. Finish processing all "
                         f"results before spawning any follow-up "
@@ -781,9 +808,11 @@ def _subagent_wave_digest(
                 sub_meta = wave_final_meta(
                     chunk=_chunk_k,
                     chunks=_chunk_j,
-                    ok=bp["ok"],
+                    # Succeeded members only: a partial one is counted apart.
+                    ok=bp["ok"] - bp.get("partial", 0),
                     failed=bp["err"],
                     stopped=bp["stopped"],
+                    partial=bp.get("partial", 0),
                     total=bp["total"],
                     # This chunk's members only, not the whole wave.
                     credits=bp.get("chunk_credits", 0.0),

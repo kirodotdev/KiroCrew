@@ -10296,7 +10296,10 @@
         "chip_failed_other": "{{count}} 個のエージェントが失敗",
         "chip_stopped_other": "{{count}} 個のエージェントが停止",
         "state_some_failed": "一部失敗",
-        "state_partial": "一部配信済み"
+        "state_partial": "一部配信済み",
+        "partial_result": "部分的な結果",
+        "chip_partial_other": "{{count}} 個のエージェントが部分的な結果",
+        "state_some_partial": "一部が部分的な結果"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "接続が不安定 — 再試行中…",

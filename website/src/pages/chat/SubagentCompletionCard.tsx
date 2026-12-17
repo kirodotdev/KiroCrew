@@ -30,7 +30,8 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { normalizeModelKey } from '../../lib/model'
 import { sliceCodePoints } from '../../utils/codePoints'
 
-function outcomeLabel(outcome: SubagentOutcome): string {
+function outcomeLabel(outcome: SubagentOutcome, partial = false): string {
+  if (outcome === 'ok' && partial) return i18nT('pages.chat.subagentCompletionCard.partial_result')
   if (outcome === 'failed') return i18nT('pages.chat.subagentCompletionCard.failed')
   if (outcome === 'stopped') return i18nT('pages.chat.subagentCompletionCard.stopped')
   if (outcome === 'interrupted') return i18nT('pages.chat.subagentCompletionCard.interrupted')
@@ -189,12 +190,18 @@ export function CompletionCardFrame({
   // A run a gateway restart cut off mid-turn: a fragment of its output is on
   // disk, so it warns rather than alarming (failure) or reassuring (success).
   const interrupted = parsed.kind === 'single' && parsed.outcome === 'interrupted'
+  // A completed run that ended without a closing reply (#54514) is not a plain
+  // success: it warns, as an interrupted run does. A wave counts such members
+  // apart from the succeeded ones.
+  const partialRun = parsed.kind === 'single' && parsed.outcome === 'ok' && parsed.partial === true
+  const partialMembers = parsed.kind === 'batch' ? (parsed.partial ?? 0) : 0
+  const endedPartial = partialRun || partialMembers > 0
   // Anything that did not simply succeed opens expanded. The header can only say
   // THAT it failed or was cut short; the reason — an error, or where the orphaned
   // result was saved — is the reader's next question, and a digest already orders
   // failures first for the same reason. Successes stay folded: their payload is a
   // result path, not something to read.
-  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted)
+  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted || endedPartial)
   // Names the expanded body's scroll region after the headline. useId keeps it
   // unique when a transcript renders many cards.
   const headlineId = useId()
@@ -241,6 +248,8 @@ export function CompletionCardFrame({
             <AlertCircle size={15} className="text-danger" />
           ) : interrupted ? (
             <AlertCircle size={15} className="text-warn" data-testid="glyph-interrupted" />
+          ) : endedPartial ? (
+            <AlertCircle size={15} className="text-warn" data-testid="glyph-ended-partial" />
           ) : partial ? (
             <CircleDashed size={15} className="text-muted" data-testid="glyph-partial" />
           ) : stopped ? (
@@ -257,6 +266,8 @@ export function CompletionCardFrame({
                 ? i18nT('pages.chat.subagentRunCard.state_running')
                 : failed
                 ? i18nT('pages.chat.subagentCompletionCard.state_some_failed')
+                : endedPartial
+                  ? i18nT('pages.chat.subagentCompletionCard.state_some_partial')
                 : partial
                   ? i18nT('pages.chat.subagentCompletionCard.state_partial')
                   : i18nT('pages.chat.subagentCompletionCard.completed')}
@@ -272,14 +283,14 @@ export function CompletionCardFrame({
             className={`${CHIP} ${
               failed
                 ? 'bg-danger-subtle border-danger/20 text-danger-text'
-                : interrupted
+                : interrupted || partialRun
                   ? 'bg-warn-subtle border-warn/20 text-warn-text'
                   : stopped
                     ? 'bg-bg-hover border-border text-muted'
                     : 'bg-ok-subtle border-ok/20 text-ok-text'
             }`}
           >
-            {outcomeLabel(parsed.outcome)}
+            {outcomeLabel(parsed.outcome, partialRun)}
           </span>
         ) : (
           <>
@@ -287,6 +298,12 @@ export function CompletionCardFrame({
               <span className={`${CHIP} bg-ok-subtle border-ok/20 text-ok-text`} data-testid="chip-ok">
                 <CheckCircle2 size={10} aria-hidden /> <span aria-hidden="true">{parsed.ok}</span>
                 <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_ok', { count: parsed.ok })}</span>
+              </span>
+            )}
+            {partialMembers > 0 && (
+              <span className={`${CHIP} bg-warn-subtle border-warn/20 text-warn-text`} data-testid="chip-partial">
+                <AlertCircle size={10} aria-hidden /> <span aria-hidden="true">{partialMembers}</span>
+                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_partial', { count: partialMembers })}</span>
               </span>
             )}
             {parsed.failed > 0 && (

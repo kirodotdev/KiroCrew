@@ -128,6 +128,18 @@ class TestMetaHelperShapes:
         # delivered/running are implied by final and left for the frontend.
         assert "delivered" not in m and "running" not in m
 
+    def test_wave_final_counts_partial_members_apart(self) -> None:
+        m = wave_final_meta(chunk=1, chunks=1, ok=1, failed=0, stopped=0, partial=1, total=2)
+        assert (m["ok"], m["partial"], m["total"]) == (1, 1, 2)
+
+    def test_wave_final_without_partial_members_carries_no_partial_key(self) -> None:
+        m = wave_final_meta(chunk=1, chunks=1, ok=2, failed=0, stopped=0, total=2)
+        assert "partial" not in m
+
+    def test_single_partial_key_only_when_true(self) -> None:
+        assert single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, partial=True)["partial"]
+        assert "partial" not in single_completion_meta(agent_id="a1", outcome=OUTCOME_OK)
+
     def test_wave_chunk_carries_progress_not_tallies(self) -> None:
         m = wave_chunk_meta(chunk=1, chunks=3, delivered=10, total=30, running=20)
         assert m["final"] is False

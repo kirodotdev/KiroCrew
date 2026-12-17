@@ -10911,7 +10911,13 @@
         "chip_stopped_many": "{{count}} агентов остановлены",
         "chip_stopped_other": "{{count}} агента остановлены",
         "state_some_failed": "Есть сбои",
-        "state_partial": "Доставлено частично"
+        "state_partial": "Доставлено частично",
+        "partial_result": "Частичный результат",
+        "chip_partial_one": "{{count}} агент дал частичный результат",
+        "chip_partial_few": "{{count}} агента дали частичный результат",
+        "chip_partial_many": "{{count}} агентов дали частичный результат",
+        "chip_partial_other": "{{count}} агента дали частичный результат",
+        "state_some_partial": "Есть частичные результаты"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "соединение нестабильно — повтор…",

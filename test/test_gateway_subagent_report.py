@@ -379,6 +379,75 @@ async def test_a_wave_line_names_the_served_model_after_display_redaction(
 
 
 @pytest.mark.asyncio
+async def test_a_partial_member_is_counted_apart_from_the_succeeded_ones(done: _Done) -> None:
+    """#54514: a member that ended PARTIAL is not counted as succeeded in the
+    card facts, and the tally sentence the card regexes read keeps its shape."""
+    from kiro_crew.dashboard.system_notices import _SUBAGENT_WAVE_RE
+    from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_AFTER_WORK
+
+    slot = _busy_tab(done)
+    partial = make_info("w0", batch_id="w20", batch_total=2, result=EMPTY_TURN_NOTICE_AFTER_WORK)
+    partial.partial = True
+
+    await done.done(partial)
+    await done.done(make_info("w1", batch_id="w20", batch_total=2))
+
+    ((text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert card == gw_mod.wave_final_meta(
+        chunk=1, chunks=1, ok=1, failed=0, stopped=0, partial=1, total=2, credits=0.5
+    )
+    assert (card["ok"], card["partial"]) == (1, 1)
+    assert (
+        "wave finished: 2 completed · 0 failed · 0 stopped of 2 agents. "
+        "1 of the completed runs ended partial, without a closing reply: "
+        "check their lines below before treating their work as done. "
+        "All results delivered.\n"
+    ) in text
+    assert _SUBAGENT_WAVE_RE.search(text)
+    assert "— `w0` completed (partial: ended without a closing reply after tool calls)" in text
+
+
+@pytest.mark.asyncio
+async def test_a_wave_with_no_partial_member_reads_as_before(done: _Done) -> None:
+    slot = _busy_tab(done)
+
+    await done.done(make_info("w0", batch_id="w21", batch_total=2))
+    await done.done(make_info("w1", batch_id="w21", batch_total=2))
+
+    ((text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert "partial" not in card
+    assert card["ok"] == 2
+    assert "ended partial" not in text
+    assert "of 2 agents. All results delivered.\n" in text
+
+
+@pytest.mark.asyncio
+async def test_a_lone_partial_run_is_flagged_partial_on_its_card(done: _Done) -> None:
+    """#54514: a single run that ended PARTIAL is not drawn as a plain success."""
+    slot = _busy_tab(done)
+    info = make_info()
+    info.partial = True
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert (card["outcome"], card["partial"]) == (gw_mod.OUTCOME_OK, True)
+
+
+@pytest.mark.asyncio
+async def test_a_lone_finished_run_carries_no_partial_key(done: _Done) -> None:
+    slot = _busy_tab(done)
+
+    await done.done(make_info())
+
+    ((_text, _kind, meta),) = slot.queued
+    assert "partial" not in meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+
+
+@pytest.mark.asyncio
 async def test_a_failure_line_cuts_its_detail_at_four_hundred(done: _Done) -> None:
     slot = _busy_tab(done)
 

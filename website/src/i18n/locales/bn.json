@@ -10501,7 +10501,11 @@
         "chip_stopped_one": "{{count}}টি এজেন্ট থামানো হয়েছে",
         "chip_stopped_other": "{{count}}টি এজেন্ট থামানো হয়েছে",
         "state_some_failed": "কিছু ব্যর্থ",
-        "state_partial": "আংশিক পৌঁছেছে"
+        "state_partial": "আংশিক পৌঁছেছে",
+        "partial_result": "আংশিক ফলাফল",
+        "chip_partial_one": "{{count}}টি এজেন্ট আংশিক ফলাফল দিয়েছে",
+        "chip_partial_other": "{{count}}টি এজেন্ট আংশিক ফলাফল দিয়েছে",
+        "state_some_partial": "কিছু ফলাফল আংশিক"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "সংযোগ অস্থির — আবার চেষ্টা করা হচ্ছে…",

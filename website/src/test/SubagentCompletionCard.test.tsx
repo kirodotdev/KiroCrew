@@ -943,3 +943,71 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     expect(screen.getByText('Completed')).toBeTruthy()
   })
 })
+
+describe('runs that ended without a closing reply (#54514)', () => {
+  const store = () => createTestStore({ chat: {} as unknown as ChatState })
+  const PARTIAL_WAVE = [
+    '[Subagent batch completion event]',
+    'Batch results 1/1 — wave finished: 2 completed · 0 failed · 0 stopped of 2 agents. 1 of the completed runs ended partial, without a closing reply: check their lines below before treating their work as done. All results delivered.',
+    'This run is complete. Finish processing all results before spawning any follow-up sub-agents.',
+    'Failures are listed first. Full outputs are on disk — read the result paths on demand; do NOT re-run completed agents.',
+    '',
+    '— `w0` completed (partial: ended without a closing reply after tool calls) · first task',
+    '— `w1` completed · second task',
+  ].join('\n')
+  const waveMeta = (extra: Record<string, unknown> = {}) => ({
+    subagentCompletion: { kind: 'batch', final: true, chunk: 1, chunks: 1, ok: 1, failed: 0, stopped: 0, total: 2, ...extra },
+  })
+  const singleMeta = (extra: Record<string, unknown> = {}) => ({
+    subagentCompletion: { kind: 'single', agentId: '53e3e5eb', agentName: 'kirocrew', outcome: 'ok', task: 'Add TWO short UI labels to the GERMAN (de) catalog', note: '', ...extra },
+  })
+
+  it('parses the partial count apart from the succeeded count', () => {
+    const p = parseSubagentCompletion(PARTIAL_WAVE, waveMeta({ partial: 1 }))!
+    if (p.kind !== 'batch') throw new Error('expected a batch')
+    expect([p.ok, p.partial, p.total]).toEqual([1, 1, 2])
+  })
+
+  it('reads a digest saved without the key as no partial members', () => {
+    const p = parseSubagentCompletion(PARTIAL_WAVE, waveMeta())!
+    if (p.kind !== 'batch') throw new Error('expected a batch')
+    expect(p.partial).toBeUndefined()
+  })
+
+  it('shows 1 succeeded and 1 partial, and the glyph does not read as all succeeded', () => {
+    renderWithProviders(<SubagentCompletionCard message={msg(PARTIAL_WAVE, { meta: waveMeta({ partial: 1 }) })} />, { store: store() })
+    expect(screen.getByTestId('chip-ok').querySelector('.sr-only')?.textContent).toBe('1 agent succeeded')
+    expect(screen.getByTestId('chip-partial').querySelector('.sr-only')?.textContent).toBe('1 agent gave a partial result')
+    expect(screen.getByTestId('glyph-ended-partial')).toBeTruthy()
+    expect(screen.getByTestId('glyph-state').textContent).toBe('Some partial results')
+  })
+
+  it('draws a wave with no partial member as before', () => {
+    renderWithProviders(<SubagentCompletionCard message={msg(PARTIAL_WAVE, { meta: waveMeta({ ok: 2 }) })} />, { store: store() })
+    expect(screen.queryByTestId('chip-partial')).toBeNull()
+    expect(screen.queryByTestId('glyph-ended-partial')).toBeNull()
+    expect(screen.getByTestId('chip-ok').querySelector('.sr-only')?.textContent).toBe('2 agents succeeded')
+    expect(screen.getByTestId('glyph-state').textContent).toBe('Completed')
+  })
+
+  it('parses a single partial run', () => {
+    const p = parseSubagentCompletion(SINGLE, singleMeta({ partial: true }))!
+    if (p.kind !== 'single') throw new Error('expected a single run')
+    expect([p.outcome, p.partial]).toEqual(['ok', true])
+  })
+
+  it('does not draw a single partial run as green Completed', () => {
+    renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta: singleMeta({ partial: true }) })} />, { store: store() })
+    expect(screen.queryByText('Completed')).toBeNull()
+    const chip = screen.getByText('Partial result')
+    expect(chip.className).toContain('text-warn-text')
+    expect(chip.className).not.toContain('text-ok-text')
+    expect(screen.getByTestId('glyph-ended-partial')).toBeTruthy()
+  })
+
+  it('draws a single finished run as Completed', () => {
+    renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta: singleMeta() })} />, { store: store() })
+    expect(screen.getByText('Completed').className).toContain('text-ok-text')
+    expect(screen.queryByTestId('glyph-ended-partial')).toBeNull()
+  })
+})

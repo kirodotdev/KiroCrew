@@ -10706,7 +10706,12 @@
         "chip_stopped_many": "{{count}} agentes detenidos",
         "chip_stopped_other": "{{count}} agentes detenidos",
         "state_some_failed": "Algunos fallaron",
-        "state_partial": "Entregado en parte"
+        "state_partial": "Entregado en parte",
+        "partial_result": "Resultado parcial",
+        "chip_partial_one": "{{count}} agente dio un resultado parcial",
+        "chip_partial_many": "{{count}} agentes dieron un resultado parcial",
+        "chip_partial_other": "{{count}} agentes dieron un resultado parcial",
+        "state_some_partial": "Algunos resultados parciales"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "conexión inestable — reintentando…",

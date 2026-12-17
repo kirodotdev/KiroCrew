@@ -133,6 +133,7 @@
   "pages.chat.subagentCompletionCard.chip_ok",
   "pages.chat.subagentCompletionCard.chip_failed",
   "pages.chat.subagentCompletionCard.chip_stopped",
+  "pages.chat.subagentCompletionCard.chip_partial",
   "pages.chat.subagentRunCard.agent",
   "pages.chat.subagentRunCard.agent_finished",
   "pages.chat.subagentRunCard.agent_never_started",

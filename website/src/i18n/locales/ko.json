@@ -10296,7 +10296,10 @@
         "chip_failed_other": "에이전트 {{count}}개 실패",
         "chip_stopped_other": "에이전트 {{count}}개 중지됨",
         "state_some_failed": "일부 실패",
-        "state_partial": "일부 전달됨"
+        "state_partial": "일부 전달됨",
+        "partial_result": "부분 결과",
+        "chip_partial_other": "에이전트 {{count}}개 부분 결과",
+        "state_some_partial": "일부 결과가 부분적임"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "연결 불안정 — 재시도 중…",

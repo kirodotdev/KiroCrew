@@ -221,6 +221,10 @@ export interface ParsedSingleCompletion {
   /** Agent template the sub-agent ran as; empty when none was pinned. */
   agentName: string
   outcome: SubagentOutcome
+  /** True when an `ok` run ended PARTIAL: it called tools and ended with no
+   *  closing reply, or kept streamed output after a generate failure. Mirrors
+   *  the backend `partial` meta key, which is present only when true. */
+  partial?: boolean
   task: string
   /** Model the spawn requested (pinned), '' when none was pinned. Mirrors the
    *  backend `requestedModel` meta key (#3582). */
@@ -255,9 +259,13 @@ export interface ParsedBatchCompletion {
   chunks: number
   /** True for the wave's final chunk, which is the only one carrying tallies. */
   final: boolean
+  /** Members that succeeded. A member that ended partial is not counted here. */
   ok: number
   failed: number
   stopped: number
+  /** Completed members that ended partial (no closing reply), counted apart from
+   *  `ok`. Absent when none did, and on digests saved before the key existed. */
+  partial?: number
   /** Wave size. Digests are only composed for waves of more than one agent. */
   total: number
   /** Results delivered so far (equals `total` on the final chunk). */
@@ -375,6 +383,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       agentId: d.agentId,
       agentName: isStr(d.agentName) ? d.agentName : '',
       outcome: d.outcome as SubagentOutcome,
+      ...(d.outcome === 'ok' && d.partial === true ? { partial: true } : {}),
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
@@ -393,6 +402,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     const chunkCredits = emittedCredits(d.credits)
     if (d.final) {
       if (!isInt(d.ok) || !isInt(d.failed) || !isInt(d.stopped)) return null
+      const partial = isInt(d.partial) && d.partial > 0 ? d.partial : undefined
       return {
         kind: 'batch',
         chunk: d.chunk,
@@ -401,6 +411,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         ok: d.ok,
         failed: d.failed,
         stopped: d.stopped,
+        ...(partial !== undefined ? { partial } : {}),
         total: d.total,
         delivered: d.total,
         running: 0,

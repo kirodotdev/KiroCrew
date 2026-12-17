@@ -10501,7 +10501,11 @@
         "chip_stopped_one": "{{count}} Agent gestoppt",
         "chip_stopped_other": "{{count}} Agenten gestoppt",
         "state_some_failed": "Teilweise fehlgeschlagen",
-        "state_partial": "Teilweise geliefert"
+        "state_partial": "Teilweise geliefert",
+        "partial_result": "Teilergebnis",
+        "chip_partial_one": "{{count}} Agent lieferte ein Teilergebnis",
+        "chip_partial_other": "{{count}} Agenten lieferten ein Teilergebnis",
+        "state_some_partial": "Einige Teilergebnisse"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "Verbindung instabil — wird wiederholt…",

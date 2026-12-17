@@ -10706,7 +10706,12 @@
         "chip_stopped_many": "{{count}} agentes interrompidos",
         "chip_stopped_other": "{{count}} agentes interrompidos",
         "state_some_failed": "Algumas falharam",
-        "state_partial": "Entregue em parte"
+        "state_partial": "Entregue em parte",
+        "partial_result": "Resultado parcial",
+        "chip_partial_one": "{{count}} agente deu um resultado parcial",
+        "chip_partial_many": "{{count}} agentes deram um resultado parcial",
+        "chip_partial_other": "{{count}} agentes deram um resultado parcial",
+        "state_some_partial": "Alguns resultados parciais"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "conexão instável — tentando novamente…",
