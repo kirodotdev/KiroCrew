@@ -182,13 +182,23 @@ describe("mac executable LC_UUID (#54375)", () => {
     assert.deepEqual(after.slice(1), before.slice(1));
   });
 
-  it("derives the same UUIDs from the same build and new ones for a new version", () => {
-    const seed = (v) => `${pkg.build.appId}\0${v}\0Contents/MacOS/${PRODUCT}`;
-    const once = rewriteUuids(thin(ARM64, ELECTRON_ARM64), seed("0.17.0"))[0].to;
-    const again = rewriteUuids(thin(ARM64, ELECTRON_ARM64), seed("0.17.0"))[0].to;
-    const next = rewriteUuids(thin(ARM64, ELECTRON_ARM64), seed("0.17.1"))[0].to;
-    assert.deepEqual(once, again);
-    assert.notDeepEqual(once, next);
+  it("derives the same UUIDs from the same build and new ones for a new version", async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), "kc-uuid-"));
+    try {
+      const pack = async (name, version) => {
+        const { main } = makeApp(path.join(dist, name, "mac-arm64"));
+        await afterPack(path.join(dist, name, "mac-arm64"), version);
+        return uuidsOf(main);
+      };
+      const once = await pack("a", "0.17.0");
+      const again = await pack("b", "0.17.0");
+      const next = await pack("c", "0.17.1");
+      assert.deepEqual(once, again);
+      assert.notEqual(once[0], next[0]);
+      assert.notEqual(once[1], next[1]);
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true });
+    }
   });
 
   it("leaves the universal temp packs to the merged app", async () => {
