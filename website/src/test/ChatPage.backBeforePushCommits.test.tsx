@@ -17,7 +17,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as HistoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
-import { deleteSlot, switchSlot } from '../store/chatSlice'
+import { deleteSlot, resumeFromHistory, switchSlot } from '../store/chatSlice'
+import { api } from '../api/client'
 import { sessionEntryState } from '../utils/sessionUrlHistory'
 import { RouteHistoryTracker } from '../components/NavHistoryArrows'
 import { _resetRouteHistoryPositionForTest, canGoForward } from '../lib/routeHistoryPosition'
@@ -311,6 +312,45 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
     expect(push).toHaveBeenCalledTimes(1)
     await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('adds one entry when an open of an older session navigates before its resume lands', async () => {
+    // A Command Bar row for a session that is not open resumes it, then calls
+    // navigate('/chat'). The resume leaves `activeSlot` on the session being
+    // left until it answers.
+    const OLD = { key: 'chat-9-900', title: 'Older' }
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory(OLD))
+      router.history.push('/chat')
+    })
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OLD.key))
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(idx()).toBe(1)
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('names the session still on screen once a resume that navigated fails', async () => {
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory({ key: 'chat-9-900', title: 'Older' }))
+      router.history.push('/chat')
+    })
+    await act(async () => { answer({ ok: false, key: 'chat-9-900' }) })
+
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
   })
 
   it('steps Back when closing the active tab lands on the session the entry under it names', async () => {

@@ -129,6 +129,10 @@ export function useChatPageSessionController({
   const connectedRef = useRef(connected)
   connectedRef.current = connected
   const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
+  // A create, fork or resume started here that will open its own chat when it lands.
+  // A resume past the lease is hung: its entry stays until another resume
+  // starts, and it must not hold the page empty for another lease.
+  const openPending = useAppSelector(s => s.chat.foregroundCreateId != null || (s.chat.pendingForkOpens ?? 0) > 0 || resumeStillOpening(s.chat, Date.now()))
   const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
@@ -1219,6 +1223,11 @@ export function useChatPageSessionController({
     // session in it instead of pushing again. Mobile replaces every switch anyway.
     const openedByCaller = !isMobile && !embedMode && !inFlight
       && callerPushedOpen({ renderedKey: locationKey, basePath, activeSlot })
+    // A resume or create leaves `activeSlot` alone until it lands, so the entry
+    // its caller pushed would be filled with the session being left, and the
+    // landing would push again. Wait for the landing (or the failure, which
+    // ends `openPending`) to name it.
+    if (openPending && (openedByCaller ? current === activeSlot : !current)) return
     const landedByTabClose = tabCloseLandingRef.current === activeSlot
     tabCloseLandingRef.current = null
     const isSessionSwitch = !!current && current !== activeSlot && !currentGone && !landedByTabClose
@@ -1278,7 +1287,7 @@ export function useChatPageSessionController({
     // POPs are still funnelled through the `popInFlightRef` bail above, so this
     // adds a re-check, not a new writer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, embedded, noUrlSync, isMobile, popout])
+  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, embedded, noUrlSync, isMobile, popout, openPending])
 
   // Re-fetch slot messages on mount (handles nav away + back).
   // Skip when newSession=1 — createSlot in send() will set the active slot;
@@ -1345,10 +1354,6 @@ export function useChatPageSessionController({
   // The hub's record of this pane's last chat (#16009), used for the first
   // pick only. A soft hint, unlike ?sid=: a chat that is gone falls through.
   const slotHintRef = useRef(embedded ? null : searchParams.get(PANE_SLOT_HINT_PARAM))
-  // A create, fork or resume started here that will open its own chat when it lands.
-  // A resume past the lease is hung: its entry stays until another resume
-  // starts, and it must not hold the page empty for another lease.
-  const openPending = useAppSelector(s => s.chat.foregroundCreateId != null || (s.chat.pendingForkOpens ?? 0) > 0 || resumeStillOpening(s.chat, Date.now()))
   // The wait is a lease, not a promise: create and fork POSTs carry no
   // deadline, so a request the connection never settles would otherwise keep
   // the page empty for good. The lease starts when the page loses its chat
