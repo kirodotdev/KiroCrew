@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { markSlotUnread, sseSlots } from '../../store/dashboardSlice'
+import { setActiveId } from '../../store/instancesSlice'
 import { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { PILL_ACTIVITY_MAX_CHARS } from './pillActivity'
 import { i18next } from '../../i18n/all'
@@ -547,6 +548,19 @@ describe('MembersPage unread drain', () => {
     await waitFor(() =>
       expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'),
     )
+  })
+
+  it('an SSH Crew in front covers the thread: its flag stays lit until Local comes forward', async () => {
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await waitFor(() => expect(getViewedThreadSlot()).toBe('member-oncall'), PANE_READY)
+    act(() => { store.dispatch(setActiveId('ssh-1')) })
+    expect(getViewedThreadSlot()).toBeNull()
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
+    act(() => { store.dispatch(setActiveId(null)) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+    expect(getViewedThreadSlot()).toBe('member-oncall')
   })
 
   it('drains ONLY the mounted thread — other slots keep their unread flags', async () => {
