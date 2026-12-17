@@ -43,12 +43,15 @@ nobody claimed. A step request the router claims is refused and none is held
 otherwise; a request held before the switch went off stays held until Stop.
 The switch is read again once the tool gate returns, before a grant, an approval
 mode or a hold, so a request whose PreToolUse hooks were running when it went off
-is refused too. A person's allow or the mode sweep that passed its own switch check
-and then reads the switch off in its re-check rejects the held request.
-The read after the gate narrows the window and does not close it: after a request's
-last switch read, the name-grant check and the audit write are still awaited (for
-the mode sweep, the input screen and the gate too), and a switch turned off then
-does not stop its answer.
+is refused too. Every approval of a step's request reads the switch once more right
+before it is written: Trust, Trust reads, YOLO, a step grant and the mode sweep in
+`router_answers._send_allow`, a person's allow in `router._answer`. Only the wait for
+the runtime's write lock comes after that read. Read off there, nothing is sent: a
+held request keeps waiting, and a new one is held. A held request whose re-check
+reads the switch off (`SWITCHED_OFF_REFUSAL`) is not refused either: the person's
+allow shows that the switch is off, the sweep skips it, and it waits for its Stop,
+which answers it cancelled. The security log keeps the approval row written just
+before that last read, although nothing was sent.
 
 ## Modules
 

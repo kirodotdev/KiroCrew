@@ -1,0 +1,183 @@
+"""A waiting step is not approved once Kiro Workflows is turned off, and keeps waiting.
+
+A person's Allow once, and the sweep a move to Trust or YOLO runs, judge a waiting
+step again (the input screen and the tool gate) before its approval is sent. The
+switch is read right before the approval goes to Kiro Agent, and a switch read as
+off while the step is judged is not a refusal: in both cases nothing is sent and the
+step's permission request stays, until a Stop answers it. These tests turn the
+switch off inside the input screen, or before the step is judged again.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
+
+from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.router_base import KasWorkflowError
+from kiro_crew.security import soft_confirm
+from kiro_crew.testing.wait import async_wait_until
+
+pytestmark = pytest.mark.asyncio
+
+_PERM = "session/request_permission"
+_CLOUD = "gcloud compute instances delete vm-1"
+_WRITE = "touch notes/out.txt"
+_OPTIONS = [
+    {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
+    {"optionId": "no", "kind": "reject_once", "name": "Reject"},
+]
+_NOTHING_OFF = soft_confirm.OffState(all_off=False, off_ids=frozenset(), on_ids=frozenset())
+
+
+async def _no_name_refusal(_command: str) -> None:
+    return None
+
+
+class _Chat:
+    """Chat-1's mode, the switch, and when the input screen turns the switch off."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.on = True
+        self.off_in_screen = False
+
+    def read_mode(self, _from_channel: bool) -> tuple[str, str]:
+        return {"normal": ("normal", ""), "trust": ("trust", "trust")}.get(
+            self.mode, ("trust", "yolo")
+        )
+
+    def screen(self, *_args: Any) -> None:
+        if self.off_in_screen:
+            self.on = False
+        return None
+
+
+async def _waiting_step(chat: _Chat, command: str):
+    """Run w0's step in chat-1 asks to run *command*, and its request waits for a person."""
+    router = make_router(
+        audit=lambda **_kw: None,
+        name_grant=_no_name_refusal,
+        input_screen=chat.screen,
+        workflows_on=lambda: chat.on,
+    )
+    name_chat_session(router)
+    router.note_chat_session(
+        "chat-1", None, mode=chat.read_mode, identity=lambda: ("", "", "dashboard:chat-1")
+    )
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {
+            "workflowId": "w0",
+            "parentSessionId": "acp-parent",
+            "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+        },
+    )
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
+    )
+    params = {
+        "sessionId": "s0",
+        "toolCall": {
+            "toolCallId": "tc-1",
+            "title": f"Run {command}",
+            "rawInput": {"command": command},
+        },
+        "options": list(_OPTIONS),
+    }
+    sink.on_step_request(1, "s0", _PERM, params)
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    assert rt.responses == [] and len(router.approvals()) == 1
+    return router, rt
+
+
+def _sent(rt: FakeRuntime) -> list[str | None]:
+    return [result.get("outcome", {}).get("optionId") for _rid, result in rt.responses]
+
+
+def _turn_off(chat: _Chat, when: str) -> None:
+    if when == "while-judged":
+        chat.off_in_screen = True
+    else:
+        chat.on = False
+
+
+async def _allow_once(router) -> str | None:
+    """A person's Allow once on the waiting step: the error it shows, or None."""
+    [approval] = router.approvals()
+    try:
+        await router.answer(approval["key"], "yes")
+    except KasWorkflowError as exc:
+        return str(exc)
+    return None
+
+
+async def _sweep(router, chat: _Chat, mode: str) -> None:
+    """The chat moved to *mode* (Trust or YOLO), and the move's sweep run."""
+    chat.mode = mode
+    await router.recheck_pending(approving={"chat-1"}, yolo_on={"chat-1"} if mode == "yolo" else ())
+
+
+@pytest.mark.parametrize("when", ["while-judged", "before-judged"])
+async def test_a_persons_allow_once_sends_nothing_once_workflows_are_off(when):
+    # Given: a step's write waiting for a person in a Normal chat
+    chat = _Chat("normal")
+    with patch.object(soft_confirm, "off_state", return_value=_NOTHING_OFF):
+        router, rt = await _waiting_step(chat, _WRITE)
+
+        # When: the person allows it once, and workflows are turned off while the
+        # step is judged again, or before
+        _turn_off(chat, when)
+        shown = await _allow_once(router)
+
+    # Then: no answer reaches Kiro Agent, the request still waits, and the person is told why
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+    assert shown is not None and "turned off" in shown
+
+
+@pytest.mark.parametrize("when", ["while-judged", "before-judged"])
+@pytest.mark.parametrize(
+    "mode, start, command", [("trust", "normal", _WRITE), ("yolo", "trust", _CLOUD)]
+)
+async def test_a_trust_or_yolo_sweep_sends_nothing_once_workflows_are_off(
+    mode, start, command, when
+):
+    # Given: a step's request waiting for a person: a write under Normal, or a cloud
+    # command that cannot be undone under Trust
+    chat = _Chat(start)
+    with patch.object(soft_confirm, "off_state", return_value=_NOTHING_OFF):
+        router, rt = await _waiting_step(chat, command)
+
+        # When: the chat moves to Trust or YOLO, and workflows are turned off while
+        # the sweep judges the step again, or before
+        _turn_off(chat, when)
+        await _sweep(router, chat, mode)
+
+    # Then: no answer reaches Kiro Agent, and the request still waits
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+
+
+@pytest.mark.parametrize(
+    "answer, start, command",
+    [("person", "normal", _WRITE), ("trust", "normal", _WRITE), ("yolo", "trust", _CLOUD)],
+)
+async def test_with_workflows_left_on_the_waiting_step_is_approved(answer, start, command):
+    # Given: a step's request waiting for a person, with workflows left on
+    chat = _Chat(start)
+    with patch.object(soft_confirm, "off_state", return_value=_NOTHING_OFF):
+        router, rt = await _waiting_step(chat, command)
+
+        # When: the person allows it once, or the chat moves to Trust or YOLO
+        if answer == "person":
+            assert await _allow_once(router) is None
+        else:
+            await _sweep(router, chat, answer)
+
+    # Then: Kiro Agent gets the allow, and nothing waits any more
+    assert _sent(rt) == ["yes"] and router.approvals() == []

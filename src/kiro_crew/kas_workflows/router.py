@@ -230,7 +230,7 @@ class KasWorkflowRouter:
         workflows_on: Callable[[], bool] = _r_gate.workflows_on,
     ) -> None:
         self._query_factory = query_runtime_factory
-        #: Reads the switch for each step request, off the loop (``router_gate._run_refusal``).
+        #: Reads the switch per step request and before each allow, off the loop.
         self._workflows_on = workflows_on
         self.mirror = mirror or RunMirror(clock=clock)
         self._screen = screen
@@ -971,7 +971,7 @@ class KasWorkflowRouter:
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step auto-approval not logged; asking", exc_info=True)
             return False
-        return await self._send(claim, {"outcome": {"outcome": "selected", "optionId": option_id}})
+        return await _r_answers._send_allow(self, claim, option_id)
 
     async def _apply_step_grant(
         self,
@@ -1019,7 +1019,7 @@ class KasWorkflowRouter:
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step grant use not logged; asking", exc_info=True)
             return False
-        return await self._send(claim, {"outcome": {"outcome": "selected", "optionId": option_id}})
+        return await _r_answers._send_allow(self, claim, option_id)
 
     # ── Approvals ──
 
@@ -1068,6 +1068,8 @@ class KasWorkflowRouter:
             refusal, _held, _mode = await self._recheck_refusal(approval)
             if self._pending.get(key) is not approval:
                 raise KasWorkflowError("That approval is no longer waiting.")
+            if refusal == _r_gate.SWITCHED_OFF_REFUSAL:  # not a refusal: the step waits
+                raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
             if refusal:
                 self._pending.pop(key, None)
                 self._decided_under.pop(key, None)
@@ -1117,6 +1119,8 @@ class KasWorkflowRouter:
             )
         except Exception as exc:  # noqa: BLE001 -- an allow that cannot be logged is not sent
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
+        if allowed and not await _r_answers._switched_on(self):  # read right before the send
+            raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
         if kind == "allow_always" and not approval.is_plan and approval.grant_key:
@@ -1125,10 +1129,7 @@ class KasWorkflowRouter:
         self._decided_under.pop(key, None)
         self.revision += 1
         self._retire(key)
-        sent = await self._send(
-            approval.claim, {"outcome": {"outcome": "selected", "optionId": sent_id}}
-        )
-        if not sent:
+        if not await self._send(approval.claim, _r_answers._selected(sent_id)):
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
     # ── Questions ──

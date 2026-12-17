@@ -279,6 +279,30 @@ async def _send(
     return True
 
 
+def _selected(option_id: str) -> dict[str, Any]:
+    """The answer that picks *option_id*."""
+    return {"outcome": {"outcome": "selected", "optionId": option_id}}
+
+
+async def _switched_on(self: KasWorkflowRouter) -> bool:
+    """Whether the workflows switch is on now, read off the loop (``self._workflows_on``)."""
+    return bool(await asyncio.to_thread(self._workflows_on))
+
+
+async def _send_allow(self: KasWorkflowRouter, claim: AnswerClaim | None, option_id: str) -> bool:
+    """Approve *claim* with the allow *option_id* unless the switch is off now; True when written.
+
+    Trust, Trust reads, YOLO and a step grant approve here, the mode sweep's
+    approvals included: the switch is read once, right before the write, so an
+    approval judged before the owner turned the switch off is not sent and the
+    request keeps waiting, for a Stop to answer. A person's allow reads the switch
+    in ``router._answer``, before its request leaves the waiting list.
+    """
+    if not await _switched_on(self):
+        return False
+    return await _send(self, claim, _selected(option_id))
+
+
 async def _audit_cancels(self: KasWorkflowRouter, claims: list[AnswerClaim], cause: str) -> None:
     """One security-log row per request answered ``cancelled``; best effort, before the send."""
 

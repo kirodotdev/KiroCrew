@@ -554,6 +554,10 @@ def _turn_from_channel(self: KasWorkflowRouter, slot_key: str | None) -> bool:
 CARD_RUN_REFUSAL = "card turn: a turn started by a Dashboard card cannot start a workflow"
 #: The security log's reason for a step request refused while the switch is off.
 SWITCHED_OFF_REFUSAL = "Kiro Workflows is turned off"
+#: What a person's allow of a held step shows when the switch is off: nothing was sent.
+SWITCHED_OFF_ANSWER = (
+    "Kiro Workflows is turned off, so this step was not allowed. It waits until you stop its run."
+)
 
 
 def workflows_on() -> bool:
@@ -569,11 +573,13 @@ async def _run_refusal(self: KasWorkflowRouter, workflow_id: str) -> str | None:
     A run a Dashboard card's turn started (:func:`_stop_card_run`), and any run while
     the switch is off, read off the loop: with it off nothing of Kiro Agent's
     workflows goes on but the reads and Stop of a held run, so no step's request is
-    answered or held. A request held before the switch went off stays held.
+    answered or held. A request held before the switch went off stays held: for a
+    held step, :data:`SWITCHED_OFF_REFUSAL` is not a refusal, and a person's allow
+    or the mode sweep that reads it leaves the step waiting for a Stop.
     """
     if workflow_id in self._card_runs:
         return CARD_RUN_REFUSAL
-    if not await asyncio.to_thread(self._workflows_on):
+    if not await _r_answers._switched_on(self):
         return SWITCHED_OFF_REFUSAL
     return None
 
@@ -877,7 +883,10 @@ async def recheck_pending(
     turned YOLO on for, while a live YOLO reaches its run (:func:`_yolo_reaches_run`):
     it is judged again, and approved only when nothing else now holds or refuses it,
     as a live YOLO would have run it unasked. One that kept no identity event
-    cannot be judged again, so it keeps waiting for the person.
+    cannot be judged again, so it keeps waiting for the person. With the switch off,
+    read when a step is judged again or right before its approval is sent
+    (``router_answers._send_allow``), nothing is approved or rejected: the step
+    keeps waiting.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:
@@ -909,6 +918,9 @@ async def recheck_pending(
             # decided here, so a later sweep may still decide it.
             self._decided_under.pop(key, None)
             continue
+        if refusal == SWITCHED_OFF_REFUSAL:
+            self._decided_under.pop(key, None)
+            continue  # the switch is off: it waits for a Stop, as every held step does
         if held and not refusal:
             continue
         if refusal:
