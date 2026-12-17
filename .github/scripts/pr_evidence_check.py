@@ -191,13 +191,24 @@ def runs_code(path: str) -> bool:
     return not _is_test(path)
 
 
+# The pathspecs PR Policy's Screenshot Evidence step watches, mirrored here because
+# this script cannot run that step's `git diff`; test_pr_evidence_check.py fails when
+# the two lists differ.
+WATCHED_UI_DIRS = ("website/src/components/", "website/src/pages/", "website/src/apps/")
+WATCHED_UI_FILES = ("website/index.html",)
+WATCHED_UI_EXCLUDED_SUFFIXES = (".test.ts", ".test.tsx", ".d.ts")
+WATCHED_UI_EXCLUDED_DIRS = ("website/src/test/",)
+
+
 def watched_ui(path: str) -> bool:
-    """The frontend paths PR Policy's Screenshot Evidence step watches."""
-    if not path.startswith("website/src/") or _is_test(path) or path.endswith(".d.ts"):
+    """Whether PR Policy's Screenshot Evidence step watches ``path``."""
+    if path in WATCHED_UI_FILES:
+        return True
+    if not path.startswith("website/src/") or path.endswith(WATCHED_UI_EXCLUDED_SUFFIXES):
         return False
-    return path.endswith(".css") or path.startswith(
-        ("website/src/components/", "website/src/pages/", "website/src/apps/")
-    )
+    if path.startswith(WATCHED_UI_EXCLUDED_DIRS):
+        return False
+    return path.endswith(".css") or path.startswith(WATCHED_UI_DIRS)
 
 
 # ------------------------------------------------------------ git

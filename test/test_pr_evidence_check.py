@@ -9,8 +9,8 @@ head from before a rebase), the warn-then-enforce date, and the workflow wiring.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -227,56 +227,71 @@ def repo(tmp_path: Path) -> dict[str, str | Path]:
     }
 
 
-def _run(repo, merge_base: str, head: str, after: str) -> tuple[int, str]:
-    env = _git_env()
-    body = _rmv(GOOD_RMV.replace(f"head {HEAD}", f"head {after[:12]}"))
-    env.update(
-        {
-            "PR_BODY": body,
-            "MERGE_BASE": merge_base,
-            "HEAD_SHA": head,
-            "PR_CREATED_AT": "2026-12-17T00:00:00Z",
-        }
-    )
-    env.pop("GITHUB_ACTIONS", None)
-    proc = subprocess.run(
-        [sys.executable, "-B", str(SCRIPT)],
-        cwd=repo["path"],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+@pytest.fixture
+def run_check(monkeypatch, capsys):
+    """Run the script's ``main`` in process (no child interpreter) inside ``repo``."""
+
+    def run(repo, merge_base: str, head: str, after: str) -> tuple[int, str]:
+        monkeypatch.chdir(repo["path"])
+        for key, value in _git_env().items():
+            monkeypatch.setenv(key, value)
+        body = _rmv(GOOD_RMV.replace(f"head {HEAD}", f"head {after[:12]}"))
+        monkeypatch.setenv("PR_BODY", body)
+        monkeypatch.setenv("MERGE_BASE", merge_base)
+        monkeypatch.setenv("HEAD_SHA", head)
+        monkeypatch.setenv("PR_CREATED_AT", "2026-12-17T00:00:00Z")
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        rc = mod.main()
+        captured = capsys.readouterr()
+        return rc, captured.out + captured.err
+
+    return run
 
 
-def test_after_on_this_head_passes(repo) -> None:
-    rc, out = _run(repo, repo["base"], repo["tests"], repo["tests"])
+def test_after_on_this_head_passes(repo, run_check) -> None:
+    rc, out = run_check(repo, repo["base"], repo["tests"], repo["tests"])
     assert rc == 0 and "names this head" in out, out
 
 
-def test_after_followed_only_by_a_test_commit_passes(repo) -> None:
-    rc, out = _run(repo, repo["base"], repo["tests"], repo["fix"])
+def test_after_followed_only_by_a_test_commit_passes(repo, run_check) -> None:
+    rc, out = run_check(repo, repo["base"], repo["tests"], repo["fix"])
     assert rc == 0 and "names this head" in out, out
 
 
-def test_after_before_the_code_change_is_a_warning(repo) -> None:
-    rc, out = _run(repo, repo["base"], repo["fix"], repo["base"])
+def test_after_before_the_code_change_is_a_warning(repo, run_check) -> None:
+    rc, out = run_check(repo, repo["base"], repo["fix"], repo["base"])
     assert rc == 0 and "a.py changed after it" in out and "(warning)" in out, out
 
 
-def test_after_on_the_pre_rebase_head_is_a_warning(repo) -> None:
-    rc, out = _run(repo, repo["main2"], repo["rebased"], repo["tests"])
+def test_after_on_the_pre_rebase_head_is_a_warning(repo, run_check) -> None:
+    rc, out = run_check(repo, repo["main2"], repo["rebased"], repo["tests"])
     assert rc == 0 and "not in this branch's history" in out, out
 
 
-def test_an_unknown_sha_is_a_warning(repo) -> None:
-    rc, out = _run(repo, repo["base"], repo["fix"], "0" * 12)
+def test_an_unknown_sha_is_a_warning(repo, run_check) -> None:
+    rc, out = run_check(repo, repo["base"], repo["fix"], "0" * 12)
     assert rc == 0 and "not in this branch's history" in out, out
 
 
 # ------------------------------------------------------------ wiring
+
+
+def test_the_watched_ui_set_matches_pr_policy() -> None:
+    text = (ROOT / ".github" / "workflows" / "pr-policy.yml").read_text(encoding="utf-8")
+    start = text.index('if ! changed="$(git diff --name-only HEAD^1 HEAD -- \\')
+    specs = re.findall(r"'([^']+)'", text[start : text.index(')"; then', start)])
+    assert specs == [
+        *(d + "**" for d in mod.WATCHED_UI_DIRS),
+        ":(glob)website/src/**/*.css",
+        *mod.WATCHED_UI_FILES,
+        *(":(exclude)website/src/**/*" + x for x in mod.WATCHED_UI_EXCLUDED_SUFFIXES[:2]),
+        *(":(exclude)" + d + "**" for d in mod.WATCHED_UI_EXCLUDED_DIRS),
+        ":(exclude)website/src/**/*" + mod.WATCHED_UI_EXCLUDED_SUFFIXES[2],
+    ]
+    assert mod.watched_ui("website/index.html")
+    assert mod.watched_ui("website/src/index.css")
+    assert not mod.watched_ui("website/src/test/panel.css")
+    assert not mod.watched_ui("website/src/components/Panel.test.tsx")
 
 
 def test_pr_hygiene_runs_the_script_from_the_base_ref() -> None:
