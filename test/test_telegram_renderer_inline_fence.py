@@ -45,3 +45,8 @@ def test_credential_split_by_a_padded_one_line_span_is_redacted(pad: str) -> Non
 
 def test_one_line_span_reads_the_same_in_the_plain_fallback() -> None:
     assert _strip_md("run ```  ls -la  ``` now") == "run ls -la now"
+
+
+def test_inline_code_holding_a_one_line_fence_keeps_it_in_the_plain_fallback() -> None:
+    assert _strip_md("Wrap it in ` ```js``` ` blocks") == "Wrap it in  ```js```  blocks"
+    assert "\x00" not in _strip_md("a\x00b ```x``` ` ```y``` `")
