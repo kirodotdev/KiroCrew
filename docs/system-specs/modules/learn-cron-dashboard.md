@@ -3231,6 +3231,11 @@ specified compatibility change.
   - `source_links` — the source-link list and the field-scoped unlink;
   - `slot_detail` — the slot list and the slot detail read: the bounded transcript
     page, its durable-prefix and live-window merge, and the context meter fields.
+    With `crew_chat_id=1`, and only for the machine owner's own dashboard (not a
+    Shared Crew teammate, an app or a pane-relayed request), the read also carries
+    `crew_chat_id`: the `chat_` id `GET /v1/crew/chats` lists for the slot, or `null`
+    when the list leaves it out (`crew_api_slot_chat_id`, `crew_api_chat_rows.listed`);
+    without the parameter the answer is unchanged.
     The page's attempts run through `transcript_snapshot.read_consistent_transcript`
     under its `PAGE` rules (see `history.md`, Consistent transcript snapshot);
   - `resume` — resume from History (the request-free core
