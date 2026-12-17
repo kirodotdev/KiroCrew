@@ -20,7 +20,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
 | [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner and apps | preview |
 | [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
-| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Planned | stable |
+| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Available now: owner and apps | preview |
 | [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner and apps | preview |
 | [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner and apps | preview |
 | [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner and apps | preview |
@@ -66,7 +66,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
-| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Planned | stable |
+| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
 
@@ -89,7 +89,9 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/artifacts/{artifact_id}/comments`](owner-artifacts.md#get-v1crewownerartifactsartifact_idcomments) | An artifact's comments (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/connectors`](owner-connectors.md#get-v1crewownerconnectors) | List consented connectors | Planned | stable |
 | [`GET /v1/crew/owner/connectors/{client_id}`](owner-connectors.md#get-v1crewownerconnectorsclient_id) | Read a connector's manifest and hash | Planned | stable |
 | [`GET /v1/crew/owner/bundles`](owner-bundles.md#get-v1crewownerbundles) | List capability bundles that came from apps | Planned | stable |

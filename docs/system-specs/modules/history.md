@@ -704,7 +704,11 @@ it only while the slot it was read for is still active. A switch, closing the
 active chat, a `slot_clear` (`/clear`) for it, and a resume once the server accepts
 it cancel the page in flight; a resume that then does not take the view costs one
 re-requested page. A new chat leaves it running: the page is for another chat and
-is dropped, and that chat is entered again only through a switch or a resume. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages, the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
+is dropped, and that chat is entered again only through a switch or a resume.
+Both older-page thunks give the read `OLDER_PAGE_DEADLINE_MS` (`store/chat/paging.ts`),
+the wait for a free read included: a read that has not answered by then fails like
+any refused page (the retry state, and a jump to an older message ends with the
+load-failed notice), so a stalled connection cannot leave the page loading for good. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages, the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
 mode, so a restricted transcript is cached and paged like any other.
 
 ### Warm task brief rows
@@ -1332,7 +1336,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
 `all_workspaces` opts out), exclude incognito/temporary sessions (canonical
 `INCOGNITO_MEMORY_MODES` in `history_derivation.py`), and redact their output:
 
-- `search_chat_history` — keyword lookup over past transcripts (ranked snippets). A text match's snippet comes from the rows `get_chat_session` returns (`RECALL_ROLES`: user, assistant and inject, so a `/note` breadcrumb or a prompt delivered into the chat gives one), never from a tool or system row. When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier. `after` and `before` are days in the default zone, the one the `[CURRENT DATE]` line names (`get_local_tz`: the configured `timezone`, else the host's, else UTC): `after` keeps sessions modified from that day's midnight there, `before` those modified before it.
+- `search_chat_history` — keyword lookup over past transcripts (ranked snippets). A text match's snippet comes from the rows `get_chat_session` returns (`REPLAY_ROLES`: user, assistant and inject, so a `/note` breadcrumb or a prompt delivered into the chat gives one, and each sub-agent report and wake that opened a turn; one steered into a running turn is left out, `context_assembly.replay.is_steered_wake`), never from a tool or system row. When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier. `after` and `before` are days in the default zone, the one the `[CURRENT DATE]` line names (`get_local_tz`: the configured `timezone`, else the host's, else UTC): `after` keeps sessions modified from that day's midnight there, `before` those modified before it.
 - `get_chat_session` — read one full transcript by `session_key`. With `tool_call_id` it reads the
   session's tab chain through the `list_sessions` log (`_chain_log`), which marks that log's chain
   index stale first: the rebuild stats every transcript and re-reads the metadata line only of
@@ -3593,10 +3597,10 @@ the loop would read and decode the whole transcript. Both go through one counter
 
 1. A key inside its retry deadline is not counted: `retry_eligible` would
    refuse its pass anyway. This is what stops a backed-off chat counting every
-   turn after a restart, before `_prefs_offset` is read back. Both callers
-   check the deadline on the loop first (one metadata read) and schedule no task
-   for such a key; the worker thread checks again for a deadline armed between
-   that check and the count.
+   turn after a restart, before `_prefs_offset` is read back. The worker thread
+   reads the deadline (one metadata read) before it counts. The idle sweep reads it
+   first in its own stat thread and starts no count for such a key; the count's
+   check catches a deadline armed between the two.
 2. Otherwise `ConversationLog._count_messages(key, hold_writer_lock=False)` gives
    the exact count. A warm message-cache entry, or the count stored in the
    transcript's `.msg-count` sidecar while its size and mtime still match,
@@ -3613,7 +3617,13 @@ and on a slow disk one stat can hold the loop. The turn-end check and the sessio
 check (`consolidate_session`) read the memory write switch in a worker thread before
 they read the transcript, and the pass reads its settings (the write and lesson
 switches; the deferral, selection, routing, tier, origin and lesson-dedup modes; the
-extraction guidance; the shared-access list) in worker threads too.
+extraction guidance; the shared-access list) in worker threads too. Nor do they stat
+the transcript on the loop. The idle sweep stats the keys one sweep examines (their
+stamp and retry deadline) in one worker thread (`_idle_sweep`). The session-end check
+reads the transcript's existence and deadline in its eligibility thread
+(`_session_end_eligibility`). The `retry_eligible` checks after a count, inside
+`_consolidate` and in the manual trigger (`POST /api/memory/consolidate`) run in a worker
+thread as well.
 
 `_read_messages_locked`, which every `_read_messages` caller shares (the
 consolidation pass's off-loop snapshot among them), reads one
@@ -3622,8 +3632,9 @@ the same pieces a whole-file `splitlines()` gives. A single whole-file `read()`
 or `splitlines()` holds the GIL for the whole file, so it froze the loop even
 from a worker thread (0.67 s on a 400 MB transcript).
 
-One count runs per transcript file at a time, claimed by file name like `_busy`,
-so two spellings of one key share the claim. The thread future is shielded: a
+One count runs per transcript file at a time. The claim is matched like `_busy`, from
+the keys' possible file stems (`_count_in_flight`) without touching the disk, so two
+spellings of one key share the claim. The thread future is shielded: a
 cancelled caller cannot stop the read, so the claim is kept until the thread
 finishes. A turn that ends while a count runs starts nothing, because the next
 turn's count includes its rows and the idle and session-end passes extract from
@@ -3631,8 +3642,8 @@ the same tail. After the count, the busy check is repeated (an idle or
 session-end pass may have claimed the transcript meanwhile), then the
 `retry_eligible` check with the counted total, and the pass runs inside the same
 task. The idle sweep schedules a count only for a key past its throttle, not busy
-and outside its retry deadline, so a key in backoff costs one metadata read and no
-count. `_prefs_offset` advances to the count the pass prompted (`PrefsWindow.end`)
+and outside its retry deadline, so a key in backoff costs one metadata read in a
+worker thread and no count. `_prefs_offset` advances to the count the pass prompted (`PrefsWindow.end`)
 only when the prefs pass completes without a refusal, raise or cancellation. A prefs pass whose turn came
 back with no reply or an unparseable one, or could not be dispatched, returns
 `_CONSOLIDATION_EMPTY`; a parsed `{}` is a completed pass with nothing to write,

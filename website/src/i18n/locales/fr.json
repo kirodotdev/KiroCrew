@@ -7540,6 +7540,18 @@
       "conductor_mode_ms_hide_hint": "Masquer « {{t}} » de cette liste",
       "conductor_mode_ms_hidden": "Masqués : {{n}}",
       "conductor_mode_ms_restore": "Afficher à nouveau",
+      "conductor_mode_ms_sort_label": "Trier les jalons",
+      "conductor_mode_ms_sort_auto": "Ouverts par début, terminés par fin",
+      "conductor_mode_ms_sort_started_oldest": "Début (plus anciens)",
+      "conductor_mode_ms_sort_started_newest": "Début (plus récents)",
+      "conductor_mode_ms_sort_updated_newest": "Mise à jour (plus récents)",
+      "conductor_mode_ms_sort_updated_oldest": "Mise à jour (plus anciens)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "Rechercher des jalons",
+      "conductor_mode_ms_search_placeholder": "Rechercher des jalons…",
+      "conductor_mode_ms_search_none": "Aucun jalon ne correspond.",
+      "conductor_mode_ms_search_count": "Jalons · {{shown}} sur {{total}} affichés",
       "conductor_mode_recap_wait": "{{names}} t’attendent",
       "conductor_mode_recap_wait_one": "{{names}} t’attend",
       "conductor_mode_recap_stuck_one": "{{names}} est bloqué",
@@ -8485,6 +8497,7 @@
       "default_colour": "Couleur par défaut",
       "delete": "Supprimer",
       "delete_connector": "Supprimer le connecteur",
+      "delete_stroke": "Supprimer le tracé",
       "dismiss": "Ignorer",
       "edge_white": "Blanc (par défaut)",
       "shadow": "Ombre",
@@ -8594,6 +8607,7 @@
       "tool_diamond": "Losange",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Main",
+      "tool_pen": "Stylo",
       "tool_rect": "Rectangle",
       "tool_section": "Section",
       "tool_select": "Sélection",
@@ -10706,7 +10720,12 @@
         "chip_stopped_many": "{{count}} agents arrêtés",
         "chip_stopped_other": "{{count}} agents arrêtés",
         "state_some_failed": "Échecs partiels",
-        "state_partial": "Livré en partie"
+        "state_partial": "Livré en partie",
+        "no_final_reply": "Pas de réponse finale",
+        "chip_no_final_reply_one": "{{count}} agent terminé sans réponse finale",
+        "chip_no_final_reply_many": "{{count}} agents terminés sans réponse finale",
+        "chip_no_final_reply_other": "{{count}} agents terminés sans réponse finale",
+        "state_some_no_final_reply": "Certains sans réponse finale"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "connexion instable — nouvelle tentative…",
@@ -10853,13 +10872,6 @@
         "not_counted": "Hors décompte : {{n}}",
         "untracked": "Certains serveurs ne sont pas suivis",
         "list_label": "Serveurs MCP de cette session"
-      },
-      "turnClock": {
-        "running_for": "En cours depuis {{elapsed}}",
-        "notify_offer": "M’avertir à la fin",
-        "notify_offer_hint": "Affiche une notification de bureau quand une discussion se termine pendant que tu n’es pas sur cette fenêtre.",
-        "dismiss_offer": "Ne plus proposer",
-        "load_failed": "La durée d’exécution n’a pas pu se charger. Vérifie la connexion à la passerelle, puis réessaie."
       },
       "taskProgressBar": {
         "all_tasks_complete": "Toutes les tâches sont terminées",
@@ -11209,7 +11221,9 @@
         "events_count_other": "{{n}} événements"
       },
       "unreadMark": {
-        "unread": "Non lu"
+        "unread": "Non lu",
+        "mark_unread_from_here": "Marquer comme non lu à partir d’ici",
+        "only_in_this_tab": "Uniquement dans cet onglet"
       },
       "pins": {
         "pinned_messages": "Messages épinglés",
@@ -12126,7 +12140,6 @@
       "tool_status_loaded": "Chargée cette session",
       "type_to_filter": "Tapez pour filtrer…",
       "unknown_error": "erreur inconnue",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Échec du téléversement — vérifie le type et la taille du fichier (max 50 Mo)",
       "upload_failed_error": "Échec du téléversement : {{error}}",
       "what_can_i_do_for_you": "Que puis-je faire pour vous ?",
       "worktree_creation_returned_no_path": "La création du worktree n’a renvoyé aucun chemin",
@@ -12213,7 +12226,11 @@
       "fork_point_forked_into": "Dérivé vers",
       "fork_point_continued_in": "Messages suivants dérivés vers",
       "fork_point_show_all": "Tout afficher",
-      "fork_point_open": "Ouvrir {{name}}"
+      "fork_point_open": "Ouvrir {{name}}",
+      "external_prefill_body": "Ce prompt a été prérempli à partir d'un lien externe. Confirme que tu as vérifié son contenu avant de l'envoyer.",
+      "external_prefill_close": "Fermer",
+      "external_prefill_submit": "Envoyer",
+      "external_prefill_title": "Vérifie ce prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Paramètres de session…",
@@ -13582,9 +13599,12 @@
         "bot_chat_app_tools_desc": "Les apps que tu autorises ajoutent leurs outils au chat d’un Bot, et chaque appel suit le réglage d’approbation du Bot. Décoche un Bot sur la page de l’app pour l’arrêter.",
         "crew_reply_status": "État des exécutants sous la réponse",
         "crew_reply_status_desc": "Une ligne sous la dernière réponse d’un conductor indique ce que font ses exécutants. Un clic ouvre Exécutants.",
-        "crew_api_data": "Lire les pages par la Crew API",
-        "crew_api_data_desc": "La liste des versions d'un artefact est lue par la Crew API. Elle montre les mêmes versions qu'avant. Désactivé : chaque page lit comme aujourd'hui.",
+        "crew_api_data": "Artefacts via la Crew API",
+        "crew_api_data_desc": "Concerne : la liste des artefacts, la liste des versions d'un artefact et ses commentaires. Désactive-le si l'une de ces pages ne se charge pas.",
         "kas_subagents_permissions": "Un sous-agent exécute sans approbation seulement ce que son chat exécute sans approbation. Une liste denyByDefault s’applique toujours, même si le shell est préapprouvé.",
+        "kas_background_jobs": "Tâches de fond KAS",
+        "kas_background_jobs_desc": "Dans tes propres chats KAS, une longue commande passe en arrière-plan et le chat continue. Quand elle se termine, l’agent lit le résultat et répond.",
+        "kas_background_jobs_cost": "Chaque tâche qui se termine lance un tour, qui consomme des crédits.",
         "chat_runtime_sharing_harness_desc": "Activé : les nouveaux chats sur ce harness partagent un programme en arrière-plan. Désactivé : chaque chat lance le sien.",
         "conductor_worker_guidance": "Consignes pour les workers des chats conductor",
         "conductor_worker_guidance_desc": "Un chat conductor suit conductor.md dans {{rulesGlobal}} ou {{rulesProject}} de l’espace de travail, et peut donner à un worker des notes de {{global}} ou {{project}} de l’espace de travail. Le conductor en choisit un par tâche d’après sa description. Les fichiers ajoutent seulement des notes, jamais d’outils ni d’accès.",
@@ -15382,6 +15402,9 @@
         "include_agent_templates_hint": "Les clés et mots de passe de leurs réglages d'outils sont vidés, renseigne-les après l'import. Tout ce qui figure dans une commande ou une adresse web est copié tel quel.",
         "archive_agent_templates": "Modèles d'agent de ce fichier. Coche ceux à ajouter ici.",
         "archive_agent_template_exists": "Déjà installé",
+        "archive_agent_template_declares": "Cocher ce modèle ajoute ces réglages. Au démarrage de cet agent, ils peuvent exécuter des commandes sur cet ordinateur et laisser des outils s’exécuter sans demander.",
+        "archive_agent_template_declares_omitted": "Les réglages de ce modèle ne sont pas affichés ici. Lis agents/{{name}}.json dans ce fichier avant de le cocher.",
+        "archive_agent_template_declares_none": "N’ajoute aucun serveur MCP, aucun hook ni aucune approbation d’outil.",
         "import_agent_templates_installed": "Modèles d'agent installés : {{names}}",
         "import_agent_templates_skipped": "Ces modèles d'agent n'ont pas été installés : {{names}}",
         "agent_template_skip_exists": "déjà installé",
@@ -20825,6 +20848,37 @@
       "unassigned": "Non attribuée"
     },
     "membersPage": {
+      "bot_channels_trust_holds": "Les messages Slack n’atteindront pas ce Bot tant que son chat fait confiance à tous les outils. Désactive {{trust}} dans les réglages pour les laisser passer.",
+      "bot_channels_open_settings": "Ouvrir les réglages",
+      "bot_channels_create_app": "Créer l’app {{channel}}",
+      "bot_channels_create_app_body": "Pas encore d’app {{channel}} pour ce Bot ? Crée-la avec les réglages nécessaires déjà remplis, installe-la dans ton espace de travail, puis copie ses deux jetons ci-dessous.",
+      "bot_channels_title": "Canaux",
+      "bot_channels_slack": "Slack",
+      "bot_channels_connect": "Connecter {{channel}}",
+      "bot_channels_restart_caption": "Les modifications prennent effet au redémarrage de {{productName}}.",
+      "bot_channels_status_connected": "Connecté",
+      "bot_channels_status_restart": "Redémarre {{productName}} pour connecter",
+      "bot_channels_status_denied": "Désactivé par la politique de canaux de ton organisation",
+      "bot_channels_status_hand": "Configuré dans config.json",
+      "bot_channels_load_error": "Impossible de charger les canaux de ce Bot.",
+      "bot_channels_dialog_add": "Connecter {{name}} à {{channel}}",
+      "bot_channels_dialog_edit": "Connexion {{channel}}",
+      "bot_channels_bot_token": "Jeton du Bot",
+      "bot_channels_app_token": "Jeton de l’application",
+      "bot_channels_token_kept": "Enregistré. Laisse vide pour le garder.",
+      "bot_channels_senders": "Qui il écoute",
+      "bot_channels_senders_hint": "ID de membres Slack, séparés par des virgules. Mets seulement ton ID pour qu’il n’écoute que toi. Pour copier un ID de membre dans Slack, clique sur une photo de profil, ouvre Profile, clique sur le menu à trois points More et choisis Copy member ID.",
+      "bot_channels_save": "Enregistrer",
+      "bot_channels_cancel": "Annuler",
+      "bot_channels_remove": "Supprimer la connexion",
+      "bot_channels_remove_title": "Supprimer la connexion {{channel}} ?",
+      "bot_channels_remove_body": "{{name}} n’écoute plus {{channel}} après le redémarrage de {{productName}}. Ses jetons enregistrés restent dans {{settings}} > {{secrets}}, où tu peux les supprimer.",
+      "bot_channels_save_error": "Impossible d’enregistrer la connexion",
+      "bot_channels_err_local": "Configure-le sur l’ordinateur qui exécute {{productName}}.",
+      "bot_channels_err_bot_token": "Le jeton du bot commence par xoxb-.",
+      "bot_channels_err_app_token": "Le jeton de l’application commence par xapp-.",
+      "bot_channels_err_senders": "Ajoute au moins un ID de membre Slack, par exemple U0123ABC.",
+      "bot_channels_err_generic": "Un problème est survenu. Réessaie.",
       "drawer_delegated_working": "Tâches déléguées en cours",
       "details": "Détails",
       "edit_member": "Modifier le Bot",
@@ -22207,6 +22261,9 @@
       "too_many_pixels": "{{name}} fait {{width}} × {{height}} pixels, au-delà de la limite de {{max}} mégapixels pour convertir une photo HEIC ici. Exporte un JPEG plus petit et joins plutôt ce fichier.",
       "convert_failed": "Ce navigateur n'a pas pu convertir {{name}} en JPEG. Recharge la page et réessaie, ou exporte-la en JPEG et joins plutôt ce fichier.",
       "cannot_fit": "Impossible de réduire {{name}} sous {{max}} en JPEG. Exporte un JPEG plus petit et joins plutôt ce fichier."
+    },
+    "composerUpload": {
+      "unreadable": "Enregistre une copie de {{name}} sur cet appareil, puis joins-la à nouveau. Le navigateur n'a pas pu le lire, comme avec un fichier d'un autre profil ou d'une autre app, ou un fichier cloud pas encore téléchargé."
     },
     "tz": {
       "local_zone_caption": "Heure locale · {{zone}}"

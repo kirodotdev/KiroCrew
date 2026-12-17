@@ -27,6 +27,7 @@ DELETE /api/deploy/profiles/{name}
 DELETE /api/gateway/live-target/removal-lease
 DELETE /api/knowledge/items/{id}
 DELETE /api/mcp/servers/{name}
+DELETE /api/members/{slug}/channels/{kind}
 DELETE /api/members/{slug}/dashboard/template
 DELETE /api/members/{slug}/goals/items/{goal_id}
 DELETE /api/members/{slug}/goals/key-results/{kr_id}
@@ -40,6 +41,7 @@ DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/owner/grants/{grant_id}
+DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
 GET /api/agent-panel/dashboard/fields
@@ -609,6 +611,7 @@ POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/files
 POST /v1/responses
 POST /v1/responses/{response_id}/cancel
 PUT /api/agents/b64/{name_b64}/capabilities
@@ -633,6 +636,7 @@ PUT /api/deploy/profiles/{name}
 PUT /api/gateway/live-target/removal-lease
 PUT /api/lessons/trigger
 PUT /api/mcp/servers/{name}
+PUT /api/members/{slug}/channels/{kind}
 PUT /api/members/{slug}/goals/key-results
 PUT /api/members/{slug}/goals/long-term
 PUT /api/members/{slug}/goals/schedules

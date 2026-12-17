@@ -23,7 +23,7 @@ import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
-import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, useBackgroundTaskForToolCall } from './backgroundTasksData'
+import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
 import { focusTaskOutput } from './taskFocus'
 
 const SLOT = 'chat-1'
@@ -55,6 +55,13 @@ function mount(ui: React.ReactElement, withSubagent = false, client = new QueryC
 
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
 
+/** The announced wake turn's reason, with the list read that fills it. */
+function WakeProbe() {
+  useBackgroundTasks(SLOT)
+  const live = useLiveWakeTurn(SLOT)
+  return <span data-testid="wake-probe">{live?.origin.reason ?? 'none'}</span>
+}
+
 /** What a tool row reads: the cached task for its call, with no read of its own. */
 function ToolJobProbe() {
   const { task } = useBackgroundTaskForToolCall(SLOT, 'toolu_1')
@@ -73,6 +80,7 @@ describe('ActivityDock', () => {
   afterEach(() => {
     vi.useRealTimers()
     localStorage.clear()
+    clearWakeTurn(SLOT)
   })
 
   it('with the preview off reads nothing and draws the dock as main does', async () => {
@@ -233,6 +241,120 @@ describe('ActivityDock', () => {
     expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
   })
 
+  it('Stop all stops a wake turn announced by background_wake_turn before it has a reply', async () => {
+    // The retest sequence: a person's turn starts two jobs and ends; the short
+    // job ends and the agent's turn runs a foreground command with no reply
+    // segment yet, only reasoning and a tool row.
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' }),
+      rec({ id: 'toolu_20', tool_call_id: 'toolu_20', description: 'sleep 20', status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }),
+    ]))
+    const client = new QueryClient()
+    const messages = [
+      { role: 'user', content: 'start two jobs', cls: '', ts: 't-prompt' },
+      // The person's reply, before its footer (`turn_stats`) is stamped.
+      { role: 'assistant', content: 'started', cls: '', ts: 't-started' },
+      { role: 'thinking', content: 'The 20 second job ended.', cls: '' },
+      { role: 'tool', content: 'Run 300-second sleep in foreground', cls: '', meta: { tool_call_id: 'toolu_fg' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    // No reply segment yet, and no announcement: nothing says it is the agent's turn.
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_20' }, messages.slice(0, 2) as never) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).toContain('Stop all tasks and the answer')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
+    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_keep')
+    // The turn ends: the announcement no longer counts.
+    act(() => { clearWakeTurn(SLOT) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+  })
+
+  it('does not stop a person\'s turn that took over from a wake turn that ended with no reply', async () => {
+    // The wake turn wrote only a tool row and ended; the person's message,
+    // parked while it ran, drained into the next turn with no `chat_done`.
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' })]))
+    const client = new QueryClient()
+    const before = [
+      { role: 'user', content: 'start a job', cls: '', ts: 't1' },
+      { role: 'assistant', content: 'started', cls: '', ts: 't2', meta: { turn_stats: { credits: 0.2 } } },
+    ]
+    const messages = [
+      ...before,
+      { role: 'tool', content: 'Run a denied command', cls: '', ts: 't3', meta: { tool_call_id: 'toolu_denied' } },
+      { role: 'user', content: 'what is the status?', cls: '', ts: 't4', meta: { queuedEntryId: 'q1' } },
+      { role: 'tool', content: 'Read the log', cls: '', ts: 't5', meta: { tool_call_id: 'toolu_mine' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, before as never) })
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn_end', { slot: SLOT }) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_keep')
+    expect(api.stopChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('reads why the announced turn began once the task list loads after it', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    const client = new QueryClient()
+    // The announcement comes before the chat's task list was read.
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, []) })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<WakeProbe />, false, client)
+    await flush()
+    // The task still runs: this is a check-in, not the task's end.
+    expect(screen.getByTestId('wake-probe').textContent).toBe('check_in')
+  })
+
+  it('drops an announcement on reconnect, when its end message may have been lost', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' })]))
+    const client = new QueryClient()
+    const before = [
+      { role: 'user', content: 'start a job', cls: '', ts: 't1' },
+      { role: 'assistant', content: 'started', cls: '', ts: 't2', meta: { turn_stats: { credits: 0.2 } } },
+    ]
+    const messages = [
+      ...before,
+      { role: 'tool', content: 'Run a denied command', cls: '', ts: 't3', meta: { tool_call_id: 'toolu_denied' } },
+      { role: 'user', content: 'what is the status?', cls: '', ts: 't4', meta: { queuedEntryId: 'q1' } },
+      { role: 'tool', content: 'Read the log', cls: '', ts: 't5', meta: { tool_call_id: 'toolu_mine' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, before as never) })
+    // The socket dropped; the end message went with it. The reconnect re-reads.
+    act(() => { refetchAllBackgroundTasks(client) })
+    await flush()
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+  })
+
+  it('offers Stop all for an announced wake turn when no job is left to stop', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }),
+    ]))
+    const client = new QueryClient()
+    const messages = [
+      { role: 'user', content: 'start a job', cls: '' },
+      { role: 'assistant', content: 'started', cls: '', meta: { turn_stats: { credits: 0.2 } } },
+      { role: 'tool', content: 'Run 300-second sleep in foreground', cls: '', meta: { tool_call_id: 'toolu_fg' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, messages.slice(0, 2) as never) })
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
+  })
+
   it('Stop all also stops a cancellable sub-agent job that only the chip lists', async () => {
     localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([
@@ -317,6 +439,7 @@ describe('BackgroundTasksPanel', () => {
   afterEach(() => {
     vi.useRealTimers()
     localStorage.clear()
+    clearWakeTurn(SLOT)
   })
 
   it('groups Running and Ended and names who stopped a task', async () => {

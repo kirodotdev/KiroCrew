@@ -34,6 +34,7 @@ from e2e.crew_api_contract_spec import (
     Case,
     Operation,
     Reply,
+    multipart_body,
 )
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -435,6 +436,23 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def owner_file(self) -> str:
+        """The id of a text file the owner uploaded."""
+        content_type, body = multipart_body(
+            {"purpose": "user_data", "file": ("notes.txt", b"contract notes", "text/plain")}
+        )
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/files",
+                headers={"Authorization": f"Bearer {self._owner}", "Content-Type": content_type},
+                body=body,
+            ),
+            201,
+            "POST /v1/files",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(
@@ -611,7 +629,9 @@ class Gateway:
         if credential is not None:
             headers["Authorization"] = f"Bearer {credential}"
         body = None
-        if case.json is not NO_BODY:
+        if case.multipart is not None:
+            headers["Content-Type"], body = multipart_body(case.multipart)
+        elif case.json is not NO_BODY:
             payload = case.json(self) if callable(case.json) else case.json
             body = json.dumps(payload).encode()
             headers["Content-Type"] = JSON

@@ -13,7 +13,7 @@
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["claude-user"],
       "crew_tool_bytes_ceiling": 40000,
-      "note": "claude-agent-acp 0.113.0 (agent SDK 0.3.331) sends none of Crew's tool specs on a model request: the largest request to the loopback model carried 13 tools (35967 bytes) and 0 bytes of Crew's: they are deferred, as on 0.107.0 (agent SDK 0.3.323) and 0.100.0 (agent SDK 0.3.316), which deferred them behind ToolSearch in the same setup. 0.94.0 (agent SDK 0.3.303) sent them in full, about 127 KB. Re-measure on the bump."
+      "note": "claude-agent-acp 0.115.0 (agent SDK 0.3.333) sends none of Crew's tool specs on a model request: the largest request to the loopback model carried 13 tools (35952 bytes) and 0 bytes of Crew's: they are deferred, as on 0.113.0 (agent SDK 0.3.331, 13 tools, 35967 bytes), 0.107.0 (agent SDK 0.3.323) and 0.100.0 (agent SDK 0.3.316), which deferred them behind ToolSearch in the same setup. 0.94.0 (agent SDK 0.3.303) sent them in full, about 127 KB. Re-measure on the bump."
     },
     "codex": {
       "literal": "Y",

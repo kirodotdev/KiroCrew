@@ -43,6 +43,9 @@ from kiro_crew.config.loader import (  # noqa: F401
 from kiro_crew.config.sections_defaults import (  # noqa: F401
     DEFAULT_SEARCH_SCAN_WINDOW as SEARCH_SCAN_WINDOW,
 )
+
+# Bound for mcp_core_parts/history.py, as the history_search names below are.
+from kiro_crew.context_assembly.replay import is_steered_wake  # noqa: F401
 from kiro_crew.context_management import summarize_result
 from kiro_crew.dashboard.origin import dashboard_socket_path  # noqa: F401
 from kiro_crew.history import (  # noqa: F401

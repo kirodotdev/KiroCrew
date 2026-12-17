@@ -79,6 +79,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _MANIFEST_READ_LIMIT,
     _MAX_ARCHIVE_BYTES,
     _MAX_ARCHIVE_MEMBERS,
+    _WINDOWS_UNWRITABLE_CHARS,
     DB_COPIED,
     DB_NOT_A_DATABASE,
     DB_UNSAFE_SOURCE,
@@ -106,6 +107,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _make_staging_copy_writable,
     _manifest_components,
     _most,
+    _ntfs_case_key,
     _print_manifest,
     _rebuildable_root,
     _recorded_skips,
@@ -122,6 +124,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _staging_ignore,
     _staging_is_pinned,
     _terminal_safe,
+    _windows_cannot_write,
     archive_byte_bound,
 )
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports

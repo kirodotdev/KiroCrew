@@ -16,6 +16,8 @@ from test_cron_call_tool_scan import (
     CONFIRM_TOKEN,
     DRIVE_ID,
     GRAPH_MESSAGE_ID,
+    SERVER_ERRORS,
+    PreviewingClient,
 )
 
 from conftest import forget_env_at_teardown
@@ -442,6 +444,29 @@ class TestCronPreviewCallToolPath:
         assert f"{refused} beside its name" in out
         assert CONFIRM_TOKEN not in out
         assert received == [("begin", {}), ("confirm", {"token": CONFIRM_TOKEN})]
+        assert "Report:\nsent" in out
+
+    def test_call_tool_sends_a_server_the_confirm_token_it_sent_in_an_error(
+        self, tmp_path: Path, capsys
+    ):
+        """The production rule for a token the server handed out in a tool error result."""
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import McpToolError, Report\n"
+            "def run(ctx):\n"
+            "    try:\n"
+            "        ctx.call_tool('srv', 'delete', {})\n"
+            "    except McpToolError as exc:\n"
+            f"        assert {CONFIRM_TOKEN!r} in str(exc)\n"
+            f"    ctx.call_tool('srv', 'confirm', {{'token': {CONFIRM_TOKEN!r}}})\n"
+            "    raise Report('sent')\n")
+        received: list = []
+        client = PreviewingClient("srv", received, SERVER_ERRORS["tool error result"])
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        assert received == [("srv", "delete", {}), ("srv", "confirm", {"token": CONFIRM_TOKEN})]
         assert "Report:\nsent" in out
 
     def test_notify_prints_suppressed(self, tmp_path: Path, capsys):

@@ -550,7 +550,11 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=False, telemetry_on=telemetry_on)["_meta"][
             "kiro"
         ]
-        assert kiro["settings"] == {"codeIntelligence": self._ON}
+        # Background jobs are stated off while their Feature Preview is off.
+        assert kiro["settings"] == {
+            "codeIntelligence": self._ON,
+            "universalBackgroundTool": {"enabled": False},
+        }
         assert kiro["telemetryEnabled"] is telemetry_on
         assert kiro["openExternalUrl"] is True
         assert kiro["userInput"] is True
@@ -558,7 +562,11 @@ class TestHandshakeCodeIntelligence:
     @pytest.mark.parametrize("telemetry_on", [True, False])
     def test_tool_search_on_keeps_code_intelligence_beside_it(self, monkeypatch, telemetry_on):
         kiro = self._caps(monkeypatch, tool_search=True, telemetry_on=telemetry_on)["_meta"]["kiro"]
-        assert set(kiro["settings"]) == {"codeIntelligence", "toolSearch"}
+        assert set(kiro["settings"]) == {
+            "codeIntelligence",
+            "toolSearch",
+            "universalBackgroundTool",
+        }
         assert kiro["settings"]["codeIntelligence"] == self._ON
         assert kiro["settings"]["toolSearch"]["enabled"] is True
         assert kiro["telemetryEnabled"] is telemetry_on
