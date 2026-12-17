@@ -558,6 +558,56 @@ def _doctor_running_version(port: int, issues: list[str]) -> None:
         issues.append("gateway restart needed (running version differs from on-disk)")
 
 
+def _doctor_relay_key_set(port: int, issues: list[str]) -> None:
+    """The ``relay keys:`` row, only while the gateway cannot fetch its relay issuer's key set.
+
+    The gateway checks each relayed request's access token against the key set its
+    issuer publishes, and refuses the request when it holds no key for it. Its own
+    machine keeps working, so the gateway looks healthy here; this row reads the
+    owner ``/api/tunnel/status`` and, while it carries ``access_check``, names the
+    URL the gateway failed to reach and the egress it needs. Silent otherwise,
+    including when the read fails or the gateway hosts no relay.
+    """
+    # In-function: a family binds no project module at module scope (the facade rule).
+    from urllib.parse import urlsplit
+
+    from kiro_crew.cli_server import _owner_get
+
+    data = _owner_get(port, "tunnel/status", operation="gateway_tunnel_status")
+    check = data.get("access_check") if data else None
+    url = check.get("key_set_url") if isinstance(check, dict) else None
+    if not isinstance(url, str) or not url:
+        return
+    error = check.get("key_set_error") if isinstance(check, dict) else None
+    host = urlsplit(url).hostname or url
+    print(f"  relay keys:  ❌ cannot fetch {url} ({error or 'unknown error'})")
+    if isinstance(error, str) and "Timeout" in error:
+        # A path that drops or stalls traffic ends in the fetch's own deadline, so the
+        # refused request waits that long first: a slow first request after idle.
+        from kiro_crew.relay_client.access_token import KEY_SET_FETCH_TIMEOUT_SECONDS
+
+        print(
+            f"{render._INDENT}The fetch gave up after {KEY_SET_FETCH_TIMEOUT_SECONDS:g} s:"
+            " the path to it drops or stalls traffic."
+        )
+    if isinstance(check, dict) and check.get("key_set_ever_fetched") is True:
+        # Keys an earlier fetch returned are still held, so only a token signed
+        # by a key the Crew does not hold yet is refused.
+        print(
+            f"{render._INDENT}Requests signed by a key this Crew does not hold yet are"
+            " refused until it can; local use works."
+        )
+    else:
+        print(
+            f"{render._INDENT}Requests through the relay are refused until it can; local use works."
+        )
+    print(
+        f"{render._INDENT}Fix: allow outbound HTTPS (443) from where this Crew runs to"
+        f" {host} by name, or through the proxy named in HTTPS_PROXY"
+    )
+    issues.append(f"relay issuer key set unreachable ({host})")
+
+
 def _bundle_version_alignment() -> str:
     """The ``version_alignment:`` line ``kirocrew doctor --bundle`` puts in ``versions.txt``.
 
@@ -652,6 +702,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
 
         if gateway_up:
             _doctor_running_version(_port, issues)
+            _doctor_relay_key_set(_port, issues)
 
         _doctor_remote_access_hint(_port)
 

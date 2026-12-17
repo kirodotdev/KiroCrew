@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import extras
 from kiro_crew.dashboard import memory_index_install as mii
 from kiro_crew.memory_index import store_index
 
@@ -206,7 +207,9 @@ def test_pip_installs_the_extras_pin_from_wheels_in_the_sandbox(monkeypatch) -> 
     )
     assert seen["mode"] == "standard"
     assert seen["env"] == {"PATH": "/usr/bin"}
-    assert "usearch>=2.26.6,<3" in seen["argv"]
+    # Only wheels pinned by sha256 in the memory-index hash lock are installed.
+    assert "--require-hashes" in seen["argv"] and "--no-deps" in seen["argv"]
+    assert str(extras.ACCELERATOR_LOCKS_DIR / "memory-index.txt") in seen["argv"]
     assert "--only-binary=:all:" in seen["argv"]
 
 

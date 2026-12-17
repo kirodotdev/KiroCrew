@@ -34,7 +34,7 @@ from typing import Any
 
 from kiro_crew.apps.registry import minimal_env
 from kiro_crew.dashboard.handlers.memory import _ensure_pip_available, _redact_pip_stderr
-from kiro_crew.extras import requirements_for_extra
+from kiro_crew.extras import accelerator_pip_args
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_index import store_index
 from kiro_crew.platform_compat import is_bundled_interpreter, isolated_python_argv, kill_and_reap
@@ -92,9 +92,7 @@ async def _pip_install() -> str:
         return pip_err
     try:
         argv, cleanup = await wrap_argv_async(
-            isolated_python_argv(
-                "-m", "pip", "install", "-q", *requirements_for_extra(EXTRA), "--only-binary=:all:"
-            ),
+            isolated_python_argv("-m", "pip", "install", "-q", *accelerator_pip_args(EXTRA)),
             mode="standard",
             _prepare=wrap_argv,
         )
