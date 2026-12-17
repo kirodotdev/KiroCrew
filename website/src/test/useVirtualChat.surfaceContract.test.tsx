@@ -137,6 +137,7 @@ describe('useVirtualChat: return surface and callback identity', () => {
       'bottomSentinelRef',
       'contentRef',
       'estimateRowTop',
+      'farmInReach',
       'farmIsMeasured',
       'farmRecord',
       'farmRowMounted',
