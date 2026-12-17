@@ -592,6 +592,12 @@ async def _create(request: web.Request) -> web.Response:
                 state, _read_session_key(request), str(body.get("ledger_item_id") or "")
             )
         return _refusal(exc)
+    except Exception:
+        if runtime_fabric_on():  # off, the error escapes untouched, as on main
+            from kiro_crew import fabric_session_create as session_create_fabric
+
+            session_create_fabric.release_ledger_exempt(state, _read_session_key(request), "")
+        raise
     if not dry_run and isinstance(result, dict):
         # Before the first message: that starts the worker's first turn, which takes
         # the link this registers.

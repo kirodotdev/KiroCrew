@@ -159,12 +159,11 @@ def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> 
     in the window like any other create. Called by each caller of
     ``create_session`` that passes a ``ledger_item_id``, on its refusal.
     """
-    if not item_id:
-        return
     rate_key = caller_slot_key(state, caller_session_key)
-    if rate_key and _EXEMPT_TAKEN.get() == (rate_key, item_id):  # only what this create took
+    taken = _EXEMPT_TAKEN.get()  # an empty ``item_id`` names whatever this create took
+    if rate_key and taken and taken[0] == rate_key and item_id in ("", taken[1]):
         _EXEMPT_TAKEN.set(None)
-        _LEDGER_EXEMPT_USED.pop((rate_key, item_id), None)
+        _LEDGER_EXEMPT_USED.pop(taken, None)
 
 
 async def spend_create_rate(

@@ -319,9 +319,10 @@ def _windows_off_kwargs(monkeypatch, server, recorder) -> set[str]:
     return set(built[0])
 
 
+@pytest.mark.parametrize("desktop", [False, True], ids=["browser", "desktop"])
 @pytest.mark.parametrize("fabric", [False, True], ids=["fabric-off", "fabric-on"])
 def test_windows_takes_the_page_fault_reader_only_with_the_fabric_on(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, fabric: bool
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, fabric: bool, desktop: bool
 ) -> None:
     """On Windows the process page-fault deferral is the runtime fabric's; off, the
     gateway builds main's watchdog there, the PSI reader and desktop flag included."""
@@ -351,18 +352,18 @@ def test_windows_takes_the_page_fault_reader_only_with_the_fabric_on(
     monkeypatch.setattr(server, "open_dump_file", lambda: None)
     monkeypatch.setattr(server, "LoopStallWatchdog", _Recording)
     monkeypatch.setattr(server, "load_loop_stall_exit_after", lambda _e: 25)
-    monkeypatch.setattr(server, "hosted_by_desktop", lambda: False)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: desktop)
     monkeypatch.setattr(server, "register_pre_exec_stop", lambda *_a: None)
     asyncio.run(server._open_loop_watchdog({}))
     if fabric:
         off_kwargs = _windows_off_kwargs(monkeypatch, server, _Recording)
         assert built[0]["loop_major_faults"] is read_process_pagefaults_under_pressure
         assert built[0]["host_stalled"] is host_memory_stalled
-        assert built[0]["desktop_hosted"] is False
+        assert built[0]["desktop_hosted"] is desktop
         assert callable(built[0]["reasons"])
         assert "tree_hold" in built[0]
         assert set(built[0]) == {*off_kwargs, "loop_major_faults"}
     else:
         assert "loop_major_faults" not in built[0]
         assert built[0]["host_stalled"] is host_memory_stalled
-        assert built[0]["desktop_hosted"] is False
+        assert built[0]["desktop_hosted"] is desktop
