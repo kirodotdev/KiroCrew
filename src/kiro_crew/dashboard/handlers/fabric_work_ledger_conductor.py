@@ -183,7 +183,7 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
         status, payload = await _record_retrying(state, key, body, attested_caller=attested_caller)
         if status == 200:
             if action == "bind":  # a bound item needs no kept reason
-                batch.STARTS.failed.get(key, {}).pop(str(fields.get("item_id")), None)
+                batch.STARTS.forget(key, str(fields.get("item_id")))
             return ""
         if action == "decide":  # the board has no reason: keep it for retry_unbound's reply
             batch.STARTS.failed.setdefault(key, {})[str(fields.get("item_id"))] = str(

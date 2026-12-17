@@ -14,6 +14,7 @@ Nothing fails silently. A start that fails is written on its item: a failed
 item stays open with no worker, which the board summary lists as ``unbound``), and a
 failed seed files the gateway's ``blocked`` report on the bound item, which wakes the
 conductor. Items still waiting to start are counted as ``starting`` by the summary.
+When that write is refused too, the reason is kept in memory (``unfinished``).
 A gateway restart drops the queue; its items read ``unbound`` and ``work_dispatch``
 with ``retry_unbound=true`` starts them again from the stored template. Once the gateway
 is stopping the queue starts nothing more, and a start in flight that has not bound yet
@@ -322,7 +323,14 @@ class _Starts:
     def add(self, key: str, item_ids: list[str]) -> None:
         self._queued.setdefault(key, set()).update(item_ids)
         for item_id in item_ids:
-            self.failed.get(key, {}).pop(item_id, None)
+            self.forget(key, item_id)
+
+    def forget(self, key: str, item_id: str) -> None:
+        """Drop *item_id*'s kept reason, and *key*'s entry once it holds none."""
+        kept = self.failed.get(key, {})
+        kept.pop(item_id, None)
+        if not kept:
+            self.failed.pop(key, None)
 
     def done(self, key: str, item_id: str) -> None:
         held = self._queued.get(key)
@@ -350,7 +358,7 @@ def unfinished(key: str, open_ids: "set[str] | None" = None) -> dict[str, Any]:
     """
     kept = STARTS.failed.get(key, {})
     for item_id in set(kept) - (set(kept) if open_ids is None else open_ids):
-        kept.pop(item_id)
+        STARTS.forget(key, item_id)
     shown = list(kept.items())[:UNFINISHED_SHOWN]
     named = {item_id: why[:UNFINISHED_CHARS] for item_id, why in shown}
     return {"unfinished_total": len(kept), "unfinished": named} if kept else {}
