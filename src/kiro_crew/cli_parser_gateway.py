@@ -378,13 +378,20 @@ Only needed on hosts with kernel.apparmor_restrict_unprivileged_userns=1
 
 def register_kas_parser(sub: _Commands) -> None:
     # kas — Kiro Crew's own KAS engine bundle (agent.kas_bundle route).
+    from kiro_crew.cli_kas import KAS_PIN_VERSION, add_kas_parser
+
+    # The --version example names the pin itself: ``kas install`` refuses any other
+    # version without --unpinned, and ``scripts/kas_pin_bump.py`` rewrites only
+    # ``acp/kas_pin.py``. shortcut: a Linux host below glibc 2.28 runs its own pin
+    # (``host_pin_version``) and still sees this one; reading that while every CLI
+    # start builds the parser costs about 70 ms, so it waits for a lazy epilog.
     kas_parser = cli_help.add_command(
         sub,
         "kas",
-        epilog="""
+        epilog=f"""
 Examples:
   kirocrew kas install                   # latest pinned engine + Node, from agent.kas_bundle_url
-  kirocrew kas install --version 0.66.157-node22.23.4
+  kirocrew kas install --version {KAS_PIN_VERSION}
   kirocrew kas install --from ./bundle   # offline: manifest.json + artifacts in a directory
   kirocrew kas status
   kirocrew kas remove
@@ -400,8 +407,6 @@ The engine signs in through Kiro Crew's own login (dashboard → Sign in, or `ka
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    from kiro_crew.cli_kas import add_kas_parser
-
     add_kas_parser(kas_parser)
 
 
