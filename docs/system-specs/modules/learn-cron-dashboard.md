@@ -3310,6 +3310,10 @@ specified compatibility change.
   - `slot_birth_project` — where a new slot's project comes from: a create's own
     `project` (`_resolved_birth_project`), the default project, and the previous
     chat's directory a New chat carries (`dashboard.new_chat_previous_project`);
+  - `slot_assignment_preflight` — the owner create's member-assignment preflight
+    (`_check_new_slot_assignment`), asked before the mint;
+  - `slot_nest_parent` — the host owner's `parent` on a create: who may send one
+    (`_requested_nest_parent`) and which open tab it may name (`_nest_parent_refusal`);
   - `handover_drain` — the hand-over drain (`_persist_handover_tail`) and its
     lost-prompt accounting;
   - `slot_summary` — the session summary read and generate routes.
