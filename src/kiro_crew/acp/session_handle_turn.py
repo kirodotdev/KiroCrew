@@ -652,6 +652,9 @@ async def _run_turn(
         from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
 
         note_park_state(self, parkable=False)
+        from kiro_crew.acp.fabric_session_handle_reshow import install_reshow  # noqa: PLC0415
+
+        install_reshow(self)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
