@@ -258,6 +258,18 @@ class TestUpdatePlanTasksForceApproval:
         )
         assert updated.tasks[1].force_approval is False
 
+    @pytest.mark.parametrize(
+        "steps",
+        [[{"title": 123}], [{"title": "ok", "description": None}], None, "abc"],
+    )
+    def test_non_string_fields_rejected_and_run_left_untouched(self, steps: object) -> None:
+        run = Project(spec_path="s.md", spec_content="s", status="failed", task_id="r1")
+        run.tasks = [Task(index=1, title="Old", description="o")]
+        with pytest.raises(ValueError):
+            update_plan_tasks(run, steps)  # type: ignore[arg-type]
+        assert [t.title for t in run.tasks] == ["Old"]
+        assert run.status == "failed"
+
     @staticmethod
     def _chat_tasks_json(run: Project) -> list[dict]:
         ctx = plan_to_chat_context(run)

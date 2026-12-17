@@ -593,6 +593,8 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     updatable = {"planned", "cancelled", "failed"}
     if run.status not in updatable:
         raise ValueError(f"Run {run.task_id} is not in an updatable state (status={run.status})")
+    if not isinstance(tasks, list):
+        raise ValueError("steps must be a list")
     new_tasks: list[Task] = []
     existing_map = {t.index: t for t in run.tasks} if run.tasks else {}
     # The plan chat's Tasks JSON carries status_file on every step; the step
@@ -601,6 +603,8 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
+        if not isinstance(item["title"], str) or not isinstance(item.get("description", ""), str):
+            raise ValueError(f"Step {i}: title and description must be strings")
         deps = item.get("depends_on", [])
         if not isinstance(deps, list):
             deps = []
