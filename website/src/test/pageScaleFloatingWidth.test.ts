@@ -55,7 +55,7 @@ describe('floating boxes fit a 195px layout viewport (Zoom Level 200%)', () => {
       const box = boxSource(file, marker)
       for (const w of widths) expect(box).toContain(w)
       // No bare fixed width above 195px is left on the box.
-      expect(box).not.toMatch(/(?:^|[\s"'`])(?:min-)?w-\[(?:(?:19[6-9]|[2-9]\d\d|\d{4,})px|(?:1[3-9]|[2-9]\d)(?:\.\d+)?rem)\]/)
+      expect(box).not.toMatch(/(?:^|[\s"'`])(?:min-)?w-\[(?:(?:19[6-9]|[2-9]\d\d|\d{4,})px|(?:12\.[2-9]\d*|1[3-9](?:\.\d+)?|[2-9]\d(?:\.\d+)?)rem)\]/)
       expect(box).not.toMatch(/(?:^|[\s"'`])(?:min-)?w-(?:49|[5-9]\d|\d{3})(?=[\s"'`])/)
     })
   }
@@ -73,9 +73,10 @@ describe('floating boxes fit a 195px layout viewport (Zoom Level 200%)', () => {
     expect(src).toContain('left: Math.max(8, Math.min(menuRect.right - Math.min(250, window.innerWidth - 16), window.innerWidth - Math.min(250, window.innerWidth - 16) - 8))')
   })
 
-  it('the onboarding bubble wraps its action row and scrolls when the screen is short', () => {
+  it('the onboarding bubble wraps its buttons and scrolls only its text when the screen is short', () => {
     const src = readFileSync(resolve(SRC, 'components/OnboardingFlow.tsx'), 'utf8')
-    expect(src).toContain('max-h-[calc(100dvh-24px)] overflow-y-auto animate-rise')
+    expect(src).toContain('maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150)')
+    expect(src).toContain('ml-auto flex flex-wrap justify-end items-center')
     expect(src).toContain('flex flex-wrap items-center gap-y-2 mt-[18px]')
   })
 

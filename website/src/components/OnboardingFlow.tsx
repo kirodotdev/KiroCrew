@@ -881,7 +881,7 @@ export default function OnboardingFlow({
   const isLastPop = step === LAST_STEP
 
   return <OverlayPortal>
-    <div className="fixed z-[120] w-[min(288px,calc(100vw-24px))] max-h-[calc(100dvh-24px)] overflow-y-auto animate-rise" style={{ left: coords.left, top: coords.top }}>
+    <div className="fixed z-[120] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: coords.top }}>
       <div
         className="relative bg-card border border-accent p-5"
         style={{ boxShadow: RING_SHADOW, borderRadius: '0px 24px 24px 24px' }}
@@ -889,6 +889,11 @@ export default function OnboardingFlow({
         <div className="absolute" style={{ bottom: 'calc(100% + 6px)', left: -4 }}>
           <GhostWithArm />
         </div>
+        {/* Only the text scrolls, and only on a short screen (a page scaled by
+            Zoom Level is as short as ~330 CSS px): the box keeps its overhanging
+            mascot and ring, and the buttons stay in view. 150 is the card's
+            padding and border plus the action row, wrapped. */}
+        <div className="overflow-y-auto" style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}>
         <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
         <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
           {pop.navId === 'chat' && kiroSignInNeeded
@@ -899,6 +904,7 @@ export default function OnboardingFlow({
               : i18nT('components.onboardingFlow.pop_chat_body_sign_in_first'))
             : i18nT(POP_BODY_KEY[pop.navId])}
         </p>
+        </div>
         <div className="flex flex-wrap items-center gap-y-2 mt-[18px]">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (
@@ -909,7 +915,7 @@ export default function OnboardingFlow({
               />
             ))}
           </div>
-          <div className="ml-auto flex items-center gap-4">
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2">
             {/* Skip is hidden on the last popover: it finishes the flow itself,
                 so a "Skip" beside "Done" would be a second way to do what the
                 primary already does. Escape is not wired for the popovers (they
