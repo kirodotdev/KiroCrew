@@ -110,15 +110,15 @@ def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
     assert _posted(fake)[0]["blocks"] == [{"type": "markdown", "text": TABLE}]
     assert _posted(fake)[0]["text"] == TABLE_TEXT
     _call(mcp, "update_message", conversation="C1", message_id=mid, text="*x*", format="mrkdwn")
-    assert _posted(fake)[0]["blocks"] is None and _posted(fake)[0]["text"] == "*x*"
+    assert _posted(fake)[0]["blocks"] == [] and _posted(fake)[0]["text"] == "*x*"
 
 
 def test_an_edit_past_the_block_cap_goes_out_as_mrkdwn_text() -> None:
     tail = "y" * slack_md.MARKDOWN_MAX
     body = slack_md.update_body("**Done** [docs](https://d.example)\n" + tail, "markdown")
-    assert body == {"text": "*Done* <https://d.example|docs>\n" + tail}
+    assert body == {"text": "*Done* <https://d.example|docs>\n" + tail, "blocks": []}
     # mrkdwn is the caller's own text, sent as it is.
-    assert slack_md.update_body("**x**", "mrkdwn") == {"text": "**x**"}
+    assert slack_md.update_body("**x**", "mrkdwn") == {"text": "**x**", "blocks": []}
 
 
 def test_a_block_slack_refuses_is_posted_as_its_text(
@@ -190,7 +190,7 @@ def test_a_table_past_the_cap_is_posted_as_text_cut_at_rows(slack) -> None:
 
 def test_a_fence_whose_opening_line_alone_passes_the_cap_is_kept() -> None:
     text = "```" + "x" * 150
-    assert "".join(p for p, _ in slack_md.split(text, limit=100)) == text + "\n"
+    assert "".join(p for p, _ in slack_md.split(text, limit=100)) == text
 
 
 def test_the_text_fallback_is_readable_mrkdwn(slack) -> None:
@@ -256,3 +256,41 @@ def test_the_fallback_keeps_urls_and_heading_text_literal() -> None:
     assert slack_md.to_mrkdwn(md) == (
         "*SELECT * FROM users now*\n<https://x.example/?q=src/**/c|g> ~s~"
     )
+
+
+def test_a_text_only_edit_clears_the_old_blocks_even_where_slack_would_keep_them(slack) -> None:
+    fake, mcp = slack
+    mid = _call(mcp, "send_message", conversation="C1", text=TABLE)["message_id"]
+    _call(mcp, "update_message", conversation="C1", message_id=mid, text="*x*", format="mrkdwn")
+    assert _posted(fake)[0]["blocks"] == []
+
+
+def test_a_long_line_with_no_break_posts_no_empty_message() -> None:
+    parts = slack_md.split("x" * 250, limit=100)
+    assert [len(p) for p, _ in parts] == [100, 100, 50]
+
+
+def test_an_open_fence_keeps_its_trailing_blank_lines() -> None:
+    text = "```\n" + "a\n" * 60 + "\n\n"
+    body = "".join(p[len("```\n") : -len("```\n")] for p, _ in slack_md.split(text, limit=100))
+    assert body == "a\n" * 60 + "\n\n"
+
+
+def test_a_split_post_that_fails_partway_names_the_parts_already_posted(
+    slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, mcp = slack
+    real_api = fake.api
+    seen: list[int] = []
+
+    def fail_second(method: str, a: dict[str, Any]) -> dict[str, Any]:
+        if method == "chat.postMessage":
+            seen.append(1)
+            if len(seen) == 2:
+                return {"ok": False, "error": "is_archived"}
+        return real_api(method, a)
+
+    monkeypatch.setattr(fake, "api", fail_second)
+    with pytest.raises(Exception, match=r"is_archived; parts 1-1 of 3 were posted first") as err:
+        _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
+    assert len(_posted(fake)) == 1 and _posted(fake)[0]["ts"] in str(err.value)

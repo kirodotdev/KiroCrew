@@ -207,9 +207,25 @@ def _cut(text: str, limit: int) -> list[str]:
         cut = cut + 1 if cut > 0 else limit
         parts.append(text[:cut])
         text = text[cut:]
-    if text:
-        parts.append(text)
+    if text.strip():
+        parts.append(text)  # a tail of only line breaks would post an empty message
     return parts
+
+
+def _last_line(lines: list[str]) -> int:
+    """The index of the last line of *lines* that is not blank, or -1."""
+    k = len(lines) - 1
+    while k >= 0 and not lines[k].strip():
+        k -= 1
+    return k
+
+
+def _closed(fence: str) -> bool:
+    """Whether fence unit *fence* ends with its closing line (blank lines after it aside)."""
+    lines = fence.splitlines(keepends=True)
+    last = _last_line(lines)
+    marker = _FENCE.match(lines[0]).group(1)  # type: ignore[union-attr]
+    return last > 0 and _closes(lines[last], marker)
 
 
 def _refence(fence: str, limit: int) -> list[str]:
@@ -219,10 +235,9 @@ def _refence(fence: str, limit: int) -> list[str]:
     opener += "\n"
     closer = marker + "\n"
     lines = body.splitlines(keepends=True)
-    while lines and not lines[-1].strip():
-        lines.pop()  # the blank lines after the block
-    if lines and _closes(lines[-1], marker):
-        lines.pop()
+    last = _last_line(lines)
+    if last >= 0 and _closes(lines[last], marker):
+        lines = lines[:last]  # the closing line and the blank lines after it
     budget = limit - len(opener) - len(closer) - 1
     if budget < limit // 2:
         # An opener that eats half the cap would be repeated into a flood of posts.
@@ -256,8 +271,10 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
         if len(unit) <= limit:
             current = unit
             continue
-        # From here the unit is a post or posts of its own: no blank lines after it.
-        unit = unit.rstrip("\n") + "\n"
+        # From here the unit is a post or posts of its own: no blank lines after it,
+        # except in a fence left open, where they are code.
+        if kind != "fence" or _closed(unit):
+            unit = unit.rstrip("\n") + ("\n" if unit.endswith("\n") else "")
         if len(unit) <= limit:
             parts.append((unit, True))
         elif kind == "fence":
@@ -287,12 +304,12 @@ def update_body(text: str, fmt: str) -> dict[str, Any]:
     """The ``chat.update`` body that rewrites a message as *text* in *fmt*.
 
     An edit is one message, so a text over the block cap is sent as mrkdwn text.
-    A ``text`` sent with no ``blocks`` makes Slack drop the message's old blocks,
-    so a block message edited as mrkdwn shows the new text.
+    A text-only edit sends ``blocks: []``, so the message's old blocks go; Slack drops
+    them for a ``text`` with no ``blocks`` too, but the empty list says so.
     """
     md = to_markdown(text)
     if check_format(fmt) == FORMAT_MRKDWN:
-        return {"text": text}
+        return {"text": text, "blocks": []}
     if len(md) > MARKDOWN_MAX:
-        return {"text": to_mrkdwn(md)}
+        return {"text": to_mrkdwn(md), "blocks": []}
     return {"text": to_mrkdwn(md), "blocks": [{"type": "markdown", "text": md}]}

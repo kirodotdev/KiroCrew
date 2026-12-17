@@ -420,9 +420,14 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         try:
             return await api.web_call(method, **where, **body)
         except ToolError as exc:
-            if "blocks" not in body or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS:
+            if (
+                not body.get("blocks")
+                or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS
+            ):
                 raise
-            return await api.web_call(method, **where, text=body["text"])
+            # An edit clears the refused message's old blocks; a new post has none.
+            cleared = {"blocks": []} if method == "chat.update" else {}
+            return await api.web_call(method, **where, text=body["text"], **cleared)
 
     async def post(
         bot: str, conversation: str, text: str, fmt: str, thread_id: str | None = None
@@ -434,7 +439,16 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
             raise ToolError(str(exc)) from None
         ids: list[str] = []
         for body in parts:
-            r = await write("chat.postMessage", body, channel=conversation, thread_ts=thread_id)
+            try:
+                r = await write("chat.postMessage", body, channel=conversation, thread_ts=thread_id)
+            except ToolError as exc:
+                if not ids:
+                    raise
+                # The parts already posted stay; say which, so a retry sends only the rest.
+                raise ToolError(
+                    f"{exc}; parts 1-{len(ids)} of {len(parts)} were posted first "
+                    f"(message_ids {', '.join(ids)})"
+                ) from None
             ids.append(str(r.get("ts")))
             grants.own(bot, conversation, ids[-1])
         return ids
