@@ -17,7 +17,7 @@ const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentSt
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, steps: [], reply: '', reason: '', alert: '', cardUp: false, summons: 0, still: false, hide: vi.fn(),
+  live: false, steps: [], reply: '', request: '', reason: '', alert: '', cardUp: false, summons: 0, still: false, hide: vi.fn(),
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -104,6 +104,38 @@ describe('useIslandView: the faces', () => {
     set({ summons: 1 })
     expect(now().view).toBe('pill')
     expect(now().caption).toBe('')
+  })
+
+  it.each([
+    ['in the render the send ends', [{ live: false, alert: 'Still working on the last request' }]],
+    ['after a request row came and went', [{ request: 'r2', steps: [], reply: '' }, { request: 'r1', steps: [step('a')], reply: 'It is 4.' }, { live: false }]],
+  ] as const)('a span that ends on the feed it started on is no run\'s ending, %s: the pill, not the earlier run\'s mark', (_when, ends) => {
+    const { set, now, hide } = render({ request: 'r1', steps: [step('a')], reply: 'It is 4.', reason: 'done' })
+    set({ summons: 1 })
+    expect(now().view).toBe('pill')
+    set({ live: true })
+    for (const next of ends) set(next)
+    expect(now().view).toBe('pill')
+    expect(now().ending).toBeNull()
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS + MARK_FADE_MS) })
+    expect(hide).not.toHaveBeenCalled()
+  })
+
+  it('a new request that comes to the same reply ends on its mark', () => {
+    const { set, now } = render({ request: 'r1', reply: 'It is 4.', reason: 'done' })
+    set({ live: true })
+    set({ request: 'r2', reply: '' })
+    set({ reply: 'It is 4.' })
+    set({ live: false })
+    expect(now().view).toBe('mark')
+    expect(now().ending).toBe('done')
+  })
+
+  it('a panel that opens on a live run ends on that run\'s mark', () => {
+    const { set, now } = render({ live: true, steps: [step('a')], reply: 'Done.', reason: 'done' })
+    set({ live: false })
+    expect(now().view).toBe('mark')
+    expect(now().ending).toBe('done')
   })
 
   it('a run that ends goes from its mark straight to its ending: no render in between shows the pill', () => {
