@@ -103,12 +103,20 @@ def test_a_close_that_swallows_its_cancel_does_not_hold_the_caller():
                     continue
 
         # A wait_for based cap would wait for the close to unwind and hang here.
-        await close_sessions_for_restart(close(), CUT_AFTER)
-        release.set()
-        await asyncio.sleep(0)
-        return True
+        helper = asyncio.ensure_future(close_sessions_for_restart(close(), CUT_AFTER))
+        try:
+            done, _ = await asyncio.wait({helper}, timeout=TEST_BOUND)
+        finally:
+            # Always let the stand-in exit, so a cancel or timeout cannot hang
+            # the loop shutdown.
+            release.set()
+            if not helper.done():
+                helper.cancel()
+            await asyncio.gather(helper, return_exceptions=True)
+            await asyncio.sleep(0)
+        return helper in done
 
-    assert asyncio.run(asyncio.wait_for(run(), TEST_BOUND))
+    assert asyncio.run(run())
 
 
 def test_the_default_timeout_is_read_from_the_budget_at_call_time(monkeypatch, caplog):
