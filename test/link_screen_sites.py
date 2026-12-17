@@ -259,6 +259,7 @@ DECLARED_SITES = frozenset(
         ("sandbox_launcher_parts/mask_stages.py", "seal_operator_readonly"),
         ("sandbox_run_later.py", "_link_to_hold"),
         ("sandbox_run_later.py", "_seal_in_the_way"),
+        ("sandbox_run_later.py", "link_folder_walk"),
         ("sandbox_run_later.py", "run_later_link_folders"),
         ("sandbox_seals.py", "_refuse_if_dangling_symlink"),
         ("seed.py", "_held_home_inside"),

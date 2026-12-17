@@ -52,6 +52,7 @@ from kiro_crew.atomic_write import (
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
@@ -1321,7 +1322,13 @@ async def api_steering_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "content is required", "code": "content_required"}, status=400
         )
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",
@@ -1624,7 +1631,13 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         content = _apply_declaration(content, body)
     except _DeclarationError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=400)
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",

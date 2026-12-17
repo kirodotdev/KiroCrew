@@ -181,10 +181,14 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   // `pointer-events-none` overlay that is a SIBLING of this scroller, so a wheel
   // over it finds no scrollable ancestor and the transcript would not move at all.
   // The card reports the delta and this applies it, because the scroller is ours.
-  const scrollTranscriptBy = useCallback((dy: number) => {
+  // Returns whether the transcript moved, so a fling the card drives stops at
+  // an edge instead of pressing against it.
+  const scrollTranscriptBy = useCallback((dy: number): boolean => {
     const el = scrollerRef.current
-    if (!el || !dy) return
+    if (!el || !dy) return false
+    const before = el.scrollTop
     el.scrollTop += dy
+    return el.scrollTop !== before
   }, [scrollerRef])
   // Recompute which prompt is pinned, and how far the incoming prompt has
   // pushed it out, from the current scroll position.

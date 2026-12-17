@@ -252,6 +252,7 @@ export default function ChatTranscriptView({
             makes the measurements true). */}
         <MeasureFarm
           enabled={!!activeSlot && !slotLoading}
+          scope={virt.farmScope}
           // NOT paused on slotRunning: a session with an agent working
           // is "running" for minutes at a stretch (tool executions),
           // and gating the farm on it disabled measured geometry on

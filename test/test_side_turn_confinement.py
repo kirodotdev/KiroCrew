@@ -830,11 +830,12 @@ async def test_side_turn_on_claude_with_an_unverified_adapter_runs_no_tools(
 def _claude_adapter_remedy() -> dict[str, str]:
     """The floor and update step the outdated-adapter footer names, from the
     adapter's own constants rather than restated digits."""
-    from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG, CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION
+    from kiro_crew.acp.client import CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION
+    from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
     return {
         "claude_adapter_min_version": ".".join(map(str, CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)),
-        "claude_adapter_update_command": f"npm i -g {CLAUDE_ACP_NPM_PKG}",
+        "claude_adapter_update_command": CLAUDE_ACP_TESTED_INSTALL,
     }
 
 

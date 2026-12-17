@@ -110,6 +110,7 @@ components:
       - token_revoked
       - stale_session_reauth
       - third_party_disabled
+      - app_disabled
       - entitlement_required
       - insufficient_scope
       - owner_only
@@ -2190,7 +2191,7 @@ components:
           type: string
         budget_total:
           type: integer
-          description: Token ceiling; cannot exceed the grant quota.
+          description: "Not served yet: a request that sends it is 400 invalid_request."
     RecallResult:
       type: object
       required:
@@ -2200,13 +2201,28 @@ components:
           type: array
           items:
             type: object
+            required:
+            - text
+            - source
+            - score
+            additionalProperties: false
             properties:
               text:
                 type: string
+                description: 'The memory''s text, passed through the gateway''s memory redaction. A row whose
+                  text at any JSON decoding layer holds something the redactor removes comes back as
+                  `[REDACTED: withheld memory]`, as does a row whose JSON escapes cannot reach a fixed point
+                  within 64 decoding passes. A memory that the recall shortened to fit comes back as
+                  `[REDACTED: truncated memory]`, because a cut text cannot be checked for credentials
+                  (amendment, 2026-12-16, proposed).'
               source:
                 type: string
+                description: 'The kind of memory: fact or episode. It never names where the memory came from
+                  (amendment, 2026-12-16, proposed).'
               score:
                 type: number
+                description: The recall's own score; higher is a better match, 0 when the recall gives none
+                  (amendment, 2026-12-16, proposed).
     KnowledgeResult:
       type: object
       required:

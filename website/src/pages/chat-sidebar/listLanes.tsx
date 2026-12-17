@@ -21,6 +21,7 @@ import { dropPinsSession, type SessionDragData } from './dnd/pinDrop'
 import type { Slot } from './types'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import { citedCreatorOf } from './conductor'
+import { creatorParent } from '../../lib/creatorParent'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
 import { CodeChannelCrewWorkers } from './CodeChannelCrewWorkers'
 import { COLLAPSE_FLOOR_ATTR } from './collapseFloor'
@@ -282,8 +283,9 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 // said so outright -- which is why `ancestor` settles the reading here
                 // rather than the population being consulted for it.
                 const placedUnder = tree.parentOf.get(key) ?? null
-                const cited = orphanCitation(slot, placedUnder)
-                  ?? closedCreatorCitation(slot, placedUnder)
+                const cited = creatorParent(slot.parent)
+                  ? orphanCitation(slot, placedUnder) ?? closedCreatorCitation(slot, placedUnder)
+                  : null
                 const creator = citedCreatorOf(slot)
                 const creatorStillOpen = cited != null && slot.parent?.ancestor !== true
                   && creator !== null
@@ -317,7 +319,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 for (const s of flatSlots) {
                   // The cited creator rides along even though the lane is not nesting:
                   // flattened, a child is otherwise indistinguishable from a root.
-                  rows.push({ id: sessionRowIdentity(s), slot: s, depth: 0, childCount: 0, expanded: false, orphanOf: null, citesParent: s.parent?.slot ?? null, anchorOnly: false, aggregate: null })
+                  rows.push({ id: sessionRowIdentity(s), slot: s, depth: 0, childCount: 0, expanded: false, orphanOf: null, citesParent: creatorParent(s.parent)?.slot ?? null, anchorOnly: false, aggregate: null })
                 }
               } else {
                 const roots = tree.roots.filter(key => kept.has(key))

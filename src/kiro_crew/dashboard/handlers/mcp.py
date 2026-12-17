@@ -260,18 +260,26 @@ class _McpFileLock:
         # raise inside run_in_executor (executor shutdown RuntimeError,
         # fcntl.flock EINTR on POSIX, CancelledError while pending) would
         # abort __aenter__ and Python's async-CM protocol would skip
-        # __aexit__, leaking the fd. Close it in the except.
+        # __aexit__, leaking the fd. The except closes it, or hands it to the
+        # worker's return while the worker still polls.
+        acquire: asyncio.Future[None] | None = None
         try:
-            await asyncio.get_running_loop().run_in_executor(
+            acquire = asyncio.get_running_loop().run_in_executor(
                 None,
                 lambda: platform_compat.acquire_lock(fd.fileno(), exclusive=True),
             )
+            await asyncio.shield(acquire)
         except BaseException as exc:
-            fd.close()
+            if acquire is not None and not acquire.done():
+                # A cancel cannot stop the polling worker, and a closed fd's number goes
+                # to the next file opened, so the worker's return releases and closes it.
+                acquire.add_done_callback(lambda done: _close_after_acquire(fd, done))
+                raise
+            _close_after_acquire(fd, acquire)
             # Report the lock's OWN refusal only: acquire_lock fails closed
             # with an OSError, at once for a real fd defect or past its
-            # bounded ceiling for a stuck holder. A CancelledError while
-            # pending or an executor-shutdown RuntimeError is this caller's
+            # bounded ceiling for a stuck holder. A CancelledError or an
+            # executor-shutdown RuntimeError is this caller's
             # lifecycle, not a lock failure, and reporting it would send an
             # operator after a holder that does not exist. A stuck holder also
             # calls for a DIFFERENT operator action (find the process still
@@ -289,6 +297,15 @@ class _McpFileLock:
             platform_compat.release_lock(self._fd.fileno())
         finally:
             self._fd.close()
+
+
+def _close_after_acquire(fd: Any, acquire: asyncio.Future[None] | None) -> None:
+    """Close the lock fd of an acquire that did not enter, releasing it if it was taken."""
+    try:
+        if acquire is not None and not acquire.cancelled() and acquire.exception() is None:
+            platform_compat.release_lock(fd.fileno())
+    finally:
+        fd.close()
 
 
 def _get_mcp_lock() -> _McpFileLock:

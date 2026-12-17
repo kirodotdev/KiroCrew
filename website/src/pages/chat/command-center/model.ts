@@ -13,6 +13,7 @@ import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
+import { creatorParent } from '../../../lib/creatorParent'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
@@ -214,7 +215,7 @@ export function teamRoots(slots: ChatSlot[], key: string): string[] {
  * An unknown slot answers true, as the frame has always done: the row may not have
  * reached this tab yet, and the route is the authority on what it holds. */
 export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
-  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !slot?.parent
+  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !creatorParent(slot?.parent)
 }
 
 /** Whether `slot` owns a dashboard PACKAGE, the side panel's Overview: a ROOT
@@ -224,7 +225,7 @@ export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
  *  otherwise, so this only keeps a caller from offering a page it would be
  *  refused. An unknown slot answers false: there is nothing to offer yet. */
 export function isRootSession(slot: ChatSlot | undefined | null): boolean {
-  return !!slot && !slot.created_by && !slot.parent
+  return !!slot && !slot.created_by && !creatorParent(slot.parent)
 }
 
 export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] {
