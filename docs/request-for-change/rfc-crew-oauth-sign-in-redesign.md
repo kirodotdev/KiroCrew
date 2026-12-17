@@ -14,10 +14,10 @@ superseded-by: []
 
 # RFC: Crew-owned MCP sign-in, redesigned for first use, remote gateways and chat
 
-- Status: partial. Accepted 2026-12-09 by the repository owner, the author, with section 1 widened to every card the switch serves and the chat card. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513); nothing else is.
+- Status: partial. Accepted 2026-12-09 by the repository owner, the author, with section 1 widened to every card the switch serves and the chat card. That decision settled open question 1 only. Open questions 2, 4 and 6 are still open, so Phase 7 is blocked on questions 2 and 4, and Phase 8 on question 6. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513); nothing else is.
 - Builds on [rfc-crew-owned-oauth.md](rfc-crew-owned-oauth.md) (the gateway runs OAuth and holds the tokens) and its 2026-11-10 Slack amendment, shipped in [#34811](https://github.com/kirodotdev/KiroCrew/pull/34811). It changes how a person reaches and finishes that sign-in. It does not change custody, the bridge or the proxy gate.
 - Per-person Connection tokens in a shared Crew (this RFC's former section 7.4 and Phases 5a and 5b) moved to their own RFC, `rfc-crew-oauth-per-person-connections.md`, proposed in [#39049](https://github.com/kirodotdev/KiroCrew/pull/39049).
-- Measured at `origin/main` `3c9f33cdc80`; re-audited 2026-11-18 at `224959b4ade`. Paths are under `src/kiro_crew/` or `website/src/` unless they start with `docs/`.
+- Measured at `origin/main` `3c9f33cdc80`; re-audited 2026-11-18 at `224959b4ade` and 2026-12-09 at `e894e08989`. Paths are under `src/kiro_crew/` or `website/src/` unless they start with `docs/`.
 
 ## Summary
 
@@ -555,7 +555,7 @@ default-off and changes nothing for a user who never turns it on.
 | 4 | Remote mode (section 4.1, 4.2): the `/reachable` route on the sign-in listener, `gatewayHeadless` in the status answer, the warning and the open paste box. | On a gateway the browser cannot reach, the paste box is open before **Allow**. On a local gateway it is closed. The route answers 204 only while a sign-in is pending. |
 | 5 | Verified Connected (section 6): the post-grant `tools/list` and granted-scope check, "Checking…", `on_granted` on the card path, the open-chats line. | A grant whose `tools/list` fails, or that lacks a recommended scope, never shows Connected. An open KAS chat can call a Slack tool after Connect with no reload. |
 | 6 | Chat card (section 7.1, 7.2): `connection.connect` reads the Crew's grant, renders the shared waiting body, channel fallback line. | In a dashboard chat the agent's card connects Slack end to end, paste box included. On a channel the reply carries the gateway's line and no card. |
-| 7 | Gateway-raised card and expiry (section 7.3). | A `needs_auth` refusal in a dashboard turn shows one card. A grant 3 days from its refresh lifetime shows the warning. |
+| 7 | Gateway-raised card and expiry (section 7.3). Blocked on open questions 2 and 4. | A `needs_auth` refusal in a dashboard turn shows one card. A grant 3 days from its refresh lifetime shows the warning. |
 | 8 | Optional: https return for pre-registered cards (section 4.3). Blocked on open question 6. | With an https `dashboard.url` and the checkbox set, Slack returns to the gateway and the card connects with no paste. |
 
 Phase 1 needs nothing else. Phases 2 to 5 can go in any order after it.
@@ -667,18 +667,23 @@ For the repository owner.
    sign-in preview with one press, or should it only link to the switch until
    the flag is default-on? Recommendation: one press, behind the Settings
    row's own gate, with no extra line: the button names the setting, and the
-   setting's own row says how to turn it off.
+   setting's own row says how to turn it off. Settled 2026-12-09 by
+   `buluoray`, the repository owner: one press, as recommended, on every card
+   section 1 lists, with no helper line under the button
+   ([decision](https://github.com/kirodotdev/KiroCrew/pull/50238#issuecomment-7562016094)).
 2. **Gateway-raised card (section 7.3).** May the gateway raise the Connect
    card on its own after a `needs_auth` refusal, or only when the agent asks?
    Recommendation: the gateway raises it, once per chat and provider,
    because the agent often cannot tell why the call failed. The simpler
    option, naming `connection.connect` in the refusal text, is listed under
-   Alternatives.
+   Alternatives. Still open: the 2026-12-09 decision did not cover it.
+   Phase 7 is blocked on it.
 3. **Shared Crew.** Moved with section 7.4 to
    [#39049](https://github.com/kirodotdev/KiroCrew/pull/39049), which lists
    the repository owner's rulings for a maintainer to confirm.
 4. **Expiry warning (section 7.3).** Warn 3 days before Slack's 30-day end,
-   on the card and with one bell notice? Recommendation: yes, 3 days.
+   on the card and with one bell notice? Recommendation: yes, 3 days. Still
+   open: the 2026-12-09 decision did not cover it. Phase 7 is blocked on it.
 5. **Remote probe (section 4.1).** Is a fixed `/reachable` route on the
    sign-in listener acceptable? Recommendation: yes; it lives only while a
    sign-in is pending and returns nothing. Accepted in review, with one
@@ -687,7 +692,8 @@ For the repository owner.
 6. **https return for pre-registered cards (section 4.3).** Worth building
    (Phase 8), given that it needs the person to add a second redirect?
    Recommendation: build it after Phases 1 to 7, for pods and HTTPS tailnet
-   gateways.
+   gateways. Still open: the 2026-12-09 decision did not cover it. Phase 8
+   is blocked on it.
 7. **Item 6's cause.** Settled: the rejection is the approval option id,
    fixed by [#38117](https://github.com/kirodotdev/KiroCrew/pull/38117), with
    KAS's wording tracked in
