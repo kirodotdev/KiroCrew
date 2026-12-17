@@ -516,6 +516,12 @@ an error: it ends `incomplete` with reason `turn_token_limit`, `tool_call_limit`
 `turn_time_limit`. `GET /v1/crew/capabilities` reports the grant's quota and usage, and
 `GET /v1/crew/grant` reports the grant's scopes, status and pause reason.
 
+Rate-limit headers (amendment, 2026-12-16, proposed). `POST /v1/crew/bots/{bot_id}/wake` has two
+hourly limits of its own: wakes of one Bot, and the caller's wakes in all. Each 202 and each 429 of
+that route carries `X-Crew-RateLimit-Limit`, `X-Crew-RateLimit-Remaining` and
+`X-Crew-RateLimit-Reset` (Unix seconds) for the limit with fewer wakes left. They are apart from
+`X-Crew-Quota-*`, which stay the daily credit quota.
+
 #### 4.4 Idempotency-Key
 
 **Every Public POST accepts an `Idempotency-Key` header**, not only the ones that spend credits.
