@@ -145,6 +145,9 @@ STATELESS_REQUESTS = _STATELESS_REQUESTS
 _REPLAY_TIMEOUT_SECS = 120.0
 #: How long a stopped server gets to exit on its own after its stdin closes.
 _STOP_GRACE_SECS = 2.0
+#: Bytes queued for one server's stdin (the line being written counts) past which a
+#: line is refused, as with stdin gone; one longer line is still taken alone.
+_WRITE_QUEUE_CAP = 8 << 20
 _SHIM_ID_PREFIX = "kirocrew-lazy-"
 _JSONRPC_INTERNAL_ERROR = -32603
 #: The ``list_changed`` notification that announces a new answer to a list method.
@@ -442,6 +445,7 @@ class _Backend:
         self._write_lock = threading.Lock()
         self._writes: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._writer: threading.Thread | None = None
+        self._queued = 0
         self.replayed_listen = False
         self.ready = threading.Event()
         self.ready_ok = False
@@ -462,17 +466,21 @@ class _Backend:
         The writer thread writes it, so a caller holding the relay lock never blocks
         on a full pipe while :meth:`LazyServer._pump` waits for that lock to drain the
         server's stdout. *on_fail* runs there if the line is then not written.
-        shortcut: the queue is unbounded; bound it if a server is seen not to read.
+        Refused past :data:`_WRITE_QUEUE_CAP`, unless nothing is queued.
         """
         if self.proc.stdin is None:
             return False
         with self._write_lock:
+            data = line if line.endswith(b"\n") else line + b"\n"
             if self.write_broken or self.stopping:
                 return False
+            if self._queued and self._queued + len(data) > _WRITE_QUEUE_CAP:
+                return False
+            self._queued += len(data)
             if self._writer is None:
                 self._writer = threading.Thread(target=self._drain_writes, daemon=True)
                 self._writer.start()
-            self._writes.put((line if line.endswith(b"\n") else line + b"\n", on_fail))
+            self._writes.put((data, on_fail))
             return True
 
     def _drain_writes(self) -> None:
@@ -482,9 +490,12 @@ class _Backend:
             try:
                 stdin.write(item[0])
                 stdin.flush()
+                with self._write_lock:
+                    self._queued -= len(item[0])
             except (OSError, ValueError):
                 with self._write_lock:
                     self.write_broken = True
+                    self._queued = 0
                 while item is not None:
                     if item[1] is not None:
                         item[1]()
