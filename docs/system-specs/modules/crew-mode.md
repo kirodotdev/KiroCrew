@@ -4260,6 +4260,15 @@ view: a stage opened for another of its sessions closes the older one.
   `[OPTIONS:]` line rather than an `ask_question` card, and take no answer as
   "not now" (a reversible step goes ahead on the safe default and is noted on
   the Dashboard tab; an irreversible one is left and recorded there as waiting).
+  Before any thread check, right after the pause check, a Heartbeat wake starts
+  the Bot page's own refresh jobs (`dashboard/page_refresh.run_for_heartbeat`):
+  each enabled script cron whose installer key is
+  `dashboard-refresh:<slug>:<type>` and whose `member_id` is the Bot's, through
+  `CronService.trigger_run` (a job with a run in flight is left to it). Their
+  `ctx.crew_log_append` records reach the page through the `custom` fold with no
+  model turn, so the page is current even on a wake that skips as busy or ends
+  quietly. A script cron of the Bot's without that key keeps its own schedule;
+  an unreadable cron list starts nothing and never fails the wake.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and
   `session_directive_apply._nothing_to_do` refuses it only on a turn a person or

@@ -414,6 +414,33 @@ def test_a_wake_skips_like_the_other_check_ins(_floor_monkeypatch) -> None:
     assert sent == []
 
 
+def test_a_wake_runs_the_pages_refresh_scripts_even_when_the_bot_is_busy(
+    _floor_monkeypatch,
+) -> None:
+    from kiro_crew.dashboard import page_refresh
+
+    state = FakeState()
+    slug, slot = _armed(state)
+    state.crons = object()  # type: ignore[attr-defined]
+    ran: list[tuple] = []
+
+    async def run(crons: Any, s: str, m: str) -> int:
+        ran.append((crons, s, m))
+        return 1
+
+    _floor_monkeypatch.setattr(page_refresh, "run_for_heartbeat", run)
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: None)
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    slot.task = DashboardTurn()  # type: ignore[assignment]
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is busy"
+    assert ran == [(state.crons, slug, ORDINARY)]  # type: ignore[attr-defined]
+    # A switched-off heartbeat runs nothing.
+    slot.task = None
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": False})
+    asyncio.run(goal_reminder.fire(state, _Job(slug)))
+    assert len(ran) == 1
+
+
 def test_a_turn_that_starts_during_the_tools_check_skips_the_wake(_floor_monkeypatch) -> None:
     state = FakeState()
     slug, slot = _armed(state)

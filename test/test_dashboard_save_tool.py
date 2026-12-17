@@ -1843,14 +1843,20 @@ async def test_a_skipped_run_says_so_and_the_gateway_checks_shapes_and_schemes(m
     assert resp.status == 200, payload
     note = payload["verification"]["note"]
     assert "NOT run" in note and "no browser on this host" in note
-    assert [w.split(" ", 3)[:3] for w in payload["shape_warnings"]] == [["open_prs", "is", "array"]]
+    assert [w.split(" ", 3)[:3] for w in payload["shape_warnings"]] == [
+        ["open_prs", "is", "array"],
+        # a hand-written PR list: the work fold already records it, with no turn
+        ["open_prs", "is", "written"],
+    ]
     assert len(payload["theme_warnings"]) == 1
     assert {"field": "open_prs", "source": "manual", "type": "array"} in payload["fields"]
     assert "open_prs" in payload["manual_fields"] and payload["manual_note"]
 
 
 async def test_a_clean_page_carries_no_warning_keys(monkeypatch, store):
-    """A text field in a text cell and a theme left to the host's variables: no warnings."""
+    """A text field in a text cell and a theme left to the host's variables: no shape or
+    theme warning. The one line left names the hand-written PR count, which the work
+    fold already records."""
     from kiro_crew.dashboard.handlers import member_dashboard_fields
 
     passed = _verdict("passed", data="synthetic")
@@ -1861,7 +1867,9 @@ async def test_a_clean_page_carries_no_warning_keys(monkeypatch, store):
         payload = await resp.json()
 
     assert resp.status == 200, payload
-    assert "shape_warnings" not in payload and "theme_warnings" not in payload
+    assert "theme_warnings" not in payload
+    (shadow,) = payload["shape_warnings"]
+    assert shadow.startswith("open_prs is written with dashboard_write")
     assert "note" not in (payload["verification"] or {})
     assert all(row["type"] for row in payload["fields"])
 

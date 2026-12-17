@@ -31,6 +31,7 @@ from kiro_crew.dashboard.handlers.agent_panel_publish import _resolve_publishing
 from kiro_crew.dashboard.handlers.agent_panel_read import _panel_slot
 from kiro_crew.dashboard.handlers.dashboard_page_checks import (
     MANUAL_FIELDS_NOTE,
+    fold_shadow_warnings,
     page_rendering,
     shape_warnings,
     skipped_note,
@@ -895,7 +896,10 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     manual = [row["field"] for row in sources if row["source"] == "manual"]
     # Off the loop: both checks read the page text the crewmate wrote, up to the view cap.
     shapes, themes = await asyncio.to_thread(
-        lambda: (shape_warnings(saved_package), theme_warnings(saved_package))
+        lambda: (
+            shape_warnings(saved_package) + fold_shadow_warnings(saved_package),
+            theme_warnings(saved_package),
+        )
     )
 
     # NO BROADCAST: the page in force has not changed. `dashboard_apply` puts it live.

@@ -826,6 +826,12 @@ async def fire(state: Any, job: Any) -> str:
     if crew_pause.root_paused(slot_key):
         # Recorded as the run's result; nothing is owed, so Resume runs nothing.
         return bot_pause.PAUSED_SKIP
+    if cadence == member_goals.CADENCE_HEARTBEAT:
+        # The page's refresh scripts run first and need no model turn, so the page is
+        # current even when the Bot is busy or the wake below ends quietly.
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_for_heartbeat(getattr(state, "crons", None), slug, member)
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
