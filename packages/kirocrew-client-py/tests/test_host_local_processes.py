@@ -28,6 +28,7 @@ from kirocrew_client.host_local import (
     run_killing_tree_on_timeout,
 )
 
+from .host_local_modules import own_view
 from .host_local_waits import default_timeout, finished, wait_until
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
@@ -55,7 +56,10 @@ def _gone(pid: int) -> bool:
 def test_a_reserved_or_non_int_pid_is_refused(pid: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processes, "IS_POSIX", True)
     monkeypatch.setattr(
-        processes.os, "killpg", lambda *a: pytest.fail("signalled a group"), raising=False
+        own_view(monkeypatch, processes, "os"),
+        "killpg",
+        lambda *a: pytest.fail("signalled a group"),
+        raising=False,
     )
     with pytest.raises(ValueError):
         kill_process_tree(pid)
@@ -68,13 +72,20 @@ def test_a_broadcast_or_own_group_degrades_to_a_pid_kill(
     monkeypatch.setattr(processes, "IS_POSIX", True)
     group = 777 if pgid == "own" else pgid
     # POSIX-only attributes, installed even where they are absent (a Windows run).
-    monkeypatch.setattr(processes.os, "getpgrp", lambda: 777, raising=False)
-    monkeypatch.setattr(processes.os, "getpgid", lambda pid: group, raising=False)
+    monkeypatch.setattr(processes, "own_pgid", lambda: 777)
     monkeypatch.setattr(
-        processes.os, "killpg", lambda *a: pytest.fail("signalled a group"), raising=False
+        own_view(monkeypatch, processes, "os"), "getpgid", lambda pid: group, raising=False
+    )
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "os"),
+        "killpg",
+        lambda *a: pytest.fail("signalled a group"),
+        raising=False,
     )
     killed: list[tuple[int, int]] = []
-    monkeypatch.setattr(processes.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "os"), "kill", lambda pid, sig: killed.append((pid, sig))
+    )
     assert kill_process_tree(4242, 15) is True
     assert killed == [(4242, 15)]
 
@@ -84,14 +95,21 @@ def test_the_own_group_is_read_when_the_guard_runs(monkeypatch: pytest.MonkeyPat
     with the children it spawns then: every guard compares against the group it is in now."""
     monkeypatch.setattr(processes, "IS_POSIX", True)
     own = [500]
-    monkeypatch.setattr(processes.os, "getpgrp", lambda: own[0], raising=False)
-    monkeypatch.setattr(processes.os, "getpgid", lambda pid: 777, raising=False)
+    monkeypatch.setattr(processes, "own_pgid", lambda: own[0])
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "os"), "getpgid", lambda pid: 777, raising=False
+    )
     groups: list[tuple[int, int]] = []
     monkeypatch.setattr(
-        processes.os, "killpg", lambda pgid, sig: groups.append((pgid, sig)), raising=False
+        own_view(monkeypatch, processes, "os"),
+        "killpg",
+        lambda pgid, sig: groups.append((pgid, sig)),
+        raising=False,
     )
     killed: list[tuple[int, int]] = []
-    monkeypatch.setattr(processes.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "os"), "kill", lambda pid, sig: killed.append((pid, sig))
+    )
 
     class Child:
         pid = 777
@@ -127,14 +145,16 @@ def test_windows_taskkill_errors_have_the_posix_shape(
     monkeypatch.setattr(
         processes, "trusted_system_bin", lambda name: rf"C:\Windows\System32\{name}.exe"
     )
-    monkeypatch.setattr(processes.os, "kill", lambda *a: pytest.fail("os.kill on Windows"))
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "os"), "kill", lambda *a: pytest.fail("os.kill on Windows")
+    )
     seen: list[list[str]] = []
 
     def fake_run(argv: list[str], **kw: Any) -> Any:
         seen.append(argv)
         return types.SimpleNamespace(returncode=rc, stderr=b"no", stdout=b"")
 
-    monkeypatch.setattr(processes.subprocess, "run", fake_run)
+    monkeypatch.setattr(own_view(monkeypatch, processes, "subprocess"), "run", fake_run)
     with pytest.raises(error) as raised:
         kill_process_tree(4242)
     assert raised.value.taskkill_exit == rc  # type: ignore[attr-defined]
@@ -144,7 +164,11 @@ def test_windows_taskkill_errors_have_the_posix_shape(
 def test_windows_without_a_trusted_taskkill_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processes, "IS_POSIX", False)
     monkeypatch.setattr(processes, "trusted_system_bin", lambda name: None)
-    monkeypatch.setattr(processes.subprocess, "run", lambda *a, **k: pytest.fail("ran taskkill"))
+    monkeypatch.setattr(
+        own_view(monkeypatch, processes, "subprocess"),
+        "run",
+        lambda *a, **k: pytest.fail("ran taskkill"),
+    )
     with pytest.raises(OSError, match="trusted system directories"):
         kill_process_tree(4242)
 
@@ -351,7 +375,7 @@ def test_ps_is_read_from_the_fixed_folder_and_bad_rows_are_skipped(
         seen.append(argv)
         return b"  10     1\n  11    10\ngarbage\n  -3 10\n  12   x\n"
 
-    monkeypatch.setattr(processes.subprocess, "check_output", fake_output)
+    monkeypatch.setattr(own_view(monkeypatch, processes, "subprocess"), "check_output", fake_output)
     assert processes._posix_process_parent_map() == {10: 1, 11: 10}
     assert seen[0][0] == "/fixed/ps"
 
@@ -394,7 +418,7 @@ def test_a_timed_out_run_in_its_own_session_kills_its_group(
                 raise subprocess.TimeoutExpired(self.args, timeout)
             return super().communicate(input, timeout)
 
-    monkeypatch.setattr(processes.subprocess, "Popen", ReadyThenTimedOut)
+    monkeypatch.setattr(own_view(monkeypatch, processes, "subprocess"), "Popen", ReadyThenTimedOut)
     with pytest.raises(subprocess.TimeoutExpired):
         run_killing_tree_on_timeout(
             ["/bin/sh", "-c", 'sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait', ready],

@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from kirocrew_client.host_local import current_process_identity, liveness, pid_identity_alive
 
+from .host_local_modules import own_view
 from .host_local_waits import default_timeout
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="/proc start identity")
@@ -30,7 +31,9 @@ linux_only = pytest.mark.skipif(sys.platform != "linux", reason="/proc start ide
 def test_a_bad_pid_is_refused_before_anything_is_probed(
     pid: Any, error: type[Exception], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(liveness.os, "kill", lambda *a: pytest.fail("probed"))
+    monkeypatch.setattr(
+        own_view(monkeypatch, liveness, "os"), "kill", lambda *a: pytest.fail("probed")
+    )
     with pytest.raises(error):
         pid_identity_alive(pid, None, None)
 
@@ -80,8 +83,12 @@ def test_windows_never_calls_os_kill(monkeypatch: pytest.MonkeyPatch) -> None:
     stub, on every host, so a real Windows probe never sees the made-up pid), the
     Windows probe answers "unknown", which reads as existing."""
     monkeypatch.setattr(liveness, "IS_POSIX", False)
-    monkeypatch.setattr(liveness.ctypes, "WinDLL", _no_kernel32, raising=False)
-    monkeypatch.setattr(liveness.os, "kill", lambda *a: pytest.fail("os.kill on Windows"))
+    monkeypatch.setattr(
+        own_view(monkeypatch, liveness, "ctypes"), "WinDLL", _no_kernel32, raising=False
+    )
+    monkeypatch.setattr(
+        own_view(monkeypatch, liveness, "os"), "kill", lambda *a: pytest.fail("os.kill on Windows")
+    )
     monkeypatch.setattr(liveness, "_is_exec_supervisor_of_this_process", lambda pid: False)
     assert liveness.pid_exists(4242) is True
     assert pid_identity_alive(4242, None, None) is True
@@ -91,7 +98,7 @@ def test_windows_never_calls_os_kill(monkeypatch: pytest.MonkeyPatch) -> None:
 def _ancestry(monkeypatch: pytest.MonkeyPatch, chain: dict[int, tuple[int, str | None]]) -> None:
     """*chain*: pid -> (parent, image). This process's parent is the first key."""
     first = next(iter(chain))
-    monkeypatch.setattr(liveness.os, "getppid", lambda: first)
+    monkeypatch.setattr(own_view(monkeypatch, liveness, "os"), "getppid", lambda: first)
     monkeypatch.setattr(liveness, "_get_ppid", lambda pid: chain.get(pid, (-1, None))[0])
     monkeypatch.setattr(
         liveness, "_process_executable_path", lambda pid: chain.get(pid, (0, None))[1]

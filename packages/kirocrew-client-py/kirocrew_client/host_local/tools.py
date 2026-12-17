@@ -105,12 +105,26 @@ def _log_tool_outside_trusted_dirs(name: str, directories: tuple[str, ...]) -> N
     )
 
 
+def _is_bare_name(name: str) -> bool:
+    """Whether *name* is one file name: no folder, no drive, not ``.`` or ``..``.
+
+    ``os.path.join`` drops the fixed folder for an absolute *name* and walks out of it
+    for one with a separator, so a qualified name would be "found" outside the folders.
+    """
+    if not name or name in (".", "..") or os.path.isabs(name):
+        return False
+    separators = {os.sep, os.altsep or os.sep, "/", "\\"}
+    return not any(sep in name for sep in separators) and ":" not in name
+
+
 def trusted_system_bin_quiet(name: str) -> str | None:
     """:func:`trusted_system_bin` without its miss line, for an event-loop caller.
 
     The miss line walks ``PATH``, and a ``PATH`` entry on a stalled mount hangs that
     walk; this is a handful of ``stat`` calls on fixed folders.
     """
+    if not _is_bare_name(name):
+        return None
     directories, suffixes = _trusted_bin_search()
     for directory in directories:
         for suffix in suffixes:
@@ -124,8 +138,11 @@ def trusted_system_bin(name: str) -> str | None:
     """*name* resolved from the fixed system folders only, or ``None`` ("unavailable").
 
     Uncached on purpose: caching a miss would pin "absent" for the life of the
-    process. A miss is logged once per name when ``PATH`` holds the tool elsewhere.
+    process. A miss is logged once per name when ``PATH`` holds the tool elsewhere. A
+    name with a folder or drive in it is never a tool here, and is not looked up.
     """
+    if not _is_bare_name(name):
+        return None
     found = trusted_system_bin_quiet(name)
     if found is None:
         _log_tool_outside_trusted_dirs(name, _trusted_bin_search()[0])

@@ -147,6 +147,9 @@ def test_lists_every_scope_and_include(repo: Path, tmp_path: Path, monkeypatch) 
     )
     monkeypatch.delenv("GIT_CONFIG_GLOBAL")
     monkeypatch.setenv("HOME", str(home))
+    # Git also reads $XDG_CONFIG_HOME/git/config as global config: an empty one here, so
+    # the developer's own global hooks never join the list.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     with (repo / ".git" / "config").open("a") as fh:
         fh.write('[hook "Mixed Case.dot"]\n\tcommand = true\n')
     assert sorted(gch.config_hook_names(repo)) == [
@@ -156,6 +159,31 @@ def test_lists_every_scope_and_include(repo: Path, tmp_path: Path, monkeypatch) 
         "local",
     ]
     assert any("enabled" in a for a in gch.config_hook_disable_args(repo))
+
+
+def test_a_config_only_file_override_does_not_hide_the_repositorys_hooks(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # GIT_CONFIG makes `git config` alone read that one file; the real call ignores it.
+    _git(repo, "config", "hook.local.command", "true")
+    empty = tmp_path / "only.cfg"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG", str(empty))
+    assert gch.config_hook_names(repo) == ["local"]
+    assert gch.config_hook_names(repo, env={**os.environ}) == ["local"]
+
+
+def test_a_submodule_scan_that_times_out_is_a_refusal(tmp_path: Path) -> None:
+    sup = _absorbed_submodule(tmp_path)
+    real = gch._default_runner(None)
+
+    def runner(argv: list[str]) -> tuple[int, bytes, bytes]:
+        if "config" in argv and argv[2] != str(sup) and os.path.basename(argv[2]) == "sub":
+            raise subprocess.TimeoutExpired(argv, 1)
+        return real(argv)
+
+    with pytest.raises(gch.ConfigHookScanError, match="timed out"):
+        gch.config_hook_names(sup, runner=runner)
 
 
 def test_two_part_hook_setting_is_not_a_name(repo: Path) -> None:

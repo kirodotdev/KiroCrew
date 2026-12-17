@@ -38,6 +38,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from ._native import IS_WINDOWS
 from .processes import run_killing_tree_on_timeout
 
 __all__ = [
@@ -129,9 +130,19 @@ def _add_hook_name(name: str, names: list[str], seen: set[str]) -> None:
         )
 
 
+#: ``git config`` alone reads the file this names in place of every scope, and no other
+#: git command reads it: a listing that honoured it would miss the hooks the real call runs.
+_CONFIG_ONLY_FILE_VAR = "GIT_CONFIG"
+
+
 def _default_runner(env: Mapping[str, str] | None) -> _ScanRunner:
-    """A runner that spawns git directly, for callers whose real call is unsandboxed."""
-    env_dict = dict(env) if env is not None else None
+    """A runner that spawns git directly, for callers whose real call is unsandboxed.
+
+    It runs with *env* (this process's environment for ``None``) less
+    :data:`_CONFIG_ONLY_FILE_VAR`, so the listing reads the scopes the real call reads.
+    """
+    env_dict = dict(env if env is not None else os.environ)
+    env_dict.pop(_CONFIG_ONLY_FILE_VAR, None)
 
     def run(argv: list[str]) -> tuple[int, bytes, bytes]:
         proc = _run(
@@ -183,6 +194,10 @@ def _submodule_hook_names(
             return run(argv)
         except ConfigHookScanError:
             raise
+        except subprocess.TimeoutExpired as exc:
+            # git started there and did not answer in time: the real call's git can run
+            # there too, so a missing answer is a refusal, never "no hooks".
+            raise ConfigHookScanError(f"git hook listing timed out in {argv[2]!r}") from exc
         except (OSError, subprocess.SubprocessError, RuntimeError):
             return None
 
@@ -458,9 +473,11 @@ def _git_pointer_text(path: Path) -> str | None:
     would point the reaper at another directory.
     """
     try:
-        return path.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
+        raw = path.read_bytes()
     except OSError:
         return None
+    # The bytes as the file system has them: a name that is not UTF-8 round-trips.
+    return os.fsdecode(raw.rstrip(b"\r\n"))
 
 
 def _gitfile_target(dot_git: Path, clone: Path) -> Path | None:
@@ -528,12 +545,15 @@ def _unlink_tmp_pack(path: str) -> None:
     """Unlink *path*, clearing a read-only attribute and retrying once if refused.
 
     Git for Windows writes ``tmp_pack_*`` read-only, and Windows refuses to unlink
-    a read-only file. The chmod runs only on that failure path, so POSIX never pays
-    for it; a file a live process holds open still fails the retry, and the caller
-    swallows that.
+    a read-only file. The chmod runs only there, on Windows: on POSIX a refused unlink
+    is the directory's permission, which no chmod of the file changes, so the file's
+    mode is left as it was. A file a live process holds open still fails the retry,
+    and the caller swallows that.
     """
     try:
         os.unlink(path)
     except PermissionError:
+        if not IS_WINDOWS:
+            raise
         os.chmod(path, stat.S_IWRITE)
         os.unlink(path)

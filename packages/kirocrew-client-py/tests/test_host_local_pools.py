@@ -15,7 +15,7 @@ import gc
 import subprocess
 import sys
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, as_completed, wait
 from typing import Any, Callable
 
 import pytest
@@ -250,6 +250,67 @@ def test_shutdown_cancels_queued_work_and_refuses_new_work() -> None:
     pool.shutdown(wait=True)
     assert running.done() and running.exception() is None
     assert not any(t.is_alive() for t in pool._threads)
+
+
+def test_a_cancelled_calls_callback_that_submits_is_refused_and_shutdown_returns() -> None:
+    # Future.cancel runs the done callbacks inline. Under shutdown's lock, a callback
+    # that submits would wait on that lock forever.
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-cancel-cb")
+    gate = threading.Event()
+    entered = threading.Event()
+
+    def blocked() -> bool:
+        entered.set()
+        return gate.wait(_HOLD_BOUND_SECS)
+
+    refused: list[BaseException] = []
+    try:
+        running = pool.submit(blocked)
+        assert entered.wait(default_timeout())  # the one worker is busy: the next call queues
+        queued = pool.submit(int)
+
+        def resubmit(_future: Future[int]) -> None:
+            try:
+                pool.submit(int)
+            except RuntimeError as exc:
+                refused.append(exc)
+
+        queued.add_done_callback(resubmit)
+        stopper = threading.Thread(
+            target=pool.shutdown, kwargs={"wait": False, "cancel_futures": True}
+        )
+        stopper.start()
+        stopper.join(_HOLD_BOUND_SECS)
+        assert not stopper.is_alive(), "shutdown waited on its own lock"
+        assert queued.cancelled()
+        assert [str(e) for e in refused] == ["cannot schedule new futures after shutdown"]
+    finally:
+        gate.set()
+    assert running.result(default_timeout())
+    pool.shutdown(wait=True)
+
+
+def test_a_call_cancelled_by_shutdown_wakes_its_waiters() -> None:
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-cancel-wait")
+    gate = threading.Event()
+    entered = threading.Event()
+
+    def blocked() -> bool:
+        entered.set()
+        return gate.wait(_HOLD_BOUND_SECS)
+
+    try:
+        running = pool.submit(blocked)
+        assert entered.wait(default_timeout())  # the one worker is busy: the next call queues
+        queued = pool.submit(int)
+        pool.shutdown(wait=False, cancel_futures=True)
+        done, not_done = wait([queued], timeout=default_timeout())
+        assert (done, not_done) == ({queued}, set())
+        assert list(as_completed([queued], timeout=default_timeout())) == [queued]
+    finally:
+        gate.set()
+    assert running.result(default_timeout())
+    pool.shutdown(wait=True)
 
 
 def test_a_pool_dropped_without_shutdown_stops_its_threads() -> None:

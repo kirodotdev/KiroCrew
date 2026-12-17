@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 from kirocrew_client.host_local import files, is_link_or_junction, open_file_no_reparse
 
+from .host_local_modules import own_view
+
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX open flags")
 
 
@@ -26,7 +28,10 @@ class TestIsLinkOrJunction:
         target = tmp_path / "target"
         target.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(target, target_is_directory=True)
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:  # Windows without Developer Mode or the privilege
+            pytest.skip(f"this account cannot create a symlink: {exc}")
         assert is_link_or_junction(link) is True
         assert is_link_or_junction(target) is False
         assert is_link_or_junction(tmp_path / "missing") is False
@@ -73,7 +78,7 @@ class TestIsLinkOrJunction:
             calls.append({"follow_symlinks": follow_symlinks})
             return types.SimpleNamespace(st_file_attributes=attrs, st_reparse_tag=tag)
 
-        monkeypatch.setattr(files.os, "stat", fake_stat)
+        monkeypatch.setattr(own_view(monkeypatch, files, "os"), "stat", fake_stat)
         assert is_link_or_junction(tmp_path) is expected
         assert calls == [{"follow_symlinks": False}]
 
@@ -135,7 +140,9 @@ class TestOpenFileNoReparse:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         seen: list[int] = []
-        monkeypatch.setattr(files.os, "open", lambda p, flags: seen.append(flags) or 3)
+        monkeypatch.setattr(
+            own_view(monkeypatch, files, "os"), "open", lambda p, flags: seen.append(flags) or 3
+        )
         open_file_no_reparse(tmp_path / "x")
         open_file_no_reparse(tmp_path / "x", nonblocking=True)
         assert seen == [os.O_RDONLY | os.O_NOFOLLOW, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK]
@@ -150,21 +157,23 @@ def test_windows_takes_the_no_follow_open_and_refuses_a_reparse_point(
     path = tmp_path / "f"
     path.write_text("z")
     real_fd = os.open(path, os.O_RDONLY)
-    closed: list[int] = []
-    monkeypatch.setattr(files, "IS_POSIX", False)
-    monkeypatch.setattr(files, "_win_open_without_following", lambda p: real_fd)
-    monkeypatch.setattr(
-        files.os, "fstat", lambda fd: types.SimpleNamespace(st_file_attributes=0x400)
-    )
-    monkeypatch.setattr(files.os, "close", lambda fd: closed.append(fd))
-    with pytest.raises(OSError) as raised:
-        open_file_no_reparse(path)
-    assert raised.value.errno == errno.ELOOP
-    assert closed == [real_fd]
-    monkeypatch.setattr(
-        files.os, "fstat", lambda fd: types.SimpleNamespace(st_file_attributes=0x10)
-    )
-    with pytest.raises(IsADirectoryError):
-        open_file_no_reparse(path)
-    monkeypatch.undo()
-    os.close(real_fd)
+    try:
+        closed: list[int] = []
+        files_os = own_view(monkeypatch, files, "os")
+        monkeypatch.setattr(files, "IS_POSIX", False)
+        monkeypatch.setattr(files, "_win_open_without_following", lambda p: real_fd)
+        monkeypatch.setattr(
+            files_os, "fstat", lambda fd: types.SimpleNamespace(st_file_attributes=0x400)
+        )
+        monkeypatch.setattr(files_os, "close", lambda fd: closed.append(fd))
+        with pytest.raises(OSError) as raised:
+            open_file_no_reparse(path)
+        assert raised.value.errno == errno.ELOOP
+        assert closed == [real_fd]
+        monkeypatch.setattr(
+            files_os, "fstat", lambda fd: types.SimpleNamespace(st_file_attributes=0x10)
+        )
+        with pytest.raises(IsADirectoryError):
+            open_file_no_reparse(path)
+    finally:
+        os.close(real_fd)  # the spy recorded the module's closes; the descriptor is the test's

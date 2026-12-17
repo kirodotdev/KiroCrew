@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 from kirocrew_client.host_local import tools, trusted_git_bin, trusted_system_bin
 
+from .host_local_modules import own_view
+
 
 def _tool(folder: Path, name: str, *, executable: bool = True) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
@@ -43,6 +45,13 @@ def test_a_tool_on_path_only_is_not_found(
 ) -> None:
     planted = _tool(tmp_path / "agent-bin", "lsof")
     monkeypatch.setenv("PATH", str(planted.parent))
+    # The PATH answer is the host's lookup rules (Windows wants an extension), so it is
+    # stubbed: what is pinned is that the fixed folders, not PATH, decide.
+    monkeypatch.setattr(
+        own_view(monkeypatch, tools, "shutil"),
+        "which",
+        lambda name: str(planted) if name == "lsof" else None,
+    )
     caplog.set_level(logging.WARNING, logger="kirocrew_client.host_local")
     assert trusted_system_bin("lsof") is None
     assert trusted_system_bin("lsof") is None
@@ -65,6 +74,21 @@ def test_a_tool_in_the_fixed_folder_is_found_whatever_path_says(
 def test_a_file_that_is_not_executable_is_no_tool(fixed: Path) -> None:
     _tool(fixed, "taskkill", executable=False)
     assert trusted_system_bin("taskkill") is None
+
+
+@pytest.mark.parametrize("qualified", ["absolute", "sub/ps", "..", ""])
+def test_a_name_with_a_folder_in_it_is_never_found(
+    qualified: str, fixed: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # os.path.join drops the fixed folder for an absolute name and walks out of it for a
+    # relative one: either would hand back a file outside the trusted folders.
+    outside = _tool(tmp_path / "elsewhere", "ps")
+    _tool(fixed / "sub", "ps")
+    name = str(outside) if qualified == "absolute" else qualified
+    caplog.set_level(logging.WARNING, logger="kirocrew_client.host_local")
+    assert trusted_system_bin(name) is None
+    assert tools.trusted_system_bin_quiet(name) is None
+    assert not caplog.records
 
 
 def test_git_comes_from_the_fixed_folders_too(

@@ -95,6 +95,7 @@ class TestReapStaleTmpPacks:
             scandir=os.scandir, unlink=_windows_unlink, chmod=os.chmod, path=os.path
         )
         monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        monkeypatch.setattr(git_tmp_packs, "IS_WINDOWS", True)  # the refusal Windows makes
         assert reap_stale_tmp_packs(clone) == [str(old)]
         assert not old.exists()
         assert fresh.exists(), "a possibly in-flight pack must survive"
@@ -115,6 +116,7 @@ class TestReapStaleTmpPacks:
             scandir=os.scandir, unlink=_held_unlink, chmod=os.chmod, path=os.path
         )
         monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        monkeypatch.setattr(git_tmp_packs, "IS_WINDOWS", True)  # a held-open file on Windows
         assert reap_stale_tmp_packs(clone) == []
         assert held.exists()
         assert attempts == [str(held), str(held)], "one retry after clearing read-only, no more"
@@ -220,6 +222,37 @@ class TestReapStaleTmpPacks:
         _plant(clone / "real-gitdir" / "objects" / "pack", "tmp_pack_x", age_s=_OLD)
         (clone / ".git").write_text("gitdir:real-gitdir\n", encoding="utf-8")
         assert reap_stale_tmp_packs(clone) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX names are bytes")
+    def test_a_gitdir_name_that_is_not_utf8_is_read_as_its_bytes(self, tmp_path: Path) -> None:
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        raw = b"git\xffdir"
+        (clone / ".git").write_bytes(b"gitdir: " + raw + b"\n")
+        own = _plant(clone / os.fsdecode(raw) / "objects" / "pack", "tmp_pack_own", age_s=_OLD)
+        other = _plant(clone / "git\ufffddir" / "objects" / "pack", "tmp_pack_other", age_s=_OLD)
+        assert reap_stale_tmp_packs(clone) == [str(own)]
+        assert other.exists()
+
+    def test_a_refused_unlink_on_posix_leaves_the_files_mode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # On POSIX the refusal is the directory's permission; a chmod of the file would
+        # only change its mode and still not remove it.
+        clone, pack_dir = _plain_clone(tmp_path)
+        stale = _plant(pack_dir, "tmp_pack_kept", age_s=_OLD)
+        mode = stale.stat().st_mode
+        monkeypatch.setattr(git_tmp_packs, "IS_WINDOWS", False)
+
+        def refused(path: str) -> None:
+            raise PermissionError(13, "Permission denied", path)
+
+        stub_os = types.SimpleNamespace(
+            scandir=os.scandir, unlink=refused, chmod=lambda *a: pytest.fail("chmod"), path=os.path
+        )
+        monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        assert reap_stale_tmp_packs(clone) == []
+        assert stale.stat().st_mode == mode
 
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
