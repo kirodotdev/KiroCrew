@@ -43,7 +43,7 @@ MAX_TEXT_CHARS: Final[int] = 600
 
 #: Bots with a run in flight, so a burst of records starts one run.
 _RUNNING: set[str] = set()
-_TASKS: set[asyncio.Task[None]] = set()
+_TASKS: set[asyncio.Task[int]] = set()
 
 
 def _book_path() -> Any:
