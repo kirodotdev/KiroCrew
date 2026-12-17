@@ -708,9 +708,8 @@ class TurnDriver:
         # post-turn bookkeeping (e.g. COMPACTION_FAILED -> session reset).
         self.last_stop_reason: str = ""
         # Whether run() saw an EVENT_COMPLETE or settled a pre-stream user cancel.
-        # ``last_stop_reason`` is
-        # "" both before any completion and for a completion that carries no
-        # reason, and the two mean opposite things to the post-compaction
+        # ``last_stop_reason`` is "" both before any completion and for a completion
+        # that carries no reason, and the two mean opposite things to the post-compaction
         # re-injection bookkeeping (no completion: the prompt never landed; an
         # empty reason: a normal end of turn), so the presence is kept apart.
         self.completion_observed: bool = False
@@ -1672,6 +1671,7 @@ class TurnDriver:
                 # perform itself (it holds no session key).
                 self.last_stop_reason = event.stop_reason or ""
                 self.completion_observed = True
+                self.completion_usage = getattr(event, "usage", None)
                 if self.monitor_completion is not None and is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,

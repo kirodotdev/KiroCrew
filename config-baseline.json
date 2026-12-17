@@ -5123,7 +5123,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Extra Skill Paths",
-      "help": "Additional directories to scan for skills. Supports ~ expansion. Skills from extra_paths are read-only (trigger matching + loading). Local ~/.kiro/crew/skills/ takes precedence for duplicate names. A skill folder linked into the skills directory from an outside location is not followed through the link; to load it, add the target's parent directory here. Otherwise it is skipped and a warning naming the target is logged.",
+      "help": "Additional directories to scan for skills. Supports ~ expansion. Skills from extra_paths are read-only (trigger matching + loading). Local skills (~/.kiro/crew/skills/ by default) take precedence on a duplicate name. A skill folder linked into the skills directory from an outside location is not followed through the link; to load it, add the target's parent directory here. Otherwise it is skipped and a warning naming the target is logged.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -5520,7 +5520,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Enabled",
-      "help": "Main switch for usage metrics. On by default: a local-first JSONL sink under ~/.kiro/crew/metrics records how long things take and how often features are used (no prompts, files or credentials). While it is on, the public build also sends product usage metrics to Kiro telemetry with a hashed install ID; Settings > Privacy lists where metrics go. Your own OTLP collectors need this switch turned on explicitly. Turn it off here, in Settings > Privacy, with kirocrew telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, metric call sites are no-ops and no metrics are written or sent.",
+      "help": "Main switch for usage metrics. On by default: a local-first JSONL sink in the data directory (~/.kiro/crew/metrics by default) records how long things take and how often features are used (no prompts, files or credentials). While it is on, the public build also sends product usage metrics to Kiro telemetry with a hashed install ID; Settings > Privacy lists where metrics go. Your own OTLP collectors need this switch turned on explicitly. Turn it off here, in Settings > Privacy, with kirocrew telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, metric call sites are no-ops and no metrics are written or sent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -5534,7 +5534,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Local Metrics Dir",
-      "help": "Directory for local JSONL metric shards. Empty = ~/.kiro/crew/metrics. Supports ~ expansion.",
+      "help": "Directory for local JSONL metric shards. Empty = metrics in the data directory (~/.kiro/crew/metrics by default). Supports ~ expansion.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -5646,7 +5646,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Traces Enabled",
-      "help": "Record OpenTelemetry traces of agent turns: one trace per turn, with the model, credits, tokens where reported, and one span per tool call. Off by default, and off loads nothing. When on, spans go to a local JSONL sink under ~/.kiro/crew/traces, pruned by the Retention and Max Total Size settings above, which the traces directory gets as its own budget; they leave the host only when Traces OTLP Endpoint below (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / OTEL_EXPORTER_OTLP_ENDPOINT) names a collector. Never records prompt or reply text, tool arguments or output, file paths, or MCP server and tool names. Independent of the metrics 'enabled' switch.",
+      "help": "Record OpenTelemetry traces of agent turns: one trace per turn, with the model, credits, tokens where reported, and one span per tool call. Off by default, and off loads nothing. When on, spans go to a local JSONL sink under ~/.kiro/crew/traces by default, pruned by the Retention and Max Total Size settings above, which the traces directory gets as its own budget; they leave the host only when Traces OTLP Endpoint below (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / OTEL_EXPORTER_OTLP_ENDPOINT) names a collector. Never records prompt or reply text, tool arguments or output, file paths, or MCP server and tool names. Independent of the metrics 'enabled' switch.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -16129,7 +16129,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Snapshot Directory",
-      "help": "Directory for kirocrew snapshot output. Defaults to ~/.kiro/crew/snapshots if empty.",
+      "help": "Directory for kirocrew snapshot output. Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

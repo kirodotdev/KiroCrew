@@ -793,6 +793,40 @@ class TurnUsage:
     num_turns: int = 0
     duration_ms: int = 0
     context_sum_tokens: int = 0
+    #: The backend's own id for each model request the turn made, in the order
+    #: the engine listed them. Only KAS sends them (``kas_wire.turn_request_ids``);
+    #: every other backend leaves the tuple empty. Metadata, not billing.
+    request_ids: tuple[str, ...] = ()
+    #: Entries the engine listed that ``request_ids`` does not carry (malformed,
+    #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
+    request_ids_dropped: int = 0
+
+
+#: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
+MAX_TURN_REQUEST_IDS = 256
+
+
+def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int]:
+    """*left*'s request ids, then *right*'s new ones, capped, and how many the cap cut.
+
+    The union two attempts of one turn report: each attempt's frame lists only
+    the requests it made, and a frame replayed into a later attempt repeats ids
+    already counted. A side that is not a tuple of strings adds nothing. The
+    count is the distinct ids left out at ``MAX_TURN_REQUEST_IDS``. Never raises.
+    """
+    out: list[str] = []
+    cut: set[str] = set()
+    for side in (left, right):
+        if not isinstance(side, tuple):
+            continue
+        for rid in side:
+            if not isinstance(rid, str) or rid in out:
+                continue
+            if len(out) < MAX_TURN_REQUEST_IDS:
+                out.append(rid)
+            else:
+                cut.add(rid)
+    return tuple(out), len(cut)
 
 
 def _normalize_to_kebab(name: str) -> str:
@@ -1564,6 +1598,12 @@ class AcpPromptStats:
     # no call (the frame sent when a session opens) from one that does.
     # PER-TURN like ``credits``.
     metered_calls: int = 0
+    # The backend request ids a KAS ``turn_completion`` frame listed. ASSIGNED
+    # per frame like ``credits`` (a replayed frame lists the same ids), and
+    # PER-TURN: ``carry_over()`` drops them.
+    request_ids: tuple[str, ...] = ()
+    # The frame's entries ``request_ids`` does not carry; assigned with it.
+    request_ids_dropped: int = 0
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1798,6 +1838,8 @@ class AcpPromptStats:
             credits=self.credits,
             num_turns=self.metered_calls or readings,
             context_sum_tokens=context_sum,
+            request_ids=self.request_ids,
+            request_ids_dropped=self.request_ids_dropped,
         )
 
     @staticmethod

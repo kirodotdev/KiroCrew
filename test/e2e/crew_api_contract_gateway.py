@@ -458,6 +458,28 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    @functools.cached_property
+    def saved_workflow(self) -> str:
+        """The slug of a saved workflow the owner made, which runs no agent."""
+        source = 'META = {"name": "Contract flow"}\n\n\nasync def workflow(ctx):\n    return {"ok": True}\n'
+        made = self._must(
+            self.owner_as_dashboard(
+                "POST", "/api/workflows/definitions", {"source": source, "name": "Contract flow"}
+            ),
+            201,
+            "POST /api/workflows/definitions",
+        )
+        return str(json.loads(made.body)["definition"]["slug"])
+
+    def workflow_run(self) -> str:
+        """The id of a run of :attr:`saved_workflow` the owner started."""
+        started = self._must(
+            self._owner_call("POST", "/v1/crew/workflows/runs", {"workflow": self.saved_workflow}),
+            202,
+            "POST /v1/crew/workflows/runs",
+        )
+        return str(json.loads(started.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(

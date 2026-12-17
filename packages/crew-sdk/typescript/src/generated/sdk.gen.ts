@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape, urlSearchParamsBodySerializer } from './client/index.js';
-import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses } from './types.gen.js';
+import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CancelWorkflowRunData, CancelWorkflowRunErrors, CancelWorkflowRunResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, CreateWorkflowRunData, CreateWorkflowRunErrors, CreateWorkflowRunResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, GetWorkflowRunData, GetWorkflowRunErrors, GetWorkflowRunResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ListWorkflowRunsData, ListWorkflowRunsErrors, ListWorkflowRunsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -1004,6 +1004,86 @@ export const createEntryToken = <ThrowOnError extends boolean = false>(options: 
         'Content-Type': 'application/x-www-form-urlencoded',
         ...options.headers
     }
+});
+
+/**
+ * List workflow runs started by this grant
+ *
+ * Proposed, 2026-12-16. Newest first. The machine owner lists every run this gateway holds. List rows carry no result; read the run for it.
+ */
+export const listWorkflowRuns = <ThrowOnError extends boolean = false>(options?: Options<ListWorkflowRunsData, ThrowOnError>): RequestResult<ListWorkflowRunsResponses, ListWorkflowRunsErrors, ThrowOnError> => (options?.client ?? client).get<ListWorkflowRunsResponses, ListWorkflowRunsErrors, ThrowOnError>({
+    security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/workflows/runs',
+    ...options
+});
+
+/**
+ * Start a workflow run
+ *
+ * Only saved workflows the user marked "allow third parties". Spends credits and runs several agents in parallel; watched by the gateway's monitor. Proposed, 2026-12-16. (1) The machine owner may start any saved workflow by its slug or id. A delegated credential needs the entitlement workflows.run and the scope workflows:run, and may start only a saved Python workflow whose current revision the owner allowed for apps; the owner allows the revision current at that moment, so a later revision is not allowed until the owner allows it again. Any other workflow is 404 not_found, the answer a name no workflow has. (2) A body field the request does not name, an empty workflow, args that are not an object, input that is not a string and any budget_total field (null included) are 400 invalid_request with param naming the field; budget_total is not served yet; a body over 1 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (3) An app's run reads and writes no memory, regardless of the grant's memory setting; it is not kept across a gateway restart, and its id then answers 404. (4) A run starts at once or is refused, so queued is never served. (5) When the grant is revoked or paused, its running runs are cancelled. (6) Idempotency-Key is honoured. (7) The grant quota is not served yet. (8) An owner starting a saved task-plan workflow while Task Runner is off receives 409 app_disabled with the service's refusal message.
+ */
+export const createWorkflowRun = <ThrowOnError extends boolean = false>(options: Options<CreateWorkflowRunData, ThrowOnError>): RequestResult<CreateWorkflowRunResponses, CreateWorkflowRunErrors, ThrowOnError> => (options.client ?? client).post<CreateWorkflowRunResponses, CreateWorkflowRunErrors, ThrowOnError>({
+    security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/workflows/runs',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Read status and result
+ *
+ * Proposed, 2026-12-16. A delegated credential reads only the runs its own grant started; the machine owner reads every run. Any other id is 404 not_found. A paused run reads running; result is sent once the run finished, error once it failed or was cancelled; usage is null.
+ */
+export const getWorkflowRun = <ThrowOnError extends boolean = false>(options: Options<GetWorkflowRunData, ThrowOnError>): RequestResult<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError> => (options.client ?? client).get<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError>({
+    security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/workflows/runs/{run_id}',
+    ...options
+});
+
+/**
+ * Cancel a workflow run
+ *
+ * Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+ */
+export const cancelWorkflowRun = <ThrowOnError extends boolean = false>(options: Options<CancelWorkflowRunData, ThrowOnError>): RequestResult<CancelWorkflowRunResponses, CancelWorkflowRunErrors, ThrowOnError> => (options.client ?? client).post<CancelWorkflowRunResponses, CancelWorkflowRunErrors, ThrowOnError>({
+    security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/workflows/runs/{run_id}/cancel',
+    ...options
 });
 
 /**

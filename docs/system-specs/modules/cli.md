@@ -21,7 +21,7 @@ rest lives in sibling modules, and new work for each part goes to its module:
 | `cli_parser_admin.py` | the registrars of the `Security and privacy`, `Move it and back it up` and `Develop Kiro Crew itself` commands, but `bench`, `perf`, `desktop` and `connected-computer`, which register from `cli_bench.py`, `cli_perf.py`, `cli_desktop.py` and `connected_computers/cli.py` |
 | `cli_logging.py` | console and `gateway.log` logging: `_setup_cli_logging`, the log queue listener and its drains |
 | `cli_jail.py` | the process-isolation jail gate: `_JAILED_COMMANDS`, `_jail_reexec_gate` |
-| `cli_gateway_boot.py` | what the `gateway` branch prepares before `asyncio.run`: `_resolve_gateway_args`, `_install_child_watcher`, the lock-refusal diagnostics, and `_refuse_unpersistable_data_home`, the branch's first step, which exits 1 when the data home cannot hold files, with one `Cannot persist state` line plus the ownership notice when another account owns files there, or, on Windows, when another account owns the relocated home folder itself |
+| `cli_gateway_boot.py` | what the `gateway` branch prepares before `asyncio.run`: `_resolve_gateway_args`, `_install_child_watcher`, the lock-refusal diagnostics, and `_refuse_unpersistable_data_home`, the branch's first step, which exits 1 when the data home cannot hold files, with one `Cannot persist state` line plus the ownership notice when another account owns files there, or, on Windows, when another account owns the relocated home folder itself or this account cannot open the cron store folder |
 | `cli_knowledge.py` | the `knowledge` and `consolidate` handlers |
 
 A registrar is one `register_<command>_parser(sub)` function per command (`chat`,
@@ -2203,7 +2203,14 @@ one WARNING per trust-root entry (`data_home_owner.foreign_trust_roots`, the
 entries `repair_trust_root_acls` judges) owned by neither this account nor SYSTEM,
 Administrators or TrustedInstaller, or whose owner cannot be read, with the same
 "move your data" advice, and `kirocrew doctor`'s Windows owner row adds a
-non-fatal `⚠️` line naming each one.
+non-fatal `⚠️` line naming each one. The start also exits 1 with such a refusal
+when `<home>/cron-store` exists and listing it is denied, as a run as administrator
+of a build from before that folder named its user leaves it: the line names the
+folder, and the next line holds only the command to run once from an elevated
+terminal, `icacls "<folder>" /grant "*<SID>:(OI)(CI)F" /T`
+(`data_home_owner.locked_cron_store_refusal`). Without it the cron service's first
+read raised access denied, or, with the layout marker gone, the marker write
+waited without end. A missing folder starts as before.
 
 `maybe_reexec` reads the live-target pointer (`config_dir() / "live_target.json"`)
 and, when it names a different checkout, `os.execve`s into that checkout's own

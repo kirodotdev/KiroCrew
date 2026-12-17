@@ -218,6 +218,7 @@ class _Host:
         mp.setattr(kiro_cli_release, "kas_relay_engine_version", self._relay_engine_version)
         mp.setattr(cli_doctor.urllib.request, "urlopen", self._urlopen)
         mp.setattr(loopback_http, "loopback_urlopen", self._urlopen)
+        mp.setattr(services, "_direct_urlopen", self._urlopen)
         mp.setattr(cli_doctor, "current_context", lambda: self.ctx)
         mp.setattr(cli_doctor, "_agent_spec_model_problems", self._model_pins)
         mp.setattr(cli_doctor, "_doctor_gated_off_mcps", lambda: _GATED_OFF)

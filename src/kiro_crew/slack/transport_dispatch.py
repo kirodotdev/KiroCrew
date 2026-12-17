@@ -1406,7 +1406,9 @@ async def handle_message_transport(
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
             # or a stream with no completion returns normally but did not land.
-            record_interaction_event(client, session_key, "slack")
+            record_interaction_event(
+                client, session_key, "slack", usage=getattr(driver, "completion_usage", None)
+            )
         if _unfinished:
             Stats().inc_message_failed()
         else:

@@ -52,6 +52,7 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     "library": {"store", "validate"},
     "context": {"validate"},
     "budget_watch": set(),  # leaf: warn-only estimate of a run's token use, stdlib only
+    "authoring_text": set(),  # leaf: fence and cut-off checks on an authored script
     "runner_errors": set(),  # leaf: a run's bounded, redacted failure texts; security (external)
     "runner": {
         "validate",
@@ -78,6 +79,7 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
         "library",
         "events",
         "update_from_run",
+        "authoring_text",
     },
 }
 

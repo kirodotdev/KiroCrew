@@ -798,11 +798,16 @@ async def admit_background_run(
     probe: Callable[[str], OperationState | None] | None,
     cancel: Callable[[str], Any] | None = None,
     body: object = None,
+    request_key: bool = True,
 ) -> _gate.Admission:
     """Admit a background run that starts now or is refused; it never queues here.
 
     *body* joins the replay digest, so a retry under the same key with a
     different body is an idempotency conflict, as a chat send is.
+
+    *request_key* False keys the admission on a fresh server key instead of the
+    request's ``Idempotency-Key``, so it never replays: for a route that already
+    de-duplicates its retries itself (the Crew API's ``run_once``).
 
     The caller starts the run only when admitted, then calls
     ``attach_child(run_id)``; the gate's tick settles the record through
@@ -818,11 +823,13 @@ async def admit_background_run(
     internal = request.get("internal_auth") is True
     if internal:
         await _gate.attest_internal_session(request)
+    # A request with no header gets the same fresh server key: never a replay.
+    key_source = request if request_key else None
     admission = await service.admit(
         budget_key=_gate.actor_budget(request, automation=internal),
         session_key=session_key or operation.value,
         operation=operation,
-        idempotency_key=_gate.idempotency_key_of(request),
+        idempotency_key=_gate.idempotency_key_of(key_source),
         digest=_gate.request_digest(operation.value, session_key, body),
         allow_queue=False,
     )

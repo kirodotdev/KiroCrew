@@ -720,6 +720,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      an image or a text file for its own grant and delete one its own grant uploaded,
      for a credential that holds `responses:write`, any other file being
      `404 not_found`, and
+     the four `/v1/crew/workflows/runs` operations (`crew_api_workflows`), which list,
+     start, read and cancel saved-workflow runs for a credential that holds the
+     entitlement `workflows.run` and the scope `workflows:run`: it starts only a saved
+     workflow whose current revision the owner allowed for apps and sees only the runs
+     of its own grant, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
