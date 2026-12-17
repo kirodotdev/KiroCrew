@@ -23,6 +23,10 @@ The scenarios, in order, on one session and then a resumed one:
                    exited and been reaped once ``shutdown`` returns
 =================  ==========================================================
 
+Every session asks for no permission mode, as every Crew caller does, so
+``permission`` checks the mode Crew's own seed starts a harness in (claude's is
+``default``), not one this driver chose.
+
 A harness the test runs with ``PROBE_NO_TURN=1`` (its default model cannot be
 pointed at the stub; ``_NO_TURN`` in ``test_real_adapter_harness_probe.py``) runs
 only ``resume`` without its history check, and ``close``; the others are recorded
@@ -62,10 +66,6 @@ TURN_S = float(os.environ.get("SMOKE_TURN_S", "120"))
 #: It is not a bare ``sleep`` because Claude Code refuses a standalone long sleep.
 STARTED_FILE = "smoke-started.txt"
 LONG_COMMAND = f"touch {STARTED_FILE} && python3 -c 'import time; time.sleep(60)'"
-#: The mode every session asks for: the ask-first one, so a shell call reaches
-#: ``session/request_permission``. Only the claude client reads it; with none,
-#: claude starts in whatever mode its own settings name.
-PERMISSION_MODE = "default"
 
 
 class _Ids:
@@ -172,7 +172,6 @@ async def run_scenarios() -> dict:
         work_dir=WORK,
         acp_backend=BACKEND,
         session_key=drive.SESSION_KEY,
-        permission_mode=PERMISSION_MODE,
     )
     first_id = _Ids.next()
     version = ""
@@ -239,7 +238,6 @@ async def run_scenarios() -> dict:
         work_dir=WORK,
         acp_backend=BACKEND,
         session_key=drive.SESSION_KEY,
-        permission_mode=PERMISSION_MODE,
     )
     try:
         if not sid:
