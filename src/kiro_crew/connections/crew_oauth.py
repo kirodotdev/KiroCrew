@@ -673,9 +673,10 @@ class TokenStore:
         name = token_entry_name(slug)
         try:
             held = self._vault.get_with_revision(name)
-        except InvalidTag:
-            # This one entry does not open: nothing usable, like a pair that does not
-            # parse. A vault key that opens no entry at all raises here instead.
+        except (InvalidTag, ValueError):
+            # This one entry does not open (another key's, or malformed): nothing
+            # usable, like a pair that does not parse. A vault key that opens no
+            # entry at all raises here instead.
             self._vault.get_items_readable([name])
             return None
         if held is None:

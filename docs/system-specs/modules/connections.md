@@ -1763,7 +1763,9 @@ guesses an endpoint. Crew registers its own client (`client_name` "Kiro Crew",
 or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
-secret has expired, or after `invalid_client` (the card then asks to reconnect).
+secret has expired, the entry does not decrypt (a vault key that opens no entry
+raises instead, and nothing is written), or after `invalid_client` (the card then
+asks to reconnect).
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its
