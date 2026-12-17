@@ -8051,7 +8051,8 @@ the old install is not put on `sys.path`, the SDK reads as missing, and the same
 two paths (the background install for an enabled channel, the panel's Install)
 build the new set. The old directory stays until the new one is built and is
 deleted only after the new one has been renamed into its place; a failed
-install leaves the old directory on disk, still not loaded.
+install leaves the old directory on disk, still not loaded. Each rename retries
+Windows' short sharing-violation window (`atomic_write.rename_with_retry`).
 pip first uses the index the user set for pip (the gateway's `PIP_INDEX_URL` and
 related variables, merged key by key over the index lines of `pip config list`), and on a download
 failure there runs once more against pypi.org; nothing else from pip's config
