@@ -427,11 +427,15 @@ class TestCronService:
         calls: list[str] = []
 
         def recording_atomic_write(path: Path, content: str, **kwargs: object) -> None:
-            calls.append("atomic_write")
-            observed.update(kwargs)
+            if Path(path).name == "crons.json":  # not the grant vouch (auto_vouch)
+                calls.append("atomic_write")
+                observed.update(kwargs)
             real_atomic_write(path, content, **kwargs)
 
         def recording_fsync_dir(path: Path | str, *, best_effort: bool = False) -> None:
+            if Path(path).name != "cron-store":  # the grant vouch syncs its own directories
+                real_fsync_dir(path, best_effort=best_effort)
+                return
             calls.append("fsync_dir")
             observed["fsync_dir"] = Path(path)
             observed["best_effort"] = best_effort
