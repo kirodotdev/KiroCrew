@@ -599,7 +599,7 @@ Out-of-band lanes that never gate a PR:
   `fixed_pin_check.py` (kirocrew-prepare-pr scripts) and replies "fixed but not
   pinned" when no test changed between the judged head and the fix names the
   flagged file's module or imports it. Whether that test drives the finding's
-  exact case is left to rule 6 of `gpt-round-convergence.md`.
+  exact case is left to whoever reads the reply; no review prompt gates on it.
 
 ### Scheduled workflows: failure surfacing
 

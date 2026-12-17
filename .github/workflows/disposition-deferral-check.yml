@@ -206,8 +206,9 @@ jobs:
   # this case", so this job checks what a machine can see: some test changed
   # between the judged head and the fix reaches the flagged file's module
   # (fixed_pin_check.py in the kirocrew-prepare-pr skill). Whether that test
-  # drives the finding's exact case stays with the GPT lane's round-convergence
-  # prompt. Advisory for the same reason as the deferral job above: it replies.
+  # drives the finding's exact case is left to whoever reads the reply: a
+  # review-prompt rule would turn this advisory check into a blocking one.
+  # Advisory for the same reason as the deferral job above: it replies.
   #
   # The comment body is read back from the API by id into a file, never through
   # an expression, so it reaches no shell line. The script runs from the
