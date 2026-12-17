@@ -56,6 +56,7 @@ from kiro_crew.portability_bot_types import (
     safe_path_component,
     version_file_number,
 )
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,8 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
 
     Read as a document through a no-follow open, bounded at
     :data:`MAX_CONFIG_BYTES`, never through the config loader, so the read neither
-    rewrites ``config.json`` nor publishes settings.
+    rewrites ``config.json`` nor publishes settings. One leading UTF-8 byte-order mark
+    is dropped, as the loader drops it.
     """
     try:
         fd = platform_compat.open_file_no_reparse(os.path.join(mc_real, leaf), nonblocking=True)
@@ -164,7 +166,7 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
         logger.warning("%s over %d bytes, read as absent", leaf, MAX_CONFIG_BYTES)
         return None
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        doc = loads_user_json(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         logger.warning("%s unreadable, read as absent", leaf)
         return None

@@ -22,6 +22,7 @@ from typing import Any
 from kiro_crew.agent_files import RESERVED_DEFAULT_MEMBER
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
+from kiro_crew.user_json import loads_user_json
 
 #: The parts of one Bot an import restores, in the order the summary lists them.
 PARTS: tuple[str, ...] = ("roster", "binding", "crewmate_file", "dashboard", "briefing")
@@ -319,10 +320,10 @@ def _read_crewmate_file(name: str) -> tuple[str, Any]:
     the entry cannot be read as a JSON document: a link, not a regular file, more than
     :data:`MAX_CREWMATE_FILE_BYTES`, not UTF-8 or not JSON. Otherwise ``("read", doc)``
     with the parsed document. Opened without following a link and read through
-    :func:`read_fd_at_most`.
+    :func:`read_fd_at_most`. One leading UTF-8 byte-order mark is dropped, as the agent
+    spec reader drops it.
     """
     import contextlib
-    import json
     import stat
 
     from kiro_crew import platform_compat
@@ -344,7 +345,7 @@ def _read_crewmate_file(name: str) -> tuple[str, Any]:
         with contextlib.suppress(OSError):
             os.close(fd)
     try:
-        return "read", json.loads(raw.decode("utf-8"))
+        return "read", loads_user_json(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return "unreadable", None
 

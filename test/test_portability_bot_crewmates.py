@@ -22,7 +22,11 @@ from kiro_crew.portability_bot_crewmates import (
     restore_crewmate_files,
     safe_crewmate_name,
 )
-from kiro_crew.portability_bot_types import ImportedBot, is_minimal_crewmate_file
+from kiro_crew.portability_bot_types import (
+    ImportedBot,
+    crewmate_file_state,
+    is_minimal_crewmate_file,
+)
 
 
 @pytest.fixture
@@ -158,6 +162,22 @@ def test_the_minimal_document_in_other_whitespace_is_still_minimal(kiro: Path) -
 
     assert crewmate_name_held("ada") == ""
     assert _only(restore_crewmate_files([_bot("ada")], owned_slugs=frozenset())) == ("kept", "")
+
+
+def test_a_bom_saved_minimal_crewmate_file_is_still_minimal(kiro: Path) -> None:
+    # Saved with a UTF-8 byte-order mark: the agent spec reader drops one, so the file is live as it is.
+    path = mate_config.mate_config_path("ada")
+    path.parent.mkdir(parents=True)
+    minimal = mate_config.minimal_mate_spec("ada")
+    bom = b"\xef\xbb\xbf"
+    path.write_bytes(bom + json.dumps(minimal).encode("utf-8"))
+
+    assert crewmate_file_state("ada") == "minimal"
+    assert crewmate_name_held("ada") == ""
+
+    path.write_bytes(bom + json.dumps({**minimal, "tools": ["fs_read"]}).encode("utf-8"))
+
+    assert crewmate_file_state("ada") == "customised"
 
 
 def _foreign_file(name: str, body: bytes) -> Path:

@@ -579,6 +579,26 @@ class TestRoster:
         assert ("Nova", "nova") in portability_bot_export.load_roster(str(mc))
         assert _under(_names(create_export_zip()[0]), "bot-members/nova") == CARRIED
 
+    def test_a_bom_saved_config_and_overlay_give_their_bots_and_files(
+        self, patched_config_dir, mates_dir
+    ):
+        # Some editors save UTF-8 with a byte-order mark. The loader drops one, so the Bots are live.
+        mc = patched_config_dir
+        bom = b"\xef\xbb\xbf"
+        _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
+        (mc / "config.json").write_bytes(bom + (mc / "config.json").read_bytes())
+        overlay = json.dumps({"agents": {"Nova": _bot("Nova", "nova")}})
+        (mc / "config.local.json").write_bytes(bom + overlay.encode("utf-8"))
+        for slug in ("atlas", "nova"):
+            _member_store(mc, slug, None)
+
+        roster = portability_bot_export.load_roster(str(mc))
+        names = _names(create_export_zip()[0])
+
+        assert sorted(roster) == [("Atlas", "atlas"), ("Nova", "nova")]
+        assert _under(names, "bot-members/atlas") == CARRIED
+        assert _under(names, "bot-members/nova") == CARRIED
+
     def test_an_overlay_member_id_changes_the_exported_slug(self, tmp_path):
         _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
         _write(
