@@ -770,8 +770,11 @@ export function useComposerVoice(host: ComposerVoiceHost) {
    * keystroke that used to type a character must never throw an unsolicited
    * dialog. Clicking the mic button is a deliberate request and still explains
    * itself.
+   *
+   * `holdReports` passes through to `voice.start`: the key opens capture before
+   * it knows whether the press is dictation, so its failure waits for that.
    */
-  const startVoice = useCallback((opts?: { silent?: boolean }): Promise<void> | void => {
+  const startVoice = useCallback((opts?: { silent?: boolean; holdReports?: boolean }): Promise<void> | void => {
     // A typing-locked composer takes no dictation: the transcript would edit a
     // read-only draft. The mic button and the push-to-talk key both come here.
     if (startBlockedRef.current) return
@@ -833,7 +836,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     setPolishError(null)
     setMicOwner(instanceId, sessionIdRef.current)
     const gen = ++startGenRef.current
-    const started = voice.start()
+    const started = voice.start(opts?.holdReports ? { holdReports: true } : undefined)
     // The release effect re-checks once the engine has reported the outcome.
     // Only THIS start's settle clears the latch it set.
     return Promise.resolve(started).finally(() => { if (gen === startGenRef.current) startingRef.current = false })
@@ -898,19 +901,22 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // genuinely exhaustive.
   }, [voice.recording, startVoice, stopVoice])
   /**
-   * The desktop app reports that the OS session locked. A recording this
-   * composer owns stops as a draft: no intent, so it never sends, even with
-   * `stt.submit_on_release` on. The person was not there to choose to send it.
+   * The desktop app reports that the OS session locked, or that its desktop
+   * agent panel started listening (the microphone is the panel's now). A
+   * recording this composer owns stops as a draft: no intent, so it never sends,
+   * even with `stt.submit_on_release` on. The person did not choose to send it.
    * Only the owning composer stops it, since every mounted composer hears the
-   * same message. Absent in a browser, where nothing can see a screen lock.
+   * same message. Absent in a browser, where nothing sends either.
    */
   useEffect(() => {
-    const subscribe = typeof window !== 'undefined' ? window.electronAPI?.onSessionLocked : undefined
-    if (!subscribe) return
-    return subscribe(() => {
+    const host = typeof window !== 'undefined' ? window : undefined
+    const stopOwned = () => {
       const live = voiceRef.current
       if (live.recording && live.sessionOwner === sessionIdRef.current) stopVoice()
-    })
+    }
+    const subscriptions = [host?.electronAPI?.onSessionLocked, host?.desktopAgentAPI?.onStopOtherVoice]
+      .map(subscribe => subscribe?.(stopOwned))
+    return () => { for (const unsubscribe of subscriptions) unsubscribe?.() }
   }, [stopVoice])
   /**
    * Mute or unmute the recording this composer owns. The microphone stays open
@@ -948,14 +954,32 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // opens capture on the keydown itself, so there is no warm-up step to
   // schedule. Only the host that owns the binding (`pushToTalk`) is armed: N
   // composers each listening would open N captures on one keystroke.
+  //
+  // A press made while an earlier dictation is still being transcribed opens no
+  // capture of its own: `startVoice` refuses it. Discarded before it is confirmed
+  // as dictation (a shortcut such as ⌥←, a hold-only tap, focus loss), it has
+  // nothing of its own to cancel, and `cancelVoice` would end that earlier
+  // transcription instead. A press `confirm`ed as a hold or a latching tap keeps
+  // its cancel.
+  const pttPressRefusedRef = useRef(false)
   const { config: pttConfig } = usePushToTalk(
     {
       recording: voice.recording,
       // silent: a bare modifier is also an ordinary typing modifier, so a
-      // keystroke must never raise the voice-setup modal on its own.
-      start: () => startVoice({ silent: true }),
+      // keystroke must never raise the voice-setup modal on its own. Nor may a
+      // press that turns out to be a shortcut (⌥← jumps a word) report its
+      // capture failing: the failure is held until `confirm` says it was dictation.
+      start: () => {
+        const started = startVoice({ silent: true, holdReports: true })
+        pttPressRefusedRef.current = started === undefined && voice.transcribing
+        return started
+      },
       stop: stopVoice,
-      cancel: cancelVoice,
+      cancel: () => {
+        if (pttPressRefusedRef.current) { pttPressRefusedRef.current = false; return }
+        cancelVoice()
+      },
+      confirm: () => { pttPressRefusedRef.current = false; voice.releaseReports() },
     },
     { disabled: !voiceInputSupported || !host.pushToTalk, shiftDraftStop: submitOnRelease },
   )

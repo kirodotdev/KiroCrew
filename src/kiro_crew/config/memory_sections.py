@@ -99,6 +99,10 @@ LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
 
+#: ``memory.consolidation_selection`` values; :mod:`kiro_crew.history_consolidation_selection`
+#: says what each does.
+CONSOLIDATION_SELECTION_MODES = ("newest", "relevance")
+
 #: ``memory.embedding_provider`` values. ``ollama_http`` selects the Ollama server
 #: backend in :mod:`kiro_crew.embeddings_ollama`.
 OLLAMA_HTTP_PROVIDER = "ollama_http"
@@ -826,9 +830,11 @@ class MemoryConfig:
             "stored copy of the same rule (same scope and tier, the same text, or "
             "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
             "textual copy and retires a new near-copy with a saved revision before a "
-            "dashboard turn has been given it. 'off' writes every lesson as before, "
-            "and turning the flag off restores the rows it retired. A stored "
-            "'shadow' reads as 'enforce'. Lessons you taught are never folded.",
+            "dashboard turn has been given it, when the stored rule it copies is "
+            "yours or newer; a near-copy of an older inferred rule is kept. 'off' "
+            "writes every lesson as before, and turning the flag off restores the "
+            "rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you "
+            "taught are never folded.",
             enum=list(MEMBER_LESSON_DEDUP_MODES),
         ),
     )
@@ -858,6 +864,18 @@ class MemoryConfig:
             "and writes an approval list (kirocrew memory dream list); nothing in "
             "it is applied, and lessons you taught are never proposed for change.",
             enum=list(DREAM_MODES),
+        ),
+    )
+    consolidation_selection: str = field(
+        default="newest",
+        metadata=_meta(
+            "Consolidation Row Selection",
+            "Which stored facts consolidation shows the model when they are too many "
+            "for its table. 'newest' (default) shows the most recently updated ones, as "
+            "before. 'relevance' shows the facts that match the conversation, the "
+            "newest, recent lessons and a slice that rotates through the rest, so old "
+            "facts can be updated or retired too.",
+            enum=list(CONSOLIDATION_SELECTION_MODES),
         ),
     )
     inject_memory: bool = field(
@@ -1131,6 +1149,13 @@ def dream_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in DREAM_MODES:
         return raw
     return str(field_default(MemoryConfig, "dream"))
+
+
+def consolidation_selection_mode_from(raw: object) -> str:
+    """A stored ``memory.consolidation_selection``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in CONSOLIDATION_SELECTION_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "consolidation_selection"))
 
 
 def lesson_extraction_enabled(memory: object) -> bool:
@@ -1616,7 +1641,7 @@ class SkillsConfig:
             "Extra Skill Paths",
             "Additional directories to scan for skills. Supports ~ expansion. "
             "Skills from extra_paths are read-only (trigger matching + loading). "
-            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names. "
+            "Local skills (~/.kiro/crew/skills/ by default) take precedence on a duplicate name. "
             "A skill folder linked into the skills directory from an outside "
             "location is not followed through the link; to load it, add the "
             "target's parent directory here. Otherwise it is skipped and a "

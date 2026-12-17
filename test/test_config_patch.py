@@ -779,6 +779,7 @@ class TestSessionSortRoundTrip:
             "name-desc",
             "manual",
             "active-then-date",
+            "unread-then-date",
         ],
     )
     async def test_every_key_round_trips_through_the_config_file(self, tmp_config, key) -> None:

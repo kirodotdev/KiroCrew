@@ -61,7 +61,11 @@ from urllib.parse import urlencode, urlsplit
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
-from kiro_crew.dashboard import crew_api_chat_names, crew_api_knowledge_terms
+from kiro_crew.dashboard import (
+    crew_api_chat_names,
+    crew_api_knowledge_terms,
+    crew_api_memory_terms,
+)
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
     InstanceLog,
@@ -121,10 +125,14 @@ ENTITLED_SCOPES: Mapping[str, str] = MappingProxyType(
         "bots:create": "bots.create",
     }
 )
-#: The entitlements an app may ask for here and the owner may give. ``memory.global``
-#: and ``quota.elevated`` are not among them: the grant setting and the quota they
-#: unlock are not built, so local authorization gives them to no app yet.
-ENTITLEMENTS: tuple[str, ...] = tuple(ENTITLED_SCOPES.values())
+#: The entitlement that lets the owner turn on a grant's Global memory switch
+#: (``memory_global``), which ``memory:read`` needs before recall answers. It unlocks no
+#: scope by itself.
+MEMORY_GLOBAL = crew_api_memory_terms.ENTITLEMENT
+#: The entitlements an app may ask for here and the owner may give. ``quota.elevated``
+#: is not among them: the quota it unlocks is not built, so local authorization gives
+#: it to no app yet.
+ENTITLEMENTS: tuple[str, ...] = (*ENTITLED_SCOPES.values(), MEMORY_GLOBAL)
 BOTS_CHAT = "bots:chat"
 CHATS_LIST = crew_api_chat_names.SCOPE
 #: Which meaning of ``bots:chat`` the owner gave it under: 2 is the meaning the Crew
@@ -173,6 +181,7 @@ def _scope_notices(scopes: Any) -> dict[str, str]:
     """What each requested scope the owner must be told about means."""
     notices = {BOTS_CHAT: BOTS_CHAT_NOTICE, CHATS_LIST: CHATS_LIST_NOTICE}
     notices[crew_api_knowledge_terms.SCOPE] = crew_api_knowledge_terms.NOTICE
+    notices[crew_api_memory_terms.SCOPE] = crew_api_memory_terms.NOTICE
     return {scope: text for scope, text in notices.items() if scope in scopes}
 
 
@@ -253,6 +262,11 @@ class EntitlementsNotHeld(Exception):
 
 class MemorySettingUnknown(Exception):
     """The owner named a memory setting that is not one of :data:`MEMORY_SETTINGS`."""
+
+
+class MemoryGlobalNotGiven(Exception):
+    """The owner turned on the Global memory switch without giving the entitlement
+    :data:`MEMORY_GLOBAL` and the scope ``memory:read`` in the same decision."""
 
 
 class BotsNotRequested(Exception):
@@ -505,6 +519,8 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
         view["granted_memory"] = rec.get("granted_memory")
         # Only with the chat list scope: whether its rows carry titles.
         view["granted_chat_titles"] = rec.get("granted_chat_titles")
+        # Whether the owner turned on the Global memory switch; never on by default.
+        view["granted_memory_global"] = rec.get("granted_memory_global") is True
     return view
 
 
@@ -537,6 +553,8 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         "memory": memory if memory in MEMORY_SETTINGS else None,
         # ``None`` for a grant without the chat list scope, which has no such setting.
         "chat_titles": _chat_titles(grant),
+        # The Global memory switch; a grant recorded without the key has it off.
+        "memory_global": grant.get("memory_global") is True,
         "status": grant["status"],
         "pause": _pause_view(grant),
         "created_at": int(grant["created_at"]),
@@ -958,6 +976,20 @@ class LocalAuthorization:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
         return self._working_grant(grant_id) is not None
 
+    def active_now(self, grant_id: str) -> bool:
+        """Whether grant *grant_id* works now (:meth:`works_now`) and may be used: not
+        paused, and not an installed App's that is turned off (:func:`_app_off`). The
+        same test app token auth makes before it lets a grant's token act."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
+
+    def memory_global(self, grant_id: str) -> bool:
+        """Whether grant *grant_id*'s Global memory switch is on now. ``False`` for a
+        grant this store does not hold, one recorded without the switch, and one that does
+        not work now (:func:`_works_now`)."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and grant.get("memory_global") is True
+
     def memory_setting(self, grant_id: str) -> str:
         """The memory setting of grant *grant_id*'s conversations with a Bot. ``none``
         for a grant that is unknown, revoked or expired, or whose record names no
@@ -1027,6 +1059,7 @@ class LocalAuthorization:
         memory: str | None = None,
         chat_titles: bool | None = None,
         entitlements: list[str] | None = None,
+        memory_global: bool = False,
         caller: str,
     ) -> dict[str, Any]:
         """The owner's answer, audited under *caller*, the subject token auth gave whoever
@@ -1039,9 +1072,12 @@ class LocalAuthorization:
         grant that holds the chat list scope lists titles, yes when left out.
         *entitlements* left out gives none: an entitlement is never given by default. A
         scope that needs one is given only with it, so *scopes* left out also leaves out
-        each such scope whose entitlement is not given. Raises :class:`UnknownRequest`,
-        :class:`RequestAlreadyAnswered`, :class:`ScopesNotRequested`,
-        :class:`EntitlementsNotRequested`, :class:`ScopeNeedsEntitlement`,
+        each such scope whose entitlement is not given. *memory_global* turns on the
+        grant's Global memory switch; it is off when left out, and on only together with
+        the entitlement :data:`MEMORY_GLOBAL` and the scope ``memory:read``. Raises
+        :class:`UnknownRequest`, :class:`RequestAlreadyAnswered`,
+        :class:`ScopesNotRequested`, :class:`EntitlementsNotRequested`,
+        :class:`ScopeNeedsEntitlement`, :class:`MemoryGlobalNotGiven`,
         :class:`BotsNotRequested` or :class:`MemorySettingUnknown`; anything else means
         the record could not be used."""
         _require_subject(caller)
@@ -1076,6 +1112,15 @@ class LocalAuthorization:
                 raise ScopeNeedsEntitlement(
                     f"{missing} is given only with the entitlement {ENTITLED_SCOPES[missing]}"
                 )
+            if (
+                approve
+                and memory_global
+                and (MEMORY_GLOBAL not in given_ent or crew_api_memory_terms.SCOPE not in granted)
+            ):
+                raise MemoryGlobalNotGiven(
+                    f"{crew_api_memory_terms.SWITCH} is turned on only with the entitlement "
+                    f"{MEMORY_GLOBAL} and the scope {crew_api_memory_terms.SCOPE}"
+                )
             given = list(bots or ())
             if approve and (
                 len(set(given)) != len(given) or not set(given) <= set(rec.get("bots", ()))
@@ -1085,6 +1130,7 @@ class LocalAuthorization:
             rec["granted_scopes"] = granted if approve else []
             rec["granted_bots"] = given if approve else []
             rec["granted_entitlements"] = given_ent if approve else []
+            rec["granted_memory_global"] = bool(approve and memory_global)
             # Which Bot each name was when the owner gave it: its member id. Never in an
             # answer. One whose member id is unknown is kept as ``None``, which is never
             # in range.
@@ -1337,6 +1383,8 @@ class LocalAuthorization:
                 "memory": rec.get("granted_memory"),
                 "chat_titles": rec.get("granted_chat_titles"),
                 "chats_list_terms": rec.get("chats_list_terms"),
+                # Off unless the owner turned it on in the decision.
+                "memory_global": rec.get("granted_memory_global") is True,
                 "status": ACTIVE,
                 "created_at": now,
                 "expires_at": now + REFRESH_MAX_SECS,

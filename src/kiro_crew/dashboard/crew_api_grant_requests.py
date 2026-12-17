@@ -23,6 +23,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
+from kiro_crew.dashboard.crew_api_memory_terms import SWITCH as MEMORY_GLOBAL_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,12 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **(
             {f"granted_{TITLES_FIELD}": view["granted_chat_titles"]}
             if "granted_chat_titles" in view
+            else {}
+        ),
+        # Present only on an approved request: whether the Global memory switch is on.
+        **(
+            {f"granted_{MEMORY_GLOBAL_FIELD}": view["granted_memory_global"]}
+            if "granted_memory_global" in view
             else {}
         ),
     }
@@ -192,6 +199,9 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "memory": view["memory"],
         # Whether its chat rows carry titles; null without the chat list scope.
         TITLES_FIELD: view["chat_titles"],
+        # The Global memory switch, which recall needs with memory:read; off by default.
+        # A view without the key (an older record's) reads as off.
+        MEMORY_GLOBAL_FIELD: view.get("memory_global") is True,
         "status": view["status"],
         # Who paused it and when, null unless it is paused.
         "pause": view["pause"],
@@ -292,6 +302,10 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     # Sent, it must be a boolean: a null that read as "left out" would turn titles on.
     if approve and TITLES_FIELD in body and not isinstance(chat_titles, bool):
         return _error(400, "invalid_request", f"{TITLES_FIELD} must be true or false")
+    # The Global memory switch. Left out, it is off; sent, it must be a boolean.
+    memory_global = body.get(MEMORY_GLOBAL_FIELD, False) if approve else False
+    if approve and not isinstance(memory_global, bool):
+        return _error(400, "invalid_request", f"{MEMORY_GLOBAL_FIELD} must be true or false")
     # Left out, an approval gives no entitlement: one is never given by default.
     entitlements = body.get("entitlements", []) if approve else None
     if approve and not (
@@ -347,6 +361,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 memory=memory,
                 chat_titles=chat_titles,
                 entitlements=entitlements,
+                memory_global=memory_global,
                 caller=subject,
             )
         )
@@ -364,6 +379,8 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         )
     except la.ScopeNeedsEntitlement as exc:
         return _error(400, "invalid_scope", str(exc))
+    except la.MemoryGlobalNotGiven as exc:
+        return _error(400, "invalid_request", str(exc))
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
     except la.MemorySettingUnknown:

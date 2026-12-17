@@ -23,6 +23,10 @@ from kiro_crew import subagent_standalone
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+#: One worker for the file, so the module-scoped probe child starts once per run rather
+#: than once per xdist worker.
+pytestmark = pytest.mark.xdist_group(name="spawn_tools_without_manager_child")
+
 #: Each call: the host-memory figure (GB) pinned for it, the tool and its arguments.
 #: ``resource_status`` runs at an ample, a tight and a critical figure (a tight or
 #: critical posture also words the agent-slice ceiling). ``spawn_run`` runs twice: on a

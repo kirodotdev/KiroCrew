@@ -54,7 +54,7 @@ export const BUILTIN_SURFACE_NAV = {
   },
   members: {
     navId: 'members', route: '/members', label: surfaceMachineValue('Bots'), labelKey: 'nav.crew_members',
-    group: surfaceMachineValue('Main'), slotMode: 'member',
+    group: surfaceMachineValue('Main'), slotMode: 'member', configSwitch: 'dashboard.bots_enabled',
   },
   notifications: {
     navId: 'notifications', route: '/notifications', label: surfaceMachineValue('Notifications'),
@@ -71,7 +71,7 @@ export const BUILTIN_SURFACE_NAV = {
   },
   schedule: {
     navId: 'schedule', route: '/schedule', label: surfaceMachineValue('Schedule'), labelKey: 'nav.schedule',
-    group: surfaceMachineValue('Main'),
+    group: surfaceMachineValue('Main'), configSwitch: 'dashboard.schedule_enabled',
   },
   webhooks: {
     navId: 'webhooks', route: '/webhooks', label: surfaceMachineValue('Webhooks'), labelKey: 'nav.webhooks',

@@ -910,6 +910,19 @@ def local_destination(raw_dest: str) -> Path | None:
     """
     try:
         clean = strip_url_syntax(raw_dest)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return local_path(clean)
+
+
+def local_path(clean: str) -> Path | None:
+    """Resolve a raw filesystem path to an absolute local path, or ``None``.
+
+    The checks of :func:`local_destination` without its markdown reading. A path
+    a record stores as a path (an attachment list, a sent file's record) has no
+    query or fragment, so its ``#`` and ``?`` are name characters and stay.
+    """
+    try:
         if os.name == "nt" and is_unc_shape(clean) and not unc_probe_allowed(clean):
             return None
         path = Path(clean).expanduser()

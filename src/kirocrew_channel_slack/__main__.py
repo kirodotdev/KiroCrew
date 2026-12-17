@@ -1,0 +1,64 @@
+"""``python -m kirocrew_channel_slack``: serve on loopback until stopped.
+
+A platform wheel carries the Rust build of this server at ``bin/kirocrew-channel-slack``
+beside this file (``scripts/kas_platform_wheel.py``). When an entry's ``env`` sets
+``SLACK_RUST_SERVER=1`` and the binary is there, this process becomes it: the same
+environment, tools, queue and state files, in a few MB instead of about 70. Otherwise
+(the default, the pure wheel, Windows, a source checkout) the Python server below runs.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from kirocrew_channel_slack.owner import exit_with_parent, hold_state_dir
+
+#: Where a platform wheel puts the Rust build, relative to this package.
+BUNDLED_BINARY = Path(__file__).resolve().parent / "bin" / "kirocrew-channel-slack"
+
+
+def bundled_binary() -> Path | None:
+    """The Rust build to run in place of this server, or None to run Python."""
+    # shortcut: opt-in until the bundled build has run against real Slack on each
+    # platform wheel (macOS and manylinux); make it the default once it has.
+    if os.name != "posix" or os.environ.get("SLACK_RUST_SERVER") != "1":
+        return None
+    if BUNDLED_BINARY.is_file() and os.access(BUNDLED_BINARY, os.X_OK):
+        return BUNDLED_BINARY
+    return None
+
+
+def main() -> None:
+    binary = bundled_binary()
+    if binary is not None:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(binary, [str(binary)])  # never returns on success
+
+    from kirocrew_channel_slack.server import create_server
+
+    port = int(os.environ.get("CHANNEL_PORT", "0"))
+    if port <= 0:
+        raise SystemExit("CHANNEL_PORT is not set")
+    host_pid = os.environ.get("CHANNEL_HOST_PID", "")
+    exit_with_parent(int(host_pid) if host_pid.isdigit() else None)
+    lock = (
+        hold_state_dir(Path(os.environ["CHANNEL_STATE_DIR"]))
+        if os.environ.get("CHANNEL_STATE_DIR")
+        else None
+    )
+    server = create_server(dict(os.environ))
+    # The token now lives in the API client only; nothing this process starts inherits it.
+    os.environ.pop("SLACK_BOT_TOKEN", None)
+    os.environ.pop("SLACK_APP_TOKEN", None)
+    try:
+        server.run("streamable-http", host="127.0.0.1", port=port)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -861,6 +861,23 @@ def test_an_inherited_base_url_never_reaches_the_worker(monkeypatch, tmp_path) -
     assert env["PATH"] == "/bin"
 
 
+def test_windows_withholds_every_spelling_of_a_provider_credential(monkeypatch, tmp_path) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
+    launch = strands_mod.StrandsLaunch()
+    launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+    env = {"openai_api_key": "host", "Anthropic_Auth_Token": "host", "PATH": "/bin"}
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+    assert "openai_api_key" not in env
+    assert "Anthropic_Auth_Token" not in env
+    assert env["PATH"] == "/bin"
+
+
 def test_a_mapped_base_url_goes_to_the_key_file_with_the_preset_flags(
     monkeypatch, tmp_path
 ) -> None:
@@ -1550,6 +1567,29 @@ def test_a_failure_after_the_probe_started_still_kills_and_reaps_it(tmp_path, mo
     assert probe.killed and probe.tree_killed and probe.waited and probe.stdin.closed
 
 
+def test_windows_probe_drops_every_spelling_of_a_host_provider_name(tmp_path, monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the probe child reads any spelling."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
+    seen: dict[str, str] = {}
+
+    def popen(*_args, env, **_kwargs):
+        seen.update(env)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(strands_mod.subprocess_mod, "Popen", popen)
+    strands_mod._verify_strands_gate(
+        _readback_session(str(tmp_path)),
+        ["strands"],
+        {"anthropic_auth_token": "x", "Anthropic_Base_Url": "x", "KEEP": "k"},
+        "/sealed/agent.py",
+        str(tmp_path / "marker.json"),
+        "nonce",
+        child_scrub_names=(),
+    )
+    assert "KEEP" in seen
+    assert not {k.upper() for k in seen} & set(strands_mod.STRANDS_HOST_PROVIDER_NAMES)
+
+
 #: A Strands CLI stand-in that starts a worker, publishes the gate's marker and then
 #: ignores stdin closing, as a stuck project does. It writes "<own pid> <worker pid>"
 #: before the marker, so the pids are there once the probe has seen the marker.
@@ -1595,7 +1635,10 @@ def test_resolve_spawn_records_the_launched_model_not_the_pin() -> None:
 
     source = inspect.getsource(strands_mod.StrandsLaunch.resolve_spawn)
     after = source[source.index("strands_launch_model_args") :]
-    assert "session._model = strands_launched_model(model_args) or DEFAULT_MODEL" in after
+    # ``picked`` is the launched model before a provider entry's id is swapped for
+    # its wire's prefix, so the picker keeps showing the ``<entry>/<model>`` chosen.
+    assert "picked = strands_launched_model(model_args)" in after
+    assert "session._model = picked or DEFAULT_MODEL" in after
 
 
 def test_aws_profile_is_not_a_mapping_the_sandboxed_child_could_use() -> None:

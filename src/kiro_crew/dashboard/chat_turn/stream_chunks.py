@@ -238,6 +238,10 @@ async def _on_text_chunk(
         row = slot.append("chunk", wire, "chunk")
         row["seq"] = turn.chunk_seq
         row["gen"] = chunk_generation()
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.note_text(state, slot.key, wire)
         # Push chunk to WS clients (HTTP SSE reader drains from slot._pending)
         state.broadcast_ws(
             "chat_chunk",

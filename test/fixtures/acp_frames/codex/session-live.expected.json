@@ -31,7 +31,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.12.1",
+    "agent_version": "2.13.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -227,6 +227,12 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -254,7 +260,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_1",
+        "message_id": "msg_2",
         "text": "hello-from-corpus"
       }
     ],
@@ -275,12 +281,6 @@
       258400
     ],
     "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",

@@ -18,6 +18,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -980,7 +981,7 @@ async def _slot_claim(
     _requested_model = slot.model or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     kwargs: dict[str, Any] = dict(
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         # Canonical crew identity — the resolver's alias, which
         # covers the default crew on an empty slot; plumbed to the
         # session so per-agent watchdog windows never depend on a

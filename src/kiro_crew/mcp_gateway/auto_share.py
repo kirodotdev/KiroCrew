@@ -36,6 +36,9 @@ Left per chat, with no step for the person:
   label, so the rewriter keeps it per chat too, whatever this pass recorded
   before the opt-in was declared; one with a vault reference keeps its usual
   routing, since the label is withheld from such an entry anyway;
+* a server the edition keeps in each chat (``folder_use.edition_per_chat``):
+  the rewriter keeps it per chat too, whatever this pass recorded before; one
+  with a vault reference keeps its usual routing, as with the label;
 * every server, when one declaration source could not be read.
 
 A server that asks a chat for its roots is kept per chat by the rewriter
@@ -59,11 +62,14 @@ def _aliases(names: Collection[str]) -> set[str]:
     }
 
 
-def candidates(declarations: Any, gateway: Any) -> list[str]:
+def candidates(
+    declarations: Any, gateway: Any, per_chat: Collection[str] = frozenset()
+) -> list[str]:
     """Names in *declarations* this pass would stub, given an ``McpGatewayConfig``. Pure.
 
     *declarations* is a ``folder_use.FolderDeclarations``; nothing is picked
-    when it is incomplete.
+    when it is incomplete. *per_chat* is ``folder_use.edition_per_chat`` over
+    the declared names.
     """
     from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
     from kiro_crew.mcp_utils import mcp_server_alias
@@ -100,6 +106,7 @@ def candidates(declarations: Any, gateway: Any) -> list[str]:
         for name in declarations.stdio
         if name not in on
         and name not in labelled
+        and name not in per_chat
         and not ({name, mcp_server_alias(name)} & (off | kept))
         and not is_unpoolable(name)
         # Kiro Crew's own servers follow their roster and leader
@@ -239,9 +246,10 @@ def edited_launch_names(
 ) -> frozenset[str]:
     """The names among :func:`changed_launch_names` whose launch itself differs.
 
-    A name it leaves out moved only between declaring files: every launch it has
-    after was already declared before, by some file, and none was dropped. The
-    daemon holds that launch already, so only the agents' overlays are stale.
+    A name it leaves out moved only between declaring files, or had the tools a
+    spec grants it one by one changed: every launch it has after was already
+    declared before, by some file, and none was dropped. The daemon holds that
+    launch already, so only the agents' overlays are stale.
     A read that was not complete (``None``) names none. Pure.
     """
     if before is None or after is None:
@@ -307,7 +315,7 @@ def share_declared_servers() -> list[str]:
     from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
     from kiro_crew.config.resolution import _deep_merge
     from kiro_crew.config.section_builders import _build_mcp_gateway_config
-    from kiro_crew.mcp_gateway.folder_use import read_declarations
+    from kiro_crew.mcp_gateway.folder_use import edition_per_chat, read_declarations
 
     added: list[str] = []
     # A cheap first read, so a start with nothing to share takes no lock.
@@ -319,10 +327,11 @@ def share_declared_servers() -> list[str]:
         # sharing violation, say), so the caller keeps the pass pending.
         raise CensusIncomplete("an MCP declaration source could not be read")
     overlay = _overlay_section()
+    per_chat = edition_per_chat(declarations.stdio)
     # Steady state (every server decided, none gone) takes no config lock
     # and writes nothing; the locked pass below decides again before it writes.
     current = KiroCrewConfig.load().mcp_gateway
-    if not candidates(declarations, current) and not stale_on(
+    if not candidates(declarations, current, per_chat) and not stale_on(
         declarations, current.stub_overrides, current
     ):
         return []
@@ -336,7 +345,7 @@ def share_declared_servers() -> list[str]:
         gateway = _build_mcp_gateway_config(_deep_merge(section, overlay))
         overrides = section.get("stub_overrides")
         overrides = dict(overrides) if isinstance(overrides, dict) else {}
-        fresh = candidates(declarations, gateway)
+        fresh = candidates(declarations, gateway, per_chat)
         gone = stale_on(declarations, overrides, gateway)
         if not fresh and not gone:
             return None

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import (
     _TIMER_POLL_SECS,
     CronJob,
@@ -1086,7 +1087,7 @@ class TestCancelAgainstFinishedTask:
         stale_claim = svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 3600,
-            started_monotonic=time.monotonic() - 3600,
+            started_monotonic=platform_compat.awake_now() - 3600,
             jitter=0.0,
             task=stale,
         )

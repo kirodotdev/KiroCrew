@@ -18,7 +18,10 @@ file root IS the state object:
 ``note`` is optional operator prose surfaced in the refusal when the rule fires,
 so the caller reads remediation instead of a raw regex. It is metadata only: it
 never participates in matching. The PATCH edits ``pattern`` and ``note`` through
-the add's own checks, so an edit cannot store what an add refuses.
+the add's own checks, so an edit cannot store what an add refuses. Each
+``user_added`` row of the snapshot also carries ``capped``, computed and never
+stored: true when the matcher checks that pattern only within the first 2,000
+characters of a command.
 
 Mutations run under the shared config lock, write atomically (owner-only
 before the payload is published), and emit a SEL audit entry (``ok`` on
@@ -268,6 +271,7 @@ def build_denied_commands_snapshot() -> dict:
     pin, ceiling or profile.
     """
     from kiro_crew.security import (
+        _DenyMatcher,
         builtin_denied_rules,
         floor_enforced_builtin_command_ids,
         pinned_builtin_command_ids,
@@ -361,6 +365,10 @@ def build_denied_commands_snapshot() -> dict:
                 # key absent here is stored on disk but invisible to every
                 # endpoint, so the Settings row could never render the note.
                 "note": str(entry.get("note", "") or ""),
+                # The matcher's own engine choice, built uncached: a capped rule
+                # matches only within the first 2,000 characters of a command, so
+                # the row must not read as enforcing over the whole of it.
+                "capped": _DenyMatcher(str(entry.get("pattern", "")))._bounded,
             }
         )
 
@@ -714,10 +722,19 @@ def _user_pattern_problem(pattern: object) -> tuple[str, str] | None:
     from kiro_crew.security import (
         _DANGEROUS_AWS_FLAG_RUN,
         _LINEARIZED_AWS_FLAG_RUN,
+        _has_top_level_alternation,
+        _redos_prone,
         is_safe_user_regex,
     )
 
     if not is_safe_user_regex(pattern):
+        # ``is_safe_user_regex`` also refuses a top-level alternation, which has no
+        # backtracking risk: name that cause and the remedy its docstring gives.
+        if _has_top_level_alternation(pattern) and not _redos_prone(pattern):
+            return "top_level_alternation", (
+                "pattern rejected: a top-level alternation such as a|b is not"
+                " accepted; add each alternative as its own rule"
+            )
         error = "pattern rejected: unsafe (catastrophic-backtracking) regex"
         # A user who copies a built-in pattern and tweaks it embeds the dangerous
         # flag-run fragment verbatim and hits a dead end: the fragment is exempt
@@ -1117,6 +1134,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_config_text,
         read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        POLICY_ONLY_SCOPES,
     )
     from kiro_crew.executors import (  # noqa: F401
         governance_executor,

@@ -220,9 +220,29 @@ def _blocks_reads_session(state: DashboardState, request: "Any") -> bool:
     # a SYNC helper with ~49 call sites reachable from async handlers, so reading
     # the persisted mode here would put blocking file I/O on the event loop
     # (AUTOSDE ``no-blocking-call-on-event-loop``). The archived-session recovery
-    # is done off-loop instead, by the one caller that needs it —
-    # ``api_lessons_create`` — via ``_probe_persisted_session``.
+    # is done off-loop instead, by the callers that need it: ``api_lessons_create``
+    # via ``_probe_persisted_session``, and ``api_lessons`` via
+    # :func:`closed_dashboard_session_blocks_reads`.
     return False
+
+
+async def closed_dashboard_session_blocks_reads(state: DashboardState, request: "Any") -> bool:
+    """Whether a ``dashboard:`` key whose slot is gone names a session that may not read.
+
+    Closing a tab drops its slot while a tool process can still hold the key, so
+    :func:`_blocks_reads_session` cannot see the mode. The transcript keeps it;
+    this reads it off the event loop. Only ``persistent`` and ``incognito`` may
+    read, so an unreadable or ambiguous header withholds. A key with no
+    transcript keeps its answer.
+    """
+    sk = _read_session_key(request)
+    if not sk.startswith("dashboard:") or sk == "dashboard:ui":
+        return False
+    slot_name = sk.split(":", 1)[1]
+    if slot_name in state._slots:
+        return False
+    exists, mode = await asyncio.to_thread(_probe_persisted_session, slot_name)
+    return exists and mode not in {"persistent", "incognito"}
 
 
 # Byte ceiling for the session-metadata head read, shared with the whole-install

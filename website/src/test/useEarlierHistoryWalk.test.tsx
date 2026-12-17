@@ -18,7 +18,7 @@ const VIEWPORT = 600
 
 interface Geometry { scrollHeight: number; scrollTop: number; barInView: boolean }
 
-function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, itemCount, elRef }: {
+function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, itemCount, elRef, noteRef }: {
   sessionId: string
   earlier: EarlierWalkSource | undefined
   geom: Geometry
@@ -27,6 +27,7 @@ function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, i
   mountedIndices: readonly number[]
   itemCount: number
   elRef: MutableRefObject<HTMLDivElement | null>
+  noteRef?: MutableRefObject<(() => void) | null>
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
   // jsdom has no layout: the scroller's geometry is pinned on the element so
@@ -45,7 +46,7 @@ function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, i
       bar.getBoundingClientRect = () => ({ top, bottom: top + 30, left: 0, right: 400, width: 400, height: 30, x: 0, y: top, toJSON: () => ({}) })
     }
   }
-  useEarlierHistoryWalk({
+  const noteReaderInput = useEarlierHistoryWalk({
     scrollerRef: ref,
     sessionId,
     earlier,
@@ -54,6 +55,7 @@ function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, i
     farmIsMeasured: measured,
     itemCount,
   })
+  if (noteRef) noteRef.current = noteReaderInput
   return (
     <div ref={bind}>
       {earlier?.hasMore && <button type="button" data-testid="load-earlier-messages">more</button>}
@@ -135,6 +137,21 @@ describe('useEarlierHistoryWalk', () => {
     gestureAndSettle(el)
     ticks()
     expect(loadThreadB).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a gesture the host forwarded from outside the scroller', () => {
+    // A flick on the pinned prompt card is forwarded to the scroller, so the
+    // scroller's own listeners never see it. The pane calls the returned
+    // noteReaderInput for it, and that must authorize a page like a wheel.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const noteRef: MutableRefObject<(() => void) | null> = { current: null }
+    const { onLoad } = mount({ noteRef })
+    ticks(3)
+    expect(onLoad).not.toHaveBeenCalled()
+    act(() => { noteRef.current!() })
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(1)
   })
 
   it('never pages a bottom-followed reader', () => {

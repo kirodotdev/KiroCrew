@@ -70,15 +70,18 @@ _STARTED_LAST = ("kirocrew-dashboard", "kirocrew-core")
 
 
 def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*servers* with Crew's own entries first, then the waited ones, each group in its order.
+    """*servers* with Crew's own entries first, then the waited ones, then the rest,
+    the pooled broker stubs last, each group in its order.
 
     KAS starts a session's servers in array order, a few at a time, and a server
     that never answers ``initialize`` holds its place until the engine gives up on
     it. Session start waits for Crew's servers (``wait_mcp_ready``), so behind slow
     user servers they would delay the first prompt for nothing. A server whose
     ``_meta.kiro`` sets ``waitForReady`` comes next: KAS holds ``session/new`` and
-    each prompt until it has connected, for at most its ``timeout``. Within Crew's own,
-    :data:`_STARTED_LAST` go last. Only the start order moves: the same entries are sent.
+    each prompt until it has connected, for at most its ``timeout``. A stub waits on
+    the gateway's pooled backend, which may be slow to start, so it goes behind every
+    server KAS launches itself. Within Crew's own, :data:`_STARTED_LAST` go last.
+    Only the start order moves: the same entries are sent.
     """
 
     def rank(element: Any) -> tuple[int, int]:
@@ -89,7 +92,9 @@ def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         name = element.get("name")
         if name in MANAGED_MCP_SERVER_NAMES and element.get("command"):
             return 0, _STARTED_LAST.index(name) + 1 if name in _STARTED_LAST else 0
-        return (1 if _waited(element) else 2), 0
+        if _waited(element):
+            return 1, 0
+        return (3 if stub_server(element) else 2), 0
 
     return sorted(servers, key=rank)
 
@@ -111,6 +116,7 @@ def hoist_servers_for_session(
     app_launches: Mapping[str, Mapping[str, Any]] | None = None,
     user_servers: bool = False,
     registry_pointers: bool = False,
+    _waited_only: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Carry the ACTIVE agent's servers for this session in the session-level array.
 
@@ -173,22 +179,30 @@ def hoist_servers_for_session(
       ``disabled: false`` or ``disabledTools: []`` aside), a ``versionNegotiation``
       KAS does not know, or a ``${NAME}`` reference in its ``env`` -- KAS expands
       one only in the block and passes a session-level element's env verbatim;
-    * every user server of an agent whose block sets ``waitForReady`` on one of
-      its servers, unless every server of that block moves -- the waited one then
-      travels second, after Crew's own, with ``waitForReady`` in its
-      ``_meta.kiro``. A server left in the block would connect ahead of it when
-      the session starts in the agent itself (KAS queues the block first then),
-      and a moved one would connect ahead of a waited server left in the block
-      when it starts in the start agent (the array first). The block is sent
-      with its waited servers first, so they lead it either way;
+    * every other user server of an agent whose block sets ``waitForReady`` on
+      one of its servers, unless every server of that block moves -- the waited
+      one travels second either way, after Crew's own, with ``waitForReady`` in
+      its ``_meta.kiro``. A moved server would connect ahead of a waited one left
+      in the block when the session starts in the start agent (the array first).
+      A waited server that can move still does when the session starts in the
+      start agent: left in the block it would start behind every pooled broker
+      stub of the array. Where the session starts in the agent itself (one that
+      mounts the engine's sub-agent tool, a full batch) none moves, as the block
+      is queued first and the waited server leads it. A ``session/load`` no
+      person waits on resumes in the agent itself too, so there the servers left
+      in the block and Crew's own start ahead of the moved waited one
+      (``kas_start_agent``). The block is sent with its waited servers first;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
       ``@<server>`` for every user server moved there, as it never saw it in the
       active agent's block. A sub-agent the engine runs from its own roster is no
       entry of the batch and reaches the array with its own tool list, so a user
-      server moves only when the active agent reaches it whole
-      (:func:`_mounts_whole`): a tool the agent holds back must not reach it;
+      server moves only when the active agent reaches it whole or holds back
+      only named tools of it (:func:`_held_back_tools`, a ``disabledTools`` the
+      projection turned into ``@<name>/<tool>``); those travel in the element's
+      ``_meta.kiro.disabledTools``, which KAS applies for every agent, so a tool
+      the agent holds back does not reach a sub-agent either;
     * an entry with a ``type`` other than ``stdio`` or no usable command -- a
       registry marker or a malformed entry keeps the block path, where it is
       honoured;
@@ -363,9 +377,12 @@ def hoist_servers_for_session(
                 and name not in taken
                 and name not in elsewhere
                 and name not in file_servers
-                and _mounts_whole(descriptor, name)
+                and (not _waited_only or entry.get("waitForReady") is True)
+                and (held := _held_back_tools(descriptor, name)) is not None
             ):
-                user_element = _user_element(name, without_noop_restrictions(entry), stub_ms)
+                user_element = _user_element(
+                    name, without_noop_restrictions(entry), stub_ms, disabled_tools=held
+                )
                 if user_element is not None:
                     hoisted.append(user_element)
                     moved_user.append(name)
@@ -397,10 +414,35 @@ def hoist_servers_for_session(
         else:
             del copied["mcpServers"]
         out_agents.append(copied)
-    if waits and moved_user and active_left:
-        # All or nothing for an agent with a waited server: whichever of the two
-        # declaration sites KAS queues first, a server there would connect ahead of a
-        # waited one in the other.
+    if waits and moved_user and active_left and not _waited_only:
+        # Not every server of an agent with a waited one can move. Its other servers
+        # stay in the block, as one moved to the array would connect ahead of a
+        # waited server left in the block. The waited ones that can move still do:
+        # the array also carries every pooled broker stub, and a session that starts
+        # in the start agent queues the array before the block, so a waited server
+        # left there would start behind every stub (each waits on the gateway's
+        # pooled backend) and its own budget would run out in that line. A session
+        # that starts in the agent itself queues the block first, where the waited
+        # server leads, so there it stays.
+        # Deferred: kas_start_agent imports kas_agents, which imports this module.
+        from kiro_crew.acp.kas_start_agent import with_start_agent
+
+        waited_only = hoist_servers_for_session(
+            custom_agents,
+            agent_id,
+            session_servers,
+            session_token,
+            managed_entries=managed_entries,
+            app_launches=app_launches,
+            user_servers=user_servers,
+            registry_pointers=registry_pointers,
+            _waited_only=True,
+        )
+        # The same test the KAS harness applies to this output (KasHarness
+        # with_start_agent in harness/kas.py); a step that adds batch entries after
+        # the hoist must keep the two in step.
+        if waited_only[0] is not None and with_start_agent(waited_only[0]) is not None:
+            return waited_only
         return hoist_servers_for_session(
             custom_agents,
             agent_id,
@@ -410,6 +452,7 @@ def hoist_servers_for_session(
             app_launches=app_launches,
             user_servers=False,
             registry_pointers=registry_pointers,
+            _waited_only=False,
         )
     if not hoisted:
         agents = out_agents if relaunched_in_block else custom_agents
@@ -449,7 +492,9 @@ def hoist_servers_for_session(
     )
 
 
-def _user_element(name: str, entry: Any, budget_ms: int) -> dict[str, Any] | None:
+def _user_element(
+    name: str, entry: Any, budget_ms: int, *, disabled_tools: list[str] | None = None
+) -> dict[str, Any] | None:
     """User-declared *entry* as a session-level element KAS starts once, else ``None``.
 
     ``None`` keeps it in the block: not a stdio entry with a command, a key outside
@@ -458,8 +503,9 @@ def _user_element(name: str, entry: Any, budget_ms: int) -> dict[str, Any] | Non
     ``_meta.kiro`` carries that ``versionNegotiation``, else ``legacy``, the
     ``timeout`` the block would get from
     :func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp` (its own, else
-    *budget_ms*) and a ``waitForReady`` it sets; that ``versionNegotiation`` is what
-    :func:`is_moved_user_element` reads.
+    *budget_ms*), a ``waitForReady`` it sets and *disabled_tools*, the tools the
+    active agent holds back (:func:`_held_back_tools`); that ``versionNegotiation`` is
+    what :func:`is_moved_user_element` reads.
     """
     from kiro_crew.acp.session_mcp import acp_server_element
 
@@ -485,23 +531,36 @@ def _user_element(name: str, entry: Any, budget_ms: int) -> dict[str, Any] | Non
         "versionNegotiation": negotiation,
         "timeout": _with_timeout(entry, budget_ms)["timeout"],
         **({"waitForReady": True} if waits else {}),
+        **({"disabledTools": list(disabled_tools)} if disabled_tools else {}),
     }
     return {**element, "_meta": {"kiro": kiro}}
 
 
-def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
-    """Whether projected *descriptor* reaches server *name* with none of its tools held back.
+def _held_back_tools(descriptor: Mapping[str, Any], name: str) -> list[str] | None:
+    """The tools of server *name* projected *descriptor* holds back, or ``None``.
 
-    Its ``tools`` is ``"*"``, holds ``"*"`` or ``@<name>``, and no ``excludedTools``
-    entry may match a tool of it (:func:`_may_cover`); a ``disabledTools`` entry
-    lands there as ``@<name>/<tool>``.
+    ``None`` when the descriptor does not name the server (its ``tools`` is ``"*"``,
+    holds ``"*"`` or ``@<name>``), or when an ``excludedTools`` entry that may match a
+    tool of it (:func:`_may_cover`) is anything but one named tool, ``@<name>/<tool>``
+    with no wildcard: such an entry has no exact ``disabledTools`` spelling. A
+    ``disabledTools`` entry lands in ``excludedTools`` in that form. ``[]`` when the
+    descriptor reaches the server whole.
     """
     tools = descriptor.get("tools")
     named = tools == "*" or (isinstance(tools, list) and ("*" in tools or f"@{name}" in tools))
+    if not named:
+        return None
     excluded = descriptor.get("excludedTools")
-    return named and not any(
-        _may_cover(ref, name) for ref in (excluded if isinstance(excluded, list) else ())
-    )
+    prefix = f"@{name}/"
+    held: list[str] = []
+    for ref in excluded if isinstance(excluded, list) else ():
+        if not _may_cover(ref, name):
+            continue
+        tool = ref[len(prefix) :] if ref.startswith(prefix) else ""
+        if not tool or "*" in tool or "?" in tool or "/" in tool:
+            return None
+        held.append(tool)
+    return list(dict.fromkeys(held))
 
 
 def _may_cover(ref: Any, name: str) -> bool:

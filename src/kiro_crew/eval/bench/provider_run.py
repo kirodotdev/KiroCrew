@@ -309,6 +309,20 @@ def _append(run_id: str, suffix: str, lines: Iterable[dict[str, Any]]) -> None:
             handle.write(body)
 
 
+def _append_unit(
+    run_id: str, rows: list[dict[str, Any]], usage: Callable[[], dict[str, Any]], **tags: Any
+) -> None:
+    """A unit's result rows plus the usage its provider reported for it, as one worker job.
+
+    Drained in the job that writes the rows: a pause that cancels the job before a worker
+    takes it leaves the blocks to the run's rest row, and a job a worker took writes both.
+    """
+    drained = usage()
+    if drained.get("reported"):
+        rows.append({**tags, "q": "usage", "dims": ["M12"], "cat": "usage", **drained})
+    _append(run_id, ".results.jsonl", rows)
+
+
 def _read_lines(run_id: str, suffix: str) -> list[dict[str, Any]]:
     """A run's JSONL file. Only a missing file is empty: a damaged or unreadable one
     raises, so cleanup never reads "nothing created" from it."""
@@ -831,20 +845,16 @@ async def run_bench(
                 for row in rows:
                     row["provider"] = pid
                     row["unit"] = unit.unit_id
-                await asyncio.to_thread(_append, run.id, ".results.jsonl", rows)
+                # Drained per unit, so the client's block cap never drops a call and a
+                # unit run again replaces its own row rather than adding a second one.
+                await asyncio.to_thread(
+                    _append_unit, run.id, rows, target.usage, provider=pid, unit=unit.unit_id
+                )
                 progress["done"] = u_index + 1
                 run.llm_calls = run.options.max_llm_calls - (budget.max_calls - budget.used)
                 run.checkpoint = {"provider": p_index, "unit": u_index + 1}
                 await asyncio.to_thread(save, run)
                 notify(run)
-            usage = target.usage()
-            if usage.get("reported"):
-                await asyncio.to_thread(
-                    _append,
-                    run.id,
-                    ".results.jsonl",
-                    [{"provider": pid, "q": "usage", "dims": ["M12"], "cat": "usage", **usage}],
-                )
             timings = getattr(target, "timings", {})
             if timings:
                 await asyncio.to_thread(
@@ -881,12 +891,29 @@ async def run_bench(
         if run.state in ("done", "failed", "cancelled", "budget_exhausted"):
             run.finished_at = time.time()
         _live.pop(run.id, None)
-        for target in targets.values():
+        rest: list[dict[str, Any]] = []
+        for pid, target in targets.items():
+            try:
+                # What no finished unit drained (a unit that raised, a pause, the
+                # isolation probe), under a key of its own so a resume never replaces it.
+                left = target.usage()
+                if left.get("reported"):
+                    key = f"usage:{secrets.token_hex(8)}"
+                    rest.append(
+                        {"provider": pid, "q": key, "dims": ["M12"], "cat": "usage", **left}
+                    )
+            except Exception:  # noqa: BLE001 - a lost usage row never fails the run
+                logger.debug("draining a bench target's usage failed", exc_info=True)
             try:
                 await target.close()
             except Exception:  # noqa: BLE001 - closing a scratch target never fails the run
                 logger.debug("closing a bench target failed", exc_info=True)
         await asyncio.to_thread(save, run)
+        if rest:
+            try:
+                await asyncio.to_thread(_append, run.id, ".results.jsonl", rest)
+            except Exception:  # noqa: BLE001 - a lost usage row never fails the run
+                logger.debug("recording the bench targets' usage failed", exc_info=True)
         await asyncio.to_thread(prune)
         notify(run)
     return run

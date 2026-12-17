@@ -381,12 +381,21 @@ def _may_name_whole(entry: Any, command: str | None) -> bool:
     """Whether *entry*, holding an ungrantable character as regex syntax, may name
     *command* as a whole or by a leading piece: an unknown answer (a spent match
     budget, an ASCII read against a non-ASCII command) counts as naming it."""
+    from kiro_crew import platform_compat
     from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import deny_readings
 
     pattern = allowed_commands.parse_deny(entry)
     if pattern is None or not pattern.syntax_ungrantable:
         return False
-    return allowed_commands.denied_text_match((entry,), command) is not False
+    budget = allowed_commands.match_budget()
+    return any(
+        allowed_commands.denied_text_match(
+            (entry,), reading, budget=budget, fold_first_word=platform_compat.IS_WINDOWS
+        )
+        is not False
+        for reading in deny_readings(command)
+    )
 
 
 def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]]:

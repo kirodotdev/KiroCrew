@@ -11,7 +11,7 @@ import pytest
 from redaction_structured_cases import github_classic
 from warm_brief_render_seam import route_render
 
-from kiro_crew.dashboard import slot_retention, warm_task_brief
+from kiro_crew.dashboard import archived_prefix, slot_retention, warm_task_brief
 from kiro_crew.dashboard.slot_preparing import preparing_caption
 from kiro_crew.session_summary import TranscriptTurn
 
@@ -102,6 +102,9 @@ class _Log:
         self.reads += 1
         return list(self.rows)
 
+    def chain_mid_rotation(self, key: str) -> bool:
+        return False
+
 
 def _thread(monkeypatch, *, user_ago: float | None, log: _Log | None = None):
     """A crewmate thread with an open task whose owner last typed *user_ago* s ago.
@@ -129,6 +132,8 @@ def _thread(monkeypatch, *, user_ago: float | None, log: _Log | None = None):
     state.slots[slot.key] = slot
     monkeypatch.setattr(warm_task_brief, "read_state", lambda key: {"phase": "implementing"})
     monkeypatch.setattr(warm_task_brief, "task_records", lambda key: (None, []))
+    # The fake transcript never rotated: its archive holds no rows.
+    monkeypatch.setattr(archived_prefix, "count", lambda conv_log, key: 0)
 
     async def run_model(*args, **kwargs):
         return '{"message":"You asked me to fix the test. It is in progress."}'
@@ -664,7 +669,9 @@ def test_snapshot_fingerprint_ignores_claim_and_brief_rows(monkeypatch):
         {"role": "user", "content": "Original request", "ts": "2026-01-02T10:00:00+00:00"},
         {"role": "assistant", "content": "Work started", "ts": "2026-01-02T10:05:00+00:00"},
     ]
-    log = SimpleNamespace(derive_messages_chained=lambda key: list(rows))
+    log = SimpleNamespace(
+        derive_messages_chained=lambda key: list(rows), chain_mid_rotation=lambda key: False
+    )
     state = SimpleNamespace(conversation_log=log)
     open_item = SimpleNamespace(
         item_id="it_1",
@@ -1094,7 +1101,9 @@ def test_user_fingerprint_ignores_assistant_rows_and_ledger(monkeypatch):
     slot = _Slot()
     rows = [{"role": "user", "content": "Original request", "ts": "2026-01-02T10:00:00+00:00"}]
     state = SimpleNamespace(
-        conversation_log=SimpleNamespace(derive_messages_chained=lambda key: list(rows))
+        conversation_log=SimpleNamespace(
+            derive_messages_chained=lambda key: list(rows), chain_mid_rotation=lambda key: False
+        )
     )
     item = SimpleNamespace(
         **{

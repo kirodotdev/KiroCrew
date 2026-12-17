@@ -1515,6 +1515,7 @@ def _build_otlp_reader(
         # in code gets a copy of its authenticated session (Session.auth is
         # re-evaluated per request, so a rotating credential keeps working).
         kwargs["session"] = otlp_session.export_session(dest.session, own_only)
+        kwargs["certificate_file"] = otlp_session.certificate_file("METRICS")
         exporter = OTLPMetricExporter(**kwargs)
         # Every later export is held to the policy in force THEN, so a runtime
         # policy install stops a running reader without waiting for a rebuild.

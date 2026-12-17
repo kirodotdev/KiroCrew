@@ -214,18 +214,21 @@ async def _answer_permission_request(
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
+        from kiro_crew.hooks import approver_present
         from kiro_crew.wrapper_chain import effective_agent
 
-        tool_result = await run_in_tool_gate_pool(
-            context_builder.hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=_agent or "",
-            # The agent that serves the thread, so a bound grant's launch is checked.
-            served_agent=effective_agent(client),
-            **hook_gate_kwargs(event),
-        )
+        # Every request here can reach the Slack approval prompt below.
+        with approver_present():
+            tool_result = await run_in_tool_gate_pool(
+                context_builder.hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
+                **hook_gate_kwargs(event),
+            )
     _deny_reason: str | None = None
     _deny_error = "hook_deny"
     _deny_meta: dict[str, str] | None = None
@@ -889,8 +892,9 @@ async def handle_interaction(
                     if not pending.future.done():
                         pending.future.set_result(_OUTCOME_REJECTED)
                     return _ACTION_REJECT
-                elif not trust_permitted():
-                    # A ``permission_mode`` deny of ``trust``: approve this one tool.
+                elif not trust_permitted() or getattr(pending, "one_time", False):
+                    # A ``permission_mode`` deny of ``trust``, or a start held for a
+                    # backend guard: approve this one call only.
                     action_id = _ACTION_APPROVE
                 elif is_shared_listed(user_id):
                     # A shared user's press covers their own turns in this thread,

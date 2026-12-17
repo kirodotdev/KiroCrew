@@ -92,12 +92,17 @@ restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
 any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
 need a pattern of their own.
 
+`workflow_run`, the tool the agent starts a dynamic workflow with, is one of
+those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
+approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
+
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
-saved to your config, applies in every chat, and stays until you remove it in
-**Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
-turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
+saved to your config, applies in every chat, and stays until you turn it off
+in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
+"auto-approve" (YOLO) escalation turns prompting off in every chat for the
+`agent.yolo_duration` window (6 hours
 by default, or until you stop Kiro Crew). The YOLO card in
 **Settings → Security** turns it on, and its Turn off ends it in every chat while
 each chat keeps its own Normal, Reads or Trust. In a dashboard chat you drive, YOLO
@@ -437,11 +442,17 @@ that should drive the host-versus-container decision at the end.
   and re-sign it could cover its own tracks. Closing this means moving those
   in-sandbox log writers behind the gateway, not tightening a mask.
 
-- **Your shell startup files are not write-protected.** Credential directories
-  and Kiro Crew's own trust root are blocked, but ordinary files like `~/.bashrc`
-  or `~/.zshrc` are not — blocking the whole home directory would make the agent
-  useless for real work. A write there is a genuine persistence vector, held back
-  only by the approval gate and the destructive-command rules.
+- **Your shell startup files are writable at the default tier.** Credential
+  directories and Kiro Crew's own trust root are blocked. At `standard`, ordinary
+  files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
+  a line to them. A write there is a genuine persistence vector, held back only by
+  the approval gate and the destructive-command rules. At `cc` and `strict`, the
+  shell start files and global git files that already exist are read-only (Linux
+  and macOS); a new one can still be created. On Linux, the folders whose files a
+  program outside the sandbox runs later (systemd user units, session-bus
+  services, autostart) are read-only at every tier. The one exception is a Linux
+  spawn that keeps the session services (the pod tools): it writes its own user
+  units, so none of the files or folders above are read-only for it.
 
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves

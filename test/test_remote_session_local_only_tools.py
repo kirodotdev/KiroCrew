@@ -178,8 +178,8 @@ def test_a_known_placement_answers_for_its_own_session_only(home, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_directive_replay_reads_placement_off_the_gateway_loop(home, monkeypatch):
-    # The gateway replays set_project on its event loop, so a remote-workspace guard
-    # that reads the choices store there blocks every task.
+    # A remote-workspace guard that reads the choices store on the gateway's event
+    # loop blocks every task.
     import threading
     from unittest.mock import AsyncMock, MagicMock
 
@@ -274,7 +274,13 @@ def test_computer_use_dispatch_refuses_a_remote_session(home, monkeypatch):
     _bind(home, "dashboard:a")
     name = sorted(computer_tools.MCP_COMPUTER_SCHEMAS)[0]
     out = computer_tools._dispatch(
-        name, {}, session_key="dashboard:a", agent="default", app="", approval_recorded=False
+        name,
+        {},
+        session_key="dashboard:a",
+        agent="default",
+        app="",
+        approval_recorded=False,
+        attested=True,
     )
     payload = json.loads(out) if out.lstrip().startswith("{") else {"text": out}
     assert "remote workspace" in json.dumps(payload)

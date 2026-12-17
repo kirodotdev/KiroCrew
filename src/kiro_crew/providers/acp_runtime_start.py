@@ -568,6 +568,8 @@ def _harness_session_options(provider: AcpProvider) -> dict[str, Any]:
         # This chat's own model, which the session's settings seed names: on a
         # process another session of its tree founded, the runtime's is that one's.
         "model": getattr(client, "_model", None) or "",
+        # The app the gate judges this chat's calls under, for its envelope's profile.
+        "governance_app": getattr(provider, "owning_app", "") or "",
     }
 
 

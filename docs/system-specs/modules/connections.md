@@ -1308,7 +1308,7 @@ mounts or gates on it.
 | Airtable | data-analytics | 2 | yes / yes | decline the `*:write` scopes at consent | gated | manual launch-gate check |
 | PayPal | payments-finance | 2 | yes / yes | none — live endpoint moves money | gated | manual launch-gate check; sandbox first |
 | Asana | project-management | 2 | **no** / yes — pre-registered client (`auth.mode`) | none (single `default` scope) | shown as "needs configuration" until an operator enters a client; Connect after | manual launch-gate check with an operator-registered app ([runbook](../../guides/oauth-app-registration/asana.md)) |
-| Figma | design | 3 | yes / yes | Dev seat is read-only outside drafts | hidden | Figma admits clients from its MCP Catalog waitlist |
+| Figma | design | 2 | yes / yes | Dev seat is read-only outside drafts | gated | manual launch-gate check |
 | Canva | design | 3 | yes / yes | none | hidden | Canva allow-lists the redirect URI per client |
 | Dropbox | file-storage | 3 | yes / yes | `/dash` search server (Dash plan) | hidden | Dropbox honours DCR only for its trusted-client list |
 | Miro | design | 2 | yes / yes | none — `boards:read` advertised but consent cannot drop `boards:write` | gated | manual launch-gate check |
@@ -1800,7 +1800,16 @@ fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
 (`SignIn._bind`), logs one warning with the provider slug, the port and the OS
 `errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
 excluded range does; 10048: another
-program holds it), then fails with `callback_port_busy` either way. A gateway with a public
+program holds it), then fails with `callback_port_busy` either way. A consent's own
+port listens on `127.0.0.1`; when its redirect names `localhost` (the Slack card, or an
+owner's `oauth.redirectUri`) it holds `[::1]` on the same port as well, because a
+client may try that address first. A taken `[::1]` port fails the sign-in with
+`callback_port_busy` and frees `127.0.0.1`; a host with no IPv6 loopback
+(`EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EPROTONOSUPPORT`, or a resolver error) keeps
+`127.0.0.1` alone. Each `callback_port_busy` failure carries the port that would not
+bind; the failed mint row keeps it as `port`, which the `GET /api/connections/mint`
+payload and the status feed's `mintFailurePort` pass on, so the Connections card names
+the port. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a

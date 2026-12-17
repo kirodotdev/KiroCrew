@@ -159,6 +159,19 @@ def test_shared_test_input_escalates(path: str) -> None:
     assert _resolved([path]) is None, f"{path} is shared input and must escalate"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids a newline in a file name")
+def test_a_name_ending_in_a_newline_is_not_a_leaf(tmp_path: Path) -> None:
+    """Such a name, taken as a leaf, reaches the one-path-per-line targets list."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    gate = "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n"
+    test_dir.joinpath("test_gate.py").write_text(gate, encoding="utf-8")
+    test_dir.joinpath("test_x.py\n").write_text("", encoding="utf-8")
+    resolved, reason = mod.classify({"test/test_x.py\n": "M"}, tmp_path)
+    assert resolved is None, reason
+    assert reason.startswith('full suite: "test/test_x.py\\n" is shared test input'), reason
+
+
 def test_every_named_shared_helper_still_exists() -> None:
     """A rule pinned against a path that is absent protects nothing."""
     for name in ("conftest.py", "source_corpus.py", "spawn_test_helpers.py"):

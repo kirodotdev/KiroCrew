@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -279,6 +280,175 @@ def test_the_newest_block_wins_past_a_log_with_no_block_or_an_unreadable_tail(
 
     assert reading is not None
     assert reading["captured_at"] == "2026-11-06T10:05:00Z"
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch, stamp: str) -> None:
+    """Set the reader's wall clock to *stamp*."""
+    import kiro_crew.dashboard.handlers.codex_usage as codex_usage
+
+    now = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    monkeypatch.setattr(codex_usage, "time", SimpleNamespace(time=lambda: now))
+
+
+def _undated(primary: float, secondary: float) -> dict:
+    """A block line with no ``timestamp``, so when it was recorded is unknown."""
+    line = _token_count("", primary, secondary)
+    del line["timestamp"]
+    return line
+
+
+def _append(log: Path, line: dict, mtime: float) -> None:
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line) + "\n")
+    os.utime(log, (mtime, mtime))
+
+
+@pytest.mark.parametrize(
+    ("chat_a", "chat_b"), [(3000, 2000), (2000, 3000)], ids=["a-written-last", "b-written-last"]
+)
+def test_the_newest_dated_reading_wins_over_an_undated_kept_one_in_either_order(
+    codex_home: Path, monkeypatch: pytest.MonkeyPatch, chat_a: float, chat_b: float
+) -> None:
+    """A reading kept from a deleted log has no timestamp; two surviving logs have one each."""
+    _clock(monkeypatch, "2026-11-06T10:06:00Z")
+    gone = _rollout(codex_home, "2026/11/06", "incognito", [_undated(50, 39)], 2500)
+    assert read_codex_rate_limits()["captured_at"] is None
+    gone.unlink()
+    a_block = _token_count("2026-11-06T09:00:00Z", 97, 40)
+    _rollout(codex_home, "2026/11/06", "chat-a", [a_block], chat_a)
+    b_block = _token_count("2026-11-06T10:05:00Z", 12, 41)
+    _rollout(codex_home, "2026/11/06", "chat-b", [b_block], chat_b)
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    assert reading["captured_at"] == "2026-11-06T10:05:00Z"
+    assert reading["five_hour"]["used_percent"] == 12
+
+
+@pytest.mark.parametrize("pick_last", [True, False], ids=["pick-written-last", "other-last"])
+@pytest.mark.parametrize(
+    "case",
+    ["a-tie", "undated", "a-second-later", "its-log-gone", "far-future", "far-future-shown"],
+)
+def test_the_pick_gives_way_only_to_a_later_block_not_past_the_clock(
+    codex_home: Path, monkeypatch: pytest.MonkeyPatch, case: str, pick_last: bool
+) -> None:
+    """The most recently written log's block shows unless the other's is certainly newer.
+
+    A tie, a block with no timestamp and one dated past the clock (a clock set forward, then
+    corrected) are not. A block a second later, and not past the clock, is, and it still
+    shows once its log is deleted. Only a block taking the pick's place is held to the clock:
+    one dated past it that is itself the pick, or kept as the pick, still shows.
+    """
+    stamps = {"a-tie": "2026-11-06T10:00:00Z", "far-future": "2099-01-01T00:00:00Z"}
+    stamp = stamps.get(case.replace("-shown", ""), "2026-11-06T10:00:01Z")
+    block = _undated(12, 41) if case == "undated" else _token_count(stamp, 12, 41)
+    pick = _token_count("2026-11-06T10:00:00Z", 9, 40)
+    _rollout(codex_home, "2026/11/06", "pick", [pick], 3000 if pick_last else 2000)
+    other = _rollout(codex_home, "2026/11/06", "other", [block], 2500)
+    if case in ("its-log-gone", "far-future-shown"):
+        # Shown (the second while the clock was set forward), then its log is deleted.
+        _clock(monkeypatch, "2099-01-01T00:00:01Z" if case == "far-future-shown" else stamp)
+        assert read_codex_rate_limits()["five_hour"]["used_percent"] == 12
+        other.unlink()
+    _clock(monkeypatch, "2026-11-06T10:00:01Z")
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    certainly_newer = case in ("a-second-later", "its-log-gone")
+    assert reading["five_hour"]["used_percent"] == (12 if certainly_newer or not pick_last else 9)
+
+
+@pytest.mark.parametrize("chat_last", [True, False], ids=["chat-written-last", "other-last"])
+@pytest.mark.parametrize(
+    "other_at", ["09:00", "10:30", "08:30"], ids=["older", "newer", "after-a-clock-set-back"]
+)
+@pytest.mark.parametrize(
+    "case", ["nothing-kept", "its-earlier-block-kept", "its-log-deleted", "tail-past-the-10:00"]
+)
+def test_an_undated_block_keeps_the_write_order_pick_or_a_later_dated_block_wins(
+    codex_home: Path, monkeypatch: pytest.MonkeyPatch, case: str, other_at: str, chat_last: bool
+) -> None:
+    """chat's newest block, after its 10:00 one, has no timestamp; the other log's has one.
+
+    Read in either order, the card shows the most recently written log's block, a dated block
+    whose timestamp is strictly later than that one's and not past the clock, or the block
+    chat wrote after its 10:00 one when that one was shown. A clock set back to 08:45 after
+    chat's 10:00 line gives the same logs with the other block at 08:30.
+    """
+    import kiro_crew.dashboard.handlers.codex_usage as codex_usage
+
+    _clock(monkeypatch, "2026-11-06T08:45:00Z" if other_at == "08:30" else "2026-11-06T11:00:00Z")
+    other = _token_count(f"2026-11-06T{other_at}:00Z", 9, 40)
+    _rollout(codex_home, "2026/11/06", "other", [other], 2000 if chat_last else 4000)
+    log = _rollout(
+        codex_home, "2026/11/06", "chat", [_token_count("2026-11-06T10:00:00Z", 10, 40)], 2500
+    )
+    if case == "its-earlier-block-kept":
+        # While the clock is behind chat's 10:00, that block cannot replace the other's.
+        behind = other_at == "08:30" and not chat_last
+        newer = other["timestamp"] if behind else max(other["timestamp"], "2026-11-06T10:00:00Z")
+        assert read_codex_rate_limits()["captured_at"] == newer
+    _append(log, _undated(11, 41), 3000)
+    if case in ("its-log-deleted", "tail-past-the-10:00"):
+        assert read_codex_rate_limits()["five_hour"]["used_percent"] == (11 if chat_last else 9)
+    if case == "its-log-deleted":
+        log.unlink()
+    if case == "tail-past-the-10:00":
+        # The log outgrows the tail, which now starts inside the 10:00 line and drops it.
+        _append(log, {"type": "event_msg", "payload": {}}, 3500)
+        monkeypatch.setattr(codex_usage, "_TAIL_BYTES", log.stat().st_size - 20)
+
+    reading = read_codex_rate_limits()
+
+    assert reading is not None
+    after_shown = case == "its-earlier-block-kept" and other_at == "09:00"
+    assert reading["five_hour"]["used_percent"] == (11 if chat_last or after_shown else 9)
+
+
+@pytest.mark.parametrize("other_last", [True, False], ids=["other-written-last", "chat-last"])
+@pytest.mark.parametrize(
+    "later",
+    [None, "2026-11-06T09:30:00Z", "2099-01-01T00:00:00Z"],
+    ids=["undated", "dated-before-it", "dated-past-the-clock"],
+)
+def test_the_block_shown_gives_way_to_the_next_one_its_log_writes(
+    codex_home: Path, monkeypatch: pytest.MonkeyPatch, later: str | None, other_last: bool
+) -> None:
+    """chat's 10:00 block shows over the other log's 09:00 one, and then chat writes another.
+
+    With the other log written last, the 10:00 block took the pick's place, and chat's next
+    block takes its place whatever its timestamp says, since a log's lines are in the order
+    they were recorded; a later block in the other log, not past the clock, then wins. With
+    chat written last, the 10:00 block is the pick and the kept reading, and the next one is
+    judged against it as before: one dated before it loses, and one dated past the clock is
+    the pick and stays the kept reading.
+    """
+    _clock(monkeypatch, "2026-11-06T11:00:00Z")
+    other = _rollout(
+        codex_home,
+        "2026/11/06",
+        "other",
+        [_token_count("2026-11-06T09:00:00Z", 9, 40)],
+        4000 if other_last else 2000,
+    )
+    chat = _rollout(
+        codex_home, "2026/11/06", "chat", [_token_count("2026-11-06T10:00:00Z", 10, 40)], 2500
+    )
+    assert read_codex_rate_limits()["five_hour"]["used_percent"] == 10
+    _append(chat, _undated(11, 41) if later is None else _token_count(later, 11, 41), 3000)
+    second = read_codex_rate_limits()
+    _append(other, _token_count("2026-11-06T10:30:00Z", 13, 42), 5000)
+
+    third = read_codex_rate_limits()
+
+    assert second is not None and third is not None
+    dated_before = later is not None and later < "2026-11-06T10:00:00Z"
+    assert second["five_hour"]["used_percent"] == (10 if dated_before and not other_last else 11)
+    stays = later is not None and later > "2026-11-06T11:00:00Z" and not other_last
+    assert third["five_hour"]["used_percent"] == (11 if stays else 13)
 
 
 def test_a_windowless_block_that_names_a_plan_does_not_hide_an_older_reading(

@@ -92,17 +92,23 @@ class TestCjkKeywordRecall:
         store.add_item(self.LEAK, "plain ascii body", "note")
         assert self._titles(store.search_items_fts(self.LEAK)) == [self.LEAK]
 
-    def test_cjk_tags_are_stored_ascii_escaped(self, store):
-        """Known limitation: the tags COLUMN is ASCII-escaped.
-
-        ``add_item`` writes tags with ``json.dumps`` (``ensure_ascii=True``), so the
-        index gets ``u6a21``/``u578b`` and no query-side change can reach a CJK tag.
-        A change to the column encoding must update this test.
-        """
+    def test_cjk_tag_added_as_a_list_is_found_by_search(self, store):
+        """``add_item`` stores tags as UTF-8 JSON, not ``\\uXXXX`` escapes,
+        so the index holds the tag's own characters."""
         store.add_item("tagged", "plain ascii body", "note", tags=[self.MODEL])
         stored = store.db.execute("SELECT tags FROM items").fetchone()[0]
-        assert "\\u6a21" in stored
-        assert store.search_items_fts(self.MODEL) == []
+        assert "\\u" not in stored
+        assert self._titles(store.search_items_fts(self.MODEL)) == ["tagged"]
+
+    @pytest.mark.parametrize("tag", ["\u8bbe\u8ba1", "caf\u00e9"])
+    def test_non_ascii_tag_saved_as_a_list_is_found_by_search(self, store, tag):
+        """The detail view saves tags as a list through ``update_item``; a
+        non-ASCII tag must be found by keyword search afterwards."""
+        item_id = store.add_item("tagged", "plain ascii body", "note")
+        store.update_item(item_id, tags=[tag, "plain"])
+        stored = store.db.execute("SELECT tags FROM items").fetchone()[0]
+        assert "\\u" not in stored
+        assert self._titles(store.search_items_fts(tag)) == ["tagged"]
 
     def test_retriever_keyword_leg_finds_spaceless_cjk_query(self, store):
         """The hybrid path with no embedder, so only the keyword leg can answer."""

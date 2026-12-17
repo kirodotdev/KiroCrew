@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Four apps ship inside the Kiro Crew package (Dev Fleet,
-Workflows and the rest), and almost all of them are **off
+backend process. Three apps ship inside the Kiro Crew package (Auto-Improvement,
+AWS Control and Workflows), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -72,7 +72,6 @@ Each line below is drawn from the app's own manifest description.
 
 | App | What it does |
 |---|---|
-| **Dev Fleet** (`dev-fleet`) | A control panel for working on Kiro Crew itself: every feature worktree with its pull-request state, and any of them brought up as a preview pod. |
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
 
 ### Run work on its own
@@ -93,7 +92,7 @@ features that use it, or enable it from the CLI.
 
 ## Where an app's pages live
 
-A shipped app's page is at the route its manifest declares — Dev Fleet's is `/dev-fleet` —
+A shipped app's page is at the route its manifest declares — AWS Control's is `/aws-control` —
 and an app you installed yourself is hosted at `/apps/:name`. Either way the sidebar
 entry is created for you; you do not need to know the route.
 
@@ -105,8 +104,7 @@ may ship its own. Registration happens on enable and is undone on disable.
 - **Agents.** Auto-Improvement ships four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Auto-Improvement and Dev Fleet each add one or
-  more. They behave exactly
+- **Skills.** Auto-Improvement adds its own. They behave exactly
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
@@ -153,6 +151,25 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   permissions waiting on an enabled app, the bell gets one note naming the app; it
   opens that page and approves nothing.
 
+An agent's sandboxed shell can change an installed app's files under
+`~/.kiro/crew/apps/<name>/`, all but its `app.json` and the files and folders its
+manifest fences, and Kiro Crew runs that code later. To keep that tree read-only, set
+`agent.sandbox_readonly_paths` to `~/.kiro/crew/apps` and
+`agent.sandbox_readonly_exceptions` to each app's `~/.kiro/crew/apps/<name>/data` with
+`kirocrew config set` ([Read-only paths](configuration.md#read-only-paths)). This does
+not suit every app:
+
+- An app's own backend can then write only in its `data` folder. A Node backend cannot
+  install its packages after an install or update, and starts without them.
+- Add the `data` folder of an app you install later, or that app's backend cannot write
+  there at all.
+- An app whose manifest declares read-only folders or credential files, or whose data
+  Kiro Crew hides itself (Meetings, AWS Control), cannot have the exception: the gateway log names it, the agent's shell cannot write that app's `data`
+  folder, and the app's Python packages cannot be installed. The backend of an app that
+  declares credential files cannot write its `data` folder either.
+- None of this is enforced on Windows, with `agent.sandbox` `off`, or for a macOS spawn
+  delegated to kiro-cli's own sandbox.
+
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
 — a contributor document in the repository, and the source of truth for this section.
@@ -193,7 +210,7 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files, Issue Radar and Ops Mission Control no longer ship one. Mochi's desktop pet, chat panel and their
+Files, Issue Radar, Ops Mission Control and Dev Fleet no longer ship one. Mochi's desktop pet, chat panel and their
 windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
@@ -206,9 +223,9 @@ without the app until it can fetch.
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info dev-fleet            # one app's details
-kirocrew app enable dev-fleet
-kirocrew app disable dev-fleet
+kirocrew app info aws-control          # one app's details
+kirocrew app enable aws-control
+kirocrew app disable aws-control
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data

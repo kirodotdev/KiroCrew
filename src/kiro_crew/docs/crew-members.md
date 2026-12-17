@@ -37,7 +37,7 @@ opens the Bot as clicking its roster row does.
 | Workspace | The folder it reads and writes | the folder your `default_workspace` names — as does a name no workspace matches |
 | Memory store | The database its learned facts, rules and briefing live in | allocated for it at creation |
 | Model | Default model for its sessions | the template's pinned model, then the global default |
-| Reasoning effort | How long its sessions think before answering | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
+| Reasoning effort | How long its sessions think before answering. In the Bot's own chat it covers the messages you type; a turn nobody sent (a worker report, a work-ledger wake, a heartbeat), and a card you click there, runs at `agent.role_efforts.bot_background` when that is set | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
 | Description | One line about what it is for | no description shown |
 | Triggers (`triggers`) | Free text saying when work should go to it | never auto-selected; naming it still delegates to it |
 | Avatar | A ghost face with chosen traits, or an uploaded picture | a face derived from its name |
@@ -122,7 +122,11 @@ the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
-outside the workspace opens nothing and says so.
+outside the workspace opens nothing and says so. File links need a workspace
+path that starts with `/`, as on macOS and Linux: when the Bot's workspace is a
+Windows folder (`C:\...`), a file link, inside the workspace or not, does not
+open in this side panel and shows no notice, while a link to a saved artifact
+still does.
 Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
@@ -338,7 +342,10 @@ itself with the `update_self` tool, under the same rules. The same tool lets it
 change its description and its ghost face when you ask it to ("wear a cap",
 "describe yourself as the build watcher"): the change is applied at once and the
 chat shows one line saying what changed, with an **Undo** that puts the old
-value back. The undo is yours alone; the Bot has no tool for it, and it
+value back. A name or description keeps an emoji newer than Kiro Crew's
+Unicode version, as a conversation starter does, and the tool's answer names
+each control character, joiner or bidi control taken out, by its code point.
+The undo is yours alone; the Bot has no tool for it, and it
 lasts as long as the gateway runs. A Bot wearing an uploaded picture or an
 appearance pack keeps that face; only the crew editor changes those. It cannot
 change another Bot, and nothing but a message you send in the dashboard
@@ -437,8 +444,13 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   works them out, links each to its goals, and proposes them on one card
   (`set_key_results`); after you confirm, it records readings itself
   (`key_result_progress`). A reading is a number or a short note of up to 120
-  characters. A goal that cannot be measured has none. You can edit or remove
+  characters, and the tool's answer names each control character, joiner or
+  bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
+
+A goal or milestone saved on the tab names each control character, joiner or
+bidi control the save took out, by its code point, and the answer to the Bot's
+`set_goal` or `set_key_results` card names the ones its card's text left out.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;
   the Check-ins card there links back here.

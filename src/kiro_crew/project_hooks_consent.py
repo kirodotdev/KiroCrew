@@ -321,6 +321,7 @@ def _scan_hook_files(folder: str) -> list[_Scanned]:
     """
     # circular import: spec_hooks reads this module at call time.
     from kiro_crew.agent_sdk.spec_hooks import _MAX_HOOK_FILE_BYTES, _MAX_HOOK_FILES
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
     hooks_dir = os.path.join(folder, ".kiro", "hooks")
@@ -332,7 +333,7 @@ def _scan_hook_files(folder: str) -> list[_Scanned]:
             continue
         try:
             raw = safe_read_file_bytes_nolink(
-                os.path.join(hooks_dir, name),
+                _share_as_drive(os.path.join(hooks_dir, name)),
                 folder,
                 max_bytes=_MAX_HOOK_FILE_BYTES,
                 within_root_is_canonical=True,

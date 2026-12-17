@@ -1,0 +1,431 @@
+"use strict";
+
+// The desktop agent's panel: a small island at the top center of the display
+// under the pointer, shown without activating Kiro Crew, so the app the person
+// was using stays in front and stays the agent's target until they click in
+// the panel.
+//
+// - The window is frameless and transparent: the page draws what it shows in
+//   the theme's tokens (the input pill, the run's small mark, the opened
+//   island), and the window takes its size. The page measures it and reports
+//   both dimensions (`fitSize`); the window keeps its top edge and its
+//   horizontal center, and takes the width clamped to [PANEL_MIN_WIDTH,
+//   PANEL_MAX_WIDTH] and the height to [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT]
+//   at once. The page animates its own surface inside it, and asks for room
+//   before the surface grows and for less once it has shrunk.
+//   No vibrancy: a macOS material follows the system's light or dark, not the
+//   theme the page paints its text in, so a custom palette would put its text
+//   on the wrong material. The shadow is the window's own, which macOS draws
+//   from the page's opaque shapes, and it is redrawn after each fit, a size
+//   the window already has included: the surface may have changed shape
+//   inside it.
+//
+// - `type: "panel"` on macOS gives it the non-activating panel style: showing
+//   it (`showInactive()`) or making it the key window does not activate the
+//   app. It is on every Space, above ordinary windows. A shortcut press or the
+//   tray's Ask also makes it the key window, so typing reaches it while the app
+//   in front stays in front. A click in the panel does activate the app as a
+//   rule; the gateway's takeover check allows for both.
+// - It is content-protected, so it never shows in a screenshot, a recording or
+//   a screen share, as the desktop window host's windows are.
+// - Its title stays "Kiro Crew" whatever the page sets, which the Computer Use
+//   self denylist matches, so the panel is never a target.
+// - It loads the dashboard's `/desktop-agent` route on the dashboard's own
+//   origin, signed in the way the dashboard window is (the token exchange in
+//   token-retry.js, on the default session every dashboard window shares).
+// - It is created on first use and reused; a renderer that dies is replaced on
+//   the next show.
+// - A display added, removed or changed while it is shown (a dock undocked, a
+//   resolution changed) places it again as a show does, at the top center of
+//   the display under the pointer, so it never stays where a display was.
+//
+// Electron, the preload path and the token mint are injected, so this file
+// loads in plain Node.
+
+const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
+
+/** The input pill's width, and the widest the panel gets. Also its first width. */
+const PANEL_MAX_WIDTH = 480;
+/** The narrowest the panel gets: the run's mark is about this wide. */
+const PANEL_MIN_WIDTH = 120;
+/** The input pill's height: one row. Also the panel's first height. */
+const PANEL_MIN_HEIGHT = 56;
+/** The most the island grows to; past it, its step list and reply scroll. */
+const PANEL_MAX_HEIGHT = 360;
+/** The panel's first size: the input pill. */
+const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT });
+/** The gap between the top of the display's work area (under the menu bar) and the panel. */
+const PANEL_TOP_MARGIN = 8;
+const PANEL_TITLE = "Kiro Crew";
+const PANEL_PATH = "/desktop-agent";
+/** Electron `screen` events after which a shown panel is placed again. */
+const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
+
+const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+
+/**
+ * The window size for a size the page reported, or null for anything but an
+ * object whose `width` and `height` are both finite numbers (ignored). Whole
+ * pixels, rounded up so the page's last row and column are never cut, the
+ * width within [PANEL_MIN_WIDTH, PANEL_MAX_WIDTH] and the height within
+ * [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT]. Pure.
+ *
+ * @param {unknown} value
+ * @returns {{width: number, height: number}|null}
+ */
+function clampPanelSize(value) {
+  if (!value || typeof value !== "object") return null;
+  const { width, height } = value;
+  if (!isFiniteNumber(width) || !isFiniteNumber(height)) return null;
+  return {
+    width: Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, Math.ceil(width))),
+    height: Math.min(PANEL_MAX_HEIGHT, Math.max(PANEL_MIN_HEIGHT, Math.ceil(height))),
+  };
+}
+
+/**
+ * Where the panel goes: centered horizontally on the work area, just under its
+ * top, never wider or taller than it. The same work area and a new size keep
+ * the top edge and the center. Pure.
+ *
+ * @param {{x: number, y: number, width: number, height: number}} workArea
+ * @param {{width: number, height: number}} [size] the page's size now, PANEL_FIRST_SIZE before it reported one
+ * @returns {{x: number, y: number, width: number, height: number}}
+ */
+function panelBounds(workArea, size = PANEL_FIRST_SIZE) {
+  const width = Math.min(size.width, Math.max(1, Math.floor(workArea.width)));
+  const height = Math.min(size.height, Math.max(1, Math.floor(workArea.height)));
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const margin = Math.min(PANEL_TOP_MARGIN, Math.max(0, Math.floor(workArea.height - height)));
+  return { x, y: Math.round(workArea.y + margin), width, height };
+}
+
+/** The scheme and host of `url`, or "" when it has none. */
+function originOf(url) {
+  try {
+    return new URL(String(url)).origin;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * @param {object} deps
+ * @param {Function} deps.BrowserWindow Electron's class
+ * @param {{ getCursorScreenPoint: Function, getDisplayNearestPoint: Function,
+ *   on?: Function, removeListener?: Function }} deps.screen
+ * @param {string} deps.platform `process.platform`
+ * @param {string} deps.backendUrl the dashboard this app runs
+ * @param {string} deps.preloadPath the dashboard preload, resolved by main.js
+ * @param {(url: string) => Promise<string>} deps.mintLocalToken
+ * @param {(win: object) => boolean} deps.isLocalSurface whether the window's
+ *   gateway is this machine's (the window facade's check)
+ * @param {(webContents: object, win: object) => () => void} deps.admitLocalSurface
+ *   lets the local-dashboard gate resolve the panel's sender to the panel
+ * @param {(url: string) => void} [deps.openExternal] for a link the page opens
+ * @param {() => void} [deps.onGone] the panel's document went away (closed,
+ *   reloading, its renderer died)
+ * @param {(line: string) => void} [deps.log]
+ */
+function createPanelWindow({
+  BrowserWindow,
+  screen,
+  platform,
+  backendUrl,
+  preloadPath,
+  mintLocalToken,
+  isLocalSurface,
+  admitLocalSurface,
+  openExternal = () => {},
+  onGone = () => {},
+  log = () => {},
+}) {
+  const dashboardOrigin = originOf(backendUrl);
+  let win = null;
+  let loaded = false;
+  /** The page's size, kept across a hide, a reload and a new window. */
+  let size = PANEL_FIRST_SIZE;
+  /** The work area the panel was last placed on; a fit keeps its top and center there. */
+  let area = null;
+  /** Channels a send asked for before the document could hear them. */
+  const pending = new Set();
+  let unadmit = () => {};
+  /** Whether the display events are watched; from the first window on, as `screen` needs the app ready. */
+  let watchingDisplays = false;
+  /** Counts the panel's documents: one more for each new window (a renderer
+   *  that died is replaced by one) and each navigation of its top frame to
+   *  another document, as it starts and as it commits. Never reused, so a
+   *  number names one document only (`panelDocument`). */
+  let documents = 0;
+
+  const alive = () => Boolean(win) && !win.isDestroyed();
+
+  function flush() {
+    if (!alive() || !loaded) return;
+    for (const channel of [...pending]) {
+      pending.delete(channel);
+      try {
+        win.webContents.send(channel);
+      } catch (err) {
+        log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
+      }
+    }
+  }
+
+  async function load() {
+    if (!alive()) return;
+    const wc = win.webContents;
+    let token = "";
+    try {
+      token = (await mintLocalToken(backendUrl)) || "";
+    } catch (err) {
+      log(`desktop agent panel: sign-in token failed: ${err && err.message}`);
+    }
+    if (!alive() || wc !== win.webContents) return;
+    await loadDashboardWithToken(wc, dashboardUrlFor(backendUrl, PANEL_PATH), token);
+  }
+
+  function create() {
+    watchDisplays();
+    const bounds = boundsUnderPointer();
+    const panel = new BrowserWindow({
+      ...bounds,
+      // "panel" is a macOS window type only; other platforms have no such value.
+      ...(platform === "darwin" ? { type: "panel" } : {}),
+      title: PANEL_TITLE,
+      show: false,
+      frame: false,
+      alwaysOnTop: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      hasShadow: true,
+      // The page draws the island; around its rounded corners is the desktop.
+      transparent: true,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    win = panel;
+    loaded = false;
+    documents += 1;
+    // The window facade's locality check reads the backend a window shows.
+    panel._mcBackendUrl = backendUrl;
+    panel.setAlwaysOnTop(true, "floating");
+    panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // Never in the person's screenshots, recordings or screen shares.
+    panel.setContentProtection(true);
+    panel.on("resize", () => redrawShadow());
+
+    const wc = panel.webContents;
+    unadmit = admitLocalSurface(wc, panel);
+    // The dashboard preload asks this on every load; only an explicit false
+    // exposes its local-only bridges, as for a dashboard window.
+    wc.ipc.on("dashboard:is-remote-gateway", (event) => {
+      let remote = true;
+      try {
+        remote = !(alive() && panel === win && isLocalSurface(panel) === true);
+      } catch (err) {
+        log(`desktop agent panel: locality check failed: ${err && err.message}`);
+      }
+      event.returnValue = remote;
+    });
+    panel.on("page-title-updated", (event) => event.preventDefault());
+    wc.setWindowOpenHandler(({ url }) => {
+      const target = String(url || "");
+      if (target.startsWith("https://") || target.startsWith("http://")) {
+        try {
+          openExternal(target);
+        } catch {
+          /* a link that cannot open is not the panel's failure */
+        }
+      }
+      return { action: "deny" };
+    });
+    const holdOrigin = (event, url) => {
+      if (originOf(url) !== dashboardOrigin) event.preventDefault();
+    };
+    wc.on("will-navigate", holdOrigin);
+    wc.on("will-redirect", holdOrigin);
+    wc.on("will-attach-webview", (event) => event.preventDefault());
+    wc.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame !== true || isInPlace) return;
+      documents += 1;
+      loaded = false;
+      onGone();
+    });
+    // The top frame's new document is in: what the one before sent while it
+    // was on its way names an older document than this one's calls.
+    wc.on("did-navigate", () => {
+      documents += 1;
+    });
+    wc.on("did-finish-load", () => {
+      loaded = true;
+      flush();
+    });
+    // A gateway that rotated its secret answers 403: sign in again, as the
+    // dashboard window does.
+    const retry = createTokenRetryHandler(() => load());
+    wc.on("did-navigate", (_event, _url, httpCode) => {
+      retry(httpCode).catch((err) => log(`desktop agent panel: sign-in retry failed: ${err && err.message}`));
+    });
+    wc.on("render-process-gone", (_event, details) => {
+      log(`desktop agent panel: renderer gone (${details && details.reason})`);
+      if (panel === win) win = null;
+      loaded = false;
+      onGone();
+      try {
+        panel.destroy();
+      } catch {
+        /* already torn down */
+      }
+    });
+    panel.on("closed", () => {
+      unadmit();
+      if (panel === win) win = null;
+      loaded = false;
+      pending.clear();
+      onGone();
+    });
+    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
+    return panel;
+  }
+
+  /** Whether `webContents` is the panel's own document. */
+  const isPanelContents = (webContents) => alive() && Boolean(webContents) && webContents === win.webContents;
+
+  function boundsUnderPointer() {
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    area = display.workArea;
+    return panelBounds(area, size);
+  }
+
+  /** A display changed: a shown panel goes where a show would put it now. */
+  function placeAgain() {
+    if (!alive() || !win.isVisible()) return;
+    try {
+      win.setBounds(boundsUnderPointer());
+    } catch (err) {
+      log(`desktop agent panel: placing again failed: ${err && err.message}`);
+    }
+  }
+
+  function watchDisplays() {
+    if (watchingDisplays || typeof screen.on !== "function") return;
+    watchingDisplays = true;
+    for (const name of DISPLAY_EVENTS) screen.on(name, placeAgain);
+  }
+
+  function unwatchDisplays() {
+    if (!watchingDisplays) return;
+    watchingDisplays = false;
+    if (typeof screen.removeListener !== "function") return;
+    for (const name of DISPLAY_EVENTS) screen.removeListener(name, placeAgain);
+  }
+
+  /** A transparent window's shadow is drawn from its shape when it is made;
+   *  the page's shape changes, so on macOS its shadow is drawn again. */
+  function redrawShadow() {
+    if (platform !== "darwin" || !alive()) return;
+    try {
+      win.invalidateShadow();
+    } catch {
+      /* a shadow that cannot be redrawn is not the panel's failure */
+    }
+  }
+
+  function ensure() {
+    return alive() ? win : create();
+  }
+
+  return {
+    /**
+     * Show the panel at the top center of the display under the pointer,
+     * without activating the app. With `focus` it also becomes the key window,
+     * so the person's typing reaches it: a "panel" window takes key without
+     * activating the app (Electron skips the activation for this type), so the
+     * app in front stays in front.
+     */
+    show({ focus = false } = {}) {
+      const panel = ensure();
+      if (!panel.isVisible()) {
+        panel.setBounds(boundsUnderPointer());
+        panel.showInactive();
+      }
+      if (focus === true) panel.focus();
+      return panel;
+    },
+    hide() {
+      if (alive() && win.isVisible()) win.hide();
+    },
+    /**
+     * Take the size the page reported. Not two finite numbers: ignored.
+     * Otherwise clamped (`clampPanelSize`), on the work area the panel was
+     * placed on, so its top edge and horizontal center stay where they are.
+     * The shadow is drawn again even when the size is the window's already.
+     * Returns whether the window changed.
+     */
+    fitSize(value) {
+      const next = clampPanelSize(value);
+      if (next === null) return false;
+      size = next;
+      if (!alive() || !area) return false;
+      const target = panelBounds(area, next);
+      const now = win.getBounds();
+      if (now.x === target.x && now.y === target.y && now.width === target.width && now.height === target.height) {
+        redrawShadow();
+        return false;
+      }
+      win.setBounds(target);
+      return true;
+    },
+    isVisible: () => alive() && win.isVisible(),
+    /** Deliver `channel` (no payload) to the panel's document, once it has loaded. */
+    send(channel) {
+      if (!alive()) return false;
+      pending.add(channel);
+      flush();
+      return true;
+    },
+    isPanelContents,
+    /**
+     * Which document the panel shows now, for `webContents` the panel's own: a
+     * number that a new window and a navigation to another document each
+     * change, and that no later document gets again. Null for any other
+     * webContents, a window whose renderer died included.
+     */
+    panelDocument: (webContents) => (isPanelContents(webContents) ? documents : null),
+    webContents: () => (alive() ? win.webContents : null),
+    dispose() {
+      pending.clear();
+      unwatchDisplays();
+      if (alive()) {
+        try {
+          win.destroy();
+        } catch {
+          /* already torn down */
+        }
+      }
+      win = null;
+    },
+  };
+}
+
+module.exports = {
+  createPanelWindow,
+  clampPanelSize,
+  panelBounds,
+  PANEL_MAX_WIDTH,
+  PANEL_MIN_WIDTH,
+  PANEL_MIN_HEIGHT,
+  PANEL_MAX_HEIGHT,
+  PANEL_TITLE,
+  PANEL_PATH,
+  DISPLAY_EVENTS,
+};

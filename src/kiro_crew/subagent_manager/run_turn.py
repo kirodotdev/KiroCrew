@@ -162,6 +162,7 @@ async def _run_inner_impl(
         EVENT_SUBAGENT_LIST,
     )
     from kiro_crew.recovery.ladder import InfraError
+    from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit as _park
     from kiro_crew.taskq.dependency import classify_exception
 
     # The per-scope dependency coordinator (None without a durable queue):
@@ -228,7 +229,7 @@ async def _run_inner_impl(
             else execution.template_id
         ),
     )
-    agent = info.agent or execution.template_id
+    agent = _session.start_agent(info)
     kind = _selection_kind(info)
     if info.crew or execution.member_id or (not info.agent and agent):
         policy_agent = info.crew or (execution.selection_name if kind == "member" else agent)
@@ -388,7 +389,7 @@ async def _run_inner_impl(
         use_session_sharing=use_session_sharing,
     )
 
-    _session.capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await _session.session_started(self, info, session_key, agent, client, is_cc=is_cc)
 
     # Both arms above land here with a live session, so this is the one place
     # that can say what its MCP servers reported — before the run spends its
@@ -543,11 +544,12 @@ async def _run_inner_impl(
         is_finished_child_call as _child_call_finished,
     )
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
-    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
 
     _pending_tool_ids: dict[str, PostToolIdentity] = {}
+    _pending_tool_inputs: dict[str, dict | None] = {}  # its PostToolUse tool_input
     # The card rows a call's ``tool_call_update`` renames.
     _card_titles = CardToolTitles(client)
     # The subagent's OWN spec hooks, when its OWN backend never receives them:
@@ -1049,7 +1051,8 @@ async def _run_inner_impl(
                 usage.settle()
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
-                    raise
+                    msg = await _park(self, info, exc, client, result_text or turns, full_message)
+                    continue
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1433,6 +1436,7 @@ async def _run_inner_impl(
                 )
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
+            keep_post_tool_input(_pending_tool_inputs, event, permission_request=True)
             _ask = tool_permission.Ask(event, _wire, session_key)
             # A run that is being stopped bails every request as ``stopped``
             # before any grant or person is consulted: audited, and rejected
@@ -1652,6 +1656,7 @@ async def _run_inner_impl(
                     _pending_tool_ids.pop(event.tool_call_id, None)
                 else:
                     _pending_tool_ids[event.tool_call_id] = _named
+                keep_post_tool_input(_pending_tool_inputs, event)
             # A gated turn runs PreToolUse hooks on the permission request
             # instead (see hooks.permission_pre_tool_block); firing here too
             # would run each twice.
@@ -1692,12 +1697,8 @@ async def _run_inner_impl(
                 # command that has already returned. A non-final progress frame
                 # is not the end of the tool — the gate is in _note_tool_result.
                 self._manager._note_tool_result(info, event)
-            # Fire PostToolUse hooks (parity with chat_runner). Until this
-            # branch existed, hooks registered for subagent-spawned tools
-            # received PreToolUse but never PostToolUse — losing the
-            # tool_response payload.
-            # Once per call, on its terminal result: a progress frame carrying
-            # partial output is not the finished call.
+            # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
+            # result (a progress frame carrying partial output is not the finished call).
             _terminal = bool(getattr(event, "tool_final", False)) or (
                 getattr(event, "tool_status", None) in TERMINAL_TOOL_STATUSES
             )
@@ -1715,6 +1716,7 @@ async def _run_inner_impl(
                     await self._manager.hook_store.fire(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
+                        tool_input=_pending_tool_inputs.pop(event.tool_call_id, None),
                         tool_response=bounded_hook_output(_post_output),
                         extra_hooks_tool_response=spec_hook_output(
                             _spec_output, event.hook_tool_output_cut

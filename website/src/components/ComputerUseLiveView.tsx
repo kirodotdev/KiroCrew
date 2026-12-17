@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppWindow, Maximize2, Minimize2, Minus, X } from 'lucide-react'
 
-import { useComputerUseFrame, COMPUTER_USE_FRAME_EVENT } from '../hooks/useComputerUseFrame'
+import { useComputerUseFrame, COMPUTER_USE_FRAME_EVENT, type ComputerUseFrameDetail } from '../hooks/useComputerUseFrame'
 import {
   useComputerUseLive,
   type ComputerUseLiveStatus,
@@ -312,10 +312,12 @@ interface Gesture {
   grip: Grip | null
 }
 
-export default function ComputerUseLiveView() {
-  const [phase, setPhase] = useState<Phase>('hidden')
+export default function ComputerUseLiveView({ seed }: { seed?: ComputerUseFrameDetail | null } = {}) {
+  // Mounted by the event that first needed it (`LazyComputerUseLiveView`): a
+  // frame, or the toggle (`null`), so it opens at once on that event.
+  const [phase, setPhase] = useState<Phase>(seed !== undefined ? 'open' : 'hidden')
   const [box, setBox] = useState<Box>(() => dockBox(storedSize()))
-  const { frame, lastTs, sessionKey, sessionName, appName } = useComputerUseFrame()
+  const { frame, lastTs, sessionKey, sessionName, appName } = useComputerUseFrame(seed)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const live = useComputerUseLive(sessionKey, phase === 'open', canvasRef)
   const gestureRef = useRef<Gesture | null>(null)

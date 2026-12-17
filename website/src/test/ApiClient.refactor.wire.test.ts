@@ -29,11 +29,25 @@ function res(status: number, body: unknown, headers: Record<string, string> = {}
 }
 
 const fetchMock = vi.fn()
+// A read goes out with the transport's own abort signal, which follows the caller's, so a
+// socket reconnect can send it again (`api/readResend`). A signal never reaches the wire
+// these tests pin (URL, method, headers, body), so a read's is set aside here and kept in
+// `readSignals` for the test that checks it follows the caller.
+let readSignals: AbortSignal[] = []
+function sendOnWire(url: string, init?: RequestInit): unknown {
+  if (init?.signal && (init.method ?? 'GET').toUpperCase() === 'GET') {
+    readSignals.push(init.signal)
+    const { signal: _signal, ...rest } = init
+    return Object.keys(rest).length ? fetchMock(url, rest) : fetchMock(url)
+  }
+  return init === undefined ? fetchMock(url) : fetchMock(url, init)
+}
 
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockResolvedValue(res(200, { ok: true }))
-  vi.stubGlobal('fetch', fetchMock)
+  readSignals = []
+  vi.stubGlobal('fetch', sendOnWire)
   __resetAuthRecoveryStateForTests()
   __resetErrorJournalForTests()
   __resetArtifactWrites()
@@ -264,13 +278,18 @@ describe('the endpoints and apiTransport issue identical requests', () => {
     expect(lastCall()).toEqual(a)
   })
 
-  it('getWithSignal is get with the caller\'s signal on the request', async () => {
+  it('getWithSignal is get, and the caller\'s signal reaches the request', async () => {
     await apiTransport.get('/api/security/stats')
     const [url, init] = lastCall()
     fetchMock.mockClear()
-    const signal = new AbortController().signal
-    await apiTransport.getWithSignal('/api/security/stats', signal)
-    expect(lastCall()).toEqual([url, { ...init, signal }])
+    const caller = new AbortController()
+    readSignals = []
+    await apiTransport.getWithSignal('/api/security/stats', caller.signal)
+    expect(lastCall()).toEqual([url, init])
+    expect(readSignals).toHaveLength(1)
+    expect(readSignals[0].aborted).toBe(false)
+    caller.abort()
+    expect(readSignals[0].aborted).toBe(true)
   })
 
   it('j and jNullable parse the same way through apiTransport and through the endpoints', async () => {

@@ -38,12 +38,11 @@ config vocabulary to session-map vocabulary.
 Deliberately dependency-free: only stdlib, no ``kiro_crew`` imports, so this
 module can never be the module that closes an import cycle.
 
-Note what that does NOT buy. Importing ``kiro_crew.agent_sdk.provider_identity``
-executes the parent package's ``__init__``, which loads ``backend_install`` and
-``agent_sdk.drivers.acp`` -- naming the submodule does not skip them. What keeps
-that cheap is that the chain is import-light rather than absent: ``drivers.acp``
-defers every ``kiro_crew.acp`` import into a function body, so ``kiro_crew.acp``
-itself stays unloaded. That last property is pinned by
+Importing ``kiro_crew.agent_sdk.provider_identity`` executes the parent package's
+``__init__``, whose re-exports load on first use, so neither ``backend_install`` nor
+``agent_sdk.drivers.acp`` loads with it. When they do load, ``drivers.acp`` defers
+every ``kiro_crew.acp`` import into a function body, so ``kiro_crew.acp`` itself
+stays unloaded. Both are pinned by
 ``test_importing_this_module_does_not_load_the_acp_package``.
 """
 

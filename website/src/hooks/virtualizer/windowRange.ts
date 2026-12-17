@@ -422,7 +422,13 @@ export function useWindowOperations<T>(ctx: {
           // one task before any of their rows render and measure.
           const committed = entryFillRef.current ? windowRangeRef.current : null
           setWindowRange((prev) => {
-            const start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            let start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            // The window can already hold `cap` rows above the first visible
+            // one (the tail window it opened with, when the visible rows are
+            // tall). Then this step would mount nothing and leave the rest of
+            // the overscan to the last step, two frames per step later. Let it
+            // mount up to `cap` more rows toward the full overscan instead.
+            if (start >= prev.start && prev.start > fullStart) start = Math.max(fullStart, prev.start - cap)
             return mergeWindowRange(prev, { start: committed ? unmeasuredStepStart(idx, start, committed) : start, end: count }, grow)
           })
           return

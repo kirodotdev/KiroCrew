@@ -1030,25 +1030,49 @@ def _send_scripted(req_id: Any, session_id: str, reply: Any) -> None:
         return
     for tool in reply.tools:
         tool_call_id = f"fake-script-tool-{next(_SCRIPT_TOOL_IDS)}"
-        _update(
-            session_id,
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": tool_call_id,
-                "title": tool.title,
-                "kind": tool.kind,
-                "status": "pending",
-                "rawInput": tool.input,
-            },
-        )
-        _update(
-            session_id,
-            {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_call_id,
-                "status": tool.status,
-            },
-        )
+        call: dict[str, Any] = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool_call_id,
+            "title": tool.title,
+            "kind": tool.kind,
+            "status": "pending",
+            "rawInput": tool.input,
+        }
+        if tool.name:
+            # Where kiro-cli names its own tool: the tool_call frame alone.
+            call["_meta"] = {"kiro": {"toolName": tool.name}}
+        _update(session_id, call)
+        status = tool.status
+        if tool.ask:
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": _PERMISSION_REQ_ID,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCall": {
+                            "toolCallId": tool_call_id,
+                            "title": tool.title,
+                            "kind": tool.kind,
+                        },
+                        "options": [
+                            {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                        ],
+                    },
+                }
+            )
+            if _permission_status(session_id) == "failed":
+                status = "failed"
+        done: dict[str, Any] = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_call_id,
+            "status": status,
+        }
+        if tool.output is not None:
+            done["rawOutput"] = tool.output
+        _update(session_id, done)
     for start in range(0, len(reply.text), _SCRIPT_CHUNK_CHARS):
         _update(
             session_id,

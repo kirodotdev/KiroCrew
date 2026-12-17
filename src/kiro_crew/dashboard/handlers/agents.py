@@ -39,6 +39,7 @@ from pathlib import Path  # noqa: F401
 from typing import Any, cast  # noqa: F401  (cast: crew_records reads it)
 
 from aiohttp import BodyPartReader, web  # noqa: F401
+from aiohttp.http_exceptions import BadHttpMessage  # noqa: F401  (avatars reads it)
 
 from kiro_crew import agent_state  # noqa: F401
 from kiro_crew import crew_teams as teams_mod  # noqa: F401
@@ -174,6 +175,7 @@ from kiro_crew.dashboard.agent_admin.agent_config import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.agent_detail import (  # noqa: F401
     _agent_detail_candidates,
     _merge_resources_delta,
+    _pinned_claimant_only,
     _redact_mcp_server_secrets,
     _reorder_named,
     api_agent_detail,
@@ -1414,6 +1416,10 @@ async def api_models(request: web.Request) -> web.Response:
         rows = _advertised_backend_models(
             request, backend, configured_default=_scoped_default(cfg, backend)
         )
+        if backend == "strands":  # the user's own providers, as `<entry>/<model>`
+            from kiro_crew.config.strands_providers import strands_provider_model_rows
+
+            rows += strands_provider_model_rows(cfg.agent.strands_providers, rows)
         return web.json_response(mark_judge_pin_refusals(rows))
     # KAS from Crew's own engine bundle: no kiro-cli to list models with, so the
     # readiness gate, the ``--list-models`` spawn and the ``_entitled_kiro_models``
