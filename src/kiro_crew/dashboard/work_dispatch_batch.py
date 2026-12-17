@@ -221,7 +221,13 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
         for r in items
         if isinstance(r, dict)
     )
-    given = [values for values in plain if needed <= values.keys()]
+    # A row over one of its own field caps is refused on its own below: it adds nothing here.
+    given = [
+        values
+        for values in plain
+        if needed <= values.keys()
+        and all(_size(shape, values) <= caps[name] for name, shape in shapes.items())
+    ]
     total = sum(_size(shape, values) for values in given for shape in shapes.values())
     if total > MAX_BATCH_CHARS:
         raise BatchError(f"at most {MAX_BATCH_CHARS} characters rendered per call (got {total})")
@@ -242,6 +248,8 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
                 "acceptance": render(template["acceptance"], values),
                 "seed": str(render(template["seed"], values)),
             }
+            if not spec["seed"].strip():  # send_to_target refuses it after the worker is bound
+                raise BatchError("seed is empty after its values are filled in")
             if template.get("session_title"):
                 spec["session_title"] = str(render(template["session_title"], values))
             specs.append(spec)
