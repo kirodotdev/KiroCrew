@@ -5419,9 +5419,11 @@ module- or session-scoped fixture once in every worker that runs one of its case
 MEASURED on Windows `Backend Tests (Windows) (1)`: `test_mirrored_owner_storage.py`'s probe
 child imports every mirroring module and its owners, its ~200 cases were spread over six
 to seven workers, and their concurrent children died of `MemoryError` near the end of the
-shard, erroring every case. `test/test_interpreter_child_fixture_group.py` refuses a test
-module whose module-, package- or session-scoped fixture starts a `sys.executable` child
-when the module carries no `xdist_group` mark.
+shard, erroring every case. On an 8-vCPU Windows box the file alone peaked at ~8.0 GiB of
+commit with eight children and ~1.8 GiB with the group. `test/test_interpreter_child_fixture_group.py`
+refuses a top-level test module whose module-, package- or session-scoped fixture starts a
+`sys.executable` child unless the module, or every case requesting that fixture, carries
+an `xdist_group` mark.
 
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly

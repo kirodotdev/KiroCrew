@@ -1,11 +1,11 @@
-"""A module-scoped fixture that starts a Python child puts its module in one xdist group.
+"""A shared fixture that starts a Python child keeps its cases on one xdist worker.
 
-pytest builds a module-scoped (or session-scoped) fixture once PER WORKER, so a module
-whose cases ``--dist loadgroup`` spreads over eight workers starts up to eight copies of
-the child at once. A child that imports the package is hundreds of megabytes; eight of
-them on a loaded Windows shard ran the runner out of memory, and every case of
-``test_mirrored_owner_storage.py`` errored with the child's ``MemoryError``. An
-``xdist_group`` mark sends the module to one worker, so the child starts once.
+pytest builds a module-, package- or session-scoped fixture once PER WORKER, so a module
+whose cases ``--dist loadgroup`` spreads over the workers starts one copy of the child in
+each of them, all at once. A child that imports the package costs hundreds of megabytes,
+and several of them together exhaust a Windows runner's memory. An ``xdist_group`` mark
+on the module (or on every case that requests the fixture) sends those cases to one
+worker, so the child starts once.
 
 testing-conventions.md, "A real interpreter child is started once per module, not once
 per test", is the rule; this test holds new modules to it.
@@ -20,8 +20,11 @@ import pytest
 
 _TEST_DIR = Path(__file__).resolve().parent
 
-#: Calls that start a child process.
-_SPAWNERS = frozenset({"run", "Popen", "check_output", "check_call", "create_subprocess_exec"})
+#: Calls that start a child process, keyed by the module they are called on.
+_SPAWNERS = {
+    "subprocess": frozenset({"run", "Popen", "check_output", "check_call", "call"}),
+    "asyncio": frozenset({"create_subprocess_exec"}),
+}
 
 #: Fixture scopes pytest builds once per worker rather than once per test.
 _SHARED_SCOPES = frozenset({"module", "package", "session"})
@@ -32,14 +35,21 @@ _KNOWN_UNGROUPED: frozenset[str] = frozenset(
     {
         "test_aiohttp39_imports.py",
         "test_cli_lazy_command_modules.py",
+        "test_codex_session_mcp.py",
         "test_pi_real_adapter.py",
         "test_review_diff.py",
         "test_spawn_tools_without_manager.py",
     }
 )
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _shared_scope(fn: ast.FunctionDef) -> bool:
+
+def _is_group_mark(node: ast.expr) -> bool:
+    return any(isinstance(n, ast.Attribute) and n.attr == "xdist_group" for n in ast.walk(node))
+
+
+def _shared_scope(fn: _Function) -> bool:
     for dec in fn.decorator_list:
         if not isinstance(dec, ast.Call) or not ast.unparse(dec.func).endswith("fixture"):
             continue
@@ -51,54 +61,111 @@ def _shared_scope(fn: ast.FunctionDef) -> bool:
     return False
 
 
-def _starts_interpreter(fn: ast.FunctionDef) -> bool:
-    if "sys.executable" not in ast.unparse(fn):
-        return False
-    return any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _SPAWNERS
-        for node in ast.walk(fn)
-    )
-
-
-def _called_names(fn: ast.FunctionDef) -> set[str]:
-    return {
-        node.func.id
-        for node in ast.walk(fn)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-
-
-def _reaches_a_child(fn: ast.FunctionDef, functions: dict[str, ast.FunctionDef]) -> bool:
-    """Whether *fn*, or a module-level function it calls (transitively), starts one."""
-    seen: set[str] = set()
-    pending = [fn]
-    while pending:
-        current = pending.pop()
-        if _starts_interpreter(current):
+def _spawns(fn: _Function) -> bool:
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        receiver = node.func.value
+        if isinstance(receiver, ast.Name) and node.func.attr in _SPAWNERS.get(receiver.id, ()):
             return True
-        for name in _called_names(current) - seen:
-            seen.add(name)
-            if name in functions:
-                pending.append(functions[name])
     return False
 
 
-def violates(text: str) -> bool:
-    """A shared-scope fixture starts a Python child and the module carries no group."""
-    if "sys.executable" not in text or "scope=" not in text:
-        return False
-    tree = ast.parse(text)
-    if any(isinstance(n, ast.Attribute) and n.attr == "xdist_group" for n in ast.walk(tree)):
-        return False
-    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    return any(
-        _shared_scope(fn) and _reaches_a_child(fn, functions) for fn in functions.values()
+def _names_the_interpreter(fn: _Function, aliases: set[str]) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Attribute) and ast.unparse(node) == "sys.executable":
+            return True
+        if isinstance(node, ast.Name) and node.id in aliases:
+            return True
+    return False
+
+
+def _reaches_a_child(
+    fn: _Function, functions: dict[str, _Function], aliases: set[str]
+) -> bool:
+    """Whether *fn* and the module-level functions it calls start a Python child.
+
+    shortcut: the interpreter and the spawn call may sit in different functions of the
+    call chain (a fixture builds the argv, a helper runs it), so a chain that names
+    ``sys.executable`` for some other purpose and spawns another program also counts;
+    upgrade to tracking the argv when such a module needs to leave the baseline.
+    """
+    seen = {fn.name}
+    pending = [fn]
+    spawns = names = False
+    while pending:
+        current = pending.pop()
+        spawns = spawns or _spawns(current)
+        names = names or _names_the_interpreter(current, aliases)
+        for node in ast.walk(current):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                name = node.func.id
+                if name in functions and name not in seen:
+                    seen.add(name)
+                    pending.append(functions[name])
+    return spawns and names
+
+
+def _interpreter_aliases(tree: ast.Module) -> set[str]:
+    """Module-level names bound to ``sys.executable`` (``PY = sys.executable``)."""
+    return {
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign) and ast.unparse(node.value) == "sys.executable"
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+
+
+def _module_is_grouped(tree: ast.Module) -> bool:
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
+            if node.value is not None and _is_group_mark(node.value):
+                return True
+    return False
+
+
+def _consumers_are_grouped(tree: ast.Module, fixture: str) -> bool:
+    """Whether every test requesting *fixture* directly carries an ``xdist_group`` mark."""
+    consumers = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test")
+        and fixture in {arg.arg for arg in node.args.args}
+    ]
+    return bool(consumers) and all(
+        any(_is_group_mark(dec) for dec in node.decorator_list) for node in consumers
     )
 
 
-def _violating_modules() -> set[str]:
+def violates(text: str) -> bool:
+    """A shared-scope fixture starts a Python child and its cases are not grouped."""
+    if "sys.executable" not in text:
+        return False
+    tree = ast.parse(text)
+    if _module_is_grouped(tree):
+        return False
+    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    aliases = _interpreter_aliases(tree)
+    return any(
+        _shared_scope(fn)
+        and _reaches_a_child(fn, functions, aliases)
+        and not _consumers_are_grouped(tree, fn.name)
+        for fn in functions.values()
+    )
+
+
+@pytest.fixture(scope="module")
+def violating_modules() -> set[str]:
+    """The top-level ``test_*.py`` modules that break the rule.
+
+    shortcut: subdirectories and ``conftest.py`` files are not scanned; widen the glob
+    when a shared child fixture lands in one of them.
+    """
     return {
         path.name
         for path in _TEST_DIR.glob("test_*.py")
@@ -110,23 +177,52 @@ _CHILD_FIXTURE = """
 import subprocess, sys
 import pytest
 
-def _spawn():
-    return subprocess.run([sys.executable, "-c", "pass"], check=True)
+def _spawn(argv):
+    return subprocess.run(argv, check=True)
 
 @pytest.fixture(scope="module")
 def verdicts():
-    return _spawn()
+    return _spawn([sys.executable, "-c", "pass"])
+
+def test_one(verdicts):
+    pass
+
+def test_two(verdicts):
+    pass
 """
+
+_GROUP = "@pytest.mark.xdist_group(name='g')\n"
 
 
 @pytest.mark.parametrize(
     ("text", "expected", "why"),
     [
-        (_CHILD_FIXTURE, True, "a module fixture reaching a child through a helper"),
+        (_CHILD_FIXTURE, True, "a fixture whose helper spawns the argv it builds"),
         (
-            "import pytest\npytestmark = pytest.mark.xdist_group(name='g')\n" + _CHILD_FIXTURE,
+            _CHILD_FIXTURE.replace("[sys.executable,", "[PY,")
+            .replace("import pytest\n", "import pytest\nPY = sys.executable\n"),
+            True,
+            "the interpreter through a module-level alias",
+        ),
+        (
+            _CHILD_FIXTURE.replace('scope="module"', "scope = 'session'"),
+            True,
+            "a session scope spelled with spaces",
+        ),
+        (
+            _CHILD_FIXTURE.replace("def test_two", _GROUP + "def test_two"),
+            True,
+            "one grouped consumer beside an ungrouped one",
+        ),
+        (
+            _CHILD_FIXTURE + "pytestmark = pytest.mark.xdist_group(name='g')\n",
             False,
-            "the same module with a group",
+            "the same module with a module-level group",
+        ),
+        (
+            _CHILD_FIXTURE.replace("def test_", _GROUP + "def test_"),
+            False,
+            "every consumer grouped",
         ),
         (
             _CHILD_FIXTURE.replace('scope="module"', 'scope="function"'),
@@ -138,23 +234,32 @@ def verdicts():
             False,
             "a child that is not this interpreter",
         ),
+        (
+            _CHILD_FIXTURE.replace("subprocess.run(argv, check=True)", "runner.run(argv)"),
+            False,
+            "a run() that is not subprocess.run",
+        ),
     ],
 )
 def test_the_detector_answers_both_ways(text: str, expected: bool, why: str) -> None:
     assert violates(text) is expected, why
 
 
-def test_no_unlisted_module_starts_a_shared_interpreter_child_ungrouped() -> None:
-    unlisted = sorted(_violating_modules() - _KNOWN_UNGROUPED)
+def test_no_unlisted_module_starts_a_shared_interpreter_child_ungrouped(
+    violating_modules: set[str],
+) -> None:
+    unlisted = sorted(violating_modules - _KNOWN_UNGROUPED)
     assert unlisted == [], (
-        f"{unlisted}: a module- or session-scoped fixture starts a Python child, and "
-        "pytest builds it once per worker, so the child runs once per worker at the same "
-        "time. Add pytestmark = pytest.mark.xdist_group(name='<module>') so one worker "
-        "runs the module (testing-conventions.md, 'A real interpreter child is started "
-        "once per module, not once per test')."
+        f"{unlisted}: a module-, package- or session-scoped fixture starts a Python child, "
+        "and pytest builds it once per worker, so the child runs once per worker at the "
+        "same time. Add pytestmark = pytest.mark.xdist_group(name='<module>') so one "
+        "worker runs the module (testing-conventions.md, 'A real interpreter child is "
+        "started once per module, not once per test')."
     )
 
 
-def test_the_baseline_names_only_modules_that_still_break_the_rule() -> None:
-    stale = sorted(_KNOWN_UNGROUPED - _violating_modules())
+def test_the_baseline_names_only_modules_that_still_break_the_rule(
+    violating_modules: set[str],
+) -> None:
+    stale = sorted(_KNOWN_UNGROUPED - violating_modules)
     assert stale == [], f"{stale} no longer break the rule; delete them from _KNOWN_UNGROUPED"
