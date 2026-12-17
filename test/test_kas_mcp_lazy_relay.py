@@ -253,6 +253,7 @@ class _Relay:
                 self._write_lock = threading.Lock()
                 self._writes = queue.SimpleQueue()
                 self._writer = None
+                self._queued = 0
                 self.replayed_listen = False
                 self.ready = threading.Event()
                 self.ready_ok = False
