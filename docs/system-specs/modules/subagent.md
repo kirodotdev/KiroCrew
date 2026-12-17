@@ -373,10 +373,16 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   (`MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE`). Measured zero usage retains the full
   limit as headroom. Missing discovery retains the conventional root-path
   fallback; ancestors hidden above a mount cannot be measured. The walk is
-  `_container_cgroup_reading()`, which also returns the tightest finite limit;
-  `_container_cgroup_available_gb()` is its headroom half, and
-  `session_transfer._cgroup_memory_bounds()` turns it into the `(limit, headroom)`
-  bytes both session import admission and the dashboard's `/api/system` read.
+  `_container_cgroup_reading()`, which also returns the tightest finite limit.
+  Its `scope` picks the levels: `own` counts every one; `agents` counts only
+  the levels whose subtree holds `kirocrew-agents.slice` (all of them when no
+  slice sits under the mount being walked, and every v1 level); `gateway`
+  counts the rest, a cap on the gateway process alone such as a pod unit's
+  `MemoryMax`. `_container_cgroup_available_gb()` is the `agents` headroom, the
+  one the spawn floor and the posture read; `gateway_cgroup_reading()` is the
+  `gateway` reading `resource_status` reports and never gates on. Session
+  import admission reads `own` through `session_transfer._cgroup_memory_bounds()`,
+  and the dashboard's `/api/system` reads `agents` through it (`agents=True`).
   Usage at every
   level is the working set: `memory.current` (v1 `memory.usage_in_bytes`)
   minus the group's clean page cache (`active_file + inactive_file -

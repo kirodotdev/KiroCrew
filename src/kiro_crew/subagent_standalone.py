@@ -148,6 +148,11 @@ def _container_cgroup_available_gb(**options: Any) -> float:
     return _facade_first(host_memory, "_container_cgroup_available_gb")(**options)
 
 
+def gateway_cgroup_reading() -> tuple[int | None, float]:
+    """The cap on this process alone, limit and headroom (``subagent.gateway_cgroup_reading``)."""
+    return _facade_first(host_memory, "gateway_cgroup_reading")()
+
+
 def _dedicated_start_price_gb(*args: Any, **options: Any) -> float:
     """What a dedicated start is reserved at (``subagent._dedicated_start_price_gb``)."""
     return _facade_first(_owner("start_pricing"), "_dedicated_start_price_gb")(*args, **options)
