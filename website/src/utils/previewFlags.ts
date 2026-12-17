@@ -371,9 +371,10 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
  * Dashboard pages read through the Crew API: a page this switch covers reads its
  * data from the Crew API's Owner route instead of its `/api/*` route, and falls
  * back to the `/api/*` route when the Owner route refuses the caller
- * (`owner_only`, a Shared Crew teammate). Today it covers an artifact's version
- * list (`api.artifactVersions`). The Owner route serves the same handler, so the
- * page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
+ * (`owner_only`, a Shared Crew teammate). Today it covers the artifact library
+ * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`) and
+ * its comments (`api.artifactComments`). Each Owner route serves the same handler,
+ * so the page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
  * as it does on `main`.
  */
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`

@@ -293,6 +293,7 @@ from kiro_crew.hook_runtime.windows_paths import (  # noqa: F401
     share_read_asks,
     share_read_needs_card,
     unc_probe_allowed,
+    unc_root_refused,
 )
 
 # Canonical home of the descriptor-path primitive (Windows fail-closed branch

@@ -102,6 +102,9 @@ PREDICATE_SITES = {
     # router that serves the recorded port still refuses by listener first.
     "apps/pane_ports.py": 1,
     "dashboard/file_api/desktop.py": 1,
+    # A Bot's chat app tokens are written from the gateway's own machine only, as
+    # every channel settings save is; runs inside token auth.
+    "dashboard/handlers/bot_channels.py": 1,
     "dashboard/handlers/core.py": 2,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/knowledge_sources.py": 1,

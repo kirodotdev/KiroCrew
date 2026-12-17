@@ -83,7 +83,17 @@ _CARD_NOTE = (
 )
 
 
+#: The first sentence of every description here: each tool refuses outside the
+#: calling Bot's own dashboard chat (``mcp_mate._off_dashboard``), and an agent that
+#: learns that only from the refusal calls it again and again.
+OWN_CHAT_ONLY = "Only in a Bot's own dashboard chat. "
+
+
 def _tool_definitions() -> list[dict[str, Any]]:
+    return [{**t, "description": OWN_CHAT_ONLY + t["description"]} for t in _bare_definitions()]
+
+
+def _bare_definitions() -> list[dict[str, Any]]:
     vocab = "; ".join(f"{axis}: {', '.join(vals)}" for axis, vals in GHOST_TRAIT_VOCABULARY.items())
     return [
         {

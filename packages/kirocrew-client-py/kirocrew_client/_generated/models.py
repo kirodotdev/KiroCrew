@@ -790,6 +790,66 @@ class OwnerApprovalDecision(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class Comment1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    anchor: dict[str, Any] | None = None
+    """
+    The text the comment is attached to, when it has one.
+    """
+    author: str | None = None
+    body: str
+    from_app: bool
+    """
+    True for a comment an app wrote through the Crew API.
+    """
+    id: str
+    parent_id: str | None = None
+    status: str
+    thread_id: str | None = None
+
+
+class OwnerArtifactComments(BaseModel):
+    """
+    An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+    """
+
+    comments: list[Comment1]
+    remote_sync_error: str | None
+    """
+    Why the provider's comments could not be fetched, or null.
+    """
+
+
+class Artifact1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    kind: str
+    name: str | None = None
+    session_title: str | None = None
+    """
+    The title of the chat that made it, when that chat still has one.
+    """
+    slug: str
+
+
+class OwnerArtifactList(BaseModel):
+    """
+    The artifact library as the dashboard reads it (GET /api/artifacts).
+    """
+
+    artifacts: list[Artifact1]
+    """
+    One record per artifact, with the fields the store keeps for it.
+    """
+    output_cap: int
+    """
+    How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+    """
+
+
 class OwnerArtifactVersions(BaseModel):
     """
     The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).

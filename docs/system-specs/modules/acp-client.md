@@ -3272,8 +3272,8 @@ session, in the chat's MCP panel and for every other reader.
   switch) and stays, and so does everything Kiro Crew recorded itself (a server it
   left out, a governed drop, a mount-check finding). The registry-dropped list
   goes the same way: it is forgotten when the snapshot that set it came before
-  the mark. The marks are kept only for names the report tracks, so the bucket
-  caps bound them too.
+  the mark. The marks, and each marked server's first-report time (`settled_at`), are
+  kept only for names the report tracks, so the bucket caps bound them too.
 - **One vocabulary for a server's state.** `not_ready()` sorts every server the
   session cannot use into exactly one of `disabled`, `registry_dropped`,
   `needs_sign_in`, `failed`, `connecting` (tested in that order); `ready` is
@@ -6354,6 +6354,22 @@ when it starts under throttle) name its pid, and so does the `AcpClient`
 names the scope unit. Of the runtime's other lines, only the init line names the
 unit, and it logs only after `initialize` succeeds. The spawn line logs before the
 wait and names the pid.
+
+The `acp_cold_start stage=spawn` line also carries `steps=`: each step of the
+`AcpRuntime` start with its milliseconds, in the order first timed (`source`,
+`work_dir`, `plan`, `projection_lock` for the wait while another start projects its
+skills, `projection`, `checks`, `capabilities`, `private_state`, `launch`, `resume`,
+`track`, `scope_admission`, `initialize`, `post_init`; `kas_repair` when a failed KAS
+start repairs its extracted files, `retry_wait` when a start is retried in place,
+`engine_note` when a start of Kiro Crew's bundled engine records that it ran, and
+`failed_start_cleanup` when a start fails), so a slow start names the step that took
+the time. A retried start adds to
+the same names. When a new `AcpRuntime` session is ready and a server reported or a
+declared one has not, one `acp_session_mcp_init` line gives `ready_ms` from the moment
+the start leaves the session-start gate to send `session/new`, how many servers reported, how many declared ones are still
+starting, and the five slowest, each timed to the frame that first reported it up or
+failed (a frame keeps its arrival time, so one held until its session is known is not
+timed late). Neither line names a session or request id.
 
 `ensure_ready()` emits the `kirocrew.session.startup.duration` histogram (unit `ms`) timing the cold-start work — subprocess spawn + session init. The warm fast-path (an already-spawned, already-initialized session returns early) is intentionally **not** measured, since it does no startup work. The emit lives in a `finally` covering **every** exit path, with `outcome` recorded as `ready`, as `error` (the default, so any unexpected exception propagating through the `finally` is counted as a failure, never a false `ready`), as `cancelled` when an `asyncio.CancelledError` (Stop, a closed chat, a reset during the start) ended a start that had not already failed, as `timeout` when that cancel is the expiry of a caller's `kiro_crew/startup_deadline.py::startup_deadline` (the `asyncio.timeout` a caller puts around a start in place of `asyncio.wait_for`, so the emitter can read `Timeout.expired()`; `connections/mint.py` bounds both its ready waits with it, the mint's and the grant validation's, and `agent_sdk/drivers/acp.py::run_kiro_native_commands` bounds its readiness-and-commands batch), or as the start failure that ended it: `auth_required`, `tool_gate_unroutable`, `scope_admission_timeout`, `sandbox_init_failed`, `delegate_launch_failed`, `windows_spawn_blocked`, `install_removed` or `registration_rate_limited`. A cancel raised while a failure is being handled (its cleanup, its classification, the retry backoff) carries that failure as its `__context__` and keeps the failure's label. The kiro path (`_start_kiro_runtime`) applies the same rule and keeps `error`. The cancel is always re-raised. It also records `spawned` (bool — whether this call actually forked a new process), `channel` (`messaging.link::telemetry_channel_of` of the client's session key, `unknown` for a client built with none) and `backend` (the client's harness id, Kiro CLI's `""` filed as `kiro`), the same two labels the kiro path records, so a cold start here names the surface that paid it and the harness that ran. `get_recorder` is **lazily imported** inside the `finally` to break the `config.loader → acp.types → acp.client → metrics.provider → config.loader` import cycle, and the entire emit is wrapped in `try/except` so a telemetry failure can never break session startup.
 

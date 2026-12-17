@@ -3,8 +3,9 @@
 Each route but ``/v1/crew/grant`` is served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
-registered for the clients that still call it. So does an artifact's version list, for
-the machine owner alone (``crew_api_owner_artifacts``). The grant-request and grant routes have
+registered for the clients that still call it. So do the artifact library, an artifact's
+version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``).
+The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
 own routes do not have (``crew_api_approvals``).
@@ -169,11 +170,19 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
-    # Twin of GET /api/artifacts/{slug}/versions, for the machine owner alone
+    # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
+    # GET /api/artifacts/{slug}/comments, for the machine owner alone
     # (crew_api_owner_artifacts).
+    app.router.add_get(
+        "/v1/crew/owner/artifacts", crew_api_owner_artifacts.api_owner_artifacts_list
+    )
     app.router.add_get(
         "/v1/crew/owner/artifacts/{artifact_id}/versions",
         crew_api_owner_artifacts.api_owner_artifact_versions,
+    )
+    app.router.add_get(
+        "/v1/crew/owner/artifacts/{artifact_id}/comments",
+        crew_api_owner_artifacts.api_owner_artifact_comments,
     )
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.

@@ -1581,6 +1581,14 @@ detail for the latter. The public core registers no owner, so every pin it repor
 is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
 
+The Settings save (`core_config_patch`), `PUT /api/computer-use/config`,
+`PUT /api/decisions/provider` and `PUT /api/dashboard/config` ask `overlay_pins` for
+each key they write and refuse one the overlay sets with
+`409 {"code": "config_overlay_owned", "overlay_override": true}`, writing nothing,
+since the overlay would keep its own value in force. The decision switch does not
+refuse for `timeout_ms`, or for `model` on the `"none"` pick, since neither stops the
+pick taking effect ([decisions](decisions.md)).
+
 ### `config_local_path() -> Path`
 Returns `~/.kiro/crew/config.local.json` (or `$KIROCREW_HOME/config.local.json`).
 

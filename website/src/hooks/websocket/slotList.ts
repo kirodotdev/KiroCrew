@@ -124,6 +124,16 @@ export function useSlotListSync(
         if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(warmSlotCache(slot))
       })
     }
+    // The same rule for the active slot's completion refresh: a failed read
+    // drops the record, so a `_done` that follows refreshes as before, and a
+    // `_done` that already skipped its refresh for this read gets one again.
+    const refreshActiveForIdleRow = (slot: string, identity: WireIdentity | null): void => {
+      void dispatch(refreshSlot(slot)).then((result) => {
+        const failed = refreshSlot.rejected.match(result)
+        if (!identity) { if (failed) recordIdleRowRefresh(slot, null); return }
+        if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(refreshSlot(slot))
+      })
+    }
     let stopConfigWait = (): void => {}
     const runServerReads = (rows: readonly ChatSlot[]): void => {
       stopConfigWait()
@@ -312,7 +322,7 @@ export function useSlotListSync(
           && (beforeSettle.slotState !== 'idle' || beforeSettle.slotRunning || missedWholeTurn)
           && afterSettle.slotState === 'idle' && !afterSettle.slotRunning) {
         recordIdleRowRefresh(activeKey, endedIdentity)
-        dispatch(refreshSlot(activeKey))
+        refreshActiveForIdleRow(activeKey, endedIdentity)
         refreshedActive = true
       }
       // The active pane's held depth moved (an entry's held verdict changed,

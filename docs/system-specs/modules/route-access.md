@@ -130,8 +130,8 @@ does not act on), which `test/test_crew_api_knowledge.py` checks; and
 `DELETE /v1/files/{file_id}`, for their response headers, which
 `test/test_crew_api_files.py` checks. Each check
 sends the request as the owner; none sends one with an app credential. Ten more
-carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`
-(also for `Idempotency-Key`, which it does not act on), `GET /v1/crew/chats`,
+carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`,
+`GET /v1/crew/chats`,
 the three artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
 `GET /v1/crew/artifacts/{artifact_id}`), `PATCH` and `DELETE` of one artifact and its
 `/versions`, and `GET` and `POST` of its `/comments`. No test

@@ -50,6 +50,23 @@ class TestStartEmbeddings:
         assert orch._model_download_task is None
 
     @pytest.mark.asyncio
+    async def test_ollama_backend_binds_embed_fn_with_no_model_file(self):
+        """An Ollama server makes the vectors, so nothing waits for or announces a download."""
+        orch = _make_orchestrator()
+        orch.vector_memory = MagicMock(embed_fn=None, embed_fn_factory=None)
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        with (
+            patch("kiro_crew.embeddings.ollama_backend_selected", return_value=True),
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=None),
+            patch.object(gw, "logger") as log,
+        ):
+            await orch._start_embeddings()
+        assert orch.vector_memory.embed_fn is fake_embed_fn
+        assert "downloading in background" not in str(log.mock_calls)
+
+    @pytest.mark.asyncio
     async def test_model_absent_defers_embed_fn_and_kicks_download(self):
         orch = _make_orchestrator()
         orch.vector_memory = MagicMock(embed_fn=None, embed_fn_factory=None)

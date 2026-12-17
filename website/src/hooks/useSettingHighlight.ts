@@ -101,6 +101,8 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   'display.default-for-new-sessions': 'chat.default-for-new-sessions',
   'display.show-unread-dot-on-session-cards': 'chat.show-unread-dot-on-session-cards',
   'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
+  // The crew_api_data preview's label now names what it covers.
+  'developer.pages-read-through-the-crew-api': 'developer.artifacts-via-crew-api',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */

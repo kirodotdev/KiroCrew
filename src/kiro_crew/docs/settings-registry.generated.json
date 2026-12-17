@@ -1923,6 +1923,14 @@
       "guidable": true
     },
     {
+      "id": "developer.artifacts-via-crew-api",
+      "label": "Artifacts via Crew API",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
+      "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+      "guidable": true
+    },
+    {
       "id": "developer.automatic-cards-for-all-sessions",
       "label": "Automatic cards for all sessions",
       "tab": "developer",
@@ -2062,14 +2070,6 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.llm_model",
       "hint": "Only used when the judge above is the small model. Leave it on the judge agent's own model unless you want a cheaper one.",
       "configKey": "decisions.nudge_wake.llm_model",
-      "guidable": true
-    },
-    {
-      "id": "developer.pages-read-through-the-crew-api",
-      "label": "Pages read through the Crew API",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.pages-read-through-the-crew-api",
-      "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
       "guidable": true
     },
     {

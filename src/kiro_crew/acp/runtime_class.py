@@ -100,6 +100,7 @@ class AcpRuntime:
         _native_skill_projection: NativeSkillProjection | None
         _skill_projection_generation: int
         _spawn_skill_projection: NativeSkillProjection | None
+        _spawn_steps: dict[str, float]
         _skill_projection_issued: int
         _skill_projection_lock_obj: asyncio.Lock
         _skill_projection_unadopted: int

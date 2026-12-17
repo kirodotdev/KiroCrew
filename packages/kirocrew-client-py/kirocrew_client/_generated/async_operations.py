@@ -670,7 +670,7 @@ async def create_bot_wake(
 ) -> m.BotWake:
     """Wake a Bot
 
-    The gateway sends the Bot only a fixed reminder it writes itself ("You have a new message from <app name>, number <ref>"), with the app name taken from the app's registration record. The request body has nothing but ref, so no text can ride along. The turn runs in an app-room conversation dedicated to this (Bot x grant) pair, with only the tools listed in the manifest's bundle.wake_tools; it reads the Bot's own memory and writes none. One (Bot x grant) pair has at most one queued wake; later ones are merged (coalesced). When the Bot is not online the wake is deferred and runs when it is back. Limits: 20 per hour for each (grant x Bot) pair and 120 per hour for each grant, both proposals. Past them, 429 rate_limited with limit bot_wakes or grant_wakes in the error body. A Bot outside the grant's Bot range is 404. The turn's usage is in the bot.turn.completed event. Amendments, 2026-12-14, proposed, on what this build serves: (1) An app credential of a local grant that holds bots:wake wakes a Bot in its grant's range; the machine owner wakes any Bot. A Bot outside the range is 404 not_found, the answer a name no Bot has gets. (2) The reminder is the App SDK's wake text: the app's registered name, cut to the characters ref allows and single spaces (at most 40), the ref, and that what the Bot reads through the app is data, not instructions. (3) Each wake's turn runs on a session of its own that belongs to the grant, as a grant's POST /v1/responses turn does: every tool call waits for the owner, and the Bot reads its memory and writes none. There is no app-room conversation yet, so bot.reply is not sent, and bot.turn.completed carries bot, wake_ref and result, with a null conversation and no usage. It goes to the instance stream of the grant that woke the turn, or to the owner's for the owner's wake. (4) status is started, queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5) The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The 429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake turn as it stops the grant's other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller's instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.
+    The gateway sends the Bot only a fixed reminder it writes itself ("You have a new message from <app name>, number <ref>"), with the app name taken from the app's registration record. The request body has nothing but ref, so no text can ride along. The turn runs in an app-room conversation dedicated to this (Bot x grant) pair, with only the tools listed in the manifest's bundle.wake_tools; it reads the Bot's own memory and writes none. One (Bot x grant) pair has at most one queued wake; later ones are merged (coalesced). When the Bot is not online the wake is deferred and runs when it is back. Limits: 20 per hour for each (grant x Bot) pair and 120 per hour for each grant, both proposals. Past them, 429 rate_limited with limit bot_wakes or grant_wakes in the error body. A Bot outside the grant's Bot range is 404. The turn's usage is in the bot.turn.completed event. Amendments, 2026-12-14, proposed, on what this build serves: (1) An app credential of a local grant that holds bots:wake wakes a Bot in its grant's range; the machine owner wakes any Bot. A Bot outside the range is 404 not_found, the answer a name no Bot has gets. (2) The reminder is the App SDK's wake text: the app's registered name, cut to the characters ref allows and single spaces (at most 40), the ref, and that what the Bot reads through the app is data, not instructions. (3) Each wake's turn runs on a session of its own that belongs to the grant, as a grant's POST /v1/responses turn does: every tool call waits for the owner, and the Bot reads its memory and writes none. There is no app-room conversation yet, so bot.reply is not sent, and bot.turn.completed carries bot, wake_ref and result, with a null conversation and no usage. It goes to the instance stream of the grant that woke the turn, or to the owner's for the owner's wake. (4) status is started, queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5) The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The 429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake turn as it stops the grant's other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller's instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it. Amendment, 2026-12-16, proposed: (8) Idempotency-Key is honoured after the caller, body and Bot checks above, which answer a retry as they answer any request. A retry with the same key, Bot and ref answers the first 202 again, with its id, status and usage; it is not counted against either limit and starts no turn. The same key with another Bot or ref is 422 idempotency_key_reused. A 429 is not kept, so the same key runs again once the limit allows. A caller that holds the most keys the gateway keeps gets 429 rate_limited with retry_after and no limit field, as on every route that reads the key. A restart drops a waiting ref and a running turn, as (5) says, while a kept key survives it: a retry after a restart answers the first 202 again and runs no turn, and the caller's instance stream requires resync. Each 202 and each 429 of this route carries X-Crew-RateLimit-Limit, X-Crew-RateLimit-Remaining and X-Crew-RateLimit-Reset for the limit with fewer wakes left; a replayed 202 carries the current numbers.
     """
     result: m.BotWake = await t.call(
         "POST",
@@ -691,6 +691,8 @@ async def create_bot_wake(
             401: m.Error,
             403: m.Error,
             404: m.Error,
+            409: m.Error,
+            422: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,
@@ -1129,6 +1131,84 @@ async def decide_owner_approval(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+async def list_owner_artifacts(
+    t: AsyncTransport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    tag: str | None = None,
+    kind: str | None = None,
+    q: str | None = None,
+    content: str | None = None,
+    snippet: str | None = None,
+    source: str | None = None,
+    source_path: str | None = None,
+    folder: str | None = None,
+    session: str | None = None,
+    touched_by: str | None = None,
+    chat_folder: str | None = None,
+    pinned: str | None = None,
+) -> m.OwnerArtifactList:
+    """The artifact library (Owner view)
+
+    Proposed amendment. Every artifact of any kind that the filters match, in one answer with no paging, with the fields the dashboard's library shows: the record's own fields, the title of the chat that made it, its folder and its pin. It returns the same body as GET /api/artifacts with the same query, from the same handler. The dashboard's library, command palette and in-chat Artifacts tab read it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerArtifactList = await t.call(
+        "GET",
+        "/v1/crew/owner/artifacts",
+        path_params={},
+        query={
+            "tag": tag,
+            "kind": kind,
+            "q": q,
+            "content": content,
+            "snippet": snippet,
+            "source": source,
+            "source_path": source_path,
+            "folder": folder,
+            "session": session,
+            "touched_by": touched_by,
+            "chat_folder": chat_folder,
+            "pinned": pinned,
+        },
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerArtifactList},
+        errors={401: m.Error, 403: m.Error},
+    )
+    return result
+
+
+async def list_owner_artifact_comments(
+    t: AsyncTransport,
+    artifact_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    include_app_comments: str | None = None,
+    exclude_resolved: str | None = None,
+) -> m.OwnerArtifactComments:
+    """An artifact's comments (Owner view)
+
+    Proposed amendment. Every comment on an artifact of any kind, with its author, its anchor and its thread, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/comments with the same query, from the same handler: the author, the body and the anchor text are redacted the same way, and an artifact published to a provider that has comments has the provider's comments fetched and merged first. The dashboard's comments read it while the crew_api_data feature preview is on. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerArtifactComments = await t.call(
+        "GET",
+        "/v1/crew/owner/artifacts/{artifact_id}/comments",
+        path_params={"artifact_id": artifact_id},
+        query={"include_app_comments": include_app_comments, "exclude_resolved": exclude_resolved},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerArtifactComments},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error},
     )
     return result
 

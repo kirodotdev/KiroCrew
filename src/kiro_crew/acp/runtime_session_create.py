@@ -181,6 +181,32 @@ def _add_start_phase(phases: dict[str, float] | None, name: str, started: float)
         phases[name] = phases.get(name, 0.0) + (time.monotonic() - started) * 1000.0
 
 
+def _log_mcp_settle_times(runtime: AcpRuntime, session_id: str, sent_at: float) -> None:
+    """Log, once the session is ready, how long its MCP servers took to report.
+
+    One INFO line, when a server reported or a declared one has not yet: the time
+    from the ``session/new`` request (*sent_at*, ``time.monotonic``) to the ready
+    session, how many servers reported, how many declared ones are still starting
+    (they report after this line), and the five slowest, each to the frame that
+    first reported it up or failed (``McpSessionReport.settled_at``). Like the
+    start's other structured lines it names no session.
+    """
+    report = runtime._mcp_reports().get(session_id)
+    if report is None:
+        return
+    starting = report.still_starting(report.declared)
+    if not report.settled_at and not starting:
+        return
+    slowest = sorted(report.settled_at.items(), key=lambda item: item[1], reverse=True)[:5]
+    logger.info(
+        "acp_session_mcp_init ready_ms=%.0f servers=%d starting=%d slowest=%s",
+        (time.monotonic() - sent_at) * 1000.0,
+        len(report.settled_at),
+        len(starting),
+        ",".join(f"{name}:{(at - sent_at) * 1000.0:.0f}" for name, at in slowest),
+    )
+
+
 async def _kept_to_its_end(
     runtime: AcpRuntime, request: Awaitable[dict[str, Any]], harness_state: Any
 ) -> dict[str, Any]:
@@ -1130,7 +1156,6 @@ async def create_session(
             self._harness.bind_session_handle(harness_state, handle)
         if bg_runtime_start:
             handle.crew_background = True
-        return handle
     except BaseException:
         if session_id in self._unclaimed_new_sessions:
             await asyncio.shield(self.terminate_session(session_id))
@@ -1140,6 +1165,9 @@ async def create_session(
         ):
             await self._harness.end_session(harness_state)
         raise
+    # After the ``try``: a line about a ready session never ends it.
+    _log_mcp_settle_times(self, session_id, start_t0)
+    return handle
 
 
 async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) -> AcpSessionHandle:
