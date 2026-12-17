@@ -2966,6 +2966,7 @@ existing session, on either side. Consequences worth stating:
 | Field | Travels? | Why |
 |---|---|---|
 | transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: `cron`, `mcp_app`, `resource`, `synthesis`, `automation_notice`, `workflow`, `heartbeat`) travels as the `user` prompt the model received, with an additive `injected: <kind>` key, in a sent copy and in both export formats (§14.7). An importer stores it as a `user` turn marked `personAuthorityWithheld`, so a Regenerate there does not lend the cron's or app's text the person's authority over session directives, and `textInjected`, so that Regenerate runs it as injected text, not as the person's words; it also carries `importedInjected`, so a re-export sends it as `injected: "injected"` again and the next import withholds the person's authority too; an older importer drops the key. |
+| `section_markers` | yes, when the session has any | The agent's chapter breaks. Each carries `at` (the count of transcript turns before it), `label`, `content` and `ts`; label and content are credential- and exfiltration-redacted and capped. The importer checks each one against `SECTION_MARKER_SCHEMA`, redacts it again and puts it back between the same two turns; a bad marker refuses the bundle with a `transfer_section_marker_*` code. An older importer drops the key. |
 | **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent), and the sender's tool grants (`trusted_tools`, `allowed_commands`) are emptied so this host's approval posture applies, as for KAS's `autopilot`; deny-only fields are kept. The conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
 | **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
@@ -3172,8 +3173,9 @@ CPython stores a whole string at the width of its widest one: `_parse_factor`
 is the decoded text's width plus twice the parsed strings' width, at least
 `_PARSE_MEMORY_FACTOR` (3). ASCII is 3, one CJK character 5 or 6, one emoji 9
 (escaped) or 12 (raw); measured peaks are 2.05, 4.75, 7.25 and 8.0. All three
-figures are read off the file a chunk at a time by `_measure_document`: messages
-by their `"role"` key, the widths by UTF-8 lead bytes and `\u` escapes, values by
+figures are read off the file a chunk at a time by `_measure_document`: rows
+(messages and section markers) as the objects directly inside a top-level array,
+found by bracket depth outside strings so an escaped key cannot hide one, the widths by UTF-8 lead bytes and `\u` escapes, values by
 the `{` `[` `,` `:` bytes outside strings, one of which precedes every value but
 the outermost (escapes are dropped and string contents cut out first, so a
 code-dense transcript or an embedded log reserves nothing for the marks in its
@@ -3478,8 +3480,8 @@ account, with a working tunnel between them. A laptop that is asleep can receive
 nothing, and two machines that never see each other have no path at all. A file
 needs none of that.
 
-**It adds no format.** `bundle_version` stays **2**. The keys the export adds are
-additive, which is what keeps §14.3's compatibility promise: `_validate_bundle`
+**It adds no format.** `bundle_version` stays **2**. The keys the export adds
+(`injected`, `section_markers`) are additive, which is what keeps §14.3's compatibility promise: `_validate_bundle`
 refuses an unrecognised version outright but drops an unknown KEY silently, so a
 version bump would stop every instance that has not updated from receiving
 anything, while a new optional key costs it nothing.
