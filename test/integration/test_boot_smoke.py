@@ -495,7 +495,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
             assert refresh.status == 200, await refresh.text()
     finally:
         _path_reads = None
-    assert reached, "the credit refresh never reached the credential reader"
+    # A fresh home runs KAS on Kiro Crew's own engine: its credit refresh reads
+    # Kiro Crew's own vault, never kiro-cli's credential store.
+    assert not reached, "the credit refresh read kiro-cli's credential store on KAS"
     assert not outer(reads), f"the boot read the outer home: {outer(reads)}"
     anchored = {
         os.path.normcase(str(db))

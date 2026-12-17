@@ -133,15 +133,30 @@ def _kiro_family_runtime_gate_patches(tmp_path: Path) -> tuple:
     freshness checks, skill projection and voice workspace guards."""
     from unittest.mock import AsyncMock, patch
 
+    from kiro_crew.acp import kas_bundle
     from kiro_crew.acp import runtime as runtime_mod
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.agent_sdk.kas_bundle import pinned_version
 
+    # A KAS launch runs Kiro Crew's own engine: one answered as installed, so the
+    # launch neither installs it (a download, and an install metric) nor prewarms it.
+    server = tmp_path / "acp-server.js"
+    server.write_text("// golden engine\n", encoding="utf-8")
+    engine = kas_bundle.InstalledKasBundle(
+        version=pinned_version(),
+        node_version="",
+        root=tmp_path,
+        node_bin=Path(capture_mod._KIRO_BIN),
+        acp_server=server,
+    )
     return (
         patch.object(
             client_mod,
             "_resolve_kiro_bin_for_spawn",
             new=AsyncMock(return_value=capture_mod._KIRO_BIN),
         ),
+        patch.object(kas_bundle, "installed_bundle", return_value=engine),
+        patch("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", return_value=None),
         patch("kiro_crew.agent.ensure_agent_materialized", return_value=None),
         patch.object(runtime_mod, "ensure_agent_materialized", return_value=None),
         patch("kiro_crew.agent.require_fork_governance", return_value=None),

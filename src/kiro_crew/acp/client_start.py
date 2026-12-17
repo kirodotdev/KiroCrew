@@ -546,7 +546,7 @@ async def _spawn(self: AcpClient) -> None:
         LaunchRequest(
             argv=plan.argv,
             backend=self.backend,
-            sandbox_mode=self._sandbox_mode,
+            sandbox_mode=plan.sandbox_mode or self._sandbox_mode,
             extra_env=self._extra_env,
             scratch_label=self._session_key or "session",
             env_before_scrub=_env_before_scrub,

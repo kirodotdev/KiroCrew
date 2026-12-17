@@ -14,16 +14,16 @@
 # Base: Amazon Linux 2023 from its canonical registry, public.ecr.aws (anyone
 # can pull it anonymously), pinned by the multi-arch INDEX digest so the
 # builder's platform still selects the per-arch manifest. AL2023 ships glibc
-# 2.34, which meets kiro-cli's x86_64 gnu floor; arm64 uses kiro-cli's
-# statically linked musl build instead (see the kiro-cli step below). Python 3.12 comes from the AL2023 repos. The wheel itself is
-# py3-none-any — multi-arch needs no compilation. To bump:
+# 2.34, above the 2.28 floor of the Node runtime the KAS engine bundle carries
+# (see the KAS step below). Python 3.12 comes from the AL2023 repos. The wheel
+# itself is py3-none-any, so multi-arch needs no compilation. To bump:
 # `docker buildx imagetools inspect public.ecr.aws/amazonlinux/amazonlinux:2023`
 # and update the digest.
 #
 # Security posture:
 #   - Non-root user (kirocrew, uid 1000). All state lives under
 #     /home/kirocrew so a single volume mount persists everything: gateway
-#     home (~/.kiro/crew), kiro-cli credentials, agents, skills.
+#     home (~/.kiro/crew, Kiro Crew's own sign-in included), agents, skills.
 #   - KIROCREW_BIND=0.0.0.0 binds the container's network namespace only;
 #     nothing reaches the host unless the operator publishes the port
 #     (-p 5476:5476). Token auth is always mounted server-side (see
@@ -31,13 +31,14 @@
 #     every request except the three token-free liveness probes
 #     (origin.PROBE_PATHS), and config writes stay restricted to
 #     direct-local sessions (docker exec).
-#   - kiro-cli binaries install to /usr/local/bin (outside the volume) so a
-#     user-mounted home can never shadow them with stale or tampered copies.
-#     The release is the one pinned in packaging/kiro-cli-version and
-#     sha256-verified fail-closed against packaging/kiro-cli-sha256, the same
-#     two files the desktop build reads; the version is recorded at
-#     /usr/local/share/kirocrew/kiro-cli-version and (when the lane passes
-#     KIRO_CLI_VERSION) in the dev.kirocrew.kiro-cli.version OCI label.
+#   - The agent engine is Kiro Crew's own KAS engine bundle, staged
+#     root-owned at /usr/local/share/kirocrew/kas, outside the volume, so the
+#     container cannot rewrite the baked copy. It is the release
+#     kiro_crew/acp/kas_pin.py pins, checked at build time against that pin's
+#     manifest sha256; that check covers only this baked copy. An engine for
+#     the same pin installed in the home volume (kirocrew kas install) is
+#     read first (acp/kas_bundle.installed_bundle), so a mounted home does
+#     take precedence. The image carries no kiro-cli.
 
 # tini, built from source in a throwaway stage: AL2023 has no tini package.
 # Only the binary is carried into the final image; the compiler and the
@@ -71,19 +72,9 @@ RUN set -eux; \
 
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:5c38fd85b00ce8c094315d9b71f671f880052314a22bd25f1a027821bf61d9d7
 
-# TARGETARCH is set by buildx: amd64 | arm64. Mapped to kiro-cli's
-# x86_64 / aarch64 artifact names below.
-ARG TARGETARCH
-
 # Version stamped into OCI labels by the publish lane (dev builds: "dev").
 ARG KIROCREW_VERSION=dev
 ARG VCS_REF=unknown
-
-# kiro-cli version the lane expects, for the OCI label. The build installs
-# the version pinned in packaging/kiro-cli-version; a lane that passes a
-# different one fails the build, so the label can never lie. Empty (the
-# default) skips that cross-check.
-ARG KIRO_CLI_VERSION=
 
 # Source repository for the OCI label. The publish lane passes the actual
 # repository (forks label their own images correctly instead of
@@ -94,11 +85,10 @@ LABEL org.opencontainers.image.source="${SOURCE_REPO_URL}" \
       org.opencontainers.image.description="KiroCrew gateway — personal AI agent crew (dashboard + Slack/Discord/Telegram/WeCom/Webex)" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${KIROCREW_VERSION}" \
-      org.opencontainers.image.revision="${VCS_REF}" \
-      dev.kirocrew.kiro-cli.version="${KIRO_CLI_VERSION}"
+      org.opencontainers.image.revision="${VCS_REF}"
 
 # Runtime toolset for agent sessions: git (repo work), curl (healthcheck +
-# fetches), ripgrep (agent search), unzip (kiro-cli archive). tini (PID 1:
+# fetches), ripgrep (agent search), unzip (archives agent work opens). tini (PID 1:
 # reap zombies from agent subprocess trees + forward SIGTERM so
 # `docker stop` shuts the gateway down gracefully instead of SIGKILL after
 # the timeout) comes from the tini-builder stage, copied in just below.
@@ -132,72 +122,6 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 # tini from the builder stage above. The entrypoint execs it after the
 # credential scrub (see the ENTRYPOINT note at the end of this file).
 COPY --from=tini-builder /usr/local/bin/tini /usr/local/bin/tini
-
-# kiro-cli — the agent runtime KiroCrew drives over ACP; chat sessions
-# require it. Every kiro-cli* binary the release ships (kiro-cli, and
-# kiro-cli-chat / kiro-cli-term where present) ends up in /usr/local/bin.
-# Older installers honour Q_INSTALL_GLOBAL; newer ones read
-# KIRO_CLI_INSTALL_GLOBAL and otherwise install into $HOME/.local/bin, so
-# both are set and anything that still lands in $HOME/.local/bin is MOVED
-# (never linked: the home is the volume) into /usr/local/bin. Q_SKIP_SETUP
-# and KIRO_CLI_NO_MODIFY_PATH skip dotfile/shell edits that are meaningless
-# in a container. `kiro-cli acp` dispatches to kiro-cli-chat as a sibling on
-# PATH, so both are asserted and both answer --version.
-#
-# Which build, per arch: the gnu x86_64 build's install.sh requires glibc
-# 2.34, which AL2023 ships. Its gnu aarch64 build requires 2.39, which AL2023
-# does not, so arm64 installs the statically linked musl build, the remedy
-# that install.sh's own refusal names (and the build the EC2 lane already
-# uses). The musl binaries depend on no system libc at all.
-#
-# Supply-chain discipline (image inputs must be verifiable):
-#   1. Read the version from packaging/kiro-cli-version and the per-arch
-#      sha256 from packaging/kiro-cli-sha256 (keyed `<version>/<file>`), the
-#      pin the desktop build shares. Both are bind-mounted from the build
-#      context, so neither enters a layer; a rebuild of a tag reproduces it.
-#   2. If the lane passed KIRO_CLI_VERSION, a pin that disagrees FAILS the
-#      build (label can never lie).
-#   3. Download that version's zip and verify its sha256 fail-closed before
-#      executing anything from it. A pin with no sha line fails the build.
-#   4. Record the version at a fixed path for runtime audit
-#      (docker run --rm <image> cat /usr/local/share/kirocrew/kiro-cli-version).
-RUN --mount=type=bind,source=packaging,target=/tmp/kiro-cli-pin \
-    set -eux; \
-    case "${TARGETARCH}" in \
-        amd64) KIRO_ZIP="kirocli-x86_64-linux.zip" ;; \
-        arm64) KIRO_ZIP="kirocli-aarch64-linux-musl.zip" ;; \
-        *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    RESOLVED="$(tr -d '[:space:]' < /tmp/kiro-cli-pin/kiro-cli-version)"; \
-    case "${RESOLVED}" in \
-        ''|*[!0-9A-Za-z.+-]*) echo "bad kiro-cli pin: '${RESOLVED}'" >&2; exit 1 ;; \
-    esac; \
-    if [ -n "${KIRO_CLI_VERSION}" ] && [ "${KIRO_CLI_VERSION}" != "${RESOLVED}" ]; then \
-        echo "kiro-cli pin mismatch: lane expects ${KIRO_CLI_VERSION}, pin is ${RESOLVED}" >&2; exit 1; \
-    fi; \
-    ARTIFACT="${RESOLVED}/${KIRO_ZIP}"; \
-    SHA256="$(awk -v want="${ARTIFACT}" '$2 == want { print $1 }' /tmp/kiro-cli-pin/kiro-cli-sha256)"; \
-    if [ "$(printf '%s' "${SHA256}" | wc -w)" -ne 1 ]; then \
-        echo "packaging/kiro-cli-sha256 has no single line for ${ARTIFACT}" >&2; exit 1; \
-    fi; \
-    curl --proto '=https' --tlsv1.2 -fsSL \
-        "https://desktop-release.q.us-east-1.amazonaws.com/${ARTIFACT}" \
-        -o /tmp/kirocli.zip; \
-    echo "${SHA256}  /tmp/kirocli.zip" | sha256sum -c -; \
-    unzip -q /tmp/kirocli.zip -d /tmp; \
-    Q_INSTALL_GLOBAL=1 Q_SKIP_SETUP=1 KIRO_CLI_INSTALL_GLOBAL=1 KIRO_CLI_NO_MODIFY_PATH=1 \
-        /tmp/kirocli/install.sh; \
-    for bin in "${HOME}"/.local/bin/kiro-cli*; do \
-        [ -e "${bin}" ] || continue; \
-        mv -f "${bin}" /usr/local/bin/; \
-    done; \
-    rm -rf /tmp/kirocli /tmp/kirocli.zip; \
-    mkdir -p /usr/local/share/kirocrew; \
-    printf '%s\n' "${RESOLVED}" > /usr/local/share/kirocrew/kiro-cli-version; \
-    test -x /usr/local/bin/kiro-cli-chat; \
-    test -x /usr/local/bin/kiro-cli; \
-    kiro-cli --version; \
-    kiro-cli-chat --version
 
 # The CI-built wheel (build-wheel.yml artifact). The glob keeps the Dockerfile
 # version-agnostic; the lane stages exactly one wheel into dist/.
@@ -255,12 +179,15 @@ RUN set -eux; \
 RUN useradd --create-home --uid 1000 --shell /bin/bash kirocrew
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/kirocrew-entrypoint
 
-# Bundled KAS engine: the `agent.kas_bundle` route with no download.
+# Bundled KAS engine: every chat runs Kiro Crew's own engine, with no
+# first-chat download.
 #
 # BUNDLE_KAS=1 stages the KAS engine bundle this release PINS
 # (kiro_crew/acp/kas_pin.py: KAS_PIN_VERSION + KAS_PIN_MANIFEST_SHA256) at
-# /usr/local/share/kirocrew/kas, outside the home volume and root-owned, so a
-# mounted home can never shadow or rewrite it. The staging IS the backend's own
+# /usr/local/share/kirocrew/kas, outside the home volume and root-owned, so the
+# container cannot rewrite the baked copy. An engine for the same pin already in
+# the home volume is read first (installed_bundle), and this build-time check
+# covers only the baked copy. The staging IS the backend's own
 # installer (acp.kas_bundle.install_bundle) run from the wheel installed above,
 # exactly as packaging/build-desktop.sh stages the desktop app's copy: manifest
 # bytes checked against the pin before parsing, every artifact sha256+size-
@@ -274,17 +201,17 @@ COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/kirocrew-entrypoint
 # KIROCREW_BUNDLED_KAS_DIR names the root as an image ENV, so every process in
 # the container sees it: the gateway, and `docker exec <ctr> kirocrew kas
 # status` / `doctor`, which bypass the entrypoint. It is the variable the
-# desktop shell exports in gateway-env.js, and installed_bundle() reads it as
-# the second root after the data home's own `kirocrew kas install`. The
+# desktop shell exports in gateway-env.js, and installed_bundle() reads it
+# after the data home: an engine in the home for the same pin is used first. The
 # directory is created on every build, so on a BUNDLE_KAS=0 image it is an
 # empty root-owned directory: the reader finds no version in it, and the
 # read-only seal the sandbox puts on this root covers a path that exists.
 #
-# Off by default: the route itself is still in shadow testing
-# (agent.kas_bundle defaults to false, install.sh fetches the engine only with
-# --with-kas), and the staged engine adds about 370 MB to every pull of an
-# image whose users have not switched the route on.
-ARG BUNDLE_KAS=0
+# On by default: the image carries no kiro-cli, so this engine is what every
+# chat runs. It adds about 370 MB to every pull. BUNDLE_KAS=0 builds a smaller
+# image that installs the same pinned engine into the data home at the first
+# chat, which needs egress to agent.kas_bundle_url from the container.
+ARG BUNDLE_KAS=1
 ENV KIROCREW_BUNDLED_KAS_DIR=/usr/local/share/kirocrew/kas
 RUN set -eux; \
     case "${BUNDLE_KAS}" in \
@@ -294,7 +221,7 @@ RUN set -eux; \
     rm -rf "${KIROCREW_BUNDLED_KAS_DIR}"; \
     mkdir -p "${KIROCREW_BUNDLED_KAS_DIR}"; \
     if [ "${BUNDLE_KAS}" = "0" ]; then \
-        echo "BUNDLE_KAS=0: image ships without a bundled KAS engine"; exit 0; \
+        echo "BUNDLE_KAS=0: image ships without a bundled KAS engine; the first chat installs it"; exit 0; \
     fi; \
     python -I -c 'import sys; from pathlib import Path; \
 from kiro_crew.acp import kas_bundle; \

@@ -824,9 +824,13 @@ class TestCheckMissingDepsPip:
         proc.kill = MagicMock()
         proc.communicate = MagicMock(side_effect=_communicate)
         orch = _make_orchestrator()
-        with patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"):
-            with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-                await orch._warn_if_kiro_cli_outdated()  # must not raise
+        with (
+            patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"),
+            # A role runs kiro-cli, so the probe is not skipped.
+            patch("kiro_crew.crewmate_harness.kiro_cli_outside_installation", return_value=False),
+            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
+        ):
+            await orch._warn_if_kiro_cli_outdated()  # must not raise
         proc.kill.assert_called_once()
 
     @pytest.mark.asyncio

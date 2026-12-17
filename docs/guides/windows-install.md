@@ -95,10 +95,9 @@ Current status:
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
   keyboard behavior, and localization remain the standard Windows experience.
-  On a fresh install, the Finish page also says that the default Kiro agent
-  needs Kiro CLI, names `kiro-cli login`, and links to the official external
-  setup guide before offering to launch Kiro Crew. The installer performs
-  neither prerequisite step. Auto-updates still skip this page.
+  On a fresh install, the Finish page offers to launch Kiro Crew; the default
+  Kiro agent runs the KAS engine the app carries, so it names no Kiro CLI
+  prerequisite. Auto-updates still skip this page.
   Native page boundaries use a short Win32 alpha-blended cross-fade and honor
   Windows' client-area animation setting. The fade contains no timer-driven
   bitmap swap or UI-thread sleep, so extraction keeps the native progress path;
@@ -328,12 +327,9 @@ the cloud path's thin client and runs no gateway on this machine: the instance
 it launches installs with `install.sh`, which downloads the engine by default.
 
 Open the dashboard URL printed by the gateway. On first launch, Kiro Crew checks
-the **Windows gateway host** for a runnable and authenticated Kiro CLI. If it is
-missing, follow the link to the official Kiro CLI setup guide and install it
-yourself; if it is signed out, run `kiro-cli login` (or the organization SSO
-command shown by the setup page) yourself. Kiro Crew does not download a remote
-installer or start a login process. The dashboard opens automatically after its
-read-only `kiro-cli whoami` probe succeeds. Run the prerequisite steps on the
+that its own KAS engine can start on the **Windows gateway host** and that Kiro
+is signed in. Sign in on the setup page, or run `kirocrew kas login` on the
+gateway host; no `kiro-cli` is needed. Run the prerequisite steps on the
 gateway machine, which may be different from the computer running the browser.
 
 The per-user Kiro CLI install under `%LOCALAPPDATA%\Kiro-Cli` is discovered
@@ -353,29 +349,24 @@ spawned.
 
 ## Kiro sandbox delegation and the unsandboxed-exec opt-in
 
-Windows has no Kiro Crew OS sandbox backend. The official Kiro CLI does have its
-own sandbox, so Kiro Crew delegates the Kiro CLI chat backend, model list, account
-identity and usage reads to it automatically.
+Windows has no Kiro Crew OS sandbox backend. When Kiro Crew still runs a
+`kiro-cli` command (an agent listing or a usage read on a host that has kiro-cli),
+it leaves that one command's isolation to kiro-cli's own sandbox, which Kiro Crew
+does not check on Windows. No chat runs on kiro-cli.
 
-**The default chat harness, KAS, runs UNCONFINED on Windows.** KAS has no OS
-sandbox of its own on this platform, and Kiro CLI's sandbox does not cover it
-here: started through `kiro-cli acp --agent-engine v3` or from Kiro Crew's bundled
-engine, the KAS process runs unconfined, so it takes the same no-backend path as
-the other harnesses below. It can read your home directory, including `.aws` and
-`.ssh`. A fresh desktop
-install still needs no config edit before the first chat. With the opt-out below
-declared, a KAS chat is refused with a message naming
-`sandbox_allow_unsandboxed_exec`.
-
-**Picking Kiro CLI keeps chat in Kiro CLI's sandbox only while your kiro-cli
-runs its v2 engine.** Settings → Agent Harness → **Kiro CLI** (stored as
-`"acp_backend": "kiro"`) runs on Kiro Crew's KAS path once the installed kiro-cli
-offers its v3 engine
-([decision](../decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md)). On
-Windows that chat is then unconfined like any KAS chat, or refused under the
-opt-out. To keep agent chat from running unconfined on Windows, declare the
-opt-out below, which refuses chat instead of confining it, or run Kiro Crew in a
-Linux VM, where its own Linux sandbox confines it.
+**Every KAS chat runs UNCONFINED on Windows.** KAS, the default harness, always
+runs Kiro Crew's own bundled engine, and Kiro Crew has no OS sandbox to put it in
+on this platform, so it takes the same no-backend path as the other harnesses
+below. It can read your home directory, including `.aws` and `.ssh`. A saved
+`"acp_backend": "kiro"` runs on that same engine, so it now runs unconfined on
+KAS too: no kiro-cli sandbox applies to a chat, and the one-time removal notice
+says so. Refusing these chats is tracked in
+[#55680](https://github.com/kirodotdev/KiroCrew/issues/55680). A fresh desktop install still needs no config
+edit before the first chat. With the opt-out below declared, a KAS chat is refused
+with a message naming `sandbox_allow_unsandboxed_exec`. To keep agent chat from
+running unconfined on Windows, declare that opt-out, which refuses chat instead of
+confining it, or run Kiro Crew in a Linux VM, where its own Linux sandbox confines
+it.
 
 Everything else — scripts, hooks, third-party ACP backends, app backends, MCP
 probes and the `gh`/`glab` provider CLIs — has no proven internal sandbox to
@@ -398,7 +389,7 @@ at `%USERPROFILE%\.kiro\crew\config.json`:
 
 A declared value always wins over the platform default, in either direction, and
 a `sandbox.min_level` governance floor overrides both fleet-wide. The floor does
-not stop the Kiro CLI delegation above: those spawns are left to kiro-cli's own
+not stop the `kiro-cli` delegation above: those commands are left to kiro-cli's own
 sandbox, which Kiro Crew does not check on Windows. Each one's audit record names
 the floor, and so does the gateway log's delegation warning when the floor is
 already set at the first delegation.
@@ -585,7 +576,7 @@ on native Windows.
 | Feature | Status on Windows |
 |---------|-------------------|
 | OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
-| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
+| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |

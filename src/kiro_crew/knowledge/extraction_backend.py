@@ -18,11 +18,8 @@ from typing import Any, Optional
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
-    ACP_BACKEND_KIRO,
-    STORED_BACKEND_KIRO,
     backend_from_stored,
     backend_to_stored,
-    kiro_cli_pick_backend,
     selectable_stored_backend_values,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -49,43 +46,25 @@ def stored_pick(data: dict, key: Optional[str]) -> Optional[str]:
 def selection(pick: object, data: dict, sessions: Any) -> object:
     """The selection gate's input for a stored *pick*.
 
-    A stored ``"kiro"`` is read the way the config loader reads it in
-    ``agent.acp_backend`` (``_read_backend_choice``, harness-parity H1), on the
-    stored value before the gate: it runs on KAS only where ``kiro_cli_pick_backend()`` answers KAS
-    and the pool can run KAS on kiro-cli's relay. The pool's one KAS path is the
-    gateway's background runtime, which stays on that relay only while
-    ``agent.acp_backend`` is itself stored as the Kiro CLI pick
-    (``kas_route.automatic_switch_allowed``); a saved ``agent.kas_bundle`` keeps
-    that runtime off KAS, so the last check answers it too. Anywhere else the
-    pick keeps the Kiro CLI launch: the pool's own KAS process
-    (:func:`own_runtime_runs`) runs only a ``"kas"`` pick.
+    A stored ``"kiro"`` reads as KAS, as the config loader reads it
+    (``backend_from_stored``, harness-parity H1). *data* and *sessions* are kept for
+    the callers that pass them.
     """
-    from kiro_crew.knowledge.llm_pool import _section, _session_path_serves
-
-    value = backend_from_stored(pick)
-    if (
-        value == ACP_BACKEND_KIRO
-        and kiro_cli_pick_backend() == ACP_BACKEND_KAS
-        and _section(data, "agent").get("acp_backend") == STORED_BACKEND_KIRO
-        and _session_path_serves(ACP_BACKEND_KAS, sessions)
-    ):
-        return ACP_BACKEND_KAS
-    return value
+    del data, sessions
+    return backend_from_stored(pick)
 
 
 def own_runtime_runs(pick: object, resolved: str, sessions: Any) -> bool:
     """Whether the pool runs *resolved* on a KAS process of its own (``llm_pool_runtime``).
 
-    Only for an explicit ``"kas"`` *pick* that resolved to KAS, in the gateway
-    (*sessions* is its session manager): there the background runtime may run
-    another harness, and the pick still runs where the person chose. A pool with
-    no pick, a ``"kiro"`` pick and a CLI pool without a session manager answer False.
+    For any selection that resolved to KAS (an explicit ``"kas"`` or ``"kiro"``
+    pick, or none, which follows ``agent.acp_backend``), in the gateway (*sessions*
+    is its session manager): there the background runtime may run another harness.
+    This is where the pool once fell back to the removed Kiro CLI harness. A pool
+    without a session manager answers False. *pick* is kept for the callers.
     """
-    return (
-        sessions is not None
-        and resolved == ACP_BACKEND_KAS
-        and backend_from_stored(pick) == ACP_BACKEND_KAS
-    )
+    del pick
+    return sessions is not None and resolved == ACP_BACKEND_KAS
 
 
 def worker_model(key: Optional[str]) -> str | None:

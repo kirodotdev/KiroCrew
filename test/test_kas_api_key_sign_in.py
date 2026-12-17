@@ -126,7 +126,6 @@ async def _bundle_plan(monkeypatch, tmp_path, applies):
         assert environ == {"KIRO_API_KEY": _KEY}
         return applies
 
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
     monkeypatch.setattr(kas_harness, "api_key_sign_in_applies_off_loop", answer)
     return await kas_harness.KasHarness().resolve_spawn(_spawn_context(tmp_path))
@@ -160,7 +159,6 @@ async def test_a_sign_in_message_names_the_sign_out_only_where_the_key_waits(
     inputs["vault"] = stored
     monkeypatch.delenv("KIROCREW_POD", raising=False)
     monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
     harness = kas_harness.KasHarness()
     plan = await harness.resolve_spawn(_spawn_context(tmp_path))
