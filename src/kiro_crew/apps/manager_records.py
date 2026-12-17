@@ -1119,7 +1119,9 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     nothing. A set stored as "approve what is declared", or one written before a
     family existed, is fixed once to what the manifest declares at this first read
     (:func:`_freeze_declared`), so a later write to the agent-writable manifest
-    widens nothing.
+    widens nothing. A built-in's ``pods`` entry and the ``api`` entries its host-grants
+    row holds read as approved only where the owner approved them on the app's page
+    (``builtin_owner_held``).
     """
     return _approved_grants(name, strict=False)
 
@@ -1154,9 +1156,13 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if isinstance(raw, dict) and raw.get(_APPROVE_DECLARED_KEY) is True
         else _parse_approved_grants(raw)
     )
-    if parsed is not None and all(family in parsed for family in STAGED_GRANT_FAMILIES):
-        return parsed
-    return _freeze_declared(name, text, parsed)
+    if parsed is None or not all(family in parsed for family in STAGED_GRANT_FAMILIES):
+        parsed = _freeze_declared(name, text, parsed)
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps.builtin_owner_held import without_unconsented  # noqa: PLC0415
+
+    # A built-in's held entry counts only where its owner approved it on the app's page.
+    return without_unconsented(name, parsed)
 
 
 def _freeze_declared(

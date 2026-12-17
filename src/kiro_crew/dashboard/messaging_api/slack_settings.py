@@ -48,7 +48,13 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
     from slack_sdk.errors import SlackApiError
     from slack_sdk.web.async_client import AsyncWebClient
 
-    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT)
+    from kiro_crew.slack.web_api import proxy_kwargs
+
+    # The running channel's proxy rule, so a host that reaches Slack only through
+    # the system proxy verifies the token the way the channel will use it. Reading
+    # the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(proxy_kwargs)
+    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT, **proxy)
     try:
         if key == "SLACK_APP_TOKEN":
             await client.apps_connections_open(app_token=token)
@@ -187,6 +193,13 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: like /reveal, config writes are accepted
     # only from the machine running the gateway, so a remote or tunneled
@@ -698,6 +711,13 @@ async def api_slack_reconnect(request: web.Request) -> web.Response:
             error=code,
         )
         return web.json_response({"error": msg, "code": code}, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.reconnect")
+    if owner_denied is not None:
+        return owner_denied
 
     if not is_direct_local_request(request):
         return _deny("read-only from remote sessions (local machine only)", "remote_read_only", 403)

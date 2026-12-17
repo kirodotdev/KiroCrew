@@ -82,8 +82,8 @@ async def test_a_fork_keeps_the_rows_that_opened_its_turns_in_order(
 
 @pytest.mark.asyncio
 async def test_a_forks_first_turn_replays_what_its_source_would(tmp_path, monkeypatch):
-    """The cold start reads ``inject`` rows, never ``subagent`` or ``nudge`` rows, for
-    the source and its fork alike; the copied cron row is replayed once."""
+    """The cold start reads each copied opener once (the cron row, the report, the wake)
+    for the source and its fork alike, and the steered report in neither."""
     state, parent, child, data = await _fork(tmp_path, monkeypatch, {})
 
     def _replay(key: str, slot) -> str:
@@ -94,5 +94,6 @@ async def test_a_forks_first_turn_replays_what_its_source_would(tmp_path, monkey
     source = await asyncio.to_thread(_replay, "src", parent)
     fork = await asyncio.to_thread(_replay, data["key"], child)
 
-    assert source.count(CRON) == 1 and fork.count(CRON) == 1
-    assert REPORT not in source + fork and WAKE not in source + fork
+    for text in (CRON, REPORT, WAKE):
+        assert source.count(text) == 1 and fork.count(text) == 1
+    assert "a steered report" not in source + fork

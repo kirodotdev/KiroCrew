@@ -240,6 +240,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="",
                 owner_uid=1501,
+                refused_components=(("/usr/local/bin", "folder refused"),),
             ),
         )
 
@@ -262,6 +263,10 @@ class TestReadEndpoints:
         assert body["session_manager_plugin_command"] == (
             "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
         )
+        # Every refused file and folder, the one the reason names no path for included.
+        assert body.get("session_manager_plugin_refused_components") == [
+            {"path": "/usr/local/bin", "reason": "folder refused"}
+        ]
 
     async def test_preflight_reports_a_refused_aws_cli_when_credentials_fail(
         self, tmp_path, monkeypatch
@@ -284,6 +289,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="workbrew",
                 owner_uid=502,
+                refused_components=(("/opt/homebrew", "folder refused"),),
             ),
         )
         resp = await hc.api_cloud_preflight(
@@ -295,6 +301,9 @@ class TestReadEndpoints:
         assert body["aws_cli_refused_code"] == "other_owner"
         assert body["aws_cli_refused_owner"] == "workbrew"
         assert body["aws_cli_refused_owner_uid"] == 502
+        assert body.get("aws_cli_refused_components") == [
+            {"path": "/opt/homebrew", "reason": "folder refused"}
+        ]
 
     async def test_preflight_skips_the_cli_refusal_once_credentials_resolve(
         self, tmp_path, monkeypatch

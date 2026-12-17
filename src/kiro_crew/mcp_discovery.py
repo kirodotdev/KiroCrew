@@ -1083,6 +1083,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import verdict_log  # noqa: F401
     from kiro_crew.config.paths import (  # noqa: F401
         data_home,
         kiro_agents_dir,

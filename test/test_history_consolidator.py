@@ -412,10 +412,13 @@ class TestConsolidateSession:
 
         consolidator = HistoryConsolidator(log=conv_log, memory=mem)
 
-        # No messages for this key
-        consolidator.consolidate_session("dashboard:chat-empty")
-        # No tasks should be created
-        assert len(consolidator._tasks) == 0
+        # No messages for this key: the off-loop check finds no transcript
+        with patch.object(consolidator, "_consolidate", new_callable=AsyncMock) as run:
+            consolidator.consolidate_session("dashboard:chat-empty")
+            await asyncio.wait_for(asyncio.gather(*list(consolidator._tasks)), timeout=30)
+        run.assert_not_awaited()
+        assert not consolidator._counting
+        assert "dashboard:chat-empty" not in consolidator._running
 
     @pytest.mark.asyncio
     async def test_consolidate_session_skips_already_running(self, tmp_path):

@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { memoryRecordParams } from '../api/client/memory'
-import { ApiError } from '../api/apiError'
+import { ApiError, friendlyErrText } from '../api/apiError'
+import { noteTransportResponse } from '../api/transportHealth'
+import ConnectionBanner from '../components/ConnectionBanner'
 
 /**
  * The memory page's record list: it asks the records route for a sorted page
@@ -287,4 +289,34 @@ describe('a confidence change while its answer loads', () => {
     await waitFor(() => expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true'))
     expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
   })
+})
+
+describe('a failed read while the gateway cannot be reached', () => {
+  const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+  const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("hides the list's Retry beside the wait line, and brings it back with the card", async () => {
+    api.memoryRecords.mockRejectedValue(new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`))
+    renderWithProviders(<><ConnectionBanner covered={false} /><List /></>)
+    // The records read is retried once (memoryQueryRetry) before its notice and Retry show.
+    expect(await screen.findByRole('button', { name: 'Retry memory access' }, { timeout: 15000 })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(screen.getByTestId('transport-wait')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry memory access' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.queryByTestId('transport-wait')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry memory access' })).toBeVisible()
+  }, 30000)
 })

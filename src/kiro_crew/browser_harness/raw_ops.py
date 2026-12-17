@@ -274,7 +274,9 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     # so the name cannot be pointed somewhere else between this check and the socket.
     # A name that did not resolve here goes with no address: the worker looks it up
     # itself and holds its answers to the same rule (``helper_worker._checked_answers``).
-    # A request urllib sends to a proxy keeps no pin (``helper_worker._PinnedOpen``).
+    # A request urllib sends to a proxy keeps no pin and no worker lookup
+    # (``helper_worker._PinnedOpen``): the proxy looks the name up itself, so the
+    # inward rule binds it only as far as the proxy's own destination rules.
     check = await ctx.check_host(url)
     if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")

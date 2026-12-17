@@ -190,6 +190,7 @@ from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases,
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
 from kiro_crew.acp.kas_spec_denies import (
     denied_command_items,
+    hook_added_shell_ask,
     spec_denies_record,
     uncarried_denied_commands,
     web_fetch_carried,
@@ -1101,6 +1102,7 @@ def to_client_custom_agent(
         policy=untranslated_policy,
         commands=answered_commands,
         commands_answered=CREW_ANSWERED_COMMANDS_KEY in out,
+        hook_shell_ask=hook_added_shell_ask(unhooked, permissions),
     )
     # A plain-URL `web_fetch.trusted` grant, held back by any blocked match, and
     # the blocked entries the gate refuses; with the asks above, a fetch they hold

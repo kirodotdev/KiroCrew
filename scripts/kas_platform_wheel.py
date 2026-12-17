@@ -18,6 +18,14 @@ the pinned engine and a Node for the right host, with the recorded digests equal
 the pinned manifest's. With ``--pure`` it also fails unless every file outside the
 engine is byte-identical to the pure wheel it was built from.
 
+``build --channel-slack-bin <path> --channel-slack-notices <path>`` also puts the Rust
+build of the Slack channel server (``channel-servers/slack-rs``, built on the same
+host) at :data:`CHANNEL_SLACK_BIN`, where ``python -m kirocrew_channel_slack`` can run
+it in place of the Python server, and the notices of the crates it is built from
+(``packaging/slack_rs_notices.py``) at :data:`CHANNEL_SLACK_NOTICES`.
+``verify --channel-slack-bin`` fails unless both are there and the binary is
+executable.
+
 Only the standard library and the backend under ``src/`` are used. Example::
 
     python3 scripts/kas_platform_wheel.py build dist/kirocrew-0.14.0-py3-none-any.whl \\
@@ -70,6 +78,12 @@ _PLATFORM_WHEEL_RE = re.compile(
     r"-py3-none-(?P<tag>[a-z0-9_]+)\.whl$"
 )
 _ENGINE_PREFIX = f"kiro_crew/{kas_bundle.PACKAGED_KAS_DIR_NAME}"
+#: Where the Rust build of the Slack channel server sits in a platform wheel; the
+#: Python package's ``__main__`` looks for it there.
+CHANNEL_SLACK_BIN = "kirocrew_channel_slack/bin/kirocrew-channel-slack"
+#: The third-party notices of the crates that binary is built from, beside it.
+CHANNEL_SLACK_NOTICES = "kirocrew_channel_slack/bin/THIRD-PARTY-NOTICES.txt"
+_CHANNEL_SLACK_FILES = frozenset({CHANNEL_SLACK_BIN, CHANNEL_SLACK_NOTICES})
 
 
 class GateError(Exception):
@@ -139,8 +153,17 @@ def _entry_mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode) | stat.S_IFREG
 
 
-def build(pure_wheel: Path, tag: str, out_dir: Path, base_url: str) -> Path:
+def build(
+    pure_wheel: Path,
+    tag: str,
+    out_dir: Path,
+    base_url: str,
+    channel_slack_bin: Path | None = None,
+    channel_slack_notices: Path | None = None,
+) -> Path:
     """Write the *tag* platform wheel next to *pure_wheel*'s contents; return its path."""
+    if (channel_slack_bin is None) != (channel_slack_notices is None):
+        raise GateError("--channel-slack-bin and --channel-slack-notices go together")
     match = _PURE_WHEEL_RE.match(pure_wheel.name)
     if not match:
         raise GateError(f"{pure_wheel.name} is not a pure Kiro Crew wheel")
@@ -161,7 +184,7 @@ def build(pure_wheel: Path, tag: str, out_dir: Path, base_url: str) -> Path:
         ):
             for info in src.infolist():
                 name = info.filename
-                if name.startswith(_ENGINE_PREFIX + "/"):
+                if name.startswith(_ENGINE_PREFIX + "/") or name in _CHANNEL_SLACK_FILES:
                     raise GateError(f"{pure_wheel.name} already carries {name}")
                 if name == f"{dist_info}/RECORD":
                     continue
@@ -191,6 +214,16 @@ def build(pure_wheel: Path, tag: str, out_dir: Path, base_url: str) -> Path:
                     zinfo.external_attr = _entry_mode(path) << 16
                     dst.writestr(zinfo, data, compress_type=zipfile.ZIP_DEFLATED)
                     records.append(f"{rel},{_record_hash(data)},{len(data)}")
+            if channel_slack_bin is not None and channel_slack_notices is not None:
+                for name, source, mode in (
+                    (CHANNEL_SLACK_BIN, channel_slack_bin, 0o755),
+                    (CHANNEL_SLACK_NOTICES, channel_slack_notices, 0o644),
+                ):
+                    data = source.read_bytes()
+                    zinfo = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+                    zinfo.external_attr = (mode | stat.S_IFREG) << 16
+                    dst.writestr(zinfo, data, compress_type=zipfile.ZIP_DEFLATED)
+                    records.append(f"{name},{_record_hash(data)},{len(data)}")
             records.append(f"{dist_info}/RECORD,,")
             dst.writestr(
                 zipfile.ZipInfo(f"{dist_info}/RECORD", date_time=(2020, 1, 1, 0, 0, 0)),
@@ -238,7 +271,7 @@ def _check_same_as_pure(zf: zipfile.ZipFile, pure: Path, dist_info: str) -> None
     ``RECORD`` and ``WHEEL`` are rewritten by :func:`build`, so they are the two
     exceptions; the tag line is checked by the caller.
     """
-    skip = {f"{dist_info}/RECORD", f"{dist_info}/WHEEL"}
+    skip = {f"{dist_info}/RECORD", f"{dist_info}/WHEEL", *_CHANNEL_SLACK_FILES}
     with zipfile.ZipFile(pure) as base:
         want = {n for n in base.namelist() if n not in skip}
         have = {
@@ -252,7 +285,9 @@ def _check_same_as_pure(zf: zipfile.ZipFile, pure: Path, dist_info: str) -> None
                 raise GateError(f"{name} differs from the pure wheel")
 
 
-def verify_wheel(wheel: Path, base_url: str, *, pure: Path | None = None) -> str:
+def verify_wheel(
+    wheel: Path, base_url: str, *, pure: Path | None = None, channel_slack_bin: bool = False
+) -> str:
     match = _PLATFORM_WHEEL_RE.match(wheel.name)
     if not match or match["tag"] not in PLATFORM_TAGS:
         raise GateError(f"{wheel.name} is not a Kiro Crew platform wheel")
@@ -281,6 +316,15 @@ def verify_wheel(wheel: Path, base_url: str, *, pure: Path | None = None) -> str
         tags = Parser().parsestr(wheel_meta).get_all("Tag", [])
         if tags != want_tags:
             raise GateError(f"WHEEL metadata tags are {tags!r}, expected {want_tags!r}")
+        if channel_slack_bin:
+            try:
+                slack = zf.getinfo(CHANNEL_SLACK_BIN)
+            except KeyError:
+                raise GateError(f"{wheel.name} carries no {CHANNEL_SLACK_BIN}") from None
+            if not (slack.external_attr >> 16) & stat.S_IXUSR:
+                raise GateError(f"{CHANNEL_SLACK_BIN} is not executable")
+            if CHANNEL_SLACK_NOTICES not in zf.namelist() or not zf.read(CHANNEL_SLACK_NOTICES):
+                raise GateError(f"{wheel.name} carries no {CHANNEL_SLACK_NOTICES}")
         if pure is not None:
             _check_same_as_pure(zf, pure, f"{match['stem']}-{match['version']}.dist-info")
     return f"{wheel.name}: KAS {KAS_PIN_VERSION} + Node {record.get('node_version')} ({record['node_key']})"
@@ -294,6 +338,20 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("pure_wheel", type=Path)
     b.add_argument("--tag", required=True, choices=sorted(PLATFORM_TAGS))
     b.add_argument("--out", type=Path, required=True)
+    b.add_argument(
+        "--channel-slack-bin",
+        type=Path,
+        default=None,
+        help="The Rust build of the Slack channel server for this host, put at "
+        f"{CHANNEL_SLACK_BIN}",
+    )
+    b.add_argument(
+        "--channel-slack-notices",
+        type=Path,
+        default=None,
+        help="That binary's third-party notices (packaging/slack_rs_notices.py), put at "
+        f"{CHANNEL_SLACK_NOTICES}",
+    )
     v = sub.add_parser("verify", help="Fail unless each platform wheel carries the pinned engine")
     v.add_argument("wheels", type=Path, nargs="+")
     v.add_argument(
@@ -303,14 +361,35 @@ def main(argv: list[str] | None = None) -> int:
         help="The pure wheel each platform wheel was built from; every file outside "
         "the engine must be byte-identical to it",
     )
+    v.add_argument(
+        "--channel-slack-bin",
+        action="store_true",
+        help=f"Fail unless each wheel carries an executable {CHANNEL_SLACK_BIN} "
+        f"and {CHANNEL_SLACK_NOTICES}",
+    )
     args = parser.parse_args(argv)
     try:
         if args.cmd == "build":
             args.out.mkdir(parents=True, exist_ok=True)
-            build(args.pure_wheel, args.tag, args.out, args.kas_base_url)
+            build(
+                args.pure_wheel,
+                args.tag,
+                args.out,
+                args.kas_base_url,
+                args.channel_slack_bin,
+                args.channel_slack_notices,
+            )
         else:
             for wheel in args.wheels:
-                print(f"✓ {verify_wheel(wheel, args.kas_base_url, pure=args.pure)}")
+                print(
+                    "✓ "
+                    + verify_wheel(
+                        wheel,
+                        args.kas_base_url,
+                        pure=args.pure,
+                        channel_slack_bin=args.channel_slack_bin,
+                    )
+                )
     except (GateError, kas_bundle.KasBundleError, OSError, zipfile.BadZipFile) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1

@@ -109,6 +109,15 @@ and an appearance pack's `manifest.json`) are read with
 editor that writes one (Windows Notepad does) must not turn a valid hand-edited
 file into "not valid JSON" or drop the pack from the list.
 
+An appearance pack's other files (the art a slot names, a sound cue's base64
+text, a sprite source image) are read through `AppearanceStore._read_pack_file`,
+which decodes them as `utf-8-sig`: one leading UTF-8 byte-order mark is dropped,
+and a file without one reads exactly as `utf-8` reads it. Without that, the mark
+stays on the text as U+FEFF, base64 decoding refuses it, and a valid cue or
+sprite sheet saved by a tool that writes the mark (Windows PowerShell 5.1's
+`Out-File -Encoding utf8` does) is dropped as unreadable. Only the first mark is
+dropped, and a UTF-16 or UTF-32 pack file is still not decoded.
+
 A pack's text files (`persona.md`, `styles/overrides.css`, overlay and top-bar
 HTML) are read as bytes and checked with `user_json.wide_bom_reason` before they
 are decoded. A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes
@@ -559,6 +568,13 @@ this device keeps the new times, and leaving a time field saves them again.
   crew companion and Mochi windows, which paint from `localStorage["mc-theme"]`,
   resolve `schedule` the same way from the `mc-theme-schedule` copy, which
   carries the method and location as well as the two times.
+- **The desktop agent's panel follows the main window's pick.** An ordinary tab
+  reads the pick once, at mount, and keeps the workspace as its source of truth.
+  The desktop agent's panel window is a second document the desktop app keeps for
+  as long as it runs, so, like the look-preview frame, it follows each pick as it
+  is made (`hooks/themeFollowsStorage.ts`): the picking window writes `mc-theme`
+  and `mc-color-theme`, and their `storage` event repaints the panel. The panel
+  reads the new values and saves nothing to the workspace.
 - **A minute tick, not a timer to the next switch.** While Scheduled is active
   the dashboard (`useThemeSchedule.ts`) re-reads the clock every minute, so the
   switch lands within a minute of each time and of the device waking from sleep.

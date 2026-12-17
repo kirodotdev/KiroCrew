@@ -111,9 +111,19 @@ Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).
 Permission denials, invalid parameters, context-length errors, deny-rule
 refusals, turn limits and cancellations are `non_congestion` and never feed the
-controller (`classify_run_outcome`). Completions are inferred each tick by
-diffing `SubagentManager._agents` (`done` transitions), so the run loop needs no
-hook. `record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
+controller (`classify_run_outcome`). A person's Stop and a parent's end are
+cancellations too: a stop leaves `error` unset, so the record's `outcome`
+(`stopped`) names it, and a stop wins over any error text the run had. A Stop
+that joins a deadline reap already under way leaves the reap's failure in place
+(`stop_is_neutral`). Completions are inferred each tick by diffing
+`SubagentManager._agents` (`done` transitions), so the run loop needs no hook.
+Only a transition an enabled tick reads counts: building the controller, or
+turning `agent.adaptive_concurrency` back on, seeds that diff from the table as
+it stands, and the turn-on reads the runner lane and each run's activity afresh
+as a first reading does, so a run that ended before then is not read as a
+completion or timeout. A tick the setting turned off while it waited reads
+nothing.
+`record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
 (from the subagent run loop and chat-turn recovery) have production callers;
 `note_gate_outcome`, `record_completion` and the `on_provider_throttle` listener
 are seams with no in-tree caller, so `gate_failures` comes from the daemon

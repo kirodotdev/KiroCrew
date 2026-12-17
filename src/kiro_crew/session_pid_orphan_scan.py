@@ -32,6 +32,7 @@ from kiro_crew.session_pid_harness import (
     _MANAGED_AGENT_RUNTIME_BASENAMES,
     _argv_tokens,
     _basename_names_a_harness,
+    _names_a_running_program_by_pid,
     _work_orphan_basename,
 )
 from kiro_crew.session_pid_tracking import (
@@ -305,6 +306,11 @@ def _is_orphan_mcp(cmdline: bytes) -> bool:
     # orphans aren't missed.
     if any(marker in argv0 for marker in _MCP_ENTRYPOINT_MARKERS):
         return True
+    # The sandbox launcher started as the gateway's own program, ``/proc/<pid>/exe``,
+    # which is how its argv0 reads once the gateway's runtime was replaced while it ran
+    # (``supervised_tree.running_interpreter_path``). Only the launcher starts so.
+    if _names_a_running_program_by_pid(args[0]):
+        return any(_SANDBOX_LAUNCHER_MARKER in a for a in args[1:])
     # Otherwise require python interpreter + known entrypoint in remaining args
     if b"python" not in argv0:
         return False

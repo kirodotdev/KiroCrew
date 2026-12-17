@@ -597,12 +597,26 @@ def build_host_canonical_redirect(
     gating — is unit-testable.
     """
 
+    from kiro_crew.dashboard.token_auth_paths import EMBED_OPEN_METHODS
+
+    # The sign-in document follows the host that holds the owner's session cookie.
+    embed_get_paths = frozenset(
+        path
+        for path, methods in EMBED_OPEN_METHODS.items()
+        if "GET" in methods and path != "/embed/sign-in"
+    )
+
     @web.middleware  # type: ignore[misc]
     async def host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
         if published_relay_caller(request) is not None:
+            return await handler(request)  # type: ignore[operator]
+        # Keep the frame, its files, approval read and confirm window on the
+        # dialled origin. The sign-in window follows the owner's session host:
+        # without its cookie it canonicalizes; with the cookie it stays here.
+        if request.method in {"GET", "HEAD"} and request.path in embed_get_paths:
             return await handler(request)  # type: ignore[operator]
         # The SSM listener shares this chain, and this layer runs before its gate
         # has checked anyone. A redirect keeps the query, and an SSM request's query

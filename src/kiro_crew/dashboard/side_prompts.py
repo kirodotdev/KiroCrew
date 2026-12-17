@@ -7,6 +7,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
 
+#: Why the main chat, said with every redirect from a read-only side turn:
+#: without it a user reads the refusal as a setting they failed to find.
+_MAIN_CHAT_REASON = (
+    " When you send the user to the main chat for a change, say why: Side Chat "
+    "has no approval prompt, so it can't make changes by design, and no setting "
+    "turns that on."
+)
+
 SIDE_BOUNDARY_PROMPT = (
     "You are answering an ephemeral side question. Use the conversation "
     "only as background context. Do not continue or complete any "
@@ -22,7 +30,7 @@ SIDE_BOUNDARY_PROMPT = (
     "requests them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to use the main "
     "chat to take action. Do not include shell commands, patches, or code "
-    "unless the side question explicitly asks for them."
+    "unless the side question explicitly asks for them." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a side session with no shell tool (claude, which
@@ -40,7 +48,7 @@ SIDE_BOUNDARY_PROMPT_NO_SHELL = (
     "claim that a tool is unconfigured or suggest enabling it. If the user "
     "wants a change made, tell them to use the main chat to take action. Do "
     "not include shell commands, patches, or code unless the side question "
-    "explicitly asks for them."
+    "explicitly asks for them." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a side session that can list folders and view
@@ -59,7 +67,7 @@ SIDE_BOUNDARY_PROMPT_LISTING = (
     "unconfigured or suggest enabling it. If the user wants a change made, "
     "tell them to use the main chat to take action. Do not include shell "
     "commands, patches, or code unless the side question explicitly asks for "
-    "them."
+    "them." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a side session whose one tool reads a file's text by
@@ -75,7 +83,7 @@ SIDE_BOUNDARY_PROMPT_FILE_READS = (
     "when the user explicitly requests them. Never claim that a tool is "
     "unconfigured or suggest enabling it. If the user wants a change made, tell "
     "them to use the main chat to take action. Do not include shell commands, "
-    "patches, or code unless the side question explicitly asks for them."
+    "patches, or code unless the side question explicitly asks for them." + _MAIN_CHAT_REASON
 )
 
 #: The boundary for a harness where the side turn runs with NO tools at all

@@ -545,7 +545,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
-    from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
+    from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(
@@ -582,7 +582,9 @@ async def _fetch_git_blob(
             # would freeze every concurrent chat turn and the liveness heartbeat —
             # offload it, exactly like the adjacent reads.
             clone_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
-            clone_env = minimal_env()
+            # Git LFS downloads nothing before an install: an LFS-tracked image
+            # stays its pointer file.
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             # Escalating this clone from anonymous+strict to owner credentials is
             # a security-relevant permission decision — leave an SEL audit record,
             # mirroring the merged carve-out's grants at the manifest/install sites.
@@ -625,7 +627,7 @@ async def _fetch_git_blob(
                 return False
             # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
             # the owner subset when owner-designated; the LOCAL checkout below runs
-            # under the normal env so a filter-driven or LFS-tracked blob resolves.
+            # under the normal env so a filter-driven blob resolves.
             clone_cmd = [
                 git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
@@ -692,7 +694,7 @@ async def _fetch_git_blob(
                     _loggable_git_transport_output(clone_output, credentialed=False),
                 )
                 return await _retry_with_gh(clone_output)
-            # LOCAL checkout under the normal env so an LFS/filter-driven blob
+            # LOCAL checkout under the normal env so a filter-driven blob
             # materialises before it is read.
             co_code, _co_out = await _local_checkout(
                 git_bin, git_url, ref, Path(tmp_root), clone_mode, clone_env, owner_designated

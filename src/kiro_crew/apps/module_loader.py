@@ -471,11 +471,12 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
 
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
-        # Clean up on failure
+    except (Exception, SystemExit) as exc:
+        # Clean up on failure. A body that exits fails this app's load; it does
+        # not end the gateway.
         _rollback_app_modules(app_name, preexisting)
         raise ImportError(
-            f"Failed to execute module {file_path}: {exc}"
+            f"Failed to execute module {file_path}: {type(exc).__name__}: {exc}"
         ) from exc
 
     # Mirror normal import semantics: bind the module on its parent package so a

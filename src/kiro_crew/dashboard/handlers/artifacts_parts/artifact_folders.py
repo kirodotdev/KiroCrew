@@ -764,7 +764,7 @@ async def api_artifact_set_folder(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "folder_id": folder_id},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_set_pinned(request: web.Request) -> web.Response:
@@ -834,4 +834,4 @@ async def api_artifact_set_pinned(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "pinned": pinned},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))

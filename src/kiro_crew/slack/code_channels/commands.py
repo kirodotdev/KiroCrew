@@ -19,9 +19,11 @@ changed.
 **What an invocation does.** Each command becomes a prompt for the bound
 session, delivered the way a message typed in the channel is: the sender is
 authorized against the channel's ORIGIN conversation first (allowed user, origin
-still admits the bot), and every decision is SEL-audited. ``/wrap-up`` also
-arms the wrap-up fallback (:mod:`.wrapup`). Slack may deliver one invocation
-twice; a repeat (same ``trigger_id``) is dropped with no side effect.
+still admits the bot), then the edition's message gate is asked
+(:func:`~kiro_crew.slack.message_gate.turn_admitted`), and every decision is
+SEL-audited. ``/wrap-up`` also arms the wrap-up fallback (:mod:`.wrapup`). Slack
+may deliver one invocation twice; a repeat (same ``trigger_id``) is dropped with
+no side effect.
 
 ``/kirocrew agent [<name>]`` and ``/kirocrew approval [<normal|reads|trust>]`` -- the
 app's manifest command, typed in a code channel -- arrive here too and are
@@ -47,6 +49,7 @@ from kiro_crew.slack.code_channels.models import UNAVAILABLE_ERRORS, CodeChannel
 from kiro_crew.slack.code_channels.store import Binding, store
 from kiro_crew.slack.code_channels.surface_store import get_async as surface_get
 from kiro_crew.slack.code_channels.surface_store import update_async as surface_update
+from kiro_crew.slack.message_gate import turn_admitted
 
 logger = logging.getLogger(__name__)
 
@@ -534,6 +537,10 @@ async def run_command(
         # Again at the commit point: the policy may have changed during the
         # awaits above, and nothing is armed or run until it still admits.
         await respond(NOT_AUTHORIZED_TEXT)
+        return
+    # Before the wrap-up is armed and the reply is sent, so a refused command can be repeated.
+    entry = f"/{command}" if via == "command" else f"{via}:{command}"
+    if not turn_admitted(orch, channel=channel, sender_id=user, thread_ts=None, entry=entry):
         return
     surface.audit(user, operation, "allowed", resources)
     from kiro_crew.slack.code_channels import wrapup

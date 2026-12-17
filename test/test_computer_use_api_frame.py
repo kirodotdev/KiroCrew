@@ -466,6 +466,7 @@ class TestInvokePublishesTheFrameScope:
                     "agent": "kirocrew",
                     "app": "notes",
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
         scope = seen["scope"]
         assert scope is not None

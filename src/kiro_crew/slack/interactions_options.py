@@ -58,6 +58,7 @@ from kiro_crew.slack.interactions_context import (
     _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.outbound import (
     OptionsSeveralRequest,
     PostedOptions,
@@ -258,6 +259,10 @@ async def _route_action_to_session(
     if await _shared_answer_refused(channel, user_id, src_thread, label, context_tag):
         return
     if await _shared_destination_refused(channel, user_id, src_thread, context_tag, pinned_slot):
+        return
+    if not turn_admitted(
+        _orch, channel=channel, sender_id=user_id, thread_ts=thread_ts, entry="action"
+    ):
         return
 
     # Redact label before any Slack surface
@@ -734,6 +739,11 @@ async def _answer_options(
     selected = [redact_credentials(redact_exfiltration_urls(all_choices[i])[0])[0] for i in picked]
     combined = ", ".join(selected)
     if await _shared_answer_refused(channel, user_id, thread_ts, combined, tool_name):
+        return
+    # Before the claim and the card edit, so a refused answer leaves the card answerable.
+    if not turn_admitted(
+        _orch, channel=channel, sender_id=user_id, thread_ts=thread_ts, entry="options"
+    ):
         return
     # The Slack-facing FALLBACK TEXT, escaped. Slack parses entities in a
     # message's top-level `text` too, not just in mrkdwn blocks -- and `text` is

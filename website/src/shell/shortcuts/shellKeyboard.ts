@@ -51,14 +51,17 @@ const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust', 'yolo']
  * palette, the new-chat chord, the agent / model / effort / approval-mode cycles
  * on the active session (and the notice a failed switch leaves), the panel
  * toggles, and the instance-pane and auto-connect hooks registered once here.
+ * With `chordsOff` (the desktop agent's panel window) none of them answers.
  */
-export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, isPopout, isEmbed, terminalPoppedOut }: {
+export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, isPopout, isEmbed, terminalPoppedOut, chordsOff = false }: {
   toggleFocusMode: () => void
   toggleNav: () => void
   terminalEnabled: boolean
   isPopout: boolean
   isEmbed: boolean
   terminalPoppedOut: boolean
+  /** This window answers no shell chord and opens no palette. */
+  chordsOff?: boolean
 }) {
   // The new-chat create can take seconds, so its navigate asks when it runs.
   const navigate = useAskingNavigate()
@@ -71,7 +74,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const toggleShortcutsModal = useCallback(() => setShortcutsOpen(p => !p), [])
   // Search Everywhere command palette — global double-Shift / ⌘K
   // trigger + open state. Mounted once at the app shell (`shell/appShell.tsx`).
-  const commandPalette = useCommandPalette()
+  const commandPalette = useCommandPalette({ enabled: !chordsOff })
   const newChatMutation = useMutation({
     // The active chat's folder wins over the default folder (#16041).
     mutationFn: (args: ReturnType<typeof newChatShortcutArgs>) => createChatForView(dispatch, appStore.getState, args),
@@ -178,7 +181,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
     const s = appStore.getState()
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
-  }, disabled: shortcutsOpen,
+  }, disabled: shortcutsOpen, off: chordsOff,
     onToggleFocusMode: toggleFocusMode,
     onCycleAgent: () => {
       const slots = store.getState().dashboard.slots
@@ -403,7 +406,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   // 2=first remote, … — matching the InstanceTabBar left-to-right tab order.
   // Registered here (once) rather than in InstanceTabBar, which can mount more
   // than once (strip + inline header copies).
-  useInstanceShortcuts()
+  useInstanceShortcuts(!chordsOff)
 
   // Proactively bring remote-crew tunnels up on web-app load and on tab focus
   // (behind the default-on mc-auto-connect setting), so a crew is live without

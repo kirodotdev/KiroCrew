@@ -4,13 +4,19 @@
 newest row back, one indexed page at a time (``read_messages_chained_page``), and
 lists the user and assistant messages that match the text query, the date range
 and the attachment kind. Each reply scans at most ``SCAN_BUDGET_ROWS`` rows and
-says where it stopped (``next_before``), so a long history is searched in steps
-and never read whole by one request.
+says where it stopped (``next_before``), so a long history is searched in steps;
+only a page that reaches a rotated chat's archived rows, or any page while the
+archived row count is not known, reads its corpus whole, as slot detail's full
+reader does.
 
 ``GET /api/chat/slots/{slot}/history/around`` reads one bounded range of the same
 rows, prepared for display the way the slot detail read prepares them, so the
 dashboard can preview a hit with the messages around it without touching the
 chat's own loaded window.
+
+The rows are the ones slot detail pages, at the same indexes: the routes page
+every chat through ``archived_prefix.page_reader``, which puts each member's
+archived rows (the oldest rows a size rotation moved) before its live rows.
 
 Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 (owner app only), and the dashboard's own auth admits the person.
@@ -34,6 +40,7 @@ from typing import Any, TypeVar
 from aiohttp import web
 
 from kiro_crew import history_search
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
@@ -56,6 +63,7 @@ from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
     local_destination,
+    local_path,
     strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
@@ -162,8 +170,12 @@ def _read_settled(read: Callable[..., T], *args: Any, **kwargs: Any) -> T:
 
 def row_layout(log: Any, key: str) -> str:
     """An opaque token of the row layout *key*'s indexes address: its chain's
-    keys and their rotation generations, so a rotation or rewrite changes it."""
-    pairs = [(k, log.rotation_generation(k)) for k in log.chained_keys(key) or [key]]
+    keys and their rotation generations, so a rotation or rewrite changes it,
+    and a rotated chat's archive segments, since a sweep that removes one moves
+    every row after it."""
+    pairs: list[Any] = [(k, log.rotation_generation(k)) for k in log.chained_keys(key) or [key]]
+    if isinstance(log, archived_prefix.CorpusPages):
+        pairs.append(log.archive_segments(key))
     return hashlib.sha256(json.dumps(pairs).encode()).hexdigest()[:16]
 
 
@@ -225,11 +237,13 @@ def row_images(msg: dict, files: list[str]) -> list[str]:
     """Local pictures *msg* shows: attached image files, then inline images."""
     # Absolute local paths only: a URL here would make the panel load a remote
     # picture with no consent, so a "file" that is a link is never a thumbnail.
+    # An attached file is a raw path, not a markdown destination: its `#` and
+    # `?` name the file, as the chat's own renderer reads them.
     images = [
         str(path)
         for f in files
         if _IMAGE_EXT_RE.search(f)
-        and (path := local_destination(f)) is not None
+        and (path := local_path(f)) is not None
         and not is_remote_destination(str(path))
     ]
     content = msg.get("content")
@@ -1178,7 +1192,7 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
     }
     from kiro_crew.dashboard import chat_history_cached
 
-    log = state.conversation_log
+    log = archived_prefix.page_reader(state.conversation_log)
     # shortcut: a cron tab's display floor is read by the paged scan only; cache
     # it too if cron tabs grow long enough for their search to be slow.
     if not floor:
@@ -1238,7 +1252,7 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
     artifact_kind, pinned = _caller_scope(request, state)
     from kiro_crew.dashboard import chat_history_cached
 
-    log = state.conversation_log
+    log = archived_prefix.page_reader(state.conversation_log)
     if not floor:
         cached = await chat_history_cached.cached_search(
             log,
@@ -1261,7 +1275,7 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
             body = await asyncio.to_thread(
                 _read_settled,
                 search_history,
-                state.conversation_log,
+                log,
                 key,
                 query=query,
                 kind="",
@@ -1273,8 +1287,8 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
                 budget=COUNT_BUDGET_ROWS,
                 # Rows are appended, so an index read stays the row it was while
                 # the chat writes; a pinned walk this long would rarely finish in
-                # a busy chat. shortcut: a rotation during the walk can skew one
-                # reply's counts; the next read is right again.
+                # a busy chat. shortcut: a retention sweep during the walk can skew
+                # one reply's counts; the next read is right again.
                 pin_revision=False,
                 artifact_kind=artifact_kind,
                 pinned=pinned,
@@ -1320,11 +1334,12 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
     start = max(start, end - MAX_AROUND_ROWS)
     key = slot_history_key(slot)
     floor = await _floor(state, key)
+    log = archived_prefix.page_reader(state.conversation_log)
     try:
         read = await asyncio.to_thread(
             _read_settled,
             read_around,
-            state.conversation_log,
+            log,
             key,
             start=start,
             end=end,

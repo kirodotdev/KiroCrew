@@ -4,7 +4,8 @@ On a cloud desktop a folder under home, such as ``~/.tools``, can be a link to a
 volume. kiro-cli follows it; the member snapshot never reads outside home, so the link
 is left out unread and named in-band, and the member still starts. A link into
 managed memory state, a relative non-steering declaration, and the launch-record size
-check keep refusing.
+check keep refusing. A link that stays inside home is followed and read
+(test_member_essential_context_inside_links.py).
 """
 
 from pathlib import Path
@@ -136,18 +137,6 @@ def test_a_relative_glob_through_a_link_out_of_the_project_still_refuses(env, tm
 
     with pytest.raises(MemberEssentialContextError, match="linked document or directory"):
         documents_for_member("writer-template", str(env.project))
-
-
-def test_an_absolute_glob_through_a_link_inside_home_still_refuses(env, tmp_path):
-    """Only a link that leaves home is left out; one that stays inside keeps its refusal."""
-    inside = Path.home() / "real-aim"
-    inside.mkdir()
-    (inside / "guide.md").write_text("INSIDE_BODY", encoding="utf-8")
-    make_dir_link(Path.home() / ".tools", inside)
-    _write_global_template([f"file://{Path.home()}/.tools/*.md"])
-
-    with pytest.raises(MemberEssentialContextError, match="linked document or directory"):
-        documents_for_member(_TEMPLATE, None)
 
 
 def test_the_launch_size_check_still_cannot_measure_the_link(env, tmp_path):

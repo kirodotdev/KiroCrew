@@ -27,6 +27,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.dashboard.handlers._shared import (
     body_not_object_error,
     require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.external_text import redact_external_text as _redact_external
@@ -224,6 +225,22 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
                     _walk(item, items)
 
     _walk(masked, JSON_SCHEMA)
+
+    # ``agent.strands_providers[].key`` and each ``headers`` value hold a
+    # ``secret://`` reference, which the card reads to show the value as saved. A
+    # hand-edited plain-text value is masked: the list is not a sensitive field as a
+    # whole, because its URLs, models and header names are not.
+    for entry in (masked.get("agent") or {}).get("strands_providers") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("key")
+        if isinstance(key, str) and key and not key.startswith("secret://"):
+            entry["key"] = _SENSITIVE_MASK
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for name, value in list(headers.items()):
+                if not (isinstance(value, str) and value.startswith("secret://")):
+                    headers[name] = _SENSITIVE_MASK
 
     # ``hooks`` is a free-form dict outside the schema, so the walk above cannot
     # see the legacy bearer token kept there. Masked the same way. No write path
@@ -540,6 +557,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
         await _hot_apply_after_write()
         return web.json_response({"ok": True, "restart_required": restart_required})
 
+    denied = await require_owner_for_dashboard_caller(request, "config.read")
+    if denied is not None:
+        return denied
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(_config_body(cfg, await _kas_in_use(cfg)))
 

@@ -30,7 +30,13 @@ import tempfile
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import aws_consent, platform_compat, speech_providers, voice_reply_polly_text
+from kiro_crew import (
+    aws_consent,
+    platform_compat,
+    powershell_language_mode,
+    speech_providers,
+    voice_reply_polly_text,
+)
 from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
@@ -200,7 +206,15 @@ def resolve_system_tts() -> tuple[str, str] | None:
         # instead would produce a provider that reports available and then
         # fails on every call.
         found = trusted_system_bin("powershell")
-        return (SYSTEM_ENGINE_SAPI, found) if found else None
+        if not found:
+            return None
+        if not powershell_language_mode.full_language(found):
+            # Both SAPI scripts load System.Speech with Add-Type and New-Object,
+            # which Constrained Language Mode refuses: the engine is present and
+            # every call would fail.
+            logger.debug("Windows PowerShell is not in FullLanguage mode; no built-in voice")
+            return None
+        return (SYSTEM_ENGINE_SAPI, found)
     for name in ("espeak-ng", "espeak"):
         found = trusted_system_bin(name)
         if found:
@@ -699,6 +713,8 @@ async def _run_tts_subprocess(
             mode="standard",
             first_party_fixed_argv=first_party_fixed_argv,
         )
+        if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
+            child_env = platform_compat.windows_powershell_env(child_env)
         cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
@@ -984,6 +1000,8 @@ async def list_system_voices() -> list[dict[str, str]]:
         scoped, probe_env = await asyncio.to_thread(
             lambda: (cgroup_scope_argv(cmd), scrub_env()),
         )
+        if engine == SYSTEM_ENGINE_SAPI:
+            probe_env = platform_compat.windows_powershell_env(probe_env)
         proc = await create_subprocess_limited(
             *scoped,
             env=probe_env,

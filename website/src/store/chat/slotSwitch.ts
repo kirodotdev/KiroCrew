@@ -8,6 +8,7 @@ import type { RootState } from '../index'
 import type { ChatMessage } from '../../types'
 import { emitSlotRead, newerTs, newestServerRowTs } from '../../lib/slotReadRelay'
 import { isStopEvent } from '../../lib/stopEvent'
+import { requestMessageJump } from '../../lib/pendingMessageJump'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
 import { armConfirmedCloseHold, markSlotRead, confirmOrphanUnread, removeSlotOptimistic } from '../dashboardSlice'
 import { slotLastTsOf } from '../slotLastTs'
@@ -24,6 +25,7 @@ import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
 import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
+import { endBootChat, isBootChat } from './bootChat'
 import {
   bumpRunEpoch,
   enterActiveSlot,
@@ -86,8 +88,11 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *    session, because the grid may not contain it.
  *  - `quietOnMissing`: with `announceOnMissing`, a 404 raises no notice and
  *    evicts nothing, because the caller checks the closed-session history
- *    itself (an in-app session link). Other failures are still announced. */
-export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean }
+ *    itself (an in-app session link). Other failures are still announced.
+ *  - `opensTab`: an open from outside the chat page (the Command Bar) that
+ *    gets its own session tab when "Open Sessions in Their Own Tab" is on, as
+ *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`. */
+export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean }
 
 /** The slot key of a `switchSlot` argument, in either spelling. Non-object
  *  values pass through untouched: a hand-rolled test dispatch can omit
@@ -272,7 +277,26 @@ export const switchSlot = createAsyncThunk<
     // Safe unconditionally: this fetch resets the pane's messages and cursor, so
     // any older page still in flight is superseded even when the key is unchanged.
     abortActiveOlderFetch()
-    dispatch(markSlotRead(key))
+    // A reply marked unread in this chat is where the reader meant to come
+    // back to: ask the chat page to land on it. Read before `markSlotRead`,
+    // which forgets the mark, because opening the chat is the read.
+    //
+    // Coming back means from another chat. Two switches are not that, and
+    // leave the mark where the reader put it: one to the chat that is already
+    // open (the chat page mounting again; `pending` saved it as the origin),
+    // and the document putting back the chat it was reloaded on (`bootChat`),
+    // which comes from no chat at all. `gesture` and `pick` say the reader
+    // asked for this chat, which a put-back never is. Any other first open is
+    // a return: a load on a page with no chat (Settings, say) has none to put
+    // back.
+    const atDispatch = getState() as RootState
+    const markedReply = atDispatch.dashboard?.unreadFrom?.[key]
+    const from = atDispatch.chat?.slotSwitchOrigin
+    const asked = typeof arg === 'object' && arg !== null && (arg.gesture === true || arg.pick === true)
+    const putBack = isBootChat(key) && !from && !asked
+    const keepsMark = !!markedReply && (from?.key === key || putBack)
+    if (markedReply && !keepsMark) requestMessageJump({ slotKey: key, ...markedReply })
+    if (!keepsMark) dispatch(markSlotRead(key))
     void dispatch(confirmOrphanUnread(key))
     // Opening a session is the canonical read gesture: relay it so every
     // other open dashboard window retires this slot's unread bubble too —
@@ -313,6 +337,7 @@ export const switchSlot = createAsyncThunk<
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
       const first = await asFrontRead(() => fetchSlotDetail(key, limit))
+      endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
       // it had no earlier server total to subtract -- true on every first visit to a
@@ -571,6 +596,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // transcript is still loading drops it as well (#24080).
       if (switchArg?.gesture === true) state.userOpen = { key: target, seq: (state.userOpen?.seq ?? 0) + 1, landed: false }
       if (switchArg?.pick === true) state.pickedOpens = (state.pickedOpens ?? 0) + 1
+      if (switchArg?.opensTab === true && target !== outgoingSlot) state.lastOwnTabOpen = { slot: target, requestId: action.meta.requestId }
       if (switchArg?.leaveSplit === true) state.leaveSplitSeq = (state.leaveSplitSeq ?? 0) + 1
       if (target !== outgoingSlot) {
         state.lastChunkSeq = runs[safeKey(target)]?.lastChunkSeq

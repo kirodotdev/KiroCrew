@@ -747,8 +747,8 @@ def test_get_names_this_interpreter_when_the_sdk_is_missing(monkeypatch) -> None
     assert body["sdk_installed"] is False
     assert body["sdk_install_supported"] is True
     assert sys.executable in body["sdk_install_command"]
-    # The dependency itself, because `pip install kirocrew[feishu]` cannot
-    # resolve -- this project is published on no index.
+    # The dependency itself, because installing `kirocrew[feishu]` by name
+    # can fetch a different project -- Kiro Crew is not on PyPI.
     assert "lark-oapi" in body["sdk_install_command"]
     assert "kirocrew[" not in body["sdk_install_command"]
     assert "-m pip install" in body["sdk_install_command"]

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 
 import {
   assembleSkillContent,
@@ -403,6 +404,30 @@ describe('structured editor preserves unmodelled frontmatter', () => {
     const out = assembleSkillContent({ ...parseSkillContent(raw, 'derived'), tags: 'a' })
     expect(out).toContain('note: |+\n  text\n\n')
     expect(parseFrontmatter(out).meta.note).toBe('text\n\n')
+  })
+
+  it('keeps the blank lines below a typed keep-chomped description out of its value', () => {
+    /* A description typed with trailing blank lines is written `|+`, and under keep
+       chomping every blank line below it is content, so the author's blank line under
+       the field joined the typed text: `New\n\n` was saved as `New\n\n\n`. */
+    const layouts: [string, string[], { always?: boolean }][] = [
+      ['a blank line before the closing fence', ['description: d', ''], {}],
+      ['a blank line before an unmodelled field', ['description: d', '', 'note: x'], {}],
+      ['a blank line below a field cleared in the same save', ['description: d', 'always: true', ''], { always: false }],
+      ['a blank line below a description the file never declared', ['note: x', ''], {}],
+    ]
+    for (const [label, lines, patch] of layouts) {
+      const raw = ['---', 'name: s', ...lines, '---', '', '# Body'].join('\n')
+      const out = assembleSkillContent({ ...parseSkillContent(raw, 's'), ...patch, description: 'New\n\n' })
+      // Read with the newline that ends the block's last line, as the skill loader does.
+      const block = out.slice(4, out.indexOf('\n---', 3))
+      expect(parse(`${block}\n`).description, label).toBe('New\n\n')
+    }
+    /* A field appended below takes the closing gap over, so the author's blank line stays,
+       also when the old value was a block, whose range already ends past its line break. */
+    const raw = ['---', 'name: s', 'description: |', '  d', '', '---', '', '# Body'].join('\n')
+    const out = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'New\n\n', tags: 'a' })
+    expect(out).toContain('description: |+\n  New\n\ntags: [a]\n\n---')
   })
 
   it('does not move block-scalar trailing spaces when appending a field', () => {
@@ -942,6 +967,88 @@ describe('structured editor preserves unmodelled frontmatter', () => {
     const off = assembleSkillContent({ ...data, always: false })
     expect(off).not.toBe(raw)
     expect(parseSkillContent(off, 's').always).toBe(false)
+  })
+
+  it('opens raw when clearing a field would change a field the user did not clear', () => {
+    /* Under `|+` a block's trailing blank lines are content. Clearing Tags removes its
+       line, so the blank line below it would join the value above: `Ship.\n` would be
+       saved as `Ship.\n\n`. The form declines such a block instead of saving it. */
+    const refused: [string, string[]][] = [
+      ['a description above', ['description: |+', '  Ship.', 'tags: [a]', '']],
+      ['an unmodelled field above', ['note: |+', '  Ship.', 'tags: [a]', '']],
+      ['two cleared fields between', ['description: |+', '  Ship.', 'triggers: x', 'tags: [a]', '']],
+      ['a value nested in an unmodelled field', ['metadata:', '  note: |+', '    Ship.', 'tags: [a]', '']],
+      ['an empty description above', ['description: |+', 'tags: [a]', '']],
+    ]
+    for (const [label, lines] of refused) {
+      const raw = ['---', 'name: s', ...lines, '---', '', '# Body'].join('\n')
+      expect(canEditStructured(raw), label).toBe(false)
+      const data = parseSkillContent(raw, 's')
+      expect(data.raw, label).toBe(raw)
+      expect(assembleSkillContent({ ...data, tags: '' }), label).toBe(raw)
+    }
+    // Clip chomping drops trailing blank lines, so the same layout under `|` stays editable.
+    const clip = ['---', 'name: s', 'description: |', '  Ship.', 'tags: [a]', '', '---', '', '# Body'].join('\n')
+    expect(canEditStructured(clip)).toBe(true)
+    const off = assembleSkillContent({ ...parseSkillContent(clip, 's'), tags: '' })
+    expect(parseFrontmatter(off).meta.tags).toBeUndefined()
+    expect(parseFrontmatter(off).meta.description).toBe('Ship.')
+  })
+
+  it('turns Always off in place when removing its line would change another field', () => {
+    /* Under `|+` a block's trailing blank lines are content, so removing `always: true`
+       with a blank line below it would save `Ship.\n` as `Ship.\n\n`. The form writes
+       `always: false` there instead, which every reader of the flag reads as off. */
+    const layouts: [string, string[]][] = [
+      ['a description above', ['description: |+', '  Ship.', 'always: true', '']],
+      ['an unmodelled field above', ['note: |+', '  Ship.', 'always: true', '']],
+      ['a value nested in an unmodelled field', ['metadata:', '  note: |+', '    Ship.', 'always: true', '']],
+      ['an empty description above', ['description: |+', 'always: true', '']],
+    ]
+    for (const [label, lines] of layouts) {
+      const raw = ['---', 'name: s', ...lines, '---', '', '# Body'].join('\n')
+      expect(canEditStructured(raw), label).toBe(true)
+      const off = assembleSkillContent({ ...parseSkillContent(raw, 's'), always: false })
+      expect(off, label).toBe(raw.replace('always: true', 'always: false'))
+      expect(parseSkillContent(off, 's').always, label).toBe(false)
+    }
+    /* A description typed `|+` in the same save drops the blank lines below it, so
+       removing the line changes nothing else and it still goes. */
+    const raw = ['---', 'name: s', 'description: d', 'always: true', '', '---', '', '# Body'].join('\n')
+    const out = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'New\n\n', always: false })
+    expect(out).not.toContain('always:')
+  })
+
+  it('keeps a skill whose last field is a keep-chomped description in the form', () => {
+    /* The skill loader reads the block with the line break before the closing fence,
+       and under `|+` that break is part of the last value. The form read the block
+       without it, one break short of the loader, so a description typed with blank lines
+       at its end sent the skill to the raw editor the next time it was opened. */
+    const raw = ['---', 'name: s', 'description: d', '---', '', '# Body'].join('\n')
+    const saved = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'New\n\n' })
+    expect(saved).toContain('description: |+\n  New\n\n---')
+    expect(canEditStructured(saved)).toBe(true)
+    const reopened = parseSkillContent(saved, 's')
+    expect(reopened.raw).toBeUndefined()
+    // A later save keeps the description as the loader reads it, a field appended too.
+    for (const patch of [{ name: 't' }, { always: true }]) {
+      const out = assembleSkillContent({ ...reopened, ...patch })
+      const block = out.slice(4, out.indexOf('\n---', 3))
+      expect(parse(`${block}\n`).description, JSON.stringify(patch)).toBe('New\n\n')
+    }
+  })
+
+  it('clears the last field without adding a blank line before the closing fence', () => {
+    const raw = ['---', 'name: s', 'description: d', 'always: true', '---', '', '# Body'].join('\n')
+    expect(assembleSkillContent({ ...parseSkillContent(raw, 's'), always: false })).toContain('description: d\n---')
+    /* A description typed with trailing blank lines is written keep-chomped, right above
+       `always: true`. Clearing Always must not add a break to it, so the form keeps
+       offering that skill instead of sending it to the raw editor. */
+    const typed = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'Ship.\n\n' })
+    expect(canEditStructured(typed)).toBe(true)
+    const off = assembleSkillContent({ ...parseSkillContent(typed, 's'), always: false })
+    expect(off).toContain('  Ship.\n\n---')
+    expect(off).not.toContain('always:')
   })
 
   it('reads an uppercase always the way the loader does', () => {
