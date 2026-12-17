@@ -85,9 +85,6 @@ def host(tmp_path, monkeypatch):
     state["slice_dir"] = slice_dir
     state["root"] = PurePosixPath(str(tmp_path))
     state["manager"] = manager
-    monkeypatch.setattr(
-        sa, "_agents_slice_name", lambda: "kirocrew-agents-0123456789ab.slice", raising=False
-    )
     # This gateway wraps its spawns into the slice (systemd-run, a user manager).
     monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: True, raising=False)
     root = PurePosixPath(str(tmp_path))
@@ -205,19 +202,6 @@ def test_a_process_inside_the_agents_slice_counts_its_own_scope_as_agent_memory(
     assert _probe().gateway_cap is None
 
 
-def test_this_instance_child_slice_ceiling_binds_agent_memory(host):
-    """A pod puts its agents' MemoryMax on its own child of the shared slice."""
-    instance = host["slice_dir"] / "kirocrew-agents-0123456789ab.slice"
-    _write_level(instance, maximum=8 * GIB, current=int(6.5 * GIB))
-    assert sa._agents_slice_available_gb() == pytest.approx(1.5)
-    status = _probe()
-    assert status.decision_posture == rs.POSTURE_CRITICAL
-    # The advisory names the child's 8 GiB ceiling, the one that bound.
-    assert status.agent_ceiling is not None
-    assert status.agent_ceiling.ceiling_gb == pytest.approx(8.0)
-    assert "under the 8.0 GB agent memory ceiling" in status.memory_reading()
-
-
 def test_each_gateway_level_is_judged_against_its_own_limit(host):
     """A 32 GiB parent with 1.5 GiB left is low even when its 4 GiB child is not."""
     _write_level(host["pod"], maximum=POD_MAX, current=GIB)
@@ -242,19 +226,6 @@ def test_unwrapped_spawns_keep_the_gateway_cap_as_agent_memory(host, monkeypatch
     assert sa._container_cgroup_available_gb() == pytest.approx(POD_HEADROOM_GB)
     assert sa.gateway_cgroup_levels() == []
     assert _probe().gateway_cap is None
-
-
-def test_a_cap_on_the_slice_parent_binds_agent_memory(host):
-    """MemoryMax on kirocrew.slice, 1 GiB left, while the slice itself is roomy."""
-    parent = host["slice_dir"].parent
-    _write_level(
-        parent,
-        maximum=SLICE_CURRENT - sum(SLICE_FILE) + GIB,
-        current=SLICE_CURRENT,
-        files=SLICE_FILE,
-    )
-    assert sa._agents_slice_available_gb() == pytest.approx(1.0)
-    assert _probe().decision_posture == rs.POSTURE_CRITICAL
 
 
 def test_work_inside_the_gateway_still_reads_its_own_cap(host):

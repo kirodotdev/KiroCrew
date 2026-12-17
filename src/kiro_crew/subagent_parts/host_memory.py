@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from kiro_crew import platform_compat
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.sandbox_cgroup import _agents_slice_name, _probe_cgroup_scope
+from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
 
@@ -831,35 +831,12 @@ def _agents_slice_available_gb() -> float:
     The slice directory comes from ``sandbox._agents_slice_cgroup_dir`` (which
     knows systemd's dash-hierarchy); the files are read through the same
     ``_read_int_file`` as the container probe so ``max`` and an absent file
-    both mean "does not constrain". The tightest of this instance's own child
-    slice (``sandbox._agents_slice_name``), the shared slice and its parent binds.
-    -1.0 when not Linux, the slice is not materialized, or no ceiling is set.
-    """
-    return _agents_slice_binding()[1]
-
-
-def _agents_slice_binding() -> tuple[Path | None, float]:
-    """The slice level whose ceiling binds agent memory and its headroom (GB).
-
-    ``(None, -1.0)`` when no level carries a ceiling. Agents run in this
-    instance's own child slice (a pod puts its MemoryMax there), under the shared
-    slice and its parent (``kirocrew.slice``, below the user manager); each
-    level's ceiling is paired with that level's usage. The directory is what
-    ``resource_status_agent_ceiling`` names, so an advisory reads the ceiling and
-    shared memory of the level that bound.
+    both mean "does not constrain". -1.0 when not Linux, the slice is not
+    materialized, or neither ceiling is set.
     """
     slice_dir = _agents_slice_cgroup_dir()
     if slice_dir is None:
-        return None, -1.0
-    levels = (slice_dir / _agents_slice_name(), slice_dir, slice_dir.parent)
-    measured = [(level, gb) for level in levels if (gb := _slice_dir_headroom_gb(level)) >= 0]
-    if not measured:
-        return None, -1.0
-    return min(measured, key=lambda reading: reading[1])
-
-
-def _slice_dir_headroom_gb(slice_dir: Path) -> float:
-    """``min(memory.high, memory.max) - working set`` at *slice_dir* in GB, floored at 0; -1.0 if unset."""
+        return -1.0
     ceilings = [
         limit
         for limit in (

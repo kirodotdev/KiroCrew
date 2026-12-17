@@ -178,9 +178,8 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.resource_status import pressure_level_held, read_memory_pressure_level
-from kiro_crew.sandbox import (  # noqa: F401 - the last two read by host_memory
+from kiro_crew.sandbox import (  # noqa: F401 - _probe_cgroup_scope read by host_memory
     _agents_slice_cgroup_dir,
-    _agents_slice_name,
     _probe_cgroup_scope,
 )
 from kiro_crew.security import (
@@ -323,7 +322,6 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     MEMORY_CAUSE_READ_UNANSWERED,
     _agent_spawns_wrapped,
     _agents_slice_available_gb,
-    _agents_slice_binding,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,
@@ -347,7 +345,6 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _read_int_file,
     _read_reclaimable_file_bytes,
     _settled_runtime_hold_total_gb,
-    _slice_dir_headroom_gb,
     _subtree_cpu_jiffies,
     _working_set,
     check_memory_available,

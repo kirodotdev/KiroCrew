@@ -394,9 +394,7 @@ dashboard's memory gauge, which reads host `MemAvailable`, shows plenty free. On
 probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the slice is the tighter reading
 (below host `MemAvailable` and below any container headroom it measured, leaving out a level
 whose usage cannot be read, as the figure does) and, when it is, records the
-ceiling, the host figure and the `shmem` of the slice level that bound (this instance's
-child slice, the shared slice or `kirocrew.slice`, `subagent._agents_slice_binding`) on
-`ResourceStatus.agent_ceiling`.
+slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
 keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
@@ -419,8 +417,7 @@ slice is at or under, and those at or under the slice, so a tool server inside a
 scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). Levels are left out only while
 this process wraps its spawns into the slice (`_agent_spawns_wrapped`, the checks
 `cgroup_scope_argv` makes); an unwrapped spawn inherits the gateway's cgroup, so every
-level counts then. The slice term reads this instance's own child slice, the shared slice
-and its parent `kirocrew.slice`, since a pod puts its agents' `MemoryMax` on the child. A level that does not, such as a dev-fleet pod unit's
+level counts then. A level that does not, such as a dev-fleet pod unit's
 `MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
 and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB
 host as "~1.9 GB free, critical" and made the memory guard stop agent trees all day. That
@@ -433,7 +430,10 @@ memory limit" note per low spell. It moves no posture: the guard, the spawn floo
 work-ledger gate and `admission_check` never read it. Session import admission still reads
 every level, because an import parses inside the gateway, and so do the STT boot prewarm,
 the recall pool's child and the semantic-scoring cap, through
-`subagent._gateway_available_memory_gb`: each holds memory in the gateway's own cgroup. With no slice in view, or a slice
+`subagent._gateway_available_memory_gb`: each holds memory in the gateway's own cgroup. The
+memory backlog's embedder load also stands down while `gateway_cap_low` holds
+(`slack/gateway_runtime/memory_lifecycle.py`). A ceiling a pod puts on its own child of the
+agents slice is not read by the slice term (#54983). With no slice in view, or a slice
 outside the mount being walked, every level counts as before.
 
 The tight and critical bell notes also carry one **Reduce memory use** button while a
