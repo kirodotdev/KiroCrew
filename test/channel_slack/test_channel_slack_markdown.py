@@ -449,3 +449,32 @@ def test_a_fence_that_cannot_be_refenced_goes_out_as_plain_text() -> None:
     parts = slack_md.split(text)
     assert all(not block for _, block in parts)
     assert "".join(p for p, _ in parts) == text
+
+
+@pytest.mark.parametrize("still_allowed", [True, False])
+def test_a_rate_limited_post_is_retried_only_while_posting_is_allowed(still_allowed: bool) -> None:
+    from kirocrew_channel_slack.server import SlackApi
+
+    sent: list[str] = []
+    api = SlackApi(SimpleNamespace())  # type: ignore[arg-type]
+
+    def post(method: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append(method)
+        if len(sent) == 1:
+            return {"ok": False, "error": "ratelimited", "retry_after": "0"}
+        return {"ok": True, "ts": "2.0"}
+
+    api._post = post  # type: ignore[method-assign]
+
+    async def may() -> bool:
+        return still_allowed
+
+    async def call() -> Any:
+        return await api.web_call("chat.postMessage", may, channel="C1", text="x")
+
+    if still_allowed:
+        assert anyio.run(call)["ts"] == "2.0" and len(sent) == 2
+    else:
+        with pytest.raises(Exception, match="does not let this bot use this channel now"):
+            anyio.run(call)
+        assert len(sent) == 1

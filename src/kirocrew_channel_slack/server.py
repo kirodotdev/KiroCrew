@@ -49,7 +49,7 @@ import stat
 import sys
 import urllib.parse
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -106,28 +106,33 @@ STOP_QUERY = "message.stop"
 _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "search.messages"})
 #: Methods that post or rewrite message text; each is sent with unfurls off.
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
+#: How often a rate-limited (HTTP 429) call is retried after its ``Retry-After``.
+_RATE_RETRIES = 3
 #: Why a further write in one call is refused: the grant or the conversation is gone.
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
 _TOKEN_NAMES = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
 
 
-def web_client(base: str, token: str) -> WebClient:
-    """The official client: it waits out an HTTP 429's ``Retry-After`` and retries."""
+def web_client(base: str, token: str, rate_limit_retries: bool = True) -> WebClient:
+    """The official client: it waits out an HTTP 429's ``Retry-After`` and retries.
+
+    *rate_limit_retries* False leaves a 429 to the caller, which posts and edits
+    need: they ask Kiro Crew's policy again before each retry.
+    """
+    handlers: list[Any] = [ConnectionErrorRetryHandler(max_retry_count=2)]
+    if rate_limit_retries:
+        handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES))
     return WebClient(
-        token=token,
-        base_url=base.rstrip("/") + "/",
-        timeout=45,
-        retry_handlers=[
-            ConnectionErrorRetryHandler(max_retry_count=2),
-            RateLimitErrorRetryHandler(max_retry_count=3),
-        ],
+        token=token, base_url=base.rstrip("/") + "/", timeout=45, retry_handlers=handlers
     )
 
 
 class SlackApi:
-    def __init__(self, client: WebClient):
+    def __init__(self, client: WebClient, post_client: WebClient | None = None):
         self.client = client
+        #: The client for posts and edits: no 429 retry of its own (see ``web_call``).
+        self.post_client = post_client or client
 
     def _post(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
         clean = {k: v for k, v in body.items() if v is not None}
@@ -139,15 +144,34 @@ class SlackApi:
             if method in _FORM_METHODS:
                 r = self.client.api_call(method, data={k: str(v) for k, v in clean.items()})
             else:
-                r = self.client.api_call(method, json=clean)
+                client = self.post_client if method in _POST_METHODS else self.client
+                r = client.api_call(method, json=clean)
             return dict(r.data) if isinstance(r.data, dict) else {"ok": False}
         except SlackApiError as exc:
+            if exc.response.status_code == 429:
+                wait = str(exc.response.headers.get("Retry-After", "1")).strip()
+                return {"ok": False, "error": "ratelimited", "retry_after": wait}
             return {"ok": False, "error": exc.response.get("error", "failed")}
         except Exception as exc:  # noqa: BLE001 - network errors become a tool error, never a crash
             return {"ok": False, "error": type(exc).__name__}
 
-    async def web_call(self, method: str, **body: Any) -> dict[str, Any]:
-        r = await anyio.to_thread.run_sync(lambda: self._post(method, body))
+    async def web_call(
+        self,
+        method: str,
+        may: Callable[[], Awaitable[bool]] | None = None,
+        **body: Any,
+    ) -> dict[str, Any]:
+        """One Web API call. A post or edit Slack rate-limits is retried here, after
+        its ``Retry-After``, and only while *may* (Kiro Crew's policy) still says yes."""
+        for attempt in range(_RATE_RETRIES + 1):
+            r = await anyio.to_thread.run_sync(lambda: self._post(method, body))
+            limited = r.get("error") == "ratelimited" and method in _POST_METHODS
+            if not limited or attempt == _RATE_RETRIES:
+                break
+            wait = r.get("retry_after", "1")
+            await anyio.sleep(min(int(wait) if wait.isdigit() else 1, 120))
+            if may is not None and not await may():
+                raise ToolError(_REVOKED)
         if not r.get("ok"):
             raise ToolError(f"slack {method}: {r.get('error', 'failed')}")
         return r
@@ -273,7 +297,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         raise SystemExit("CHANNEL_REAL=1 needs SLACK_APP_TOKEN (xapp-, connections:write)")
     base = _vet_base(env.get("SLACK_API_BASE", ""), real)
     client = web_client(base, token)
-    api = SlackApi(client)
+    api = SlackApi(client, web_client(base, token, rate_limit_retries=False))
     try:
         auth = client.auth_test()
     except SlackApiError as exc:
@@ -428,8 +452,12 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
 
     async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
         """One post or edit; a block Slack refuses is sent again as its text alone."""
+
+        def may() -> Awaitable[bool]:
+            return may_write(bot, where["channel"])
+
         try:
-            return await api.web_call(method, **where, **body)
+            return await api.web_call(method, may, **where, **body)
         except ToolError as exc:
             if (
                 not body.get("blocks")
@@ -440,7 +468,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
                 raise ToolError(_REVOKED) from None
             # An edit clears the refused message's old blocks; a new post has none.
             cleared = {"blocks": []} if method == "chat.update" else {}
-            return await api.web_call(method, **where, text=body["text"], **cleared)
+            return await api.web_call(method, may, **where, text=body["text"], **cleared)
 
     async def post(
         bot: str, conversation: str, text: str, fmt: str, thread_id: str | None = None
