@@ -461,9 +461,11 @@ def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any
 
     *shape* is what the entry's preset flags change on the wire: ``bearer`` (the
     Anthropic auth flag), ``chat_thinking`` (the Chat ``thinking`` field or ``None``)
-    and ``responses_drop`` (Responses fields left out). *key* is the entry's key read
+    and ``responses_drop`` (Responses fields left out), plus ``headers``: the entry's
+    extra headers with their values read from the vault. *key* is the entry's key read
     from the vault, ``""`` for none. Raises :exc:`ValueError` when the key's vault
-    entry is missing. Blocking. Delegates to the Strands harness so the route reaches
+    entry is missing, and ``StrandsHeaderUnusable`` (a :exc:`ValueError`) when a
+    header's value is missing or cannot be sent. Blocking. Delegates to the Strands harness so the route reaches
     it through the SDK surface, function-local as :func:`strands_model_is_foreign`.
     """
     import json
@@ -480,6 +482,16 @@ def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any
     }
     key_ref = entry.get("key", "")
     key = _strands_entry_env({"key": key_ref}).pop("key", "") if key_ref else ""
+    # The entry's extra headers, read from the vault as a launch reads them; the
+    # caller sends them on its one request and clears them.
+    from kiro_crew.config.strands_providers import HEADER_VALUE_PREFIX
+
+    names = list(entry.get("headers") or {})
+    refs = {f"{HEADER_VALUE_PREFIX}{n}": entry["headers"][name] for n, name in enumerate(names, 1)}
+    values = _strands_entry_env(refs, names, entry.get("id", "")) if refs else {}
+    shape["headers"] = {
+        name: values.pop(f"{HEADER_VALUE_PREFIX}{n}", "") for n, name in enumerate(names, 1)
+    }
     return shape, key
 
 
