@@ -18784,7 +18784,10 @@
           "stop_phrase_normal": "केवल Normal में पूछता है",
           "stop_phrase_approve_for_me": "Approve for me तक पूछता है",
           "stop_phrase_trust": "Trust तक पूछता है",
-          "stop_phrase_yolo": "YOLO में भी पूछता है"
+          "stop_phrase_yolo": "YOLO में भी पूछता है",
+          "min_lock": "तुम्हारे संगठन की नीति इस नियम को चालू रहने पर {{stop}} या उससे ऊपर रखती है। कटे हुए स्तर लॉक हैं।",
+          "min_lock_top": "तुम्हारे संगठन की नीति इस नियम को चालू रहने पर {{stop}} पर रखती है। कटे हुए स्तर लॉक हैं।",
+          "set_all_held": "तुम्हारे संगठन की नीति जिन नियमों को ऊपर रखती है, वे इसके बजाय “{{phrase}}” पर जाते हैं: {{count}}।"
         },
         "section_group_danger": "ख़तरे का क्षेत्र",
         "yolo_type_to_confirm": "चालू करने के लिए YOLO लिखो",

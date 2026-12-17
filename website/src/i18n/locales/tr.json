@@ -20748,7 +20748,10 @@
           "stop_phrase_normal": "Yalnızca Normal'de sorar",
           "stop_phrase_approve_for_me": "Approve for me'ye kadar sorar",
           "stop_phrase_trust": "Trust'a kadar sorar",
-          "stop_phrase_yolo": "YOLO'da bile sorar"
+          "stop_phrase_yolo": "YOLO'da bile sorar",
+          "min_lock": "Kuruluşunuzun ilkesi bu kuralı açıkken {{stop}} veya üstünde tutar. Üstü çizili kademeler kilitlidir.",
+          "min_lock_top": "Kuruluşunuzun ilkesi bu kuralı açıkken {{stop}} düzeyinde tutar. Üstü çizili kademeler kilitlidir.",
+          "set_all_held": "Kuruluşunuzun ilkesinin daha yüksekte tuttuğu ve bunun yerine “{{phrase}}” olan kurallar: {{count}}."
         },
         "section_group_danger": "Tehlikeli bölge",
         "yolo_type_to_confirm": "Açmak için YOLO yazın",

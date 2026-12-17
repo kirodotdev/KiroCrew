@@ -375,6 +375,10 @@ the stop answers it. A rule you turn on stops at Trust; **Set all rules** moves
 every rule that is on and has a stop at once; a rule left off stays off unless you pick Off. In the file, the stops are the `scope` map
 (`{"<rule id>": "normal"}`); a rule that is on with no entry stops at Trust. YOLO
 approves every rule not set to the YOLO stop; the always-on floors still refuse.
+Your organization's security policy can set a lowest stop for a rule, or for
+every rule (`deny_rule_min_stop`). The slider then shows a lock line, a lower stop
+snaps up to it, and **Set all rules** raises each rule to it. Off still turns the
+rule off.
 See [Security model](security-model.md#denied-command-rules). When you add your own rule, fill
 in the **note** field: that note is what the agent is shown when your rule fires,
 instead of a raw regex it has to guess the intent of.

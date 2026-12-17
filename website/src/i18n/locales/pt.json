@@ -19245,7 +19245,10 @@
           "stop_phrase_normal": "Pergunta só em Normal",
           "stop_phrase_approve_for_me": "Pergunta até Approve for me",
           "stop_phrase_trust": "Pergunta até Trust",
-          "stop_phrase_yolo": "Pergunta até em YOLO"
+          "stop_phrase_yolo": "Pergunta até em YOLO",
+          "min_lock": "A política da sua organização mantém esta regra em {{stop}} ou acima enquanto estiver ativada. Os níveis riscados estão bloqueados.",
+          "min_lock_top": "A política da sua organização mantém esta regra em {{stop}} enquanto estiver ativada. Os níveis riscados estão bloqueados.",
+          "set_all_held": "Regras que a política da sua organização mantém mais acima e que passam para “{{phrase}}”: {{count}}."
         },
         "section_group_danger": "Zona de perigo",
         "yolo_type_to_confirm": "Digite YOLO para ativar",

@@ -18784,7 +18784,10 @@
           "stop_phrase_normal": "শুধু Normal-এ জিজ্ঞেস করে",
           "stop_phrase_approve_for_me": "Approve for me পর্যন্ত জিজ্ঞেস করে",
           "stop_phrase_trust": "Trust পর্যন্ত জিজ্ঞেস করে",
-          "stop_phrase_yolo": "YOLO-তেও জিজ্ঞেস করে"
+          "stop_phrase_yolo": "YOLO-তেও জিজ্ঞেস করে",
+          "min_lock": "তোমার সংস্থার নীতি এই নিয়মটি চালু থাকলে {{stop}} বা তার উপরে রাখে। কাটা ধাপগুলো লক করা।",
+          "min_lock_top": "তোমার সংস্থার নীতি এই নিয়মটি চালু থাকলে {{stop}}-এ রাখে। কাটা ধাপগুলো লক করা।",
+          "set_all_held": "তোমার সংস্থার নীতি যে নিয়মগুলো উপরে রাখে, সেগুলো বরং “{{phrase}}”-এ যায়: {{count}}।"
         },
         "section_group_danger": "বিপদ অঞ্চল",
         "yolo_type_to_confirm": "চালু করতে YOLO লিখুন",
