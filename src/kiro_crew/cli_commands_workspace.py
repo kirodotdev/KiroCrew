@@ -238,6 +238,14 @@ def _locked_config_write(
             cleanup_conflict()
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    except _loader.ConfigReadError as exc:
+        # config.json does not parse (or cannot be opened): the in-lock read
+        # refused before mutate ran, so nothing was written or installed. One
+        # line, as ``kirocrew config set --file`` prints for the same file.
+        if cleanup_failure is not None:
+            cleanup_failure()
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
     except BaseException:
         if cleanup_failure is not None:
             cleanup_failure()
