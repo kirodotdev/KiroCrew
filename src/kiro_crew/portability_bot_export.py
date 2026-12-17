@@ -29,6 +29,7 @@ tell the person what did not travel.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import logging
 import os
@@ -57,7 +58,7 @@ from kiro_crew.portability_bot_types import (
     safe_path_component,
     version_file_number,
 )
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import strip_utf8_bom
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +148,11 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
 
     Read as a document through a no-follow open, bounded at
     :data:`MAX_CONFIG_BYTES`, never through the config loader, so the read neither
-    rewrites ``config.json`` nor publishes settings. One leading UTF-8 byte-order mark
-    is dropped, as the loader drops it. On Windows a ``PermissionError`` from the open
-    is retried through :func:`~kiro_crew.atomic_write.retry_read_sharing_window`, the
-    helper the loader's own read goes through.
+    rewrites ``config.json`` nor publishes settings. The bytes are parsed as the loader
+    parses them: read as UTF-8 text, one leading byte-order mark dropped, then
+    ``json.loads`` on the text's UTF-8 bytes. On Windows a ``PermissionError`` from the
+    open is retried through :func:`~kiro_crew.atomic_write.retry_read_sharing_window`,
+    the helper the loader's own read goes through.
     """
     path = os.path.join(mc_real, leaf)
     try:
@@ -172,7 +174,9 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
         logger.warning("%s over %d bytes, read as absent", leaf, MAX_CONFIG_BYTES)
         return None
     try:
-        doc = loads_user_json(raw.decode("utf-8"))
+        # The loader's own steps (``read_config_text``, then ``json.loads`` on bytes).
+        text = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()
+        doc = json.loads(strip_utf8_bom(text).encode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         logger.warning("%s unreadable, read as absent", leaf)
         return None

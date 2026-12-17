@@ -620,6 +620,46 @@ class TestRoster:
         assert portability_bot_export.load_roster(str(tmp_path)) == [("Atlas", "atlas")]
         assert len(opens) == 2
 
+    _DOC = '{"agents": {"Atlas": {"member_id": "atlas"}}}'
+    _MARK = b"\xef\xbb\xbf"
+
+    @pytest.mark.parametrize(
+        ("raw", "live"),
+        [
+            (_DOC.encode(), True),
+            (_MARK + _DOC.encode(), True),
+            (_MARK * 2 + _DOC.encode(), True),
+            (_MARK * 3 + _DOC.encode(), False),
+            (b" " + _MARK + _DOC.encode(), False),
+            (_DOC.encode("utf-16-le"), True),
+            (_DOC.encode("utf-32-be"), True),
+            (_DOC.encode("utf-16"), False),
+            (_DOC.encode().replace(b'"atlas"', b'"atlas", "description": "\xff"'), False),
+            (_DOC.replace("Atlas", "A\u0a0d").encode("utf-16-le"), False),
+        ],
+        ids=[
+            "plain",
+            "one-mark",
+            "two-marks",
+            "three-marks",
+            "space-then-mark",
+            "utf-16-le",
+            "utf-32-be",
+            "utf-16-with-its-mark",
+            "invalid-byte",
+            "utf-16-le-with-0d-0a",
+        ],
+    )
+    def test_the_config_is_parsed_as_the_loader_parses_it(self, patched_config_dir, raw, live):
+        # The loader reads the file as UTF-8 text, drops one mark, then parses the text's bytes.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        (patched_config_dir / "config.json").write_bytes(raw)
+        want = [("Atlas", "atlas")] if live else []
+
+        assert portability_bot_export.load_roster(str(patched_config_dir)) == want  # before a load
+        assert portability_bot_export.roster(KiroCrewConfig.load()) == want
+
     def test_an_overlay_member_id_changes_the_exported_slug(self, tmp_path):
         _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
         _write(

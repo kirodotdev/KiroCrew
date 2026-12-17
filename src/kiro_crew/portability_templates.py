@@ -78,7 +78,9 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
         for path in (config_path, config_path.with_name("config.local.json")):
             with contextlib.suppress(OSError, ValueError):
                 # As the loader: a name that is no regular file is no config.
-                doc = path.is_file() and json.loads(strip_utf8_bom(path.read_text("utf-8")))
+                doc = path.is_file() and json.loads(  # the bytes, as the loader parses them
+                    strip_utf8_bom(path.read_text("utf-8")).encode("utf-8")
+                )
                 if isinstance(doc, dict):
                     data = _deep_merge(data, doc)
     except RecursionError:

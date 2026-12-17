@@ -593,6 +593,9 @@ class TestTemplateWarning:
         ):
             overlay.write_text(text)
             assert crew_template_refs(cfg) == refs
+        # Two byte-order marks: the loader still reads such a file.
+        overlay.write_bytes(b"\xef\xbb\xbf" * 2 + b'{"agents": {"n": {"kiro_agent": "t9"}}}')
+        assert crew_template_refs(cfg) == [("a", "t1"), ("n", "t9")]
         if hasattr(os, "mkfifo"):  # not a regular file: not read, and config.json still is
             overlay.unlink()
             os.mkfifo(overlay)
