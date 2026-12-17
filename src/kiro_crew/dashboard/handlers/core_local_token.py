@@ -24,7 +24,7 @@ from kiro_crew.dashboard.token_auth import (
     generate_token,
     parse_duration,
 )
-from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
+from kiro_crew.dashboard.token_auth_tokens import MAX_BEARER_SESSION_TTL_SECS, owner_mint_extra
 from kiro_crew.executors import local_auth_executor
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 
@@ -123,10 +123,17 @@ async def api_token_local(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    # A bearer session (``kind=session``) belongs to a client with no cookie and so no
+    # refresh: it gets the lifetime it asked for. A link stays at the session ceiling.
+    ttl_ceiling = (
+        MAX_BEARER_SESSION_TTL_SECS
+        if request.query.get("kind", "") == "session"
+        else MAX_SESSION_TTL_SECS
+    )
     ttl = MAX_SESSION_TTL_SECS
     ttl_param = request.query.get("ttl", "")
     if ttl_param:
-        parsed = parse_duration(ttl_param)
+        parsed = parse_duration(ttl_param, max_secs=ttl_ceiling)
         if parsed:
             ttl = parsed
     state = request.app.get("state")
@@ -181,7 +188,12 @@ async def api_token_local(request: web.Request) -> web.Response:
                 status=403,
             )
         token = generate_token(
-            subject, ttl_seconds=ttl, extra=claims, session=True, register_nonce=False
+            subject,
+            ttl_seconds=ttl,
+            extra=claims,
+            session=True,
+            register_nonce=False,
+            max_ttl_seconds=MAX_BEARER_SESSION_TTL_SECS,
         )
     else:
         token = generate_token(subject, ttl_seconds=ttl, extra=claims)
