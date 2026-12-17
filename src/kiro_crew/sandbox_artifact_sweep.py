@@ -35,7 +35,7 @@ def cleanup_stale_sandbox_profiles(*, data_home: Path, legacy_dir: str | None = 
     """Remove orphan sandbox files from runtime artifact directories and legacy /tmp.
 
     A file is removed when EITHER:
-      - The tagged PID is dead (os.kill probe fails), OR
+      - The tagged PID is dead (``platform_compat.pid_exists`` is False), OR
       - The file mtime is older than _LAUNCHER_MAX_AGE_SECONDS (the launcher
         is consumed exactly once at child exec, so old files are garbage
         regardless of PID liveness — this handles the spawner-PID design
