@@ -73,3 +73,16 @@ def test_open_fence_after_returns_the_opener_line():
     assert open_fence_after("y", "~~~py") == "~~~py"
     assert open_fence_after("~~~\n", "````") == "````"  # a ~~~ line is body here
     assert open_fence_after("````\n", "````") == ""
+
+
+def test_a_fence_indented_under_a_list_item_still_holds_its_code():
+    text = "- Run:\n    ```bash\n    echo **x** [a](http://y)\n    ```\n- **next**"
+    expected = "- Run:\n    ```bash\n    echo **x** [a](http://y)\n    ```\n- *next*"
+    assert to_slack_mrkdwn(text) == expected
+    assert ends_inside_code_fence("- Run:\n\t```bash\n\techo **x**") is True
+
+
+def test_an_indented_fence_carries_across_a_block_cut():
+    first = "- Run:\n    ```bash\n    echo **a**\n"
+    _, second = _converted(first, "    echo **b**\n    ```\n**c**")
+    assert second == "    echo **b**\n    ```\n*c*"

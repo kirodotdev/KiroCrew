@@ -985,6 +985,9 @@ def _fence_flags(text: str, in_code: bool | str) -> tuple[list[bool], str]:
     """
     carried = "```" if in_code is True else (in_code or "")
     source = f"{carried}\n{text}" if carried else text
+    # The reader allows three spaces of indent; a fence under a list item sits deeper.
+    # Slack still draws it as code, so every line is read from its first character.
+    source = "\n".join(line.lstrip() for line in source.split("\n"))
     pairs = list(iter_fence_lines(source))
     if carried:
         pairs = pairs[1:]
