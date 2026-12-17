@@ -71,7 +71,7 @@ a name and a value of at most 2 KiB, and a 2 KiB request line: about 98 KiB of i
 (measured by the second security review: at most about 87 KiB of memory per such
 connection, about 2.8 GiB at a connection cap of 32768). A POST body that is not one JSON-RPC 2.0 message, or that names a
 `type`, is `400`. Any OS user can connect, so the listener caps its connections (half
-the descriptor limit, at least 1024) and bounds header reads (30 s) and idle keep-alive
+the descriptor limit; 1024 where none reads) and bounds header reads (30 s) and idle keep-alive
 (75 s) on the dashboard's hardened runner. A grant ends on revoke or when its runtime
 pid is gone or recycled.
 

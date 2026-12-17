@@ -98,7 +98,7 @@ _SERVE_END_SECS = 5.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
-#: The fewest connections the listener holds at once, whatever the descriptor limit.
+#: The connections the listener holds at once where no descriptor limit can be read.
 _MIN_CONNECTIONS = 1024
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
@@ -1453,12 +1453,14 @@ async def _handle_delete(request: Any) -> Any:
 
 
 def _connection_cap() -> int:
-    """Connections the listener holds at once: half the descriptor limit, at least the floor.
+    """Connections the listener holds at once: half the descriptor limit.
 
     A KAS session holds one event stream per server plus a request or two, so 1000
     sessions with 9 servers each hold about 10000-20000; the gateway raises gatewayd's
     soft limit well past twice that where the hard limit lets it. The other half is
     left for backends and stub connections, so a flood stops here, not at the limit.
+    The floor applies only where no limit reads (``0``: unlimited, Windows, a failed
+    read); a small limit gives half of it, never below 1.
     """
     from kiro_crew import platform_compat
 
@@ -1466,7 +1468,7 @@ def _connection_cap() -> int:
         soft = int(platform_compat.nofile_soft_limit())
     except (OSError, ValueError, TypeError):
         soft = 0
-    return max(_MIN_CONNECTIONS, soft // 2)
+    return max(1, soft // 2) if soft > 0 else _MIN_CONNECTIONS
 
 
 def _cap_connections(server: Any) -> None:

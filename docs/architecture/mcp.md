@@ -3036,7 +3036,8 @@ see the daemon lifecycle spec), and answers `401` then if still no grant admits 
 meet a `401` and the engine would drop that server for the session. A request `_authorized`
 refuses for a reason no grant can cure (an `Origin` header, a wrong `Host`, no bearer) is
 held the same way and still answered `401`: it costs only the wait.
-The listener holds at most half the descriptor limit of connections (at least 1024,
+The listener holds at most half the descriptor limit of connections (1024 where no limit
+can be read; a small limit gives half of it, never below 1;
 `http_front._connection_cap`), runs on
 the dashboard's hardened runner (`dashboard.slowloris`: a request's headers within
 30 s, an idle keep-alive closed after 75 s), reads at most 24 request headers, each
