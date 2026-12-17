@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import WrappedHost, { WrappedBanner, WrappedUsageCard } from './WrappedHost'
+import { WrappedUsageCard } from './WrappedHost'
+import { LazyWrappedHost, WrappedBanner } from './WrappedBanner'
 import { openWrapped, type WrappedData } from './wrappedData'
 import { sendErrorToChat } from '../../utils/errorReport'
 
@@ -60,9 +61,10 @@ vi.mock('../../utils/errorReport', async (orig) => {
 /** A stand-in for the tab `window.open` reserves inside the tap. */
 const fakeTab = () => ({ close: vi.fn(), opener: {} as unknown, location: { href: '' } })
 
+// The host as the shell mounts it: loaded on the first open, which it then shows.
 const renderAll = () => renderWithProviders(
   <>
-    <WrappedHost />
+    <LazyWrappedHost />
     <WrappedBanner />
     <WrappedUsageCard />
   </>,
@@ -112,7 +114,7 @@ describe('Wrapped', () => {
 
   it('reads no totals on a page whose banner was already seen and where Wrapped is closed', async () => {
     localStorage.setItem('kirocrew.wrapped.seen', '2026')
-    const { queryClient } = renderWithProviders(<><WrappedHost /><WrappedBanner /></>)
+    const { queryClient } = renderWithProviders(<><LazyWrappedHost /><WrappedBanner /></>)
     // Flush the mount effects, where a query that is enabled starts its fetch.
     await act(async () => {})
 
@@ -123,7 +125,7 @@ describe('Wrapped', () => {
 
   it('reads the totals once Wrapped is opened on a page whose banner was already seen', async () => {
     localStorage.setItem('kirocrew.wrapped.seen', '2026')
-    renderWithProviders(<><WrappedHost /><WrappedBanner /></>)
+    renderWithProviders(<><LazyWrappedHost /><WrappedBanner /></>)
     await act(async () => { openWrapped({ view: 'story' }) })
 
     expect(await screen.findByRole('dialog')).toHaveTextContent('2026')

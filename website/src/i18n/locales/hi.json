@@ -21267,7 +21267,8 @@
       "toast_failed": "इमेज नहीं बन सकी: {{reason}}",
       "usage_title": "तुम्हारा {{year}} साल की झलक",
       "share_text_plain": "{{productName}} के साथ मेरा {{year}}। अपना क्रू बनाओ: {{url}}",
-      "usage_open": "खोलो"
+      "usage_open": "खोलो",
+      "load_failed": "{{productName}} साल की झलक नहीं खुल सकी।"
     }
   },
   "privacyDisclosure": {

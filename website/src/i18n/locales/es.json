@@ -21779,7 +21779,8 @@
       "toast_failed": "No se pudo crear la imagen: {{reason}}",
       "usage_title": "Tu resumen del año {{year}}",
       "share_text_plain": "Mi {{year}} con {{productName}}. Crea tu propio equipo: {{url}}",
-      "usage_open": "Abrir"
+      "usage_open": "Abrir",
+      "load_failed": "No se pudo abrir {{productName}} Resumen del año."
     }
   },
   "privacyDisclosure": {

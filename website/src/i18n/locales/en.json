@@ -9893,7 +9893,8 @@
       "toast_failed": "Could not make the image: {{reason}}",
       "usage_title": "Your {{year}} Wrapped",
       "share_text_plain": "My {{year}} with {{productName}}. Make your own crew: {{url}}",
-      "usage_open": "Open"
+      "usage_open": "Open",
+      "load_failed": "{{productName}} Wrapped couldn't open."
     }
   },
   "settings": {

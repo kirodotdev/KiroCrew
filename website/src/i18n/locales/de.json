@@ -21267,7 +21267,8 @@
       "toast_failed": "Das Bild konnte nicht erstellt werden: {{reason}}",
       "usage_title": "Dein {{year}} im Rückblick",
       "share_text_plain": "Mein {{year}} mit {{productName}}. Stell deine eigene Crew zusammen: {{url}}",
-      "usage_open": "Öffnen"
+      "usage_open": "Öffnen",
+      "load_failed": "{{productName}} Jahresrückblick konnte nicht geöffnet werden."
     }
   },
   "privacyDisclosure": {

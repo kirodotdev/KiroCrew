@@ -21779,7 +21779,8 @@
       "toast_saved_zip_other": "{{count}} card salvate ({{name}})",
       "toast_site_saved_one": "Salvata. {{site}} aperto: aggiungi l’immagine al tuo post.",
       "toast_site_saved_many": "Salvate. {{site}} aperto: aggiungi le immagini al tuo post.",
-      "toast_site_saved_other": "Salvate. {{site}} aperto: aggiungi le immagini al tuo post."
+      "toast_site_saved_other": "Salvate. {{site}} aperto: aggiungi le immagini al tuo post.",
+      "load_failed": "Impossibile aprire {{productName}} Riepilogo annuale."
     }
   },
   "privacyDisclosure": {
