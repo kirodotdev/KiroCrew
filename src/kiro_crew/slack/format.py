@@ -33,7 +33,12 @@ from kiro_crew.messaging.renderer import (
     chunk_for_transport,
     format_overflow,
 )
-from kiro_crew.messaging.split import FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines, rebalance_fenced_cuts
+from kiro_crew.messaging.split import (
+    FENCE_OPEN,
+    FENCE_OUTSIDE,
+    iter_fence_lines,
+    rebalance_fenced_cuts,
+)
 from kiro_crew.messaging.tables import _MAX_INDENT as _TABLE_MAX_INDENT
 from kiro_crew.messaging.tables import _cells as _table_cells
 from kiro_crew.messaging.tables import (
