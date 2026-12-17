@@ -15,6 +15,7 @@ import sys
 import pytest
 
 from kiro_crew import ledger_wake as lw
+from kiro_crew.testing.wait import default_timeout
 
 CONDUCTOR = "chat-conductor"
 ITEM = "it_abcd1234"
@@ -105,6 +106,11 @@ class TestDeliveredSeqOff:
         env = {k: v for k, v in os.environ.items() if k != "KIROCREW_RUNTIME_FABRIC"}
         env["KIROCREW_HOME"] = str(tmp_path / "home")
         done = subprocess.run(
-            [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
         )
         assert done.returncode == 0, done.stderr
