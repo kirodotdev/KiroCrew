@@ -7716,7 +7716,8 @@ permission-time refusal can reach it. Details: [messaging](messaging.md).
 - `!dashboard` and `/kirocrew dashboard` available to owner and allowed users; link always sent via DM (never in channel)
 - First use: validates `exp` (5-min window), binds IP, marks consumed, sets `mc_token_{port}` cookie with `max_age` from `session_exp`
 - Subsequent requests: validates `session_exp` via cookie
-- `parse_duration()` caps at 20 hours max (MAX_SESSION_TTL_SECS = 72000)
+- `parse_duration()` caps at 20 hours max (MAX_SESSION_TTL_SECS = 72000) unless the caller passes `max_secs`; `generate_token` takes the same ceiling as `max_ttl_seconds`
+- The one raised ceiling is the bearer session `/api/token/local?kind=session` mints for `kirocrew token --bearer --ttl`: `MAX_BEARER_SESSION_TTL_SECS` (9999h, the CLI's own limit). That client keeps no cookie, so no refresh renews it and the `--ttl` it asked for is its lifetime. A link (no `kind=session`) stays at 20 hours
 - Loopback is not exempt: gated requests require a token in both bind modes; internal CLI/MCP callers authenticate via loopback + the `X-Internal-Secret` local secret
 - `token_auth_middleware(local_only)` — single boolean controls all auth behavior
 - **Secure cookie flag via `origin.is_https_request()`**: the `mc_token_<port>` cookie (and the refresh cookie) set `Secure` only when the request is HTTPS — `is_https_request(request)` returns True for a direct HTTPS request, or when `X-Forwarded-Proto: https` is present **and the immediate peer is loopback** (a TLS-terminating tunnel/proxy forwarding into the loopback-bound gateway). Plain-HTTP localhost must NOT set `Secure` or the browser refuses to send the cookie back

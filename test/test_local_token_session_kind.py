@@ -7,6 +7,7 @@ refused as a ``?token=`` link; without the parameter the mint is the link it alw
 
 from __future__ import annotations
 
+import base64
 import json
 from types import SimpleNamespace
 
@@ -61,6 +62,30 @@ async def test_without_the_parameter_the_mint_is_still_a_link(fake_sel, owner_pr
     token = json.loads((await _mint({})).body)["token"]
     assert validate_token(token)[:2] == (True, "owner-1")
     assert validate_token_with_app(token, use_session_exp=True)[2] == LINK_NOT_A_SESSION
+
+
+@pytest.mark.asyncio
+async def test_a_bearer_session_lives_as_long_as_the_ttl_asked_for(fake_sel, owner_process) -> None:
+    """A client that keeps no cookie cannot refresh, so ``--ttl 720h`` must mean 720h."""
+    body = json.loads((await _mint({"kind": "session", "ttl": "720h"})).body)
+    assert body["expires_in"] == 720 * 3600
+    payload = json.loads(base64.urlsafe_b64decode(body["token"].split(".")[0] + "=="))
+    assert payload["session_exp"] - payload["iat"] == 720 * 3600
+    assert validate_token_with_app(body["token"], use_session_exp=True)[:2] == (True, "owner-1")
+
+
+@pytest.mark.asyncio
+async def test_a_link_is_still_capped_at_the_session_ceiling(fake_sel, owner_process) -> None:
+    body = json.loads((await _mint({"ttl": "720h"})).body)
+    assert body["expires_in"] == core_mod.MAX_SESSION_TTL_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_bearer_ttl_past_the_ceiling_is_clamped_not_refused(
+    fake_sel, owner_process
+) -> None:
+    body = json.loads((await _mint({"kind": "session", "ttl": "99999h"})).body)
+    assert body["expires_in"] == 9999 * 3600
 
 
 @pytest.mark.asyncio

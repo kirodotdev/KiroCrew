@@ -451,6 +451,10 @@ _state: TokenStateManager = TokenStateManager(max_concurrent_nonces=MAX_CONCURRE
 LINK_WINDOW_SECS = 300  # 5 minutes
 # Maximum session TTL — cookie cannot exceed this
 MAX_SESSION_TTL_SECS = 20 * 3600  # 20 hours
+# Ceiling for a bearer session the owner mints with ``kirocrew token --bearer --ttl``.
+# That client keeps no cookie, so it has no refresh to renew a 20 hour session: the
+# ttl it asked for is the lifetime it gets, up to the CLI's own ``<=9999h`` limit.
+MAX_BEARER_SESSION_TTL_SECS = 9999 * 3600
 #: Signed on every token this gateway mints: its family reaches what it opens, so
 #: :func:`revoke_token_family` may revoke it. A token without it predates families.
 FAMILY_MARKER_CLAIM = "fam_v"
@@ -525,6 +529,7 @@ def generate_token(
     register_nonce: bool = True,
     session: bool = False,
     iat_floor: float = 0.0,
+    max_ttl_seconds: int = MAX_SESSION_TTL_SECS,
 ) -> str:
     """Return ``base64url(payload).base64url(signature)``.
 
@@ -532,7 +537,8 @@ def generate_token(
     - ``exp``: link click window (5 minutes, clamped to the session TTL so the
       link never authenticates past the session it grants) — URL must be
       opened before this
-    - ``session_exp``: cookie session TTL (capped at 20 hours)
+    - ``session_exp``: cookie session TTL (capped at *max_ttl_seconds*, 20 hours
+      unless the caller raises it)
 
     When *app* is provided, the token payload includes ``"app": app`` so
     downstream middleware can extract the verified app identity.
@@ -562,7 +568,7 @@ def generate_token(
     _evict_expired()
     now = time.time()
     nonce = os.urandom(8).hex()
-    session_ttl = min(ttl_seconds, MAX_SESSION_TTL_SECS)
+    session_ttl = min(ttl_seconds, max_ttl_seconds)
 
     # register_nonce=False: the token will only ever be validated on the COOKIE
     # path (use_session_exp=True), which does not consult the link-nonce set.
@@ -1554,17 +1560,18 @@ async def revoke_all_sessions_async() -> None:
         _state.clear_all()
 
 
-def parse_duration(s: str) -> int | None:
+def parse_duration(s: str, *, max_secs: int = MAX_SESSION_TTL_SECS) -> int | None:
     """Parse ``'<int>h'`` or ``'<int>m'`` into seconds, or *None*.
 
-    Returns *None* for invalid input. Caps at ``MAX_SESSION_TTL_SECS``.
+    Returns *None* for invalid input. Caps at *max_secs*, ``MAX_SESSION_TTL_SECS``
+    unless the caller passes a higher ceiling.
     """
     m = re.fullmatch(r"(\d+)(h|m)", s)
     if not m:
         return None
     value, unit = int(m.group(1)), m.group(2)
     secs = value * 3600 if unit == "h" else value * 60
-    return min(secs, MAX_SESSION_TTL_SECS)
+    return min(secs, max_secs)
 
 
 def _cookie_port_from_host(request: web.Request, fallback: int) -> str:
