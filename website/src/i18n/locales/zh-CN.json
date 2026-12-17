@@ -7290,6 +7290,18 @@
       "conductor_mode_ms_hide_hint": "从此列表中隐藏“{{t}}”",
       "conductor_mode_ms_hidden": "已隐藏：{{n}}",
       "conductor_mode_ms_restore": "重新显示",
+      "conductor_mode_ms_sort_label": "排序里程碑",
+      "conductor_mode_ms_sort_auto": "未完成按开始，已完成按结束",
+      "conductor_mode_ms_sort_started_oldest": "开始时间（最早）",
+      "conductor_mode_ms_sort_started_newest": "开始时间（最新）",
+      "conductor_mode_ms_sort_updated_newest": "更新时间（最新）",
+      "conductor_mode_ms_sort_updated_oldest": "更新时间（最早）",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "搜索里程碑",
+      "conductor_mode_ms_search_placeholder": "搜索里程碑…",
+      "conductor_mode_ms_search_none": "没有匹配的里程碑。",
+      "conductor_mode_ms_search_count": "里程碑 · 显示 {{shown}}/{{total}}",
       "conductor_mode_recap_wait": "{{names}}在等你",
       "conductor_mode_recap_wait_one": "{{names}}在等你",
       "conductor_mode_recap_stuck_one": "{{names}}卡住了",
@@ -11568,7 +11580,6 @@
       "return_to_main_window": "返回主窗口",
       "return_to_split_view": "返回分屏视图",
       "scroll_to_bottom": "滚动到底部",
-      "next_prompt": "下一个提示词",
       "send_failed": "发送失败",
       "mcp_sign_in_message": "登录 {{name}}",
       "send_failed_connection": "发送失败——请检查网络连接后重试。",
@@ -11602,7 +11613,6 @@
       "tool_status_loaded": "本会话已加载",
       "type_to_filter": "输入以筛选…",
       "unknown_error": "未知错误",
-      "upload_failed_check_file_type_and_size_max_50_mb": "上传失败 — 检查文件类型和大小（最大 50 MB）",
       "upload_failed_error": "上传失败：{{error}}",
       "what_can_i_do_for_you": "我能帮你做什么？",
       "worktree_creation_returned_no_path": "创建工作树未返回路径",
@@ -21224,6 +21234,9 @@
       "too_many_pixels": "{{name}} 为 {{width}} × {{height}} 像素，超过了此处转换 HEIC 照片的 {{max}} 百万像素上限。请导出较小的 JPEG，然后改为附加该文件。",
       "convert_failed": "此浏览器无法将 {{name}} 转换为 JPEG。请重新加载页面后重试，或将其导出为 JPEG，然后改为附加该文件。",
       "cannot_fit": "无法将 {{name}} 作为 JPEG 压缩到 {{max}} 以下。请导出较小的 JPEG，然后改为附加该文件。"
+    },
+    "composerUpload": {
+      "unreadable": "请将 {{name}} 另存一份到此设备，然后重新附加。浏览器无法读取该文件，来自其他配置文件或应用的文件，或尚未下载的云端文件可能会这样。"
     },
     "tz": {
       "local_zone_caption": "本地 · {{zone}}"

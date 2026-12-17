@@ -531,6 +531,10 @@ async def load_session(
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
     if self._acp_backend == ACP_BACKEND_KAS:
+        if self._harness.client_meta_settings:
+            # Read once, before the agent batch and the session head are rendered:
+            # their contract follows the value this load states (``contract_jobs_on``).
+            kas_jobs = await kas_jobs_on(self, session_key or "", active_agent)
         kas_extras = await self._kas_custom_agents(
             active_agent,
             # The grant follows the withhold here too -- see create_session().
@@ -635,9 +639,8 @@ async def load_session(
             )
         if self._harness.client_meta_settings:
             # Background jobs, stated on or off on every KAS load: KAS keeps a value
-            # it saved when a load states none (see create_session). Read once: the
-            # queue below follows what the request stated.
-            kas_jobs = await kas_jobs_on(self, session_key or "", active_agent)
+            # it saved when a load states none (see create_session). The queue below
+            # follows what the request stated.
             load_params = with_client_meta_settings(load_params, jobs_settings(kas_jobs))
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.

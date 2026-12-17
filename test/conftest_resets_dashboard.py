@@ -220,6 +220,8 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     store = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
     if store is not None:
         _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
+        # What each session start stated, which the operating contract reads.
+        _floor_monkeypatch.setattr(store, "_STARTED_WITH_JOBS", {})
 
 
 _DASH = "kiro_crew.dashboard."

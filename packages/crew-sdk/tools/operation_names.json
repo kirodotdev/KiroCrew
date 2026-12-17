@@ -51,5 +51,12 @@
   "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval",
   "get_v1_crew_owner_artifacts": "listOwnerArtifacts",
   "get_v1_crew_owner_artifacts_artifact_id_versions": "listOwnerArtifactVersions",
-  "get_v1_crew_owner_artifacts_artifact_id_comments": "listOwnerArtifactComments"
+  "get_v1_crew_owner_artifacts_artifact_id_comments": "listOwnerArtifactComments",
+  "get_v1_crew_owner_bots_slug_goals": "getOwnerBotGoals",
+  "put_v1_crew_owner_bots_slug_goals_long_term": "updateOwnerBotGoal",
+  "delete_v1_crew_owner_bots_slug_goals_items_goal_id": "deleteOwnerBotGoal",
+  "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore": "cancelOwnerBotGoalRemoval",
+  "put_v1_crew_owner_bots_slug_goals_key_results": "updateOwnerBotKeyResults",
+  "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id": "deleteOwnerBotKeyResult",
+  "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore": "cancelOwnerBotKeyResultRemoval"
 }

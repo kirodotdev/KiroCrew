@@ -7290,6 +7290,18 @@
       "conductor_mode_ms_hide_hint": "‘{{t}}’ 이 목록에서 숨기기",
       "conductor_mode_ms_hidden": "숨김: {{n}}",
       "conductor_mode_ms_restore": "다시 표시",
+      "conductor_mode_ms_sort_label": "마일스톤 정렬",
+      "conductor_mode_ms_sort_auto": "진행 중은 시작순, 완료는 종료순",
+      "conductor_mode_ms_sort_started_oldest": "시작일 (오래된순)",
+      "conductor_mode_ms_sort_started_newest": "시작일 (최신순)",
+      "conductor_mode_ms_sort_updated_newest": "업데이트 (최신순)",
+      "conductor_mode_ms_sort_updated_oldest": "업데이트 (오래된순)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "마일스톤 검색",
+      "conductor_mode_ms_search_placeholder": "마일스톤 검색…",
+      "conductor_mode_ms_search_none": "일치하는 마일스톤이 없습니다.",
+      "conductor_mode_ms_search_count": "마일스톤 · {{total}}개 중 {{shown}}개 표시",
       "conductor_mode_recap_wait": "{{names}}이(가) 기다리는 중",
       "conductor_mode_recap_wait_one": "{{names}}이(가) 기다리는 중",
       "conductor_mode_recap_stuck_one": "{{names}} 막힘",
@@ -11568,7 +11580,6 @@
       "return_to_main_window": "기본 창으로 되돌리기",
       "return_to_split_view": "분할 보기로 되돌리기",
       "scroll_to_bottom": "맨 아래로 스크롤",
-      "next_prompt": "다음 프롬프트",
       "send_failed": "전송 실패",
       "mcp_sign_in_message": "{{name}}에 로그인",
       "send_failed_connection": "보내지 못했습니다 — 연결 상태를 확인한 뒤 다시 시도하세요.",
@@ -11602,7 +11613,6 @@
       "tool_status_loaded": "이 세션에서 로드됨",
       "type_to_filter": "입력해서 필터…",
       "unknown_error": "알 수 없는 오류",
-      "upload_failed_check_file_type_and_size_max_50_mb": "업로드에 실패했습니다 — 파일 형식과 크기를 확인하세요 (최대 50 MB)",
       "upload_failed_error": "업로드에 실패했습니다: {{error}}",
       "what_can_i_do_for_you": "무엇을 도와드릴까요?",
       "worktree_creation_returned_no_path": "워크트리 생성 결과에 경로가 없습니다",
@@ -21224,6 +21234,9 @@
       "too_many_pixels": "{{name}}은(는) {{width}} × {{height}}픽셀로, 여기에서 HEIC 사진을 변환할 수 있는 한도인 {{max}}메가픽셀을 넘습니다. 더 작은 JPEG를 내보내 대신 첨부하세요.",
       "convert_failed": "이 브라우저에서 {{name}}을(를) JPEG로 변환하지 못했습니다. 페이지를 새로 고친 뒤 다시 시도하거나, JPEG로 내보낸 뒤 그 파일을 대신 첨부하세요.",
       "cannot_fit": "{{name}}을(를) JPEG로 {{max}} 미만까지 줄이지 못했습니다. 더 작은 JPEG를 내보내 대신 첨부하세요."
+    },
+    "composerUpload": {
+      "unreadable": "{{name}}의 사본을 이 기기에 저장한 뒤 다시 첨부하세요. 브라우저가 파일을 읽지 못했습니다. 다른 프로필이나 앱의 파일, 또는 아직 다운로드되지 않은 클라우드 파일에서 이런 일이 생깁니다."
     },
     "tz": {
       "local_zone_caption": "로컬 · {{zone}}"

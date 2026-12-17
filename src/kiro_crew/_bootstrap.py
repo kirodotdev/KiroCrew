@@ -296,10 +296,16 @@ def _load_healing(load: Callable[[], _T]) -> _T:
         return load()
     except ModuleNotFoundError as exc:
         if not _self_heal(exc.name or str(exc)):
+            # A heal that ran printed dep-sync's own lines first, and a refusal or
+            # the held-script timeout among them names the step that fits its case:
+            # a venv rebuild for a Python floor, a stop before the reinstall while
+            # the console script is held. This line defers to such a step, and
+            # names the reinstall only for a failure that names none.
             print(
                 f"kirocrew: cannot start - {exc}.\n"
                 "Your installed dependencies are older than your checkout. "
-                "Fix with: pip install -e <path to your Kiro Crew checkout>",
+                "Fix with the step a dep-sync line above names; with none named, "
+                "stop the gateway and run: pip install -e <path to your Kiro Crew checkout>",
                 file=sys.stderr,
             )
             raise SystemExit(1) from exc

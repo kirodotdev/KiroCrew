@@ -21,6 +21,7 @@ from body_stream_helpers import attach_body
 
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.handlers import api_cron_update, api_crons_create
+from kiro_crew.mcp_cron_tool_list import _list_tools
 from kiro_crew.validation import (
     CRON_ADD_SCHEMA,
     MAX_CRON_MESSAGE,
@@ -77,6 +78,14 @@ class TestMcpSchemas:
                 {"job_id": "abc123", "message": OVERSIZE_MSG},
                 MCP_CRON_SCHEMAS["cron_update"],
             )
+
+    @pytest.mark.parametrize("tool", ["cron_add", "cron_update"])
+    def test_the_served_message_states_the_cap(self, tool):
+        served = next(t for t in _list_tools() if t["name"] == tool)
+        message = served["inputSchema"]["properties"]["message"]
+        bound = next(s.max_len for s in MCP_CRON_SCHEMAS[tool].fields if s.name == "message")
+        assert message.get("maxLength") == bound == MAX_CRON_MESSAGE
+        assert f"HARD LIMIT: {bound} characters" in message["description"]
 
     def test_other_medium_string_fields_still_reject_at_old_limit(self):
         """Control: the shared MAX_MEDIUM_STRING cap was not raised globally."""

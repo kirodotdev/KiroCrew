@@ -7540,6 +7540,18 @@
       "conductor_mode_ms_hide_hint": "Masquer « {{t}} » de cette liste",
       "conductor_mode_ms_hidden": "Masqués : {{n}}",
       "conductor_mode_ms_restore": "Afficher à nouveau",
+      "conductor_mode_ms_sort_label": "Trier les jalons",
+      "conductor_mode_ms_sort_auto": "Ouverts par début, terminés par fin",
+      "conductor_mode_ms_sort_started_oldest": "Début (plus anciens)",
+      "conductor_mode_ms_sort_started_newest": "Début (plus récents)",
+      "conductor_mode_ms_sort_updated_newest": "Mise à jour (plus récents)",
+      "conductor_mode_ms_sort_updated_oldest": "Mise à jour (plus anciens)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "Rechercher des jalons",
+      "conductor_mode_ms_search_placeholder": "Rechercher des jalons…",
+      "conductor_mode_ms_search_none": "Aucun jalon ne correspond.",
+      "conductor_mode_ms_search_count": "Jalons · {{shown}} sur {{total}} affichés",
       "conductor_mode_recap_wait": "{{names}} t’attendent",
       "conductor_mode_recap_wait_one": "{{names}} t’attend",
       "conductor_mode_recap_stuck_one": "{{names}} est bloqué",
@@ -12094,7 +12106,6 @@
       "return_to_main_window": "Rattacher à la fenêtre principale",
       "return_to_split_view": "Revenir à la vue divisée",
       "scroll_to_bottom": "Aller en bas",
-      "next_prompt": "Prompt suivant",
       "send_failed": "Échec de l’envoi",
       "mcp_sign_in_message": "Se connecter à {{name}}",
       "send_failed_connection": "Envoi impossible — vérifiez votre connexion et réessayez.",
@@ -12128,7 +12139,6 @@
       "tool_status_loaded": "Chargée cette session",
       "type_to_filter": "Tapez pour filtrer…",
       "unknown_error": "erreur inconnue",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Échec du téléversement — vérifie le type et la taille du fichier (max 50 Mo)",
       "upload_failed_error": "Échec du téléversement : {{error}}",
       "what_can_i_do_for_you": "Que puis-je faire pour vous ?",
       "worktree_creation_returned_no_path": "La création du worktree n’a renvoyé aucun chemin",
@@ -22250,6 +22260,9 @@
       "too_many_pixels": "{{name}} fait {{width}} × {{height}} pixels, au-delà de la limite de {{max}} mégapixels pour convertir une photo HEIC ici. Exporte un JPEG plus petit et joins plutôt ce fichier.",
       "convert_failed": "Ce navigateur n'a pas pu convertir {{name}} en JPEG. Recharge la page et réessaie, ou exporte-la en JPEG et joins plutôt ce fichier.",
       "cannot_fit": "Impossible de réduire {{name}} sous {{max}} en JPEG. Exporte un JPEG plus petit et joins plutôt ce fichier."
+    },
+    "composerUpload": {
+      "unreadable": "Enregistre une copie de {{name}} sur cet appareil, puis joins-la à nouveau. Le navigateur n'a pas pu le lire, comme avec un fichier d'un autre profil ou d'une autre app, ou un fichier cloud pas encore téléchargé."
     },
     "tz": {
       "local_zone_caption": "Heure locale · {{zone}}"

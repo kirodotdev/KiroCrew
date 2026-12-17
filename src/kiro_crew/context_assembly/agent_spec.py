@@ -1219,6 +1219,9 @@ def _resolve_agent_prompt(
             lambda: _live_engine_subagents(provider_type, agent, key),
             refresh=session_start,
         ),
+        # Not snapshotted here: the record already holds still between a session's
+        # starts and loads, and a load must change it (``contract_jobs_on``).
+        background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
     )
     # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
@@ -1240,6 +1243,13 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     # No agent named is the default agent, as ``_resolve_agent_prompt`` reads it, so
     # this reading agrees with the session head's, which names it.
     return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
+
+
+def _live_background_jobs(provider_type: str | None, key: str) -> bool:
+    """A live reading of whether *key*'s contract says how background jobs behave."""
+    from kiro_crew.agent_sdk.background_tasks import contract_jobs_on
+
+    return contract_jobs_on(provider_type, key)
 
 
 def _fill_live_bot_name(prompt: str) -> str:
@@ -1267,6 +1277,7 @@ def render_live_contract(
         browser=_live_browser_gate,
         substitute_bot_name=_fill_live_bot_name,
         engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
+        background_jobs=lambda: _live_background_jobs(provider_label, session_key),
     )
 
 
@@ -1280,6 +1291,7 @@ def _render_contract(
     browser: Callable[[], bool],
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
+    background_jobs: Callable[[], bool] = lambda: False,
     member_dispatch_mounted: bool | None = None,
 ) -> str:
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
@@ -1323,6 +1335,10 @@ def _render_contract(
     if _engine.SPAWN_SUB_AGENTS_SENTENCE in agent_prompt:
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
+    # A KAS chat whose session start stated background jobs on: its long calls move to
+    # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
+    if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
+        agent_prompt = _sections.background_jobs_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

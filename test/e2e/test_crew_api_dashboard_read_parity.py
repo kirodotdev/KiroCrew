@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.parse
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any
@@ -375,6 +376,54 @@ def test_the_owner_comments_are_the_dashboards(
     expected = 3 if query == "?exclude_resolved=1" else 4
     assert len(owner["comments"]) == expected, owner
     assert any(c.get("anchor") for c in owner["comments"]), owner
+
+
+@pytest.fixture(scope="module")
+def goals_gateway() -> Iterator[Gateway]:
+    """A gateway of its own for the goal reads: they need no chat turn."""
+    with _booted("minimal") as (handle, _client):
+        yield Gateway(handle)
+
+
+def _goal_targets(gateway: Gateway) -> tuple[str, str, str]:
+    """The /api goals route and its Owner twin for the roster's first Bot, and its name."""
+    slug, name = gateway.owner_bot
+    member = urllib.parse.urlencode({"member": name})
+    quoted = urllib.parse.quote(slug, safe="")
+    return f"/api/members/{quoted}/goals?{member}", f"/v1/crew/owner/bots/{quoted}/goals", name
+
+
+def test_the_owner_goal_record_and_its_readings_are_the_dashboards(
+    goals_gateway: Gateway,
+) -> None:
+    gateway = goals_gateway
+    api, owner, name = _goal_targets(gateway)
+    gateway.bot_goal_record()
+    # A second reading, written as the Goals tab writes it: through the dashboard's cookie.
+    krs = gateway.bot_goal_record()["key_results"]
+    items = [{"id": k["id"], "text": k["text"], "target": k["target"], "current": "7"} for k in krs]
+    wrote = gateway.owner_as_dashboard(
+        "PUT", owner + "/key-results", {"member": name, "items": items}
+    )
+    assert wrote.status == 200, wrote.body
+    legacy, served = _pair(gateway, api, owner + "?" + api.split("?", 1)[1])
+    assert served == legacy
+    assert served["key_results"][0]["current"] == "7"
+    assert [r["value"] for r in served["key_results"][0]["readings"]][-1] == "7"
+
+
+def test_a_goal_the_tab_writes_through_the_owner_route_reads_back_on_api(
+    goals_gateway: Gateway,
+) -> None:
+    gateway = goals_gateway
+    api, owner, name = _goal_targets(gateway)
+    wrote = gateway.owner_as_dashboard(
+        "PUT", owner + "/long-term", {"member": name, "long_term": "Parity goal"}
+    )
+    assert wrote.status == 200, wrote.body
+    body = json.loads(wrote.body)
+    read = json.loads(gateway.owner_as_dashboard("GET", api).body)
+    assert body["goal_id"] in [g["id"] for g in read["goals"] if g["text"] == "Parity goal"]
 
 
 @pytest.mark.parametrize(

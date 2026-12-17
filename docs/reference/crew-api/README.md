@@ -40,7 +40,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
-| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages, paged | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner only | preview |
 | [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
@@ -77,6 +77,13 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore`](owner-bots.md#post-v1crewownerbotssluggoalsitemsgoal_idrestore) | Put back the goal removed last (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}/goals/key-results`](owner-bots.md#put-v1crewownerbotssluggoalskey-results) | Replace a Bot's key results (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}`](owner-bots.md#delete-v1crewownerbotssluggoalskey-resultskr_id) | Remove one of a Bot's key results (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore`](owner-bots.md#post-v1crewownerbotssluggoalskey-resultskr_idrestore) | Put back the key result removed last (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
 | [`POST /v1/crew/owner/grants`](owner-grants.md#post-v1crewownergrants) | Make an entry grant for an app on another machine | Available now: owner only | preview |
 | [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |

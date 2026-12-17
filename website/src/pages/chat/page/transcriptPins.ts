@@ -152,13 +152,8 @@ export function useTranscriptPins({
   // Single chat only: split view draws its sessions as panes, a crew window
   // covers this transcript, and an embedded chat is not the page the keyboard
   // drives.
-  // The next-prompt control above the composer shows on the same condition,
-  // and only while the turn minimap reports it is not drawn (`setTurnRailDrawn`
-  // is the minimap's `onDrawnChange`; no minimap mounted reads false).
-  const turnStepActive = !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot
-  const [turnRailDrawn, setTurnRailDrawn] = useState(false)
   const turnStepAnnouncement = useTurnStepper({
-    active: turnStepActive,
+    active: !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot,
     turns: chatNav.sections,
     windowed: slotHasMore && cursorIsForActiveSlot,
     scrollerRef,
@@ -359,10 +354,21 @@ export function useTranscriptPins({
     // message on the oldest page would be reported unavailable one commit
     // before its row draws. A jump to a message that is not loaded yet
     // decides nothing from the rows: it needs the next older page either way.
-    if (rowsTrailList && indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0) return
+    const targetLoaded = indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0
+    if (rowsTrailList && targetLoaded) return
     // The cursor still describes the chat we left; wait for the switch to settle
     // rather than read its has-more as this chat's.
     if (!cursorIsForActiveSlot) return
+    // Loaded, with the rows caught up, yet no row draws it: the message renders
+    // as nothing here. An older page cannot draw it, so walking on would page
+    // the whole history in only to give the same answer. A bounded page is the
+    // exception: the full transcript has not replaced it yet.
+    if (targetLoaded && !activeViewIsBoundedPage) {
+      pinnedJumpPageLoadsRef.current = 0
+      setPinNotice(notFoundNotice)
+      setPendingPinnedJump(null)
+      return
+    }
     if (!slotHasMore || slotOldestIndex <= 0) {
       pinnedJumpPageLoadsRef.current = 0
       setPinNotice(notFoundNotice)
@@ -471,19 +477,11 @@ export function useTranscriptPins({
   const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
     ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
     : null)
-  // While the pinned card's jump or a search hit's waits for older messages
-  // and their rows, it says so (a far hit can take many pages); the line goes
-  // with the pending jump.
-  const pageWalkShown = !!pendingPinnedJump && (!!pendingPinnedJump.landUnderCard || pendingPinnedJump.origin === 'search')
-  const pinStatus = pinNotice
-    ?? (pageWalkShown ? i18nT('pages.chatPage.loading_earlier_messages') : null)
-    ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
     clearChatPinsError()
-    // Dismissing the loading line ends the jump it describes; other jumps stay pending.
-    setPendingPinnedJump(jump => (jump?.landUnderCard || jump?.origin === 'search' ? null : jump))
   }, [clearChatPinsError])
   // Only the answer times out. A failure stays until the user dismisses it or
   // hands it to the agent — an error that vanishes after eight seconds is the
@@ -498,7 +496,7 @@ export function useTranscriptPins({
   }, [pinStatus, chatPinsError, clearChatPinsError])
 
   return {
-    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, turnStepActive, turnRailDrawn, setTurnRailDrawn, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
+    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   }
 }

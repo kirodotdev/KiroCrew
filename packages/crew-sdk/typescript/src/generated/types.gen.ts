@@ -359,10 +359,10 @@ export type ChatInstance = {
 };
 
 /**
- * One page of a chat's message items. Amendment, 2026-12-15, proposed.
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
  */
 export type ChatItemList = {
-    data: Array<MessageItem>;
+    data: Array<MessageItem | McpCallItem>;
     first_id?: string | null;
     has_more: boolean;
     last_id?: string | null;
@@ -1221,7 +1221,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
  */
 export type McpCallItem = {
     /**
@@ -1523,6 +1523,77 @@ export type OwnerArtifactList = {
 export type OwnerArtifactVersions = {
     slug: string;
     versions: Array<number>;
+};
+
+/**
+ * A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+ */
+export type OwnerBotGoals = {
+    dropped_characters?: Array<string>;
+    goal_id?: string;
+    goals: Array<{
+        [key: string]: unknown;
+    }>;
+    key_results: Array<{
+        [key: string]: unknown;
+    }>;
+    limits: {
+        [key: string]: unknown;
+    };
+    member: string;
+    ok?: boolean;
+    removed_goal: {
+        [key: string]: unknown;
+    } | null;
+    removed_key_result: {
+        [key: string]: unknown;
+    } | null;
+    reports: Array<{
+        [key: string]: unknown;
+    }>;
+    schedules: {
+        [key: string]: unknown;
+    };
+    slug: string;
+    spend?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+/**
+ * The Bot's exact name, as an undo of the Goals tab sends it.
+ */
+export type OwnerGoalMember = {
+    member: string;
+};
+
+/**
+ * One goal's new text (PUT /api/members/{slug}/goals/long-term).
+ */
+export type OwnerGoalWrite = {
+    expected?: string;
+    goal_id?: string;
+    heartbeat_offer?: 'accepted' | 'declined';
+    long_term: string;
+    member: string;
+};
+
+/**
+ * The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+ */
+export type OwnerKeyResultsWrite = {
+    expected?: Array<{
+        target?: string;
+        text?: string;
+    }>;
+    items: Array<{
+        current?: string;
+        goal_ids?: Array<string>;
+        id?: string;
+        target: string;
+        text: string;
+    }>;
+    member: string;
 };
 
 /**
@@ -3251,7 +3322,7 @@ export type ListChatItemsErrors = {
      */
     404: Error;
     /**
-     * 409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue. Read again after chat.turn.completed, or after Retry-After seconds.
+     * 409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the running turn cannot be told apart: a run holds the chat's linked cron session, a turn started or ended during the read, or the row the running turn opened at is not in the transcript. Read again after chat.turn.completed, or after Retry-After seconds.
      */
     409: Error;
     /**
@@ -4201,6 +4272,497 @@ export type ListOwnerBotsResponses = {
 };
 
 export type ListOwnerBotsResponse = ListOwnerBotsResponses[keyof ListOwnerBotsResponses];
+
+export type GetOwnerBotGoalsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals';
+};
+
+export type GetOwnerBotGoalsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerBotGoalsError = GetOwnerBotGoalsErrors[keyof GetOwnerBotGoalsErrors];
+
+export type GetOwnerBotGoalsResponses = {
+    /**
+     * The goal record (goals, key results with their readings, check-in switches, reports)
+     */
+    200: OwnerBotGoals;
+};
+
+export type GetOwnerBotGoalsResponse = GetOwnerBotGoalsResponses[keyof GetOwnerBotGoalsResponses];
+
+export type DeleteOwnerBotGoalData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A goal's id, the id of an entry of goals in the record.
+         */
+        goal_id: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals/items/{goal_id}';
+};
+
+export type DeleteOwnerBotGoalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotGoalError = DeleteOwnerBotGoalErrors[keyof DeleteOwnerBotGoalErrors];
+
+export type DeleteOwnerBotGoalResponses = {
+    /**
+     * The goal record after the removal
+     */
+    200: OwnerBotGoals;
+};
+
+export type DeleteOwnerBotGoalResponse = DeleteOwnerBotGoalResponses[keyof DeleteOwnerBotGoalResponses];
+
+export type CancelOwnerBotGoalRemovalData = {
+    body: OwnerGoalMember;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A goal's id, the id of an entry of goals in the record.
+         */
+        goal_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore';
+};
+
+export type CancelOwnerBotGoalRemovalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * undo_unavailable: the removed item can no longer be put back
+     */
+    410: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelOwnerBotGoalRemovalError = CancelOwnerBotGoalRemovalErrors[keyof CancelOwnerBotGoalRemovalErrors];
+
+export type CancelOwnerBotGoalRemovalResponses = {
+    /**
+     * The goal record after the undo
+     */
+    200: OwnerBotGoals;
+};
+
+export type CancelOwnerBotGoalRemovalResponse = CancelOwnerBotGoalRemovalResponses[keyof CancelOwnerBotGoalRemovalResponses];
+
+export type UpdateOwnerBotKeyResultsData = {
+    body: OwnerKeyResultsWrite;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results';
+};
+
+export type UpdateOwnerBotKeyResultsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotKeyResultsError = UpdateOwnerBotKeyResultsErrors[keyof UpdateOwnerBotKeyResultsErrors];
+
+export type UpdateOwnerBotKeyResultsResponses = {
+    /**
+     * The goal record after the write
+     */
+    200: OwnerBotGoals;
+};
+
+export type UpdateOwnerBotKeyResultsResponse = UpdateOwnerBotKeyResultsResponses[keyof UpdateOwnerBotKeyResultsResponses];
+
+export type DeleteOwnerBotKeyResultData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A key result's id, the id of an entry of key_results in the record.
+         */
+        kr_id: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}';
+};
+
+export type DeleteOwnerBotKeyResultErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotKeyResultError = DeleteOwnerBotKeyResultErrors[keyof DeleteOwnerBotKeyResultErrors];
+
+export type DeleteOwnerBotKeyResultResponses = {
+    /**
+     * The goal record after the removal
+     */
+    200: OwnerBotGoals;
+};
+
+export type DeleteOwnerBotKeyResultResponse = DeleteOwnerBotKeyResultResponses[keyof DeleteOwnerBotKeyResultResponses];
+
+export type CancelOwnerBotKeyResultRemovalData = {
+    body: OwnerGoalMember;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A key result's id, the id of an entry of key_results in the record.
+         */
+        kr_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore';
+};
+
+export type CancelOwnerBotKeyResultRemovalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * undo_unavailable: the removed item can no longer be put back
+     */
+    410: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelOwnerBotKeyResultRemovalError = CancelOwnerBotKeyResultRemovalErrors[keyof CancelOwnerBotKeyResultRemovalErrors];
+
+export type CancelOwnerBotKeyResultRemovalResponses = {
+    /**
+     * The goal record after the undo
+     */
+    200: OwnerBotGoals;
+};
+
+export type CancelOwnerBotKeyResultRemovalResponse = CancelOwnerBotKeyResultRemovalResponses[keyof CancelOwnerBotKeyResultRemovalResponses];
+
+export type UpdateOwnerBotGoalData = {
+    body: OwnerGoalWrite;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/long-term';
+};
+
+export type UpdateOwnerBotGoalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotGoalError = UpdateOwnerBotGoalErrors[keyof UpdateOwnerBotGoalErrors];
+
+export type UpdateOwnerBotGoalResponses = {
+    /**
+     * The goal record after the write
+     */
+    200: OwnerBotGoals;
+};
+
+export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
 
 export type ListOwnerGrantRequestsData = {
     body?: never;

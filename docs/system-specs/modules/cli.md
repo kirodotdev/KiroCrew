@@ -216,6 +216,16 @@ shell startup files. Binary lookup prefers the inherited `PATH`, then
 file; the Homebrew paths are not probed on other platforms. No shell is started,
 and locating mise does not add any directory to the gateway's `PATH`.
 
+Before that, `env_mise._pin_mise_dirs` sets `MISE_DATA_DIR`, `MISE_CONFIG_DIR`
+and `MISE_STATE_DIR` to the values mise derives from the user's home (each `XDG_*`
+fallback honoured), each only when the environment does not already set it, only
+when that data dir has a `shims` folder, and not on Windows. A child that runs with
+another `HOME` then keeps working mise shims: without the pin, mise 2025.x no longer
+sees the shims folder first on `PATH` as its own and a shim (`node`, `npm`,
+`python`) execs itself forever. Such a child shares the user's mise state
+(trusted configs) and global `config.toml`; mise's global config root
+(`~/.tool-versions`, `~/.mise.toml`) still follows its `HOME`.
+
 The selected binary runs `mise env --json` from the user's home with a ten-second
 timeout. Returned string values are merged into the gateway environment for
 later child processes. `KIROCREW_NO_MISE` skips discovery and activation. Missing
@@ -4629,7 +4639,7 @@ through `usage_series.load_rows()` -- the rows the Usage tab's "Spend over time"
 reads -- not the Spend panel's narrower session population. It reads the store
 directly, needs no running gateway, and writes nothing.
 
-`kirocrew usage models` is a second view of the same shards for one question: what sub-agent runs on each model cost and how they ended. `usage_model_outcomes.model_outcomes` folds the rows whose `surface` is `subagent` into one row per canonical model id. A run is the rows of one `slot` on one model, and it ends as its newest row's `stop_reason` classifies through `classify_stop_reason`: clean (`succeeded`), partial (`stalled`, `recovering`, `cancelled`) or error (`failed`); a newest row with no stop reason counts in runs only. With `--by-effort` the fold gives one row per model and reasoning effort (the row's `reasoning_effort` read as `kirocrew usage --by effort` reads it, a blank one printed `(unattributed)` and sorted last within its model), so a conversation continued at another effort is one run per effort, and the JSON rows carry `effort` only with the flag. Each row gives runs, the three endings, credits, credits per clean run (a dash with none; both credit figures are dashes when a model's runs carry zero credits beside a cost, as the report's own cells print dollar billing) and the median of the runs' summed `duration_ms`; the window is the parent's `--days` or `--since` (given before `models`), `--json` works on either side, and the module loads only when the view runs. Clean says how a run's last prompt ended, not whether its result was right.
+`kirocrew usage models` is a second view of the same shards for one question: what sub-agent runs on each model cost and how they ended. `usage_model_outcomes.model_outcomes` folds the rows whose `surface` is `subagent` into one row per canonical model id. A run is the rows of one `slot` on one model, and it ends as its newest row's `stop_reason` classifies through `classify_stop_reason`: clean (`succeeded`), partial (`stalled`, `recovering`, `cancelled`) or error (`failed`); a newest row with no stop reason counts in runs only. With `--by-effort` the fold gives one row per model and reasoning effort (the row's `reasoning_effort` read as `kirocrew usage --by effort` reads it, a blank one printed `(unattributed)` and sorted last within its model), so a conversation continued at another effort is one run per effort, and the JSON rows carry `effort` only with the flag. With `--by-kind` the fold also splits by the row's `task_kind`, the kind of work the spawn named, kept on the row only when it is one of `config.sections.TASK_KINDS` (a spawn that named none and a row written before the stamp read as blank, printed `(unattributed)` and sorted last), and the JSON rows carry `task_kind` only with the flag; the two flags combine and each adds its own column. Each row gives runs, the three endings, credits, credits per clean run (a dash with none; both credit figures are dashes when a model's runs carry zero credits beside a cost, as the report's own cells print dollar billing) and the median of the runs' summed `duration_ms`; the window is the parent's `--days` or `--since` (given before `models`), `--json` works on either side, and the module loads only when the view runs. Clean says how a run's last prompt ended, not whether its result was right.
 
 The window is whole local days ending today: `--days N` (default 7) or `--since
 YYYY-MM-DD` (mutually exclusive; both together exit 2), clamped to `[1, WINDOW_DAYS]`

@@ -23,6 +23,7 @@ Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import unicodedata
 from collections import OrderedDict, deque
@@ -759,6 +760,55 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     return preview_on() and started_turns_on() and is_plain_chat(session_key, agent or "")
 
 
+#: Session key -> whether its KAS session's last start or load stated jobs on
+#: (``kas_background_jobs.kas_jobs_on``), newest last. Bounded: the oldest key goes.
+_STARTED_WITH_JOBS: dict[str, bool] = {}
+_STARTED_WITH_JOBS_CAP = 1024
+_STARTED_WITH_JOBS_LOCK = threading.Lock()
+
+
+def record_session_jobs(session_key: str, on: bool) -> None:
+    """Record what the KAS session start for *session_key* stated; no key, nothing."""
+    if not session_key:
+        return
+    with _STARTED_WITH_JOBS_LOCK:
+        _STARTED_WITH_JOBS.pop(session_key, None)
+        if len(_STARTED_WITH_JOBS) >= _STARTED_WITH_JOBS_CAP:
+            _STARTED_WITH_JOBS.pop(next(iter(_STARTED_WITH_JOBS)), None)
+        _STARTED_WITH_JOBS[session_key] = on is True
+
+
+def session_jobs_record(session_key: str) -> bool | None:
+    """What :func:`record_session_jobs` holds for *session_key*; None when nothing."""
+    with _STARTED_WITH_JOBS_LOCK:
+        return _STARTED_WITH_JOBS.get(session_key)
+
+
+def restore_session_jobs(session_key: str, value: bool | None) -> None:
+    """Put back *value* (from :func:`session_jobs_record`) for a start that was not applied."""
+    if value is None:
+        with _STARTED_WITH_JOBS_LOCK:
+            _STARTED_WITH_JOBS.pop(session_key, None)
+        return
+    record_session_jobs(session_key, value)
+
+
+def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
+    """Whether a session's operating contract says how background jobs behave.
+
+    Only a KAS chat whose session start stated jobs on, the whole gate included (the
+    preview, ``agent.agent_started_turns``, a plain chat, the engine floor and its
+    ``initialize`` answer). A session not started yet, or started with jobs off,
+    keeps today's contract.
+    """
+    from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
+
+    if provider_label != PROVIDER_LABEL_KAS or not session_key:
+        return False
+    with _STARTED_WITH_JOBS_LOCK:
+        return _STARTED_WITH_JOBS.get(session_key) is True
+
+
 __all__ = [
     "CREW_STOP_REASONS",
     "JOB_CLIENT_METHODS",
@@ -772,6 +822,7 @@ __all__ = [
     "provider_engine_has_jobs",
     "provider_jobs_on",
     "chat_gets_jobs",
+    "contract_jobs_on",
     "jobs_need_cold_start",
     "JobCallError",
     "provider_session",

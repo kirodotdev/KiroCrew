@@ -1254,7 +1254,9 @@ take the hold in `cli.main` after argument parsing.
   waiter waits out the download) and then the hand-off (`helper_pid`: the waiter
   prints that the installer took over and exits 0, matching the record by pid or by
   a write after it began), starts a detached PowerShell helper from an
-  `-EncodedCommand`, and exits before any listener binds. The helper waits for that
+  `-EncodedCommand`, checks after `HELPER_CONFIRM_SECS` (2 s) that the helper's pid is
+  still running (a helper gone by then ends the arm with that error and this start
+  goes on with the version it has), and exits before any listener binds. The helper waits for that
   process and then for every process running from the install directory (300 s
   bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
   Administrators and this account, verifies the copy again (digest, signature,

@@ -1069,7 +1069,7 @@ async def _get_or_create_impl(
         # A pooled process cannot acquire this session's masks after its spawn.
         pool_decision = "bypass_session_masks"
     elif owner._cfg.agent.acp_backend == ACP_BACKEND_CLAUDE and await asyncio.to_thread(
-        _claude_spawn_ask_needs_cold_start, owner, key, agent
+        _claude_spawn_ask_needs_cold_start, owner, key, agent, owning_app
     ):
         # A pooled claude process asked the spawn policy for no session; this one's
         # profile adds the sub-agent asks, which only a session/new built for it carries.
@@ -1100,6 +1100,9 @@ async def _get_or_create_impl(
     starting_pid: int | None = None
     if pooled is not None:
         provider = pooled
+        # A pooled session started for no key, so it stated jobs off: this key's
+        # contract must not keep an earlier session's jobs text.
+        background_tasks.record_session_jobs(key, False)
         launch_pin = False
         # A warm-pool claim owns a LIVE process from this line on -- the pool
         # path's spawn door. Marked exactly like a cold start past its
@@ -1113,6 +1116,8 @@ async def _get_or_create_impl(
             cast(Any, provider).member_context = member_context
             # Trusted: the caller's slot app, never transcript metadata.
             cast(Any, provider).owning_app = owning_app
+            # A session the claimed process starts again asks this app's profile too.
+            cast(Any, provider).client._governance_app = owning_app
         try:
             if self._deps.is_acp_provider(provider):
                 claim_kwarg = extra_factory_kwargs.get("crew_agent")
