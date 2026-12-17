@@ -360,11 +360,15 @@ async def _alert_cron_failure(
     recorded run, as a told one is.
     """
     try:
+        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
+        if denied:
+            # A fire-time denial stops the run before it starts: logged at
+            # WARNING, the gateway's default level, silent job or not.
+            logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
         if job.silent and not awaiting_sign_in:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
-        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
