@@ -478,6 +478,7 @@ _HANDOVER_EXECS = {
     "src/kiro_crew/_process_group_supervisor.py::_ps_group_members": "a forked child becomes ps",
     "src/kiro_crew/_process_group_supervisor.py::main": "the forked child becomes the supervised program",
     "src/kiro_crew/_spawn_exec_shim.py::main": "a spawn shim becoming the program its parent started",
+    "src/kiro_crew/_spawn_exec_shim.py::_start_group_anchor": "a group anchor becomes cat, reading a pipe",
     "src/kiro_crew/apps/deps_boot.py::main": "a native app executable its parent started",
     "src/kiro_crew/cli_server.py::_logs_cmd": "kirocrew logs becomes journalctl, sudo or tail",
     "src/kiro_crew/kas_env_shim.py::main": "a launch shim becoming the agent engine",
