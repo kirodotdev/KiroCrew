@@ -165,6 +165,24 @@ async def test_a_private_run_transcript_still_blocks_the_write(home, mode):
 
 
 @pytest.mark.asyncio
+async def test_an_unreadable_run_header_fails_closed(home):
+    """A run transcript whose first line is not a metadata record gives no mode: refused."""
+    key = _stateless_run_key()
+    sess_dir = home / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    (sess_dir / f"{transcript_stem(key)}.jsonl").write_text("not json\n", encoding="utf-8")
+    state = _make_state(home)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/lessons",
+            json={"rule": "x", "category": "knowledge"},
+            headers={"X-Session-Key": key},
+        )
+        assert resp.status == 403, await resp.text()
+        assert (await resp.json())["code"] == "restricted_session"
+
+
+@pytest.mark.asyncio
 async def test_path_characters_in_the_run_segment_never_leave_sessions(home):
     """The full-key stem folds separators; a file at the naive target never answers."""
     sess_dir = home / "sessions"
