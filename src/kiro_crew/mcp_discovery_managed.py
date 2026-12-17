@@ -241,8 +241,10 @@ def managed_tool_names_for_policy(name: str) -> list[str] | None:
 
                 if runtime_fabric_on():
                     live = _managed_tools_in_process(name)
-                    if live is None:  # unreadable: withhold the server, never main's list
-                        return None
+                    if live is None:  # unreadable: keep the one name only the live listing adds
+                        from kiro_crew.fabric_fields import FABRIC_TOOLS  # noqa: PLC0415 -- on only
+
+                        live = sorted(FABRIC_TOOLS) if name == "kirocrew-dashboard" else []
                     names += [n for n in live if n not in names]
                 return names
             return None
