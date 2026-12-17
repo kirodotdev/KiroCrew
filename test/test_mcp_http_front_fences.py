@@ -118,18 +118,44 @@ async def test_a_connection_past_the_cap_is_closed_at_once(front, monkeypatch):
     reader, writer = await _raw(port, b"")
     try:
         assert await finished(reader.read(), "the server's close") == b""
+        held_reader, held_writer = held[0]
+        held_writer.write(b"GET /mcp/kirocrew-core HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        await held_writer.drain()
+        status = await finished(held_reader.readline(), "the held connection's answer")
+        assert status.startswith(b"HTTP/1.1 401")
     finally:
         writer.close()
         for _, w in held:
             w.close()
 
 
-def test_the_cap_holds_a_thousand_sessions_of_the_person(monkeypatch):
+@pytest.mark.parametrize(
+    ("limit", "cap"),
+    [
+        (65536, 32768),  # a thousand sessions of the person fit in half
+        (1024, 512),  # the old floor was the whole table
+        (256, 128),
+        (1, 1),  # never 0: a 0 cap would close every connection
+        (0, http_front._MIN_CONNECTIONS),  # unlimited (RLIM_INFINITY), Windows, a failed read
+        (-5, http_front._MIN_CONNECTIONS),
+    ],
+)
+def test_the_cap_is_half_the_descriptor_limit_and_the_floor_only_without_one(
+    monkeypatch, limit, cap
+):
     from kiro_crew import platform_compat
 
-    monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 65536)
-    assert http_front._connection_cap() == 32768
-    monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 256)
+    monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: limit)
+    assert http_front._connection_cap() == cap
+
+
+def test_the_cap_with_an_unreadable_limit_is_the_floor(monkeypatch):
+    from kiro_crew import platform_compat
+
+    def _raises() -> int:
+        raise OSError("no limit")
+
+    monkeypatch.setattr(platform_compat, "nofile_soft_limit", _raises)
     assert http_front._connection_cap() == http_front._MIN_CONNECTIONS
 
 
