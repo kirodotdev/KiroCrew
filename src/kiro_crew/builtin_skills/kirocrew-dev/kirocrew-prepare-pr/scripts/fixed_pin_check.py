@@ -15,10 +15,11 @@ frontend test counts only by file name; a test that exercises the module another
 is reported unpinned and the disposition says why. Upgrade when a per-test coverage
 map exists.
 
-Usage:  python3 fixed_pin_check.py --disposition-file FILE [--github OWNER/REPO]
+Usage:  python3 fixed_pin_check.py --disposition-file FILE [--github OWNER/REPO [--pr N]]
 Without --github, git runs in the current directory, which must hold the judged head
 and the fix sha. With it, the two commits are read through the GitHub API with gh
-(compare, tree and contents), so the disposition workflow never fetches PR code.
+(compare, the PR's file list and contents), so the disposition workflow never fetches
+PR code.
 Exit:   0 pinned, or nothing to check | 3 fixed but not pinned | 2 environment error
 """
 
@@ -91,13 +92,8 @@ def reaches(flagged, test_path, test_text):
     return dotted in _green_age.imported_modules(test_text, test_path)
 
 
-def fixed_findings(body, contract, candidates):
-    """(judged head, fix sha, [flagged path, ...]) for a `fixed in` disposition, else None.
-
-    A finding's span is ``span_hash(path, "<reviewer>/BLOCKING")``, so the flagged
-    path is recovered by hashing ``candidates`` (the paths at the fix sha) rather
-    than by reading the lane's comment, which the lane rewrites on every head.
-    """
+def parse_fix(body, contract):
+    """(judged head, fix sha, spans, reviewers) for a `fixed in` disposition, else None."""
     record = contract.parse_disposition_record({"body": body})
     if not record or record.get("malformed") or not record["head"]:
         return None
@@ -106,90 +102,144 @@ def fixed_findings(body, contract, candidates):
     m = FIX_SHA_RE.search(body)
     if not m:
         return None
-    spans = set(record["spans"])
     reviewers = contract.disposition_reviewer_names(
         record["target"], dict(contract.DEFAULT_MARKER_BINDINGS)
     )
-    paths = sorted(
+    return record["head"], m.group(1), set(record["spans"]), reviewers
+
+
+def flagged_paths(candidates, spans, reviewers, contract):
+    """The ``candidates`` whose ``span_hash(path, "<reviewer>/BLOCKING")`` is a claimed span.
+
+    A span is a hash of the path, so the flagged path is recovered by hashing paths
+    rather than by reading the lane's comment, which the lane rewrites on every head.
+    """
+    return sorted(
         p
-        for p in candidates(m.group(1))
+        for p in set(candidates)
         if any(contract.span_hash(p, "{}/BLOCKING".format(r)) in spans for r in reviewers)
     )
-    return record["head"], m.group(1), paths
 
 
 def _run(args):
     done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return done.returncode, done.stdout
+    return done.returncode, done.stdout, done.stderr
 
 
 class GitRepo:
     """The two commits, read from the git repository in the current directory."""
 
     def _git(self, *args):
-        return _run(["git", "-c", "core.quotePath=false", *args])
+        rc, out, _err = _run(["git", "-c", "core.quotePath=false", *args])
+        return rc, out
 
-    def tree(self, sha):
-        rc, out = self._git("ls-tree", "-r", "-z", "--name-only", sha)
+    def _paths(self, *args):
+        rc, out = self._git(*args)
         if rc != 0:
-            raise RuntimeError("git ls-tree {} failed; fetch the fix commit first".format(sha))
+            raise RuntimeError("git {} failed; fetch both commits first".format(args[0]))
         return [p for p in out.split("\0") if p]
+
+    def candidates(self, head, fix):
+        """Every path at the judged head or the fix: a flagged file may be deleted or renamed."""
+        return self._paths("ls-tree", "-r", "-z", "--name-only", head) + self._paths(
+            "ls-tree", "-r", "-z", "--name-only", fix
+        )
 
     def added_or_modified(self, head, fix):
-        rc, out = self._git(
+        return self._paths(
             "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", head, fix
         )
-        if rc != 0:
-            raise RuntimeError("git diff {}..{} failed; fetch both commits first".format(head, fix))
-        return [p for p in out.split("\0") if p]
 
     def text(self, sha, path):
         rc, out = self._git("show", "{}:{}".format(sha, path))
-        return out if rc == 0 else ""
+        if rc != 0:
+            raise RuntimeError("git show {}:{} failed".format(sha, path))
+        return out
 
 
 class GitHubRepo:
-    """The two commits, read through the GitHub API, so no PR code is fetched."""
+    """The two commits, read through the GitHub API, so no PR code is fetched.
 
-    def __init__(self, repo):
+    No call lists a whole tree: this repository's recursive tree is over the API's
+    7 MB limit, so GitHub truncates it.
+    """
+
+    def __init__(self, repo, pr=""):
         self.repo = repo
+        self.pr = pr
 
-    def _api(self, route):
-        rc, out = _run(["gh", "api", "repos/{}/{}".format(self.repo, route)])
+    def _api(self, route, paginate=False):
+        args = [
+            "gh",
+            "api",
+            *(["--paginate"] if paginate else []),
+            "repos/{}/{}".format(self.repo, route),
+        ]
+        rc, out, err = _run(args)
         if rc != 0:
+            if "HTTP 404" in err:
+                return None
             raise RuntimeError("gh api {} failed".format(route))
-        return json.loads(out)
+        return json.loads(out) if not paginate else [x for page in _pages(out) for x in page]
 
-    def _blobs(self, sha):
-        data = self._api("git/trees/{}?recursive=1".format(sha))
-        if data.get("truncated"):
-            raise RuntimeError("the tree of {} is too large to read through the API".format(sha))
-        return {e["path"]: e["sha"] for e in data.get("tree", []) if e.get("type") == "blob"}
+    def _compare(self, head, fix):
+        # shortcut: compare lists at most 300 files; past that, flagged paths and
+        # tests beyond the cap are not seen. Upgrade to per-commit reads if a fix
+        # range that large appears.
+        data = self._api("compare/{}...{}".format(head, fix))
+        if data is None:
+            raise RuntimeError("cannot compare {} and {}".format(head, fix))
+        return data.get("files", [])
 
-    def tree(self, sha):
-        return sorted(self._blobs(sha))
+    def candidates(self, head, fix):
+        """The paths the PR and the fix range touch, renamed-from names included."""
+        files = self._compare(head, fix)
+        if self.pr:
+            files = files + (
+                self._api("pulls/{}/files?per_page=100".format(self.pr), paginate=True) or []
+            )
+        return [n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n]
+
+    def _blob(self, sha, path):
+        data = self._api("contents/{}?ref={}".format(quote(path), sha))
+        return None if data is None else data.get("sha")
 
     def added_or_modified(self, head, fix):
-        # The two trees compared blob by blob, as `git diff head fix` does. The
-        # compare API diffs from the merge base instead, which after a rebase
-        # counts the branch's own older tests as added.
-        before, after = self._blobs(head), self._blobs(fix)
-        return sorted(p for p, blob in after.items() if before.get(p) != blob)
+        # The compare API diffs from the merge base, so after a rebase it lists the
+        # branch's own older files too; each test it names is checked blob by blob
+        # against the judged head, as `git diff head fix` would.
+        named = [
+            f["filename"]
+            for f in self._compare(head, fix)
+            if f.get("status") in ("added", "modified", "renamed", "copied")
+        ]
+        return [p for p in named if not is_test(p) or self._blob(fix, p) != self._blob(head, p)]
 
     def text(self, sha, path):
-        try:
-            data = self._api("contents/{}?ref={}".format(quote(path), sha))
-        except RuntimeError:
-            return ""
+        data = self._api("contents/{}?ref={}".format(quote(path), sha))
+        if data is None:
+            raise RuntimeError("{} is missing at {}".format(path, sha))
         return base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
+
+
+def _pages(out):
+    """``gh api --paginate`` prints one JSON array per page back to back."""
+    decoder = json.JSONDecoder()
+    pos, pages = 0, []
+    text = out.strip()
+    while pos < len(text):
+        page, pos = decoder.raw_decode(text, pos)
+        pages.append(page)
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    return pages
 
 
 def unpinned(repo, head, fix, paths):
     """The flagged paths no test added or edited in ``head..fix`` reaches.
 
-    A deleted test pins nothing, so only added and modified files count.
-    shortcut: a tree diff, so a rebase between head and fix also counts main's test
-    changes; upgrade to the PR's own commits if that admits false passes.
+    A deleted test pins nothing, so only added and modified files count. A test
+    that cannot be read raises, so a read failure is never reported as a missing test.
     """
     tests = [p for p in repo.added_or_modified(head, fix) if is_test(p)]
     texts = {t: repo.text(fix, t) for t in tests}
@@ -204,13 +254,18 @@ def main(argv):
     with open(args["--disposition-file"], encoding="utf-8") as fh:
         body = fh.read()
     contract = _load_sibling("_review_contract.py")
-    repo = GitHubRepo(args["--github"]) if "--github" in args else GitRepo()
+    repo: GitRepo | GitHubRepo = (
+        GitHubRepo(args["--github"], args.get("--pr", "")) if "--github" in args else GitRepo()
+    )
     try:
-        found = fixed_findings(body, contract, repo.tree)
-        if not found or not found[2]:
+        fix_record = parse_fix(body, contract)
+        paths = []
+        if fix_record:
+            head, fix, spans, reviewers = fix_record
+            paths = flagged_paths(repo.candidates(head, fix), spans, reviewers, contract)
+        if not paths:
             print("No file-level BLOCKING finding marked fixed: nothing to check.")
             return 0
-        head, fix, paths = found
         missing = unpinned(repo, head, fix, paths)
     except (RuntimeError, ValueError) as exc:
         print("fixed_pin_check: {}".format(exc), file=sys.stderr)

@@ -249,7 +249,7 @@ jobs:
           # exit 3 is the finding, so it is captured, never left to abort the step.
           script=src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/fixed_pin_check.py
           rc=0
-          out="$(python3 "$script" --disposition-file "$body" --github "$REPO")" || rc=$?
+          out="$(python3 "$script" --disposition-file "$body" --github "$REPO" --pr "$PR_NUMBER")" || rc=$?
           printf '%s\n' "$out"
           if [ "$rc" -eq 2 ]; then
             echo "::notice::The pin check could not run (see above); this is a read failure, not a finding."

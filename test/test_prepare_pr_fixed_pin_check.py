@@ -91,34 +91,40 @@ def _span(path: str) -> str:
     return contract.span_hash(path, "gpt/BLOCKING")
 
 
-def _tree(_sha: str) -> list[str]:
-    return [FLAGGED, "src/kiro_crew/other.py", "test/test_other.py"]
+CANDIDATES = [FLAGGED, "src/kiro_crew/other.py", "test/test_other.py"]
+
+
+def _found(body: str):
+    parsed = mod.parse_fix(body, contract)
+    if parsed is None:
+        return None
+    head, fix, spans, reviewers = parsed
+    return head, fix, mod.flagged_paths(CANDIDATES, spans, reviewers, contract)
 
 
 def test_a_fixed_disposition_names_its_flagged_path() -> None:
     head = "a" * 40
     body = _disposition(head, _span(FLAGGED), "fixed in bbbbbbbbbbbb: stop on cancel")
-    found = mod.fixed_findings(body, contract, _tree)
-    assert found == (head, "bbbbbbbbbbbb", [FLAGGED])
+    assert _found(body) == (head, "bbbbbbbbbbbb", [FLAGGED])
 
 
 def test_an_opus_span_maps_through_its_own_reviewer_name() -> None:
     head = "a" * 40
     span = contract.span_hash(FLAGGED, "opus/BLOCKING")
     body = _disposition(head, span, "fixed in bbbbbbbbbbbb: x").replace("target=gpt", "target=opus")
-    assert mod.fixed_findings(body, contract, _tree) == (head, "bbbbbbbbbbbb", [FLAGGED])
+    assert _found(body) == (head, "bbbbbbbbbbbb", [FLAGGED])
 
 
 def test_an_outcome_prefixed_fix_is_in_scope() -> None:
     head = "a" * 40
     body = _disposition(head, _span(FLAGGED), "Outcome: fixed in bbbbbbbbbbbb: stop on cancel")
-    assert mod.fixed_findings(body, contract, _tree) == (head, "bbbbbbbbbbbb", [FLAGGED])
+    assert _found(body) == (head, "bbbbbbbbbbbb", [FLAGGED])
 
 
 def test_a_rebuttal_is_out_of_scope() -> None:
     head = "a" * 40
     body = _disposition(head, _span(FLAGGED), "Rebutted: the loop stops on cancel already")
-    assert mod.fixed_findings(body, contract, _tree) is None
+    assert _found(body) is None
 
 
 # ------------------------------------------------------------ end to end
@@ -166,7 +172,12 @@ def _commit(repo: Path, files: dict[str, str], msg: str) -> str:
 
 
 def _run(
-    tmp_path: Path, monkeypatch, capsys, with_test: bool, delete_test: bool = False
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    with_test: bool,
+    delete_test: bool = False,
+    delete_module: bool = False,
 ) -> tuple[int, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -179,6 +190,9 @@ def _run(
         files["test/test_monitor_stop.py"] = "from kiro_crew.monitoring.watch_loop import x\n"
     if delete_test:
         _git(repo, "rm", "-q", "test/test_watch_loop.py")
+    if delete_module:
+        _git(repo, "rm", "-q", FLAGGED)
+        files = {"src/kiro_crew/monitoring/loop.py": "x = 2\n"}
     fix = _commit(repo, files, "fix")
     disposition = tmp_path / "disposition.md"
     disposition.write_text(
@@ -204,6 +218,14 @@ def test_deleting_the_modules_test_does_not_pin_it(tmp_path: Path, monkeypatch, 
     assert rc == mod.NOT_PINNED, out
 
 
+def test_a_fix_that_deletes_the_flagged_module_is_still_checked(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    rc, out = _run(tmp_path, monkeypatch, capsys, with_test=False, delete_module=True)
+    assert rc == mod.NOT_PINNED, out
+    assert f"FIXED BUT NOT PINNED: {FLAGGED}" in out
+
+
 def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path, monkeypatch, capsys) -> None:
     rc, out = _run(tmp_path, monkeypatch, capsys, with_test=True)
     assert rc == 0, out
@@ -213,43 +235,68 @@ def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path, monkeypatch, 
 # ------------------------------------------------------------ GitHub API backend
 
 
-def _fake_trees(trees: dict, text: bytes, calls: list):
-    def fake_run(args: list[str]) -> tuple[int, str]:
+def _fake_api(files: list, blobs: dict, text: bytes, calls: list, fail_contents: bool = False):
+    """A `gh api` stand-in: compare lists ``files``; contents serves ``blobs[(ref, path)]``."""
+
+    def fake_run(args: list[str]) -> tuple[int, str, str]:
         calls.append(args)
         route = args[-1]
-        if "/git/trees/" in route:
-            sha = route.split("/git/trees/")[1].split("?")[0]
-            tree = [{"path": p, "sha": b, "type": "blob"} for p, b in trees[sha].items()]
-            return 0, json.dumps({"tree": tree, "truncated": False})
+        if "/compare/" in route:
+            return 0, json.dumps({"files": files}), ""
+        if "/pulls/" in route:
+            return 0, json.dumps([]), ""
         if "/contents/" in route:
-            return 0, json.dumps({"content": base64.b64encode(text).decode()})
-        return 1, ""
+            if fail_contents:
+                return 1, "", "gh: HTTP 503"
+            path, ref = route.split("/contents/")[1].split("?ref=")
+            blob = blobs.get((ref, path))
+            if blob is None:
+                return 1, "", "gh: Not Found (HTTP 404)"
+            return 0, json.dumps({"sha": blob, "content": base64.b64encode(text).decode()}), ""
+        return 1, "", "unexpected"
 
     return fake_run
 
 
-def test_the_api_backend_diffs_the_two_trees_blob_by_blob(monkeypatch) -> None:
+def test_the_api_backend_never_lists_a_whole_tree(monkeypatch) -> None:
     calls: list[list[str]] = []
-    trees = {
-        "h": {FLAGGED: "1", "test/test_watch_loop.py": "t1", "test/test_gone.py": "t0"},
-        "f": {FLAGGED: "2", "test/test_watch_loop.py": "t1", "test/test_monitor_stop.py": "t2"},
-    }
+    files = [
+        {"filename": FLAGGED, "status": "modified"},
+        {"filename": "test/test_monitor_stop.py", "status": "added"},
+        {"filename": "test/test_gone.py", "status": "removed"},
+    ]
+    blobs = {("f", "test/test_monitor_stop.py"): "t2"}
     text = b"from kiro_crew.monitoring.watch_loop import x\n"
-    monkeypatch.setattr(mod, "_run", _fake_trees(trees, text, calls))
-    repo = mod.GitHubRepo("o/r")
-    assert repo.added_or_modified("h", "f") == [FLAGGED, "test/test_monitor_stop.py"]
+    monkeypatch.setattr(mod, "_run", _fake_api(files, blobs, text, calls))
+    repo = mod.GitHubRepo("o/r", "7")
+    assert FLAGGED in repo.candidates("h", "f")
     assert mod.unpinned(repo, "h", "f", [FLAGGED]) == []
     assert all(c[:2] == ["gh", "api"] for c in calls)
-    assert not any("/compare/" in c[-1] for c in calls)
+    assert not any("/git/trees/" in c[-1] for c in calls)
 
 
 def test_an_unchanged_branch_test_does_not_pin_a_rebased_fix(monkeypatch) -> None:
-    trees = {
-        "h": {FLAGGED: "1", "test/test_watch_loop.py": "t1"},
-        "f": {FLAGGED: "2", "test/test_watch_loop.py": "t1"},
-    }
-    monkeypatch.setattr(mod, "_run", _fake_trees(trees, b"", []))
+    # After a rebase, compare (from the merge base) lists the branch's own old test.
+    files = [
+        {"filename": FLAGGED, "status": "modified"},
+        {"filename": "test/test_watch_loop.py", "status": "added"},
+    ]
+    blobs = {("h", "test/test_watch_loop.py"): "t1", ("f", "test/test_watch_loop.py"): "t1"}
+    monkeypatch.setattr(mod, "_run", _fake_api(files, blobs, b"", []))
     assert mod.unpinned(mod.GitHubRepo("o/r"), "h", "f", [FLAGGED]) == [FLAGGED]
+
+
+def test_a_renamed_flagged_module_is_a_candidate(monkeypatch) -> None:
+    files = [{"filename": "src/kiro_crew/x.py", "previous_filename": FLAGGED, "status": "renamed"}]
+    monkeypatch.setattr(mod, "_run", _fake_api(files, {}, b"", []))
+    assert FLAGGED in mod.GitHubRepo("o/r").candidates("h", "f")
+
+
+def test_a_read_failure_is_an_environment_error_not_a_finding(monkeypatch) -> None:
+    files = [{"filename": "test/test_monitor_stop.py", "status": "added"}]
+    monkeypatch.setattr(mod, "_run", _fake_api(files, {}, b"", [], fail_contents=True))
+    with pytest.raises(RuntimeError):
+        mod.unpinned(mod.GitHubRepo("o/r"), "h", "f", [FLAGGED])
 
 
 # ------------------------------------------------------------ wiring
@@ -262,7 +309,7 @@ def test_the_workflow_runs_the_check_on_fixed_dispositions_without_an_expression
     run = "\n".join(s.get("run", "") for s in job["steps"])
     assert "fixed_pin_check.py" in run and "issues/comments/$COMMENT_ID" in run
     # The PR's commits are read through the API, never fetched into this job.
-    assert '--github "$REPO"' in run and "git fetch" not in run
+    assert '--github "$REPO" --pr "$PR_NUMBER"' in run and "git fetch" not in run
     # Exit 3 is the finding: the runner's `bash -e` must not abort before the reply.
     assert "|| rc=$?" in run
     assert "<!-- fixed-pin-check -->" in run
