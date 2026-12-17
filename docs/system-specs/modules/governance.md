@@ -1659,9 +1659,10 @@ table's `use_subagent` row). A request with no target cannot be checked against 
 `agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
 with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
 `allow: ["*"]` included, it is permitted as before. Claude Code asks about no sub-agent call
-by itself, so while the policy, or the profile the session's key and agent resolve to when it
-starts, would refuse such a request, a claude session's settings carry an `ask` rule for
-`Agent` and `Task` that brings the call to the gate (claude-code-provider.md).
+by itself, so while the policy, or the profile the session's key and agent resolve to with or
+without the app that owns the session, would refuse such a request when it starts, a claude
+session's settings carry an `ask` rule for `Agent` and `Task` that brings the call to the gate
+(claude-code-provider.md).
 
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does

@@ -226,7 +226,9 @@ spawn policy would refuse the session a sub-agent that names no agent
 (`acp/claude_spawn_asks.py`): Claude Code asks about no
 sub-agent call by itself, so the gate's spawn check (governance.md) sees one only
 through that rule. The seed asks the policy alone, so sessions in one folder still
-share it; the envelope also asks the profile its session key and agent resolve to, and
+share it; the envelope also asks the profile its session key and agent resolve to and,
+for a session an app owns, the one the gate resolves with that app (either refusing adds
+the rules), and
 a chat whose profile adds the rules skips the warm pool (`bypass_spawn_policy`), whose
 processes built theirs for no session. Otherwise they carry none, because
 each permission request a sub-agent sends takes the gate (see "Native subagents"
