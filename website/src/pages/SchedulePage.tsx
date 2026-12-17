@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { safeSetItem } from '../utils/safeStorage'
 import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -151,7 +152,7 @@ const queryErrorMessage = (e: unknown) =>
 export function CollapsibleMessage({ message }: { message: string }) {
   const [open, setOpen] = useState(false)
   const safe = useMemo(() => sanitizeLlmOutput(message), [message])
-  const preview = safe.length > 80 ? safe.slice(0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
+  const preview = safe.length > 80 ? sliceCodePoints(safe, 0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
   return (
     <div className="text-sm">
       <Btn
