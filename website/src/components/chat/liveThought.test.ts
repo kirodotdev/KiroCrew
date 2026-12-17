@@ -36,6 +36,26 @@ describe('currentThinking reads the reasoning since the last step', () => {
     const rows = [row('user', 'go'), row('thinking', 'still on it'), row('user', 'also check b', { steer: true }), row('permission', 'Allow?')]
     expect(currentThinking(rows)).toBe('still on it')
   })
+
+  it("a parked send's turn starts empty after a turn that errored or was stopped before it replied", () => {
+    // Neither writes a stamped reply, so the card is where the turn before ended.
+    const rows = [row('user', 'first'), row('user', 'second', { queuedEntryId: 'q-1' }), row('thinking', 'about the first message')]
+    const stop = { kind: 'stop_event', id: 'stop-1', state: 'stopped' }
+    const card = JSON.stringify(stop)
+    const ends: ChatMessage[] = [
+      row('error', 'The model service returned an error.'),
+      // A live stop card carries both spellings; one read back from the transcript only `meta.kind`.
+      { role: 'system', content: card, cls: card, meta: stop, kind: 'stop_event' },
+      { role: 'system', content: card, cls: card, meta: stop },
+      { role: 'system', content: card, cls: card, kind: 'stop_event' },
+      // A reply row the runner never stamped.
+      row('assistant', 'Half an answer'),
+    ]
+    for (const end of ends) {
+      expect(currentThinking([...rows, end])).toBe('')
+      expect(currentThinking([...rows, end, row('thinking', 'about the second message')])).toBe('about the second message')
+    }
+  })
 })
 
 describe('thoughtLine is the newest paragraph on one line', () => {
@@ -243,5 +263,15 @@ describe('thoughtLine masks the newest paragraph before it leaves out its last r
     expect(leaks(text, '!!!!!!')).toEqual([])
     expect(thoughtLine('Next I clone https://*:!!!!')).toBe('Next I clone')
     expect(thoughtLine(text)).toBe('Next I clone [REDACTED]git.example.com then')
+  })
+
+  it("falls back to the paragraph before from the same mask, so a user-info the newest paragraph's '@' completes stays masked", () => {
+    const text = 'I will clone https://deploy:hunter2-s3cret and then continue with the next step.\n\nops@example.com'
+    // Before the '@' arrives the mask cannot tie the password to a URL: the URL over-match.
+    for (const t of [text, `${text} `]) {
+      expect(leaks(t, 'hunter2-s3cret').filter((state) => state.includes('@'))).toEqual([])
+    }
+    expect(thoughtLine(text)).toBe('I will clone')
+    expect(thoughtLine(`${text} `)).toBe('I will clone [REDACTED]example.com')
   })
 })

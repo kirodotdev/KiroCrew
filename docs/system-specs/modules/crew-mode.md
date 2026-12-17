@@ -5010,7 +5010,8 @@ first second it adds how long the Bot has been thinking, in whole seconds,
 and from the first reasoning text the newest paragraph of its reasoning
 since its last tool call (`components/chat/liveThought.ts`:
 `currentThinking` reads the slot's live `thinking` rows, which this chat never
-draws, back to that call or to the running turn's start, and `thoughtLine`
+draws, back to that call, to the running turn's start, or to where the turn
+before it ended (its reply, an error card or a stop card), and `thoughtLine`
 cuts the paragraph to one line). The reasoning text follows the main chat's
 show-or-fold setting for reasoning, Settings → Chat → Show Thinking Inline
 (stored inverted as `collapseAllSteps`, read live through `useChatSetting`),
@@ -5018,9 +5019,10 @@ which folds a finished turn's reasoning rows away while it is off. With it
 off, the default, the thinking line is "Thinking…" and the count, with no
 reasoning text, although the main chat's live reasoning row keeps its
 one-line tail either way. The text is masked as the status line masks a tool's
-purpose (`sanitizeLlmOutput`, before the cut, together with the two paragraphs
-before the shown one, or with every paragraph before it when a masked span
-crosses a blank line), with the masked newest paragraph's
+purpose (`sanitizeLlmOutput`, before the cut, together with the three paragraphs
+before the newest one, or with every paragraph before it when a masked span
+crosses a blank line, and a fallback to the paragraph before is cut from that
+same mask), with the masked newest paragraph's
 unfinished last run of non-space characters left out until it is complete
 unless it is a plain word, whatever the owner's
 credential-redaction setting is. That setting is off by default

@@ -82,7 +82,7 @@ const SCENES: Record<string, Beat[]> = {
 }
 
 function Turn() {
-  const beats = SCENES[scene] ?? SCENES.stream
+  const beats = Object.hasOwn(SCENES, scene) ? SCENES[scene] : SCENES.stream
   const [activity, setActivity] = useState<PillActivity>(beats[0][1])
   const [trace, setTrace] = useState(beats[0][2] ?? '')
   useEffect(() => {
