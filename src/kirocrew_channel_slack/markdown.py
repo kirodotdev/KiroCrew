@@ -22,9 +22,9 @@ FORMATS = (FORMAT_MARKDOWN, FORMAT_MRKDWN)
 #: Errors Slack gives a block it will not take; the post is then sent as text.
 BLOCK_REFUSALS = frozenset({"invalid_blocks", "invalid_blocks_format"})
 
-# mrkdwn's ``<url|label>`` link. Mentions (``<@U…>``), channels (``<#C…>``) and
-# ``<!here>`` are Slack entities the block keeps as they are.
-_SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|<>\s]+)\|([^<>]+)>")
+# A Slack ``<...>`` token: a ``<url|label>`` link, an autolink, a mention or a
+# channel. The block renders each as Slack does, so the text goes in unchanged.
+_SLACK_TOKEN = re.compile(r"<[^<>\s][^<>\n]*>")
 # A Markdown ``[label](url)`` link and a heading line, for the mrkdwn fallback.
 _MD_LINK = re.compile(
     r"\[((?:\\.|[^\]\\\n])+)\]\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):[^()\s]+))\)"
@@ -110,32 +110,21 @@ def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     return "".join(out)
 
 
-def _markdown_link(m: re.Match[str]) -> str:
-    url = m.group(1)
-    # A parenthesis would end a bare destination early; Slack reads <url> whole.
-    dest = f"<{url}>" if "(" in url or ")" in url else url
-    return "[{}]({})".format(re.sub(r"([\[\]])", r"\\\1", m.group(2)), dest)
-
-
-def _markdown_prose(span: str) -> str:
-    return _SLACK_LINK.sub(_markdown_link, span)
-
-
-def to_markdown(text: str) -> str:
-    """*text* with mrkdwn ``<url|label>`` links rewritten as ``[label](url)``."""
-    return _outside_code(text, _markdown_prose)
-
-
 def _mrkdwn_prose(span: str) -> str:
     links: list[str] = []
 
-    def hold(m: re.Match[str]) -> str:
-        label = re.sub(r"\\([\[\]])", r"\1", m.group(1))
-        links.append("<{}|{}>".format(m.group(2) or m.group(3), label))
+    def keep(token: str) -> str:
+        links.append(token)
         return f"\0{len(links) - 1}\0"
 
-    # Links are held out first, so the emphasis rewrite never reaches a URL.
+    def hold(m: re.Match[str]) -> str:
+        label = re.sub(r"\\([\[\]])", r"\1", m.group(1))
+        return keep("<{}|{}>".format(m.group(2) or m.group(3), label))
+
+    # Links and Slack tokens are held out first, so the emphasis rewrite never
+    # reaches a URL.
     span = _MD_LINK.sub(hold, span)
+    span = _SLACK_TOKEN.sub(lambda m: keep(m.group(0)), span)
     # A heading is one bold line: its own bold markers go, other characters stay.
     span = _HEADING.sub(lambda m: "*" + m.group(1).replace("**", "") + "*", span)
     span = span.replace("**", "*").replace("~~", "~")
@@ -145,8 +134,8 @@ def _mrkdwn_prose(span: str) -> str:
 def to_mrkdwn(md: str) -> str:
     """The mrkdwn reading of Markdown *md*, for the ``text`` fallback.
 
-    Notifications and clients without blocks show ``text`` as mrkdwn, so links go
-    back to ``<url|label>``, ``**bold**`` and ``~~strike~~`` to ``*bold*`` and
+    Notifications and clients without blocks show ``text`` as mrkdwn, so Markdown
+    links become ``<url|label>`` (Slack's own ``<...>`` tokens stay as they are), ``**bold**`` and ``~~strike~~`` to ``*bold*`` and
     ``~strike~``, and a heading to a bold line. Table rows stay one per line.
     """
     return _outside_code(md, _mrkdwn_prose)
@@ -207,8 +196,8 @@ def _cut(text: str, limit: int) -> list[str]:
         cut = cut + 1 if cut > 0 else limit
         parts.append(text[:cut])
         text = text[cut:]
-    if text.strip():
-        parts.append(text)  # a tail of only line breaks would post an empty message
+    if text:
+        parts.append(text)
     return parts
 
 
@@ -280,7 +269,9 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
         elif kind == "fence":
             parts.extend((piece, True) for piece in _refence(unit, limit))
         else:
-            parts.extend((piece, kind != "table") for piece in _cut(unit, limit))
+            # A tail of only line breaks would post an empty message; in a fence
+            # (above) such a tail is code and stays.
+            parts.extend((piece, kind != "table") for piece in _cut(unit, limit) if piece.strip())
     if current or not parts:
         parts.append((current, True))
     return parts
@@ -296,7 +287,7 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
             if as_block
             else {"text": to_mrkdwn(part)}
         )
-        for part, as_block in split(to_markdown(text))
+        for part, as_block in split(text)
     ]
 
 
@@ -307,9 +298,8 @@ def update_body(text: str, fmt: str) -> dict[str, Any]:
     A text-only edit sends ``blocks: []``, so the message's old blocks go; Slack drops
     them for a ``text`` with no ``blocks`` too, but the empty list says so.
     """
-    md = to_markdown(text)
     if check_format(fmt) == FORMAT_MRKDWN:
         return {"text": text, "blocks": []}
-    if len(md) > MARKDOWN_MAX:
-        return {"text": to_mrkdwn(md), "blocks": []}
-    return {"text": to_mrkdwn(md), "blocks": [{"type": "markdown", "text": md}]}
+    if len(text) > MARKDOWN_MAX:
+        return {"text": to_mrkdwn(text), "blocks": []}
+    return {"text": to_mrkdwn(text), "blocks": [{"type": "markdown", "text": text}]}

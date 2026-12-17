@@ -36,9 +36,9 @@ against a fake Slack, and the live scripts a person runs against real Slack, are
 Kit `markdown` block, so standard Markdown and pipe tables render, with its mrkdwn
 reading in `text` for notifications, search and clients without blocks
 (`markdown.py`: `[label](url)` back to `<url|label>`, `**`/`~~` to `*`/`~`, a heading
-to a bold line, table rows one per line). An
-mrkdwn `<url|label>` link becomes `[label](url)` outside code; `<@U…>`, `<#C…>` and
-`<!here>` pass unchanged. Slack caps a payload's `markdown` blocks at 12,000
+to a bold line, table rows one per line). The block renders Slack's own `<url|label>`
+links, `<@U…>` mentions and `<#C…>` channels as Slack elements, so the text goes in
+unchanged. Slack caps a payload's `markdown` blocks at 12,000
 characters, so a longer post is cut into several messages in the same place
 (`message_ids` lists them), and a longer edit goes out as mrkdwn `text`. A cut falls
 between paragraphs, fenced code blocks and pipe tables, never inside one: a fence

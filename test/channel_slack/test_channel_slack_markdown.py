@@ -94,13 +94,14 @@ def test_a_text_past_the_block_cap_is_posted_as_several_messages(slack) -> None:
         assert m["text"] == m["blocks"][0]["text"] and m["thread_ts"] == "1.0"
 
 
-def test_mentions_and_channels_stay_and_mrkdwn_links_become_markdown(slack) -> None:
+def test_slack_tokens_reach_the_block_unchanged(slack) -> None:
+    # Real Slack renders each of these in a markdown block as it does in mrkdwn
+    # (a user, a channel and a link element; checked live), so none is rewritten.
     fake, mcp = slack
     text = "<@W0177LYHHB9> see <#C123> and <https://x.example/a|the [plan]>, `<https://k|v>`"
     _call(mcp, "send_message", conversation="C1", text=text)
-    assert _posted(fake)[0]["blocks"][0]["text"] == (
-        "<@W0177LYHHB9> see <#C123> and [the \\[plan\\]](https://x.example/a), `<https://k|v>`"
-    )
+    assert _posted(fake)[0]["blocks"][0]["text"] == text
+    assert _posted(fake)[0]["text"] == text
 
 
 def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
@@ -198,7 +199,7 @@ def test_the_text_fallback_is_readable_mrkdwn(slack) -> None:
     md = "**Done**: see <https://docs.slack.dev|Slack docs>\n\n| a | b |\n| - | - |\n| ~~x~~ | `**y**` |"
     _call(mcp, "send_message", conversation="C1", text=md)
     m = _posted(fake)[0]
-    assert m["blocks"][0]["text"].startswith("**Done**: see [Slack docs](https://docs.slack.dev)")
+    assert m["blocks"][0]["text"] == md
     assert m["text"] == (
         "*Done*: see <https://docs.slack.dev|Slack docs>\n\n| a | b |\n| - | - |\n| ~x~ | `**y**` |"
     )
@@ -214,21 +215,20 @@ def test_a_fence_cut_in_parts_keeps_its_blank_lines() -> None:
 @pytest.mark.parametrize(
     "code",
     [
-        '~~~python\nurl = "<https://e.example|label>"\n~~~\n',
-        "````md\n```\n<https://e.example|label>\n```\n````\n",
-        "``a ` <https://e.example|label> b``",
-        "  ```\n<https://e.example|label>\n",
+        "~~~python\nx = 1  # **not bold** ~~kept~~\n~~~\n",
+        "````md\n```\n**kept**\n```\n````\n",
+        "``a ` **kept** b``",
+        "  ```\n**kept** in an unclosed fence\n",
     ],
 )
-def test_code_in_every_markdown_delimiter_is_left_alone(code: str) -> None:
-    text = "see <https://d.example|docs>\n" + code
-    want = "see [docs](https://d.example)\n" + code
-    assert slack_md.to_markdown(text) == want
-    assert slack_md.to_mrkdwn(want) == "see <https://d.example|docs>\n" + code
+def test_the_fallback_leaves_code_in_every_markdown_delimiter_alone(code: str) -> None:
+    assert slack_md.to_mrkdwn("**see** [docs](https://d.example)\n" + code) == (
+        "*see* <https://d.example|docs>\n" + code
+    )
 
 
 def test_a_backtick_run_with_no_closer_is_literal() -> None:
-    assert slack_md.to_markdown("`` x <https://e.example|l> `") == "`` x [l](https://e.example) `"
+    assert slack_md.to_mrkdwn("`` x **b** `") == "`` x *b* `"
 
 
 def test_a_fence_with_a_huge_opening_line_is_not_repeated_into_many_posts() -> None:
@@ -239,22 +239,25 @@ def test_a_fence_with_a_huge_opening_line_is_not_repeated_into_many_posts() -> N
 
 
 def test_a_fence_closes_only_on_a_bare_marker_line() -> None:
-    fence = "~~~text\n" + "a\n" * 7000 + "~~~literal\n<https://e.example|l>\n~~~\n"
-    parts = slack_md.split(slack_md.to_markdown(fence))
+    fence = "~~~text\n" + "a\n" * 7000 + "~~~literal\n**kept**\n~~~\n"
+    parts = slack_md.split(fence)
     assert sum(p.count("~~~literal") for p, _ in parts) == 1
-    assert all("[l](https://e.example)" not in p for p, _ in parts)
+    assert "**kept**" in slack_md.to_mrkdwn(parts[-1][0])
 
 
-def test_a_link_whose_url_has_a_parenthesis_survives_both_ways() -> None:
-    md = slack_md.to_markdown("<https://e.example/draft).pdf|draft>")
-    assert md == "[draft](<https://e.example/draft).pdf>)"
+def test_a_markdown_link_in_angle_brackets_becomes_a_slack_link() -> None:
+    md = "[draft](<https://e.example/draft).pdf>)"
     assert slack_md.to_mrkdwn(md) == "<https://e.example/draft).pdf|draft>"
 
 
 def test_the_fallback_keeps_urls_and_heading_text_literal() -> None:
-    md = "# SELECT * FROM users **now**\n[g](https://x.example/?q=src/**/c) ~~s~~"
+    md = (
+        "# SELECT * FROM users **now**\n[g](https://x.example/?q=src/**/c) ~~s~~"
+        " <https://x.example/?q=a/**/b> <https://y.example/**|y>"
+    )
     assert slack_md.to_mrkdwn(md) == (
         "*SELECT * FROM users now*\n<https://x.example/?q=src/**/c|g> ~s~"
+        " <https://x.example/?q=a/**/b> <https://y.example/**|y>"
     )
 
 
@@ -294,3 +297,9 @@ def test_a_split_post_that_fails_partway_names_the_parts_already_posted(
     with pytest.raises(Exception, match=r"is_archived; parts 1-1 of 3 were posted first") as err:
         _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
     assert len(_posted(fake)) == 1 and _posted(fake)[0]["ts"] in str(err.value)
+
+
+def test_a_fence_cut_in_parts_keeps_a_whitespace_only_last_line() -> None:
+    body = "x" * 11980 + "\n" + " " * 8 + "\n"
+    parts = slack_md.split("```text\n" + body + "```\n")
+    assert "".join(p[len("```text\n") : -len("```\n")] for p, _ in parts) == body
