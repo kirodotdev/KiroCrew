@@ -20,3 +20,17 @@ def test_one_line_triple_backtick_span_is_not_a_fence():
 def test_real_fence_with_info_string_still_toggles():
     assert ends_inside_code_fence("```py\nx = 1") is True
     assert to_slack_mrkdwn("```py\n**x**\n```") == "```py\n**x**\n```"
+
+
+def test_tilde_and_longer_fences_hold_their_code():
+    assert to_slack_mrkdwn("~~~\n**x**\n~~~\n**y**") == "~~~\n**x**\n~~~\n*y*"
+    wrapped = "````md\n```py\n**x**\n```\n**z**\n````\n**y**"
+    assert to_slack_mrkdwn(wrapped) == "````md\n```py\n**x**\n```\n**z**\n````\n*y*"
+    assert ends_inside_code_fence("~~~\nx") is True
+    assert ends_inside_code_fence("````md\n```\nx\n```") is True
+
+
+def test_carried_fence_state_and_empty_block():
+    assert ends_inside_code_fence("", start=True) is True
+    assert ends_inside_code_fence("x\n```", start=True) is False
+    assert to_slack_mrkdwn("**x**\n```\n**y**", in_code=True) == "**x**\n```\n*y*"

@@ -33,7 +33,7 @@ from kiro_crew.messaging.renderer import (
     chunk_for_transport,
     format_overflow,
 )
-from kiro_crew.messaging.split import rebalance_fenced_cuts
+from kiro_crew.messaging.split import FENCE_OUTSIDE, iter_fence_lines, rebalance_fenced_cuts
 from kiro_crew.messaging.tables import _MAX_INDENT as _TABLE_MAX_INDENT
 from kiro_crew.messaging.tables import _cells as _table_cells
 from kiro_crew.messaging.tables import (
@@ -955,23 +955,26 @@ def ends_inside_code_fence(text: str, start: bool = False) -> bool:
     text in blocks uses this to carry fence state from one block to the next.
     Counts the same toggles the converter does, so the two cannot disagree.
     """
-    in_code = start
-    for line in text.split("\n"):
-        if _toggles_fence(line, in_code):
-            in_code = not in_code
-    return in_code
+    return _fence_flags(text, start)[1]
 
 
-def _toggles_fence(line: str, in_code: bool) -> bool:
-    """Whether *line* opens or closes a ``` fence.
+def _fence_flags(text: str, in_code: bool) -> tuple[list[bool], bool]:
+    """Per line of ``text.split("\\n")``: whether it is inside or on a fence line.
 
-    An opener whose info string holds a backtick (```` ```x``` ````) is an inline
-    code span, as the shared splitter reads it.
+    Also returns whether the text ends inside a fence. The grammar is the shared
+    splitter's (:func:`~kiro_crew.messaging.split.iter_fence_lines`): ``~~~`` and
+    longer backtick fences count, and a one-line ```` ```x``` ```` is inline code.
+    A text that begins in a fence is read behind a synthetic opener.
     """
-    stripped = line.strip()
-    if not stripped.startswith("```"):
-        return False
-    return in_code or "`" not in stripped.lstrip("`")
+    source = "```\n" + text if in_code else text
+    roles = [role for _line, role in iter_fence_lines(source)]
+    if in_code:
+        roles = roles[1:]
+    lines = text.count("\n") + 1
+    flags = [role != FENCE_OUTSIDE for role in roles[:lines]]
+    ends_inside = in_code if not roles else roles[-1] not in (FENCE_OUTSIDE, "close")
+    flags += [ends_inside] * (lines - len(flags))
+    return flags, ends_inside
 
 
 def to_slack_mrkdwn(
@@ -1026,11 +1029,9 @@ def to_slack_mrkdwn(
         text = _convert_mermaid(text)
 
     out: list[str] = []
-    for line in text.split("\n"):
-        if _toggles_fence(line, in_code):
-            in_code = not in_code
-            out.append(line)
-        elif in_code:
+    flags, _ = _fence_flags(text, in_code)
+    for line, fenced in zip(text.split("\n"), flags):
+        if fenced:
             out.append(line)
         else:
             line = _convert_inline(line)
