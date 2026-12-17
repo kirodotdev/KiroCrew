@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from kiro_crew.mcp_gateway import claim as _claim
 from kiro_crew.mcp_gateway import http_listener, http_session
 from kiro_crew.mcp_gateway import manager_http_regrant as regrant
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _SOCK = Path("/run/kc-test/gatewayd.sock")
 
@@ -137,8 +138,8 @@ def test_on_the_spawn_takes_the_front_s_argv_and_records_the_pid(
     monkeypatch.setattr(http_listener, "note_spawned", lambda path, pid: noted.append((path, pid)))
 
     assert regrant.spawn_args(str(_SOCK)) == (["--http-front-fd", "7"], (7,))
-    regrant.note_spawned(str(_SOCK), SimpleNamespace(pid=555))
-    assert noted == [(str(_SOCK), 555)]
+    regrant.note_spawned(str(_SOCK), SimpleNamespace(pid=UNALLOCATABLE_PID))
+    assert noted == [(str(_SOCK), UNALLOCATABLE_PID)]
 
 
 def test_off_the_spawn_is_main_s_and_records_nothing(monkeypatch) -> None:
@@ -147,7 +148,7 @@ def test_off_the_spawn_is_main_s_and_records_nothing(monkeypatch) -> None:
     monkeypatch.setattr(http_listener, "note_spawned", lambda path, pid: noted.append(pid))
 
     assert regrant.spawn_args(str(_SOCK)) == ([], ())
-    regrant.note_spawned(str(_SOCK), SimpleNamespace(pid=555))
+    regrant.note_spawned(str(_SOCK), SimpleNamespace(pid=UNALLOCATABLE_PID))
     assert noted == []
 
 
