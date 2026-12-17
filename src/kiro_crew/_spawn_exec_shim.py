@@ -3,13 +3,14 @@
 Spawned as::
 
     <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] -- argv...
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
-own -- this is a shim, not a supervisor: it never forks and never waits. The
-interpreter is ``supervised_tree.supervisor_interpreter()``: on Linux the program
-the gateway runs, never a virtual environment's ``bin/python``.
+own -- this is a shim, not a supervisor: it never waits on the command, and the
+one process it may leave running (``--group-anchor-fd``) only holds the group's id.
+The interpreter is ``supervised_tree.supervisor_interpreter()``: on Linux the
+program the gateway runs, never a virtual environment's ``bin/python``.
 
 Why this exists
 ---------------
@@ -57,6 +58,7 @@ _OOM_BIAS_FLAG = "--oom-bias"
 _NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
+_GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
 # The three jobs ``Popen`` does in a forked child, done here instead when the
 # parent started this shim with ``posix_spawn`` (no fork, so no copy of the
 # gateway's memory): ``start_new_session``, ``cwd`` and ``close_fds``.
@@ -282,6 +284,61 @@ def _close_inherited_fds() -> None:
     os.closerange(3, limit)
 
 
+def _start_group_anchor(fd: int) -> None:
+    """Leave a process in this process group until the pipe on *fd* reads EOF.
+
+    The caller keeps the pipe's write end and may signal the group by its id
+    after the command, its leader, has exited and been reaped. A member that
+    stays keeps the kernel from handing that id to another group until the
+    caller closes its end. It is forked twice, so it is no child of the
+    command; it holds none of the command's descriptors or arguments, ignores
+    the signals a command sends its own group, and is ``cat`` reading the pipe.
+
+    Best effort: when it cannot be forked, or ``/bin/cat`` cannot run, the
+    command still runs, and the caller can tell because nothing reads the pipe.
+    This process's copy of *fd* is closed either way, so the command never
+    inherits it.
+    """
+    import signal
+
+    fork = getattr(os, "fork", None)  # looked up like ``os.setsid`` in main()
+    if fork is None:  # pragma: no cover - POSIX-only flag, POSIX-only callers
+        os.close(fd)
+        return
+    try:
+        child = fork()
+    except OSError:
+        child = -1
+    if child == 0:
+        try:
+            for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"):
+                signal.signal(getattr(signal, name), signal.SIG_IGN)
+            os.dup2(fd, 0)
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            # Ahead of main()'s --close-fds and --chdir-fd= steps, so the anchor
+            # closes what it inherited itself, *fd* and the null device's own
+            # descriptor included.
+            _close_inherited_fds()
+            if fork() == 0:
+                # The reader is ``cat``: a copy of this process would carry the
+                # command's argv, which process sweeps match on. An ignored
+                # signal stays ignored across the exec.
+                os.execv("/bin/cat", ["cat"])
+        finally:
+            os._exit(0)
+    if child > 0:
+        try:
+            os.waitpid(child, 0)
+        except OSError:
+            pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
 def _default_ignored_signals() -> list[int]:
     """Give the terminal session the default dispositions a login would.
 
@@ -338,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     nice_increment = 0
     chdir_fd: int | None = None
     ctty_fd: int | None = None
+    anchor_fd: int | None = None
     want_setsid = False
     chdir_path: str | None = None
     want_close_fds = False
@@ -375,6 +433,15 @@ def main(argv: list[str] | None = None) -> int:
                 # with no controlling terminal yields a terminal whose Ctrl+C is
                 # silently dead, which is worse than not opening one.
                 sys.stderr.write(f"spawn shim: bad {_CTTY_FD_FLAG}{raw_fd!r}\n")
+                return _EXEC_FAILED
+        elif item.startswith(_GROUP_ANCHOR_FD_FLAG):
+            raw_fd = item[len(_GROUP_ANCHOR_FD_FLAG) :]
+            try:
+                anchor_fd = int(raw_fd)
+            except ValueError:
+                anchor_fd = -1
+            if anchor_fd < 0:
+                sys.stderr.write(f"spawn shim: bad {_GROUP_ANCHOR_FD_FLAG}{raw_fd!r}\n")
                 return _EXEC_FAILED
         elif item.startswith(_CHDIR_FD_FLAG):
             raw_fd = item[len(_CHDIR_FD_FLAG) :]
@@ -421,6 +488,9 @@ def main(argv: list[str] | None = None) -> int:
             new_session()
         except OSError:
             pass  # already a session leader: what was asked for already holds
+    # After the session step, so the anchor joins the group this process leads.
+    if anchor_fd is not None:
+        _start_group_anchor(anchor_fd)
     if chdir_path is not None:
         try:
             os.chdir(chdir_path)

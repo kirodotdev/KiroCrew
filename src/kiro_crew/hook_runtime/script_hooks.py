@@ -491,6 +491,42 @@ async def run_script_hook(
         )
 
     proc: Any = None
+    # The write end of the pipe the spawn shim's group anchor reads (POSIX).
+    group_anchor = -1
+
+    def group_still_anchored() -> bool:
+        # Only the anchor reads the pipe, and a pipe with no reader refuses a
+        # write, so this one lands only while the anchor still holds the id.
+        try:
+            os.write(group_anchor, b"\0")
+        except OSError:
+            return False
+        return True
+
+    async def kill_the_hook() -> bool:
+        # SIGKILL the hook's tree, or its group once the shell is reaped. True
+        # when a kill was sent.
+        if proc.returncode is None:
+            try:
+                # Async variant offloads the Windows taskkill spawn — the hook
+                # timeout path already runs on the event loop, so we never want
+                # to stall it further while taskkill.exe walks the tree
+                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                return True
+            except ProcessLookupError:
+                # The loop has reaped the shell but not yet run the callback
+                # that publishes its exit: kill its group by the id, below.
+                if not platform_compat.IS_POSIX:
+                    raise
+        if platform_compat.IS_POSIX and group_still_anchored():
+            # The shell has exited and been reaped, but a child it left
+            # running (``cmd &``) may still be in its group. The shell led
+            # a session of its own, so its pid is that group's id, and the
+            # anchor in the group keeps the id from being handed on.
+            platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+            return True
+        return False
+
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
         from kiro_crew.sandbox import (
@@ -588,16 +624,29 @@ async def run_script_hook(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
             )
         else:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                cwd=cwd,
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
-            )
+            # The anchor keeps the hook's group id from being reissued while the
+            # run may still signal it; the ``finally`` at the end releases it.
+            # It outlives the shell, so a gateway that is pid 1 would adopt it and,
+            # reaping only the children it started, leave it a zombie. There no
+            # anchor starts, so no kill by the reaped shell's id is sent.
+            anchor_fd: int | None = None
+            if platform_compat.IS_POSIX and os.getpid() != 1:
+                anchor_fd, group_anchor = os.pipe()
+            try:
+                proc = await create_subprocess_limited(
+                    *wrapped_argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    cwd=cwd,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    group_anchor_fd=anchor_fd,
+                )
+            finally:
+                if anchor_fd is not None:
+                    os.close(anchor_fd)
         timing.end(spawn_phase)
         exit_phase = timing.begin("communicate")
         try:
@@ -679,9 +728,9 @@ async def run_script_hook(
     except asyncio.CancelledError:
         # A cancelled caller (a torn-down session, a cancelled turn) must not leave
         # the hook running: kill its tree, then let the cancellation propagate.
-        if proc is not None and proc.returncode is None:
+        if proc is not None:
             try:
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                await kill_the_hook()
             except Exception:
                 logger.debug("hook tree kill on cancel failed", exc_info=True)
         raise
@@ -690,11 +739,7 @@ async def run_script_hook(
         # platform_compat: killpg on POSIX, taskkill /T on Windows (os.killpg /
         # signal.SIGKILL are POSIX-only and would AttributeError on win32).
         try:
-            if proc.returncode is None:
-                # Async variant offloads the Windows taskkill spawn — the hook
-                # timeout path already runs on the event loop, so we never want
-                # to stall it further while taskkill.exe walks the tree
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+            if await kill_the_hook():
                 # Reap the killed tree WITHOUT re-buffering: a hook that timed
                 # out having already flooded its pipes must not be able to OOM
                 # us during cleanup. Drain both pipes concurrently under
@@ -738,6 +783,11 @@ async def run_script_hook(
             error=safe_error,
             duration_ms=elapsed,
         )
+    finally:
+        # After the last signal this run sends by the group's id: the anchor
+        # reads EOF and leaves.
+        if group_anchor >= 0:
+            os.close(group_anchor)
 
 
 class ScriptHookStore:
