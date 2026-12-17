@@ -1223,12 +1223,23 @@ conflicts retain their usable values: accepting a Parent row moves only the
 accepted Parent baseline, an explicit local override on that row keeps applying
 on top of it, and an `inherit` or restore on that row adopts the current
 Parent value and advances that row's accepted baseline. Selected Parent rows can be accepted for
-several already-enrolled members of the same exact Parent in one request. The
-editor offers those members as a checklist drawn from the declared crew roster
-(the current member excluded); the backend alone decides eligibility and
-answers `member_parent_mismatch` for a member outside this exact Parent. The
-checklist hint says only that the names are declared members and that
-eligibility is verified at review; it never calls a listed member eligible. The
+several already-enrolled members of the same exact Parent in one request; the
+backend alone decides eligibility and answers `member_parent_mismatch` for a
+member outside this exact Parent. The bot editor's Abilities section lists the
+rows still waiting under "Updates from <template>": each change that needs
+acceptance and has no local override. A changed MCP server is left out only
+when the bot's own copy already runs every changed field as the template has
+it now (Kiro Crew keeps a managed or app server's plumbing current itself),
+and a changed field holding a hidden value the masked view cannot compare
+still waits. Each row names the ability and says New, Changed, or "Settings
+changed" with the changed field names and the field whose hidden value
+changed or may have changed; it never prints a value. An approval row, like
+its confirm, says the bot then runs it without asking, and is listed under
+"Auto-run". Its own Accept confirms, in a confirm not styled as destructive,
+then previews and saves that one row for this member alone; a row not
+accepted stays pending. Accept is unavailable while another save in the editor
+runs, and while an Approvals change is unsaved, when the box says to save or
+discard it. The
 pane's mode badge names the persisted following mode without a `Saved:` prefix;
 the separate Saved/"Unsaved draft" badge reports draft state, using the same
 "draft" word as the footer, its confirmation and the stale notice. Ticking
@@ -1241,30 +1252,11 @@ no propagation to running members. The locked **Built from** pane's navigation
 button reads "Edit in Capabilities"; the pane title stays "Capabilities".
 The preview lists every member the reviewed request covers, the current
 member first, and states "no effective value changes" when the effective values
-are unchanged, without implying that inheritance metadata is unchanged. Each
-Parent checkbox names its save-time action from the draft's actual Source first,
-then the saved row state: Override dismisses the update while keeping the override;
-Removed dismisses it while keeping the row removed; Inherited takes the Parent
-value or removal. An explicit `inherit` draft already takes the current Parent
-and advances its accepted baseline even unchecked, so its checkbox only selects
-that update for the chosen peers; a nearby accessible hint separates the current
-member's save outcome from the checkbox's peer-only effect in two short lines.
-Action labels lead with what is kept or taken.
-This replaces the generic acceptance label and duplicated selection/outcome prose.
-Parent change-kind badges say "Parent added/removed/changed this", separately from
-the impact list's Added/Removed/Changed labels and the conflict badge. The shared
+are unchanged, without implying that inheritance metadata is unchanged. The shared
 mode says the member runs the parent template as-is with no overrides, since it
 runs the Parent's own file and has no intent; the legacy mode says "Not following
 parent" with an own-copy qualifier. The visible `local` state label is
-Override; its API value remains `local`. The receipt then
-names each kept row under the current member, derived only from the reviewed
-selection, the server view's conflict flag and the sanitized preview projection
-(a row still `local` and present, or still `removed` and absent, with no impact
-entry), and shows Override or Stays removed beside its reference; it
-never prints a value, never reads the raw draft, and never invents kept-row
-details for a peer member, whose rows the response does not project. An
-Inherited row that follows a Parent removal is never labelled as a kept local
-choice; it is an impact entry when its effective presence changes.
+Override; its API value remains `local`.
 The Follow checkbox places the unchanged-until-save and value/empty-field
 preservation guarantee beside the control; one helper names checking the box as
 the way to follow the parent and add the member's own overrides on top, and says
@@ -1872,13 +1864,18 @@ goes by it and calls the `kirocrew-mate` tool `update_self` with `display_name`
 Bot -- the member is derived from the caller's own pinned thread, never from an
 argument -- and only from a turn the user sent in the dashboard (`_turn_user_sent`,
 so the hidden welcome kickoff, a wake or a cron turn is refused 403
-`not_user_turn`). The name is cleaned (control and format characters dropped, spaces
-collapsed, refused when empty) and checked by `validate_member_name`
+`not_user_turn`). The name is cleaned (control and format characters dropped, an emoji-block
+code point this Python's table leaves unassigned kept, spaces collapsed, refused when empty
+or credential-shaped once that code point is out too) and checked by `validate_member_name`
 (`MEMBER_NAME_MAX_CHARS`); the reserved `default` member and the configured default
 crew are refused, and so is a name `members.check_crew_label` refuses: one another crew
 already shows (`400 name_taken`) or a credential-shaped one (`400 invalid_name`). The rename is a `member/config` event, so the open chat header,
 the roster and the switcher show the new name at once through the roster projection,
-with no reload and no confirm card. The kickoff says the user has typed nothing,
+with no reload and no confirm card. The `update_self` tool's answer names in `warnings` each
+control, joiner or bidi control taken out of a name or a description, by code point, as a
+`key_result_progress` answer does for a reading (`mcp_mate._cleaning_warnings`). It reads
+them from the arguments as the Bot wrote them: the tool's argument pass drops most of them
+before the gateway sees the text. The kickoff says the user has typed nothing,
 frames it as the Bot's first conversation with the user, so it greets as someone it is meeting for the first time, and allows a user name only when the User Preferences block
 or a memory result states one, never one inferred from a username, home path, email
 or host name. The kickoff carries exactly one language sentence: the preamble's
@@ -4389,7 +4386,13 @@ The restore keeps every key result the card kept exactly as it is now, readings
 recorded since the card included, and brings back from `restore` only the ones
 the card removed, with their ids, readings and current value. A card's goal
 text and key results are cleaned as the record stores them
-(`member_goals.clean_text`), so its after-read shows the write.
+(`member_goals.clean_text`, which keeps an emoji-block code point this Python's table
+leaves unassigned unless the text would need redaction once it is out), so its after-read
+shows the write. The `set_goal` and `set_key_results` answers name in `warnings` each
+control, joiner or bidi control that cleaning took out, by code point
+(`mcp_mate._cleaning_warnings`), and the owner's `goals/long-term` and `goals/key-results`
+writes answer them as `dropped_characters`, which the Goals tab shows as a note where the
+save leaves the user.
 
 The side panel's **Dashboard** tab shows no goal summary: it is the Bot's
 own page, and the goal, its milestones and the reports are on the Goals tab
@@ -4517,7 +4520,8 @@ in one frame).
 SidePanel's resting width on this page is 60% of the row after the live navigation
 rail, clamped so `CHAT_PANE_MIN_W` remains; a persisted user drag wins. The shared
 `SidePanel.defaultWidth` prop changes only the no-preference fallback, leaving the
-chat page at 460 px. The Profile hover card uses 34% of the row and never inherits
+chat page at its own resting width (`sidePanelDefaultWidth`, see learn-cron-dashboard,
+"Side panel width storage"). The Profile hover card uses 34% of the row and never inherits
 that width.
 
 The remaining settings — built-from template, memory binding, cloud, routing —
@@ -4728,6 +4732,21 @@ sync-shaped record the row was judged as. The pass itself:
   those installs too. All three markers are kept: each one's `removed` list is
   adoption provenance, and `removed_crewmate_names` unions the three, so
   deleting a marker would strand the records its pass left behind.
+- **Removal journal.** Before each delete commits, the pass appends the name
+  (one JSON string per line, synced) to
+  `<config dir>/crewmate_prune_v3_removed.jsonl`, and `removed_crewmate_names`
+  unions it with the markers. When the config write is then refused or fails,
+  the row stays and the pass cuts the journal back to its size before that
+  entry. Only a process killed between the entry and the write, or a take-back
+  that fails (it is logged), leaves a row that is still in `config.json`
+  listed, and the next pass judges it again. A pass that refuses a row writes
+  no marker, and neither does one that dies mid-pass; the journal keeps the
+  rows such a pass already deleted listed as removed. Each entry starts on a
+  fresh line, so a torn line adds nothing and cannot hide the next one. The
+  journal is written and read only as a regular file, never through a link or
+  junction at its name (POSIX and Windows), so a link, FIFO or device at its
+  path fails the pass before its first delete instead of redirecting the write
+  or hanging the pass.
 
 ### Records that picked a removed row
 
@@ -4743,8 +4762,9 @@ is unavailable`), and the prompt builder's member lookup.
 So the record DECODER answers once for every reader:
 `execution_from_record` passes each decoded record through
 `adopt_removed_synced_crewmate`, which re-reads exactly that shape as the
-installed template on the same `default` store when a prune marker lists its
-name as removed and the name is absent from `config.agents`. A name that is
+installed template on the same `default` store when a prune marker or the
+removal journal lists its name as removed and the name is absent from
+`config.agents`. A name that is
 merely absent, never recorded as removed, keeps refusing. That is the binding the removed row carried, so no other store
 becomes reachable. A member with an identity, its own store, or a name that
 differs from its template keeps refusing, and so does a record whose config
@@ -7019,8 +7039,9 @@ It never widens a record, and a Bot whose old agent cannot be read keeps its rec
 and is tried again. A dashboard card a held limit raised carries a notice naming
 the limit (`mate_held_rules.card_notice`, with each complete text redacted at the
 call site before truncation, and the final notice redacted too), so
-a person under Trust can tell why it asked; it points to no list, since no dashboard
-surface shows held limits yet (#40596). The governance ceiling still
+a person under Trust can tell why it asked, and names the "Asks you first" section
+of the Bot's Profile tab, which lists its held limits and ends them (left out while
+the record cannot be read, since that section cannot load then). The governance ceiling still
 governs the merged worker spec. A Bot an earlier release moved without its old
 agent's restrictions gets the same carry at startup
 (`mate_policy_repair.restore_dropped_policy`, run from `migrate_existing_crewmates`
@@ -7606,7 +7627,17 @@ kiro-cli that lacks its engine.
   (`memory_stores.check_member_approval_mode`) runs before the reload. A save
   that leaves the pin unchanged reloads nothing, and with no live chat it is a
   plain write. Workers already running keep their harness; new workers start on
-  the new one.
+  the new one. Any other harness write (the Settings harness a Bot with no pin
+  follows, or a pin written by `kirocrew config set` or a hand edit) only
+  rebuilds the factory. The Bot's live DM chat follows at its next turn: the
+  settle finds its session on another harness than the selection gate gives
+  the chat over the config the provider factory was built from
+  (`_live_session_off_slot_backend`; the session manager's `_factory_cfg`, not
+  its `_cfg`, which a change outside the factory's paths moves alone) and arms
+  the slot reset, so an idle session is replaced before the claim and a busy
+  one at its next idle point, with the conversation kept. A pin this gateway
+  cannot start resets nothing: the live session keeps running, and only a new
+  session is refused with the pin's reason.
 
 ### Dynamic capabilities
 
@@ -8053,7 +8084,7 @@ the unfiled crew members and the stamps all stay.
 | A PEER's crew members stay rows in the federated session list (`sessionSources.ts`): a local crew member leaves the list because its root's Crew panel lists it, but a peer's root opens in the crew window, which has no such panel, and the panel reads this gateway's slots and routes, so for a peer's crew member the list is the one way in. The rows keep their `crew_root` / `crew_mode_root` stamps for the marks | `website/src/pages/chat-sidebar/sessionSources.ts`, `website/src/hooks/useInstanceSessions.ts` |
 | What a hidden crew member (its root open) owes the person rides on its root. The Command Bar's Needs You lifts a conductor mode root whose workers wait on a tool approval with the Approve pill and the count (`crewWaitingApprovals` over the FULL slot set, the count the fleet page's command center uses); the root's own approval, when it has one, reads as any session's. The sessions view still lists no crew member | `website/src/components/commandBar/CommandBarOverlay.tsx`, `website/src/components/commandBar/CommandBarOverlayRootRows.tsx` |
 | Crew panel data: a worker's group (`approval`, `working`, `with_conductor`, `waiting`, `done`; an idle worker whose own bounded loop will wake it, `ledger_wake.worker_looping` sent as `looping`, is `working`, and so is its milestone, its goal-board card and, when every open item loops, its conductor's row: "N running", no new word), the root summary, the sub-dispatcher order, the Status view's milestone state, Done-when and Recap rules, and the steer receipt notice | `lib/crewWorkers.ts`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `lib/crewSteerNotice.ts`, `types/index.chat.ts` |
-| **The Status view cuts no text.** Every Status text wraps, a long word (a SHA, a path) included, with no ellipsis, line clamp or tooltip standing in for it. The Overview shows the goal's whole first sentence (`goalSentence`, parentheticals removed), the goal's whole own "Done when" sentence (`goalDoneWhen`, ending at a sentence end, never inside a number such as "0.63 s", or where `Plan:` starts) and, when the goal text has a `Changed:` part, its last entry as **Latest change** (`latestChange`): an entry starts with its time at the start of the part, a line or after a ";", and one that carries a date also says how long ago it was ("Latest change, 2d ago: ...", the entry's own stamp in the `title`), so a goal the main chat never re-planned reads as old. No `Changed:` entry, no line. The line reads only the goal text: nothing is stored for it and the conductor's prompts are unchanged. A milestone's right column is the time since its last report, a running turn's too (the spinner says it runs). The done fold reads only "N done", folded or open. An accepted milestone whose session works again (a comment on a doc it made wakes it) leaves the fold while it works: it reads **Running**, without its summary (that is its done report), or **Needs you** while it waits on an approval, and returns to the fold when the session goes idle. Dropped milestones (closed as `abandoned`) fold the same way into one "N dropped" row below the open ones, folded by default; a rejected one stays in the open list, and the header still counts every milestone. The Recap's milestone sentence counts running milestones ("87 of 94 done; 7 running.") instead of naming them; waiting, stuck and quiet ones are still named | `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/capture/conductor-mode-board-long.tsx` |
+| **The Status view cuts no text.** Every Status text wraps, a long word (a SHA, a path) included, with no ellipsis, line clamp or tooltip standing in for it. The Overview shows the goal's whole first sentence (`goalSentence`, parentheticals removed), the goal's whole own "Done when" sentence (`goalDoneWhen`, ending at a sentence end, never inside a number such as "0.63 s", or where `Plan:` starts) and, when the goal text has a `Changed:` part, its last entry as **Latest change** (`latestChange`): an entry starts with its time at the start of the part, a line or after a ";", and one that carries a date also says how long ago it was ("Latest change, 2d ago: ...", the entry's own stamp in the `title`), so a goal the main chat never re-planned reads as old. No `Changed:` entry, no line. The line reads only the goal text: nothing is stored for it and the conductor's prompts are unchanged. A milestone's right column is the time since its last report, a running turn's too (the spinner says it runs). The done fold reads only "N done", folded or open. A sort menu beside the Milestones heading (the session list's Sort by rows: Started, Updated, A → Z, each both ways) orders every group alike; its default, "Open by start, done by finish", lists open milestones in dispatch order, oldest first, and the done and dropped folds by finish time (`closed_at`, else the last report), newest first. The choice is kept per browser (`mc-conductor-milestones-sort`). Every sort compares parsed instants, never stamp text, because the ledger writes each stamp in its host's own offset. From six milestones up a search box (the Workers list's) narrows the rows by title, summary or PR number ("#62"), opens both folds when a search starts (the person can still fold and unfold them during it, and their own fold choice comes back when the box is cleared), and says "No milestone matches." when nothing does; the query is kept per root for the tab. Sort and search change only the rows, and while the box holds a query the header reads "Milestones · 3 of 12 shown" (matching rows, folded ones included, of every milestone) in place of the done count; the Recap and the Overview read every milestone. An accepted milestone whose session works again (a comment on a doc it made wakes it) leaves the fold while it works: it reads **Running**, without its summary (that is its done report), or **Needs you** while it waits on an approval, and returns to the fold when the session goes idle. Dropped milestones (closed as `abandoned`) fold the same way into one "N dropped" row below the open ones, folded by default; a rejected one stays in the open list, and the header still counts every milestone. The Recap's milestone sentence counts running milestones ("87 of 94 done; 7 running.") instead of naming them; waiting, stuck and quiet ones are still named | `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/capture/conductor-mode-board-long.tsx` |
 | **When a run is done.** The gateway sends the part only it holds as `run` on the root's `crew_work` (once its board has an item) and on `GET /api/crew-board` (`dashboard/conductor_mode_run.py`): with items and no active loop on the conductor's slot, `settled` is `done` when every item is closed and `stopped` when some are open, else `""`, and the board read also keeps a new goal that has created no item yet (the header's `goal_items_used` is 0) unsettled; `at_limit` marks a patrol that ended at its time or budget bound, and `patrol_on` whether the loop is on. Nothing is stored, so a new goal, a re-armed patrol or a new item leaves it on the next read. A stop the conductor made and one a person made both record `USER_STOP`, so no surface says who stopped a run. The Status view's Overview opens with one line (`conductorModeRunState`): **Paused**, **Waiting for you** (anything under Needs your input), **Working** (a turn or a milestone running, or an unsettled board with milestones whose patrol is on; a new goal waiting on its first milestone with no patrol and nothing running draws no line), then the verdict's **Done** or **Stopped**, each with one sentence and no numbers, and no control of its own: the panel's Back row stays the one way back to the main chat. No line says a final report exists: a stop at a limit or by a person sends none, and the board cannot tell them apart. No milestone and nothing running: no line. A rejected or abandoned milestone is `not_done` (a muted ✕, "Not done · failed its check" / "Not done · dropped") and is not counted in "X of Y"; a rejected one stays among the open rows, and an abandoned one sits in the "N dropped" fold. The Sessions row reads **Done** only when `run.settled` is `done` (a root with no ledger keeps the every-crew-member-done rule); a stopped run keeps the row's usual line. Known limit: the row's `run` comes from the work fold, which keeps no goal start, so a new goal with no item yet still shows the previous goal's Done on the row until its first item | `src/kiro_crew/dashboard/conductor_mode_run.py`, `dashboard/crew_work.py`, `dashboard/handlers/work_ledger_board.py`, `lib/conductorModeRun.ts`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `pages/chat-sidebar/SessionRow.tsx` |
 | While a crew member is on screen, the Crew tab opens with a **Back to main chat** row (`CrewPanelBack`, above both views); it reads **Open main chat** while the root is closed, and then reopens the root from its saved transcript before opening it. Desktop keeps the side panel open on the root; a phone lands on the chat. A failed reopen shows the inline notice under the row (`commandCenter.worker_reopen_failed`, with the agent hand-off). The row takes its label and action from `useCrewBack`, the one place a Back comes from; the worker view's breadcrumb (`CrewWorkerBreadcrumb`) uses the same `useCrewBack` on its root crumb, so clicking the main chat's name does what the row does, and its sub-team lead crumb opens that member the way its Crew tab row does (reopening a closed one first); the current member and its status stay plain text | `components/crew/useCrewBack.ts`, `pages/chat/command-center/CrewWorkerList.tsx`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `components/crew/CrewWorkerBreadcrumb.tsx` |
 | While one of a root's crew members is the active chat, the sidebar marks the root's row as its parent: class `session-crew-parent`, `data-crew-parent`, and a screen-reader line (`components.crewMode.parent_row_hint`). `ChatSidebar` derives `crewParent` from the active slot's `crew_root`; `rowView` sets `isCrewParent` only when no crew window covers the pane, and the mark never makes the root the active row | `pages/ChatSidebar.tsx`, `pages/chat-sidebar/rows.ts`, `pages/chat-sidebar/SessionRow.tsx`, `styles/crew-mode.css` |

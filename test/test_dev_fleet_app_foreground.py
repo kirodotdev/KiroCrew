@@ -1,4 +1,4 @@
-"""Dev Fleet foreground last-resort restart and the cutover lock's artifact checks.
+"""The gateway's foreground last-resort restart and the cutover lock's artifact checks.
 
 Covers the foreground backend, make-live's foreground fallback, and the artifact
 and pointer probes the cutover runs inside its lock and off the event loop.
@@ -16,11 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
-from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _cutover_targets_the_stubbed_worktree  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import (
     _mk_make_live_wt,
@@ -28,7 +24,13 @@ from dev_fleet_cutover_helpers import (
     simulate_live_platform,
 )
 
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew.gateway_cutover import host_tools
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-only make-live semantics",
+)
+
 
 # Foreground last-resort restart
 
@@ -439,7 +441,7 @@ async def test_make_live_artifact_changed_before_lock_is_revalidated(monkeypatch
 @_POSIX_ONLY
 async def test_make_live_artifact_checks_are_executor_offloaded(monkeypatch, tmp_path):
     """The artifact checks (``is_file`` / ``os.access``) go through
-    ``loop.run_in_executor`` so a slow filesystem cannot stall all Dev Fleet
+    ``loop.run_in_executor`` so a slow filesystem cannot stall the gateway's
     requests: ``_validate_artifacts_sync`` is submitted for the early probe and
     again for the in-lock re-validation.
     """
@@ -541,7 +543,7 @@ async def test_gateway_pointer_flows_call_no_filesystem_primitive_on_the_loop_th
 
     simulate_live_platform(monkeypatch, "linux")
     monkeypatch.setattr(cutover_mod, "shutil", MagicMock(which=_which))
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     monkeypatch.setattr(cutover_mod, "_POINTER_PROVIDER", None, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)

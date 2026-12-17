@@ -54,6 +54,7 @@ from kiro_crew.hooks import (
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
 from kiro_crew.llm_helpers import (
@@ -1310,14 +1311,17 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
             # The KAS spec's own deny-all-but restrictions. Only refusals, so
             # they travel here although the spec's grants do not: dropping them
             # would let an answered prompt run what the spec refuses.
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            session_cwd=getattr(event, "session_cwd", "") or "",
             # Puts a claude NotebookEdit before that write allowlist.
             stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            scratch_binding=getattr(event, "scratch_binding", "") or "",
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.

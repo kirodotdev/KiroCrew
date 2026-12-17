@@ -720,6 +720,59 @@ yourself without this setting, `caffeinate -d` in Terminal keeps the display on 
 you stop it, and the Mac's Lock Screen settings choose when the screen saver starts
 and the display turns off.
 
+## The desktop agent (Mac)
+
+On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
+over that app, without switching to the dashboard. Computer Use must be on, and the
+panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
+Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
+
+- **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
+  a field and the microphone. Once you ask, the same bar folds into a small capsule
+  under the menu bar: the ghost, a word that says Working, Paused or Stopping, a
+  Stop button, and under them the step it is on. Click the capsule to open the
+  steps, Pause, Stop and the field, where you can type to guide the run while it
+  works; click the ghost or press Escape to fold it back. The panel changes shape
+  in place and the ghost stays put, and with reduced motion on it changes at once.
+  A permission or a question opens it by itself. When the run is done, the ghost shows the reply for a few seconds and
+  the panel goes away; a run that did not get done keeps its caption until you
+  click it.
+- **Asking.** The panel names the app in front, other than Kiro Crew. What you type
+  goes to the desktop agent's own chat, which you also find in the dashboard and in
+  History, so you can read it there, follow up, or approve a tool call. What you
+  type while it works goes into the run it is doing. When the agent asks you a
+  question or needs a permission, you answer it in the panel, as in the chat. If
+  voice input cannot record, the panel shows **Set up voice input in Settings**,
+  which opens Settings > Voice in the dashboard.
+- **Its steps.** Each step it took is listed with a check once it did what it asked.
+  A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
+  instead, read out as Not done. When you pause or stop the run, its last step says
+  Paused or Stopped, so you can tell where it halted. The list keeps the newest step
+  in view; scroll up and it stays where you put it until you scroll back down.
+- **What it sees.** By default the agent reads the app's on-screen text only, through
+  the accessibility layer: no screenshot is taken and none reaches a live view.
+  Screenshots are a separate switch, off by default, that only you can turn on; an
+  agent cannot. It is **Screenshots from Ask Kiro Crew requests** in the setup card.
+- **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
+  action; Stop also ends its turn, and the panel says Stopping until it has. Your
+  shortcut during a run and the menu bar's Stop stop it too. Once you stop the
+  run, no permission or question it was waiting on is left in the panel, and a
+  permission also goes once the run ends. Once the
+  request has ended, the agent changes nothing more on the Mac, its sub-agents
+  included, until you ask again from the panel; a chat page or channel message to
+  the desktop agent's chat cannot drive the Mac either. Click or type in the app it
+  is using and the run pauses until you resume it; clicks and typing in the panel
+  itself do not pause it. While you use the mouse or keyboard, the agent does not
+  move the pointer; it presses controls through the accessibility layer instead, or
+  waits. Reading the screen goes on while it is paused. If the panel closes or
+  crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
+  it has.
+- **Only you.** The panel answers only this computer's owner on this computer. A
+  Shared Crew teammate, an app and the agent's own tools are refused, and on Windows
+  and Linux the panel is not offered.
+- **Preferences.** `computer_use.desktop_agent.speak_replies` in `config.json` sets
+  whether the panel reads replies aloud.
+
 ## Troubleshooting
 
 **I turned the permission on, but the Mac card still says it is missing.**

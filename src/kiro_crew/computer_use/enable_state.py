@@ -39,6 +39,7 @@ from kiro_crew.computer_use.types import (
     DRIVER_AUTO,
     DRIVER_CHOICES,
     STATE_FILE_NAME,
+    STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
     STATE_KEY_DRIVER,
     STATE_KEY_ENABLED,
     STATE_KEY_KEEP_SCREEN_AWAKE,
@@ -239,6 +240,23 @@ def virtual_desktop(state: "dict | None" = None) -> bool:
     """
     data = load_state() if state is None else state
     return data.get(STATE_KEY_VIRTUAL_DESKTOP) is True
+
+
+def desktop_agent_screenshots(state: "dict | None" = None) -> bool:
+    """Whether the owner let the desktop agent's ``computer_*`` results carry screenshots.
+
+    Kept in the keystone (not ``config.json``) because it decides whether pixels of the
+    operator's screen reach the model for a chat the desktop agent runs, which is the
+    owner's call, not the agent's. Only a real JSON ``true`` turns it on: an absent
+    leaf, any other value, and a file that cannot be read all keep screenshots off.
+    Never raises.
+    """
+    try:
+        data = load_state() if state is None else state
+        return isinstance(data, dict) and data.get(STATE_KEY_DESKTOP_AGENT_SCREENSHOTS) is True
+    except Exception:
+        logger.debug("desktop agent screenshot switch read failed", exc_info=True)
+        return False
 
 
 def keep_screen_awake_locked_by_policy(*, audit_tool: str = "") -> bool:

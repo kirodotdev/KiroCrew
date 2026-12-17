@@ -677,6 +677,14 @@ _ONE_BYTE_SOURCES: dict[str, str] = {
     "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
         "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
     ),
+    # KAS 0.66.173: 42 characters, all in 10 regex literals.
+    "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042": (
+        "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e"
+    ),
+    # KAS 0.66.177: 42 characters, all in 10 regex literals.
+    "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773": (
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e"
+    ),
 }
 
 #: ``node --check`` of the 18 M-character 0.66.157 source takes about 1 s.

@@ -8,6 +8,7 @@ import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
 import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
+import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
@@ -92,16 +93,18 @@ export interface AttentionItem {
    *  page leaves out, waits on the person and is reached from the Bot's chat. */
   mateChat?: boolean
 }
-/** The command an approval asks about, as the transcript would title it. Empty
- * when the inventory carried no tool input to title. */
+/** The command an approval asks about, as the transcript would title it, with
+ * hidden characters drawn as their code (`showInvisible`): it heads the card
+ * that asks for the decision. Empty when the inventory carried no tool input
+ * to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
   // A spawn approval's reason is drawn on its own line; the title names the task.
   const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
-  return deriveToolCallTitle({
+  return showInvisible(deriveToolCallTitle({
     toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
-  }).title
+  }).title)
 }
 export interface WorkItem {
   item_id: string

@@ -8,7 +8,9 @@ the interpreter's site folders, which the account can write in a virtual environ
 owns, runs in the supervisor; it imports the standard library only. The interpreter is
 :func:`supervisor_interpreter`, on Linux the program this process runs rather than the
 path it was started from, for the same reason: that path can be the environment's
-``bin/python``.
+``bin/python``. A start that another program execs in turn takes
+:func:`running_interpreter_path` instead, the same program by its own path, or by
+``/proc/<pid>/exe`` once that path names another file.
 
 In control mode (:func:`supervisor_argv`) the supervisor leads a session of its own and
 holds the read end of a pipe whose write end only the starter keeps. The starter closing
@@ -47,6 +49,7 @@ __all__ = [
     "STOP_GRACE_SECS",
     "SUPERVISOR_CODE",
     "can_stop_a_tree",
+    "running_interpreter_path",
     "spawn_supervised",
     "supervisor_argv",
     "supervisor_interpreter",
@@ -90,6 +93,44 @@ def supervisor_interpreter() -> str:
     if sys.platform == "linux" and os.path.exists(_RUNNING_PROGRAM):
         return _RUNNING_PROGRAM
     return sys.executable
+
+
+def running_interpreter_path() -> str:
+    """The program :func:`supervisor_interpreter` names, by a path any program can exec.
+
+    ``/proc/self/exe`` names this process's program only to the process that execs it.
+    A start that another program execs in turn (the sandbox launcher, which ``env``,
+    ``systemd-run`` or a supervisor execs) would reach that program's own file by it, so
+    such a start takes the path the kernel gives for this process's program, while that
+    path still names the same file. In a virtual environment that is the runtime the
+    environment was made from, never the environment's ``bin/python``, and no
+    environment's ``pyvenv.cfg`` sits beside it.
+
+    When that path names another file or none (the runtime was upgraded or removed since
+    this process started, so the kernel gives ``<path> (deleted)``), or cannot be read,
+    it is ``/proc/<this pid>/exe``: the same program, which a program of this account in
+    this process's user namespace can exec while this process runs, as every start made
+    from it does. Never ``sys.executable`` there, which in a virtual environment is its
+    ``bin/python``. CPython started by that name looks for its standard library from the
+    folder of the path the kernel gives, then at its build's own prefix, and reads a
+    ``pyvenv.cfg`` only beside ``/proc/<pid>``: it starts while that runtime's standard
+    library is in place and fails to start when it is gone. Only where
+    :func:`supervisor_interpreter` is ``sys.executable`` (no ``/proc``) is it
+    ``sys.executable``.
+
+    Not covered, beyond :func:`supervisor_interpreter`'s scope: an environment made with
+    copies (``venv --copies``) runs its own copy of the program, so this path is inside
+    the environment, and that environment's ``pyvenv.cfg`` names the standard library.
+    """
+    if supervisor_interpreter() != _RUNNING_PROGRAM:
+        return sys.executable
+    try:
+        path = os.readlink(_RUNNING_PROGRAM)
+        if os.path.isabs(path) and os.path.samefile(path, _RUNNING_PROGRAM):
+            return path
+    except OSError:
+        pass
+    return f"/proc/{os.getpid()}/exe"
 
 
 def supervisor_argv(

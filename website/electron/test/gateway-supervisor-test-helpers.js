@@ -176,6 +176,7 @@ function harness(overrides = {}) {
     predictLocalPort: overrides.predictLocalPort,
     onStaleBundleRespawn: overrides.onStaleBundleRespawn,
     onOwnedGatewayChange: overrides.onOwnedGatewayChange,
+    onOwnGatewayServing: overrides.onOwnGatewayServing,
     fsMod,
     osMod: { homedir: () => "/virtual/home" },
     pathMod: path.posix,

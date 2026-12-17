@@ -49,6 +49,62 @@ const RECENT_INPUT_MS = 2000;
 const PRESS_INPUT_TYPES = new Set(["mouseDown", "mouseUp", "rawKeyDown", "keyDown", "keyUp"]);
 
 /**
+ * Watch every WebContents for real input, the evidence a setup click leaves.
+ * One watch serves every channel that asks macOS for something only from a
+ * click (this one, the desktop agent's microphone step). Create it before the
+ * first dashboard window exists, so a window's first click is seen.
+ *
+ * @param {object} deps
+ * @param {{ on: Function }} deps.app emits `web-contents-created`
+ * @param {() => number} [deps.now] the monotonic clock in milliseconds, injected
+ *   for tests
+ * @returns {{ arrival: (webContents: object) => { arrived: number, input: (number|undefined) } }}
+ *   `arrival` is read the moment a call arrives, before any await, so an input
+ *   during the awaits says nothing about what made the call.
+ */
+function watchRealInput({ app, now = () => performance.now() }) {
+  const lastInput = new WeakMap();
+  const watched = new WeakSet();
+  const watchInput = (webContents) => {
+    if (!webContents || watched.has(webContents)) return;
+    watched.add(webContents);
+    webContents.on("input-event", (_event, input) => {
+      if (input && PRESS_INPUT_TYPES.has(input.type)) lastInput.set(webContents, now());
+    });
+  };
+  app.on("web-contents-created", (_event, webContents) => watchInput(webContents));
+  return {
+    arrival: (webContents) => ({
+      arrived: now(),
+      input: webContents && typeof webContents === "object" ? lastInput.get(webContents) : undefined,
+    }),
+  };
+}
+
+/** A press in the two seconds before the call arrived, never after it. */
+function pressedJustBefore({ arrived, input }) {
+  if (input === undefined) return false;
+  const gap = arrived - input;
+  return gap >= 0 && gap <= RECENT_INPUT_MS;
+}
+
+/**
+ * This app spawned the gateway, and the kernel names that child as the
+ * listener on the launch port. Anything unreadable answers false.
+ *
+ * @param {() => string} getGatewayOwnership
+ * @param {() => Promise<boolean>} ownsLocalListener
+ * @returns {Promise<boolean>}
+ */
+async function ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener) {
+  try {
+    return getGatewayOwnership() === "spawned" && (await ownsLocalListener()) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Register the `computer-use:ask-grant` handler, and start watching every
  * WebContents for real input. Call it before the first dashboard window exists,
  * so a window's first click is seen.
@@ -66,6 +122,8 @@ const PRESS_INPUT_TYPES = new Set(["mouseDown", "mouseUp", "rawKeyDown", "keyDow
  * @param {(line: string) => void} [deps.log]
  * @param {() => number} [deps.now] the monotonic clock in milliseconds, injected
  *   for tests
+ * @param {ReturnType<typeof watchRealInput>} [deps.inputWatch] a watch shared
+ *   with other channels; one of its own is made from `app` and `now` otherwise
  */
 function registerComputerUseGrant({
   ipcMain,
@@ -77,27 +135,9 @@ function registerComputerUseGrant({
   platform,
   log = () => {},
   now = () => performance.now(),
+  inputWatch = watchRealInput({ app, now }),
 }) {
-  const lastInput = new WeakMap();
-  const watched = new WeakSet();
   const asked = new Set();
-
-  const watchInput = (webContents) => {
-    if (!webContents || watched.has(webContents)) return;
-    watched.add(webContents);
-    webContents.on("input-event", (_event, input) => {
-      if (input && PRESS_INPUT_TYPES.has(input.type)) lastInput.set(webContents, now());
-    });
-  };
-  app.on("web-contents-created", (_event, webContents) => watchInput(webContents));
-
-  const ownsGateway = async () => {
-    try {
-      return getGatewayOwnership() === "spawned" && (await ownsLocalListener()) === true;
-    } catch {
-      return false;
-    }
-  };
 
   const askAccessibility = () => {
     let trusted;
@@ -121,17 +161,13 @@ function registerComputerUseGrant({
   const answer = async (event, grant) => {
     // Read on arrival: an input during the awaits below says nothing about
     // what made this call.
-    const arrived = now();
-    const input = lastInput.get(event.sender);
+    const arrival = inputWatch.arrival(event.sender);
     await assertLocalDashboard(event, CHANNEL);
     if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
       throw new Error(`${CHANNEL} is restricted to the local dashboard`);
     }
-    if (input === undefined) return "no_click";
-    // Within the two seconds before the call, never after it.
-    const gap = arrived - input;
-    if (gap < 0 || gap > RECENT_INPUT_MS) return "no_click";
-    if (!(await ownsGateway())) return "not_owner";
+    if (!pressedJustBefore(arrival)) return "no_click";
+    if (!(await ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener))) return "not_owner";
     if (platform !== "darwin" || grant !== "accessibility") return "unsupported";
     return askAccessibility();
   };
@@ -144,4 +180,12 @@ function registerComputerUseGrant({
   });
 }
 
-module.exports = { registerComputerUseGrant, CHANNEL, GRANT_ANSWERS, RECENT_INPUT_MS };
+module.exports = {
+  registerComputerUseGrant,
+  watchRealInput,
+  pressedJustBefore,
+  ownsSpawnedGateway,
+  CHANNEL,
+  GRANT_ANSWERS,
+  RECENT_INPUT_MS,
+};

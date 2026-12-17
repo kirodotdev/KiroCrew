@@ -18,7 +18,6 @@ import re
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -30,6 +29,7 @@ from kiro_crew import (
     sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.write_provenance import launcher_record as _published_file_record
@@ -115,7 +115,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -906,10 +906,35 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     app_dir_pins: dict[str, str] = {}
     app_dir_ids: set[str] = set()
 
-    def _is_app_dir_pin(pin: str) -> bool:
-        # A link entry is pinned as itself (moving it retargets what resolves through
-        # it), so it stays with the pins placed first; only the directory moves.
-        return not os.path.islink(pin) and os.path.realpath(pin) in app_dir_ids
+    def _realpaths(paths: Iterable[str]) -> list[str]:
+        # ``os.path.realpath`` of each, walked through this build's ``links`` record, so
+        # the entries a few hundred paths under one home share (a linked ``/home/<user>``
+        # included) are read once for this build, not once per path. Nothing is kept past
+        # the build: each one still reads the host now. A path the walk does not reach
+        # (a missing name, a link chain it gives up on) goes to ``os.path.realpath``.
+        # A missing name is kept as spelled under its parent's answer, as non-strict
+        # ``realpath`` keeps it, so an app folder not created yet costs no fresh walk.
+        def _real(path: str) -> str:
+            if os.sep == "/" and path.startswith("/") and not path.startswith("//"):
+                if path != os.sep and os.path.normpath(path) == path:
+                    reached: list[str] = []
+                    _resolution_entries(path, links, reached)
+                    if reached:
+                        return reached[0]
+                    if not os.path.lexists(path):
+                        return os.path.join(_real(os.path.dirname(path)), os.path.basename(path))
+            return os.path.realpath(path)
+
+        return [_real(path) for path in paths]
+
+    def _app_dir_pins_in(pins: Iterable[str]) -> set[str]:
+        # The pins that are an app's folder. A link entry is pinned as itself (moving it
+        # retargets what resolves through it), so it stays with the pins placed first;
+        # only the directory moves. No declaring app means no pin is one: nothing to read.
+        if not app_dir_ids:
+            return set()
+        folders = [pin for pin in dict.fromkeys(pins) if not os.path.islink(pin)]
+        return {pin for pin, real in zip(folders, _realpaths(folders)) if real in app_dir_ids}
 
     if namespace:
         # A declared leaf is ``apps/<app>/data/<entry>`` (crew-relative, ``/``-separated
@@ -924,18 +949,19 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             )
             if name and not name.startswith(".") and rest.startswith("data/")
         }
-        app_dir_ids = {
-            os.path.realpath(target)
-            for target in (
-                *(
-                    os.path.join(home, f"{prefix}/{rel}")
-                    for prefix in _CREW_HOME_PREFIXES
-                    for rel in app_dirs
-                ),
-                *_relocated_crew_targets(tuple(sorted(app_dirs))),
+        app_dir_ids = set(
+            _realpaths(
+                (
+                    *(
+                        os.path.join(home, f"{prefix}/{rel}")
+                        for prefix in _CREW_HOME_PREFIXES
+                        for rel in app_dirs
+                    ),
+                    *_relocated_crew_targets(tuple(sorted(app_dirs))),
+                )
             )
-        }
-        after_masks = {g for g in readonly_ancestor_guards if _is_app_dir_pin(g)}
+        )
+        after_masks = _app_dir_pins_in(readonly_ancestor_guards)
         for guard in readonly_ancestor_guards:
             if guard in after_masks:
                 app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -957,7 +983,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         else _literal_ancestor_guards(caller_parents)
     )
     # An app's folder is pinned AFTER the masks whichever list it came from (see above).
-    caller_after_masks = {g for g in caller_ancestor_guards if app_dir_ids and _is_app_dir_pin(g)}
+    caller_after_masks = _app_dir_pins_in(caller_ancestor_guards)
     for guard in caller_ancestor_guards:
         if guard in caller_after_masks:
             app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -992,8 +1018,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A declaring app's folder among them is pinned after the masks too, for the reason
     # above, whether or not the plan accepts the entry: one more pin costs one mount.
     if app_dir_ids:
+        operator_app_dir_set = _app_dir_pins_in(
+            pin for _entry, pins in operator_parent_pins for pin in pins
+        )
         operator_app_dirs = tuple(
-            pin for _entry, pins in operator_parent_pins for pin in pins if _is_app_dir_pin(pin)
+            pin
+            for _entry, pins in operator_parent_pins
+            for pin in pins
+            if pin in operator_app_dir_set
         )
         for pin in operator_app_dirs:
             app_dir_pins.setdefault(os.path.realpath(pin), pin)
@@ -1038,6 +1070,11 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     session_endpoints = (
         _session_service_endpoints(uid, os.environ) if namespace and not keep_session else ((), ())
     )
+    # Call-time imports, as for ``dataclasses`` below.
+    from kiro_crew.config.paths import data_home_display
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
+
+    config_file = data_home_display("config.json") if namespace else ""
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -1105,19 +1142,23 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         session_service_dirs=session_endpoints[0],
         session_bus_sockets=session_endpoints[1],
         session_services_kept=keep_session,
+        # The launcher's refusals already name the default home's file.
+        config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
+        tmux_tmpdir=_tmux_socket_dir(uid) if namespace else "",
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses
 
     caps = sandbox_plan.CAPABILITIES[request.backend]
     sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
+    present = [source for source in sources if os.path.exists(source)]
     return dataclasses.replace(
         host,
         mask_target_spellings=tuple(
             dict.fromkeys(
                 resolved
-                for source in sources
-                if os.path.exists(source) and (resolved := os.path.realpath(source)) != source
+                for source, resolved in zip(present, _realpaths(present))
+                if resolved != source
             )
         ),
     )
@@ -1490,11 +1531,26 @@ def namespace_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, script.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    # A short write would leave a prefix that can still compile and exit 0 without
+    # reaching the call that runs the command, so write it all or raise.
+    try:
+        try:
+            _write_all(fd, script.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     platform_compat.chmod_safe(path, 0o700)
 
-    return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
+    # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
+    # ``bin/python``, which the sandbox leaves writable.
+    interpreter = supervised_tree.running_interpreter_path()
+    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:
@@ -1686,8 +1742,17 @@ def sandbox_exec_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, profile.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    try:
+        try:
+            _write_all(fd, profile.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     # Build env -u flags for sensitive vars present in current env. cc/strict
     # additionally scrub agent-denied credential keys (Slack tokens, owner id)
     # since config/loader_config.py seeds them into os.environ for trusted children only.
@@ -1704,6 +1769,11 @@ def sandbox_exec_argv(
     # position so the scrub cannot drop it — an in-sandbox wrap_argv
     # passthrough compares it against the requested tier to detect downgrades.
     level_assign = f"{_IN_SANDBOX_LEVEL_VAR}={sandbox_level}"
+    # tmux as in the namespace launcher's ``scrub_env``: no inherited server, and the per-uid
+    # socket directory. Not in the ``env -u`` set above, which the kiro-cli delegation shares.
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
+
+    tmux_dir = "" if (uid := platform_compat.effective_uid()) is None else _tmux_socket_dir(uid)
     # SECURITY: BOTH wrappers this function prepends are pinned here, at the layer
     # that prepends them, so no spawn site has to remember to re-pin (the caller's
     # ``env`` may carry a config-declared PATH, and CPython resolves a slash-less
@@ -1724,8 +1794,10 @@ def sandbox_exec_argv(
         [
             outer_env,
             *unset_args,
+            *("-u", "TMUX", "-u", "TMUX_PANE"),
             marker,
             level_assign,
+            *([f"TMUX_TMPDIR={tmux_dir}"] if tmux_dir else []),
             sandbox_exec,
             "-f",
             path,

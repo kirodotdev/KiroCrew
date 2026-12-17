@@ -421,6 +421,31 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
     )
     _refuse_agent_env_entries(data, path)
+    # A plaintext key under ``agent.strands_providers[].key``: the rule of the env
+    # maps above, on the list. Refused when this write introduces it or changes the
+    # list while it stands; a list left exactly as found is named on the log only.
+    # Inline: a new module-level name here would join the loader's frozen mirror.
+    from kiro_crew.config.strands_providers import strands_providers_plaintext_ids
+
+    agent = data.get("agent") if isinstance(data, dict) else None
+    entries = agent.get("strands_providers") if isinstance(agent, dict) else None
+    ids = strands_providers_plaintext_ids(entries)
+    if not ids:
+        return
+    names = ", ".join(repr(entry_id) for entry_id in ids)
+    if _agent_key_on_disk(path, "strands_providers") == entries:
+        logger.warning(
+            "config.json already holds a plain-text key in agent.strands_providers "
+            "entry %s; this write left the list as it found it, and a Strands session "
+            "on that entry is refused while it stands.",
+            names,
+        )
+        return
+    raise ConfigWriteRefused(
+        f"agent.strands_providers entry {names} holds its key in plain text, so the "
+        "config write was refused. Save the key under Settings > Secrets, then set the "
+        "entry's key to 'secret://<vault name>'."
+    )
 
 
 def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:

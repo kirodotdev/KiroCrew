@@ -509,8 +509,14 @@ async def finalize(run: Project) -> str:
     elif run.worktree_path:
         try:
             await _git(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
-        except Exception:
-            logger.debug("worktree cleanup failed", exc_info=True)
+        except Exception as exc:
+            # git's own reason: ``_git`` puts the command line, folder included, before it.
+            reason = str(exc).rpartition(" --force failed: ")[2].strip()
+            logger.warning(
+                "run %s: could not remove its worktree: %s",
+                run.task_id,
+                reason.partition("\n")[0],
+            )
     return run.branch_name
 
 

@@ -100,7 +100,9 @@ permission deferral).
 | `acp/client_spawn_env.py` | a spawn before the process exists: kiro-cli and codex-acp binary resolution, the child's environment repair (the `SSH_AUTH_SOCK` and `KRB5CCNAME` pointers through `_resolve_spawn_env`, pod HOME remap, bundle swap, session identity), `finish_suspended_spawn` (its `before_resume` check kills a suspended child whose shared scratch admission was revoked, unresumed, with a transient `AcpError`) and the `_exit_origin` reading of how a child exited, the launch tools, and the workspace, `agent.env` and `--agent` argv staging |
 | `acp/client_claude.py` | `ClaudeAcpClient`, the `AcpClient` subclass a claude-agent-acp session is built as (see above): its constructor fields, the three seed static methods, and the bindings of the claude owners below |
 | `acp/client_claude_turn.py` | what only a claude prompt turn reads, bound on `ClaudeAcpClient`: its compaction notices and native `compaction_update`, the `_session/steering` floor, a turn whose only unfinished calls are background agents', and the debug line for an unhandled session update |
-| `acp/client_claude_session.py` | the claude-agent-acp session contract `ClaudeAcpClient` binds: adapter version floors and the tested release with its install command, leaving a project-owned settings file out of the setting sources, the `_meta` envelope, Side Chat read-deny rules and the starting-mode pin |
+| `acp/client_claude_session.py` | the claude-agent-acp session contract `ClaudeAcpClient` binds: adapter version floors and the tested release with its install command, leaving a project-owned settings file out of the setting sources, the `_meta` envelope and Side Chat read-deny rules |
+| `acp/client_claude_starting_mode.py` | the claude starting-mode pin: reading back the mode a session started in, moving one that approves on its own (or a `dontAsk` that refuses Crew's asks) to `default` before its first prompt, and stopping the session when that move fails |
+| `acp/client_claude_session_reissue.py` | re-issuing a claude session: the retry after a model substitution, the `session/new` that names the model, a `session/fork` at a message, and moving an inheriting session onto the model its adapter reports |
 | `acp/client_claude_mode.py` | a claude session's requested `auto`: applying it after the pin and the startup model, following its mode reports, restoring an approving report read during start, stopping a settled session that reports a mode it may not hold, stopping a live approving process when an installed ceiling denies Trust, recording unsettled unasked calls, and naming what approved an unasked call |
 | `acp/client_claude_mode_seams.py` | the `ClaudeAcpClient` overrides of the existing initialize-params, drain, frame-read, model-push and readiness seams that place those requested-mode steps while leaving the shared `AcpClient` paths unchanged |
 | `acp/client_opencode_session.py` | the opencode session contract (`OpencodeAcpClient`): holding a shell permission back until its command reaches the security cache, refusing a session left on opencode's hosted fall-back model, and its MCP array |
@@ -1576,7 +1578,12 @@ the shared `governance.may_skip_gate` withholds `use_subagent` from every
 `allowedTools` writer, and so from the `subagent` rule on the wire and on disk,
 while the ceiling or any configured profile restricts `capabilities.spawn`
 (governance.md § `allowedTools`). Any other
-shape stays unclassified.
+shape stays unclassified. A sub-agent `toolId` among them (no target, a blank one, or a
+per-agent `subagent_<id>`) still meets `capabilities.spawn` at the gate
+(`hooks.names_subagent_tool`): spawning off refuses it, and so does an `agents` scope that
+refuses some agent (a deny list with entries, or an allow list without `*`), because Crew
+reads no target from it (a per-agent `subagent_<id>` whose `consent.resource`
+names an agent included; `invoke_sub_agent` naming the agent is judged on that name).
 
 kiro-cli also accepts `subagent` for this tool. The KAS projection reads it as
 `use_subagent` in `tools`, `allowedTools` and `excludedTools`
@@ -2231,8 +2238,8 @@ future (a refused value is a 400 the card shows inline, the ask stays open) and 
 the validated answer onto the row, which the runner reads back and sends; its body cap
 (`ELICITATION_BODY_MAX_BYTES`) is sized from `PROPERTIES_MAX` × `STRING_VALUE_MAX_CHARS`,
 so every form the card can draw is answerable. The card (`pages/chat/ElicitationCard.tsx`)
-puts all three MCP answers in the person's hands: Submit / I've finished is `accept`,
-Decline is `decline`, and Close without answering is `cancel` — the person putting the
+puts all three MCP answers in the person's hands: Submit / I've finished, or a plain Enter
+in a one-line text field, is `accept`, Decline is `decline`, and Close without answering is `cancel` — the person putting the
 question away without choosing, which the server reads apart from an explicit no.
 Close without answering is a muted text button on its own line under the Submit / Decline
 row, so its words are on the card before anyone clicks it rather than only in an
@@ -3258,8 +3265,8 @@ session, in the chat's MCP panel and for every other reader.
   switch) and stays, and so does everything Kiro Crew recorded itself (a server it
   left out, a governed drop, a mount-check finding). The registry-dropped list
   goes the same way: it is forgotten when the snapshot that set it came before
-  the mark. The marks are kept only for names the report tracks, so the bucket
-  caps bound them too.
+  the mark. The marks, and each marked server's first-report time (`settled_at`), are
+  kept only for names the report tracks, so the bucket caps bound them too.
 - **One vocabulary for a server's state.** `not_ready()` sorts every server the
   session cannot use into exactly one of `disabled`, `registry_dropped`,
   `needs_sign_in`, `failed`, `connecting` (tested in that order); `ready` is
@@ -4485,13 +4492,12 @@ initialization drain.
 `KasHarness.session_mcp_servers` marks each of Crew's own stdio elements
 `_meta.kiro.type: "registry"` (`mark_control_plane_pointers`) only when
 `marks_pointers` says the pointer would reach this gateway, and returns the array
-unchanged otherwise. All three must hold: the engine is at or above
+unchanged otherwise. Both must hold: the engine is at or above
 `POINTER_MIN_ENGINE_VERSION` (0.66.117; read from
 `KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
 because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
-read the mark); this gateway holds the loopback listener (`set_listening`, so a port
-another process holds is never handed the calls); and the route is not the kiro-cli
-relay on Windows, where the engine below kiro-cli is not looked for. The listener is
+read the mark); and this gateway holds the loopback listener (`set_listening`, so a port
+another process holds is never handed the calls). The listener is
 bound only where `agent.mcp_registry_mode` is declared, or the security policy's
 `mcp_registry_mode` declares it ([governance](governance.md)), so a host that does not
 declare it sends what it sent before the mark existed. Read from the pinned engine
@@ -4573,8 +4579,16 @@ the one `node` process at or below the started pid, found by a walk that stops a
 every `node` process and kept for as long as that process lives. That passes Crew's
 Linux sandbox launcher, kiro-cli on the relay and a host's kiro-cli shims, and never
 names a process the engine started. Where the walk finds none or several, or the host
-lists neither another process's children nor its executable (Windows, a kernel
-without the per-task `children` files), the started pid stands and only it is served.
+lists neither another process's children nor its executable (a kernel without the
+per-task `children` files), the started pid stands and only it is served. Windows
+reads a tree whose every edge is proven (`_windows_process_descendant_identities`: two
+Toolhelp snapshots that agree on every edge and start id, each child created after
+its parent, so a process naming a parent pid it never had is not in it), and each
+executable from the kernel's image path through a handle that holds the process the
+walk proved (`windows_process_image_path`). The started pid stands there as well when
+any image or snapshot cannot be read, or when a process whose place is unproven could
+sit beside the engine; one proven to be below the engine is not read, as on the other
+hosts.
 The site attests every request by its TCP peer through
 `platform_compat.get_tcp_peer_pid` and serves it only when that pid is one of those
 engines (an exact match) and hosts exactly one recorded session (`resolve`). It
@@ -4657,7 +4671,7 @@ asks the site for `web_port()`, a second listener on `127.0.0.1` at a port the k
 picks, logs one line, and runs the start once more. `web_entries` records each of
 Crew's stdio elements as `register` does and sends it as an `http` entry carrying
 `TOKEN_HEADER`; every other element goes out unchanged. With no port to bind, and on
-Windows (the engine below kiro-cli is not looked for), the refusal stands.
+Windows (this retry has not been run there), the refusal stands.
 
 The site attests the TCP peer as above, then serves the launch of the session the
 token names under that engine pid (`resolve_token`), so one engine process may host
@@ -4695,7 +4709,7 @@ opencode is on neither the Crew OAuth bridge nor `ACP_BACKENDS_REMOTE_MCP_OAUTH`
 
 A sign-in is offered at turn start, after the pre-turn stale drain, and mid-turn when the dispatch loop reads a status snapshot. Its consent URL comes back once the engine has done discovery and client registration, seconds later and often after that turn ended, when no turn reads the session queue. A dashboard chat therefore installs a consent hook at each turn admission (`LLMProvider.set_mcp_consent_hook`; `AcpSessionProvider` installs it on the runtime as `AcpRuntime.set_mcp_consent_hook` for its current session, again after the MCP re-injection reload, and `unregister_session` removes it; a fresh conversation runs between turns, and the next turn's admission installs it). `_answer_open_external_url` offers each consent frame to that hook before queueing it. While the handle's `is_turn_active` holds, the hook declines and the frame goes on the queue for the running turn. Otherwise the frame takes the dispatch loop's own checks (`_accept_oauth_request`: the Google offline-access rewrite, the safe-URL check and the emitted-server dedupe; a frame they drop is handled and not queued), and the chat draws it at once through the helper the mid-turn arm runs (`chat_turn/mcp_session._show_mcp_oauth_request`: endpoint approval, `card_owned`, `minted_by`, the ended-attempt hook, the post-append `mcp_sign_in_ended` check, the report event), in a task the gateway holds, which draws and publishes nothing when, once its awaits return, the chat is closed or the session key no longer resolves to that provider (a reset meanwhile); the appended row reaches the open tab as a live `chat_message`. With no hook (a channel thread no dashboard chat runs, and the CLI; a Slack thread linked to a dashboard chat runs its turns there and gets that chat's hook), or a hook that declines or raises (logged), the frame is queued exactly as without one. Only a host that `opens_external_urls` sends this request, so no other harness reaches the hook. shortcut: between a turn's last event and its `_turn_done` the handle still reads as in a turn, so a link landing in that window is queued and shown by the next turn only while the runtime holds the slot; closing it would need the dispatch loop to hand that frame over as it ends. Session start (the managed-readiness barrier and the init drain) reads status without offering: a start that fails there is torn down, and a link it started would land between turns. The pre-turn drain reads every between-turns status snapshot before dropping it, so a server that connected while no turn was reading leaves the set and the turn-start offer never resets a connected server (a reset with `startOAuth` invalidates its credentials). The pre-turn drain keeps an owned `_kiro.dev/mcp/oauth_request` frame only while the runtime holds the sign-in slot for that session and `serverName`; otherwise it drops the stale link.
 
-`_kiro/openExternalUrl` names neither the session nor the server, so the runtime runs at most one sign-in per process (`AcpRuntime.begin_mcp_sign_in`), gated on `ACP_BACKENDS_OPEN_EXTERNAL_URL` and refused while a re-attempt (below) is unanswered. The slot is held until the reset is answered, even after its session unregisters, so a departed session's late link is refused rather than handed to a newer sign-in; the slot's own timeout sits past the engine's 600 s connect ceiling. The engine answers the reset when the attempt ends or 60 s in, whichever is first, so the slot is freed while a longer attempt's listener still runs. shortcut: the slot follows the answer, not the attempt's end, which would need a status signal from the session. Until then a row first drawn after the answer is retired early, and a later message naming the server can send a second `startOAuth` reset, which the engine queues behind the first attempt; when it runs it clears the stored credentials and its consent URL goes to whichever sign-in holds the slot then. A long connect timeout also holds one of the engine's four concurrent connect permits, and for a `waitForReady` server that session's prompts, for as long while the server connects. The URL becomes an ordinary `_kiro.dev/mcp/oauth_request` frame for the owning session, delivered through the chat's consent hook or the session's queue as above, and is answered `{success: true}`; it therefore takes the same URL checks and the same Authorize banner as the kiro-cli engine's own request. It is refused with a JSON-RPC error when no sign-in is in flight, when the owning session is gone, or when the URL is not http(s); the engine raises on that error, so the attempt ends at once instead of waiting for a callback no user was shown. The engine closes an attempt's callback listener when the attempt ends, so a reset answered `success: false`, refused with an error, or never answered, on a live process is reported to the owning session's ended-attempt hook (`AcpRuntime.set_mcp_sign_in_ended_hook`, removed by `unregister_session`) with the server name, after the slot is freed and whether or not a turn is reading the session; a process that died leaves the banner to the dashboard's dead-child gate. Any other answer reports nothing, so an answer shape Crew does not know leaves an already drawn card as it was. The dashboard installs the hook through `LLMProvider.set_mcp_sign_in_ended_hook` before it draws a link, mid-turn or between turns, and the hook withdraws that server's open Authorize links in the chat, marking each row `expired` with `expired_reason: "attempt_ended"`; the card then says the sign-in timed out and that naming the server in a message offers a fresh link. An attempt can end before its row exists (the link waited in the queue behind a prompt the dispatch loop was answering, or endpoint discovery outlasted the connect timeout), so once a row is appended the draw asks `LLMProvider.mcp_sign_in_ended`, which on a live host that opens external URLs is true when the runtime no longer holds that session and server's slot, whatever the answer was, and retires the row the same way. A later success still turns such a row green. By default `secretStorage` is not declared, so the engine keeps the resulting grant in its own memory: Crew stores no MCP token, and a new KAS process needs a new sign-in.
+`_kiro/openExternalUrl` names neither the session nor the server, so the runtime runs at most one sign-in per process (`AcpRuntime.begin_mcp_sign_in`), gated on `ACP_BACKENDS_OPEN_EXTERNAL_URL` and refused while a re-attempt (below) is unanswered. The slot is held until the reset is answered, even after its session unregisters, so a departed session's late link is refused rather than handed to a newer sign-in; the slot's own timeout sits past the engine's 600 s connect ceiling. The engine answers the reset when the attempt ends or 60 s in, whichever is first, so the slot is freed while a longer attempt's listener still runs. shortcut: the slot follows the answer, not the attempt's end, which would need a status signal from the session. Until then a row first drawn after the answer is retired early, and a later message naming the server can send a second `startOAuth` reset, which the engine queues behind the first attempt; when it runs it clears the stored credentials and its consent URL goes to whichever sign-in holds the slot then. A long connect timeout also holds one of the engine's four concurrent connect permits, and for a `waitForReady` server that session's prompts, for as long while the server connects. The URL becomes an ordinary `_kiro.dev/mcp/oauth_request` frame for the owning session, delivered through the chat's consent hook or the session's queue as above, and is answered `{success: true}`; it therefore takes the same URL checks and the same Authorize banner as the kiro-cli engine's own request. It is refused with a JSON-RPC error when no sign-in is in flight, when the owning session is gone, or when the URL is not http(s); the engine raises on that error, so the attempt ends at once instead of waiting for a callback no user was shown. A URL the chat's banner gate refuses (`_banner_gate_refuses`: endpoint discovery approval, then `oauth_url_contains_credential`, the two calls the chat makes before it draws a banner) is still delivered, so the chat draws the rejected banner (with its `oauth_endpoints.json` remedy when one applies), and is answered with the same error, so the engine ends that attempt and the slot is freed at once: a message naming the server after the remedy starts a fresh sign-in in the same chat. The engine closes an attempt's callback listener when the attempt ends, so a reset answered `success: false`, refused with an error, or never answered, on a live process is reported to the owning session's ended-attempt hook (`AcpRuntime.set_mcp_sign_in_ended_hook`, removed by `unregister_session`) with the server name, after the slot is freed and whether or not a turn is reading the session; a process that died leaves the banner to the dashboard's dead-child gate. Any other answer reports nothing, so an answer shape Crew does not know leaves an already drawn card as it was. The dashboard installs the hook through `LLMProvider.set_mcp_sign_in_ended_hook` before it draws a link, mid-turn or between turns, and the hook withdraws that server's open Authorize links in the chat, marking each row `expired` with `expired_reason: "attempt_ended"`; the card then says the sign-in timed out and that naming the server in a message offers a fresh link. An attempt can end before its row exists (the link waited in the queue behind a prompt the dispatch loop was answering, or endpoint discovery outlasted the connect timeout), so once a row is appended the draw asks `LLMProvider.mcp_sign_in_ended`, which on a live host that opens external URLs is true when the runtime no longer holds that session and server's slot, whatever the answer was, and retires the row the same way. A later success still turns such a row green. By default `secretStorage` is not declared, so the engine keeps the resulting grant in its own memory: Crew stores no MCP token, and a new KAS process needs a new sign-in.
 
 A mid-session sign-in is the exception to the slot (`acp/kas_mcp_lazy_sign_in.py`). When a connected server answers 401, the engine opens the link itself with `serverName`, `oauthCompletion: 'notification'` and an `oauthFlowId`, and later sends one `_kiro/mcp/oauthCompleted {serverName, success, oauthFlowId}`; neither names a session. Such a link goes by its server name, but only to the one registered session whose MCP report has a host frame for that server (`McpSessionReport.server_claim` `held`), and only when nothing else might hold it unseen: `session_tenancy` proves the holder the runtime's only kind of tenant (no `session/new` or `session/load` in flight, no start collector, no unconfirmed teardown, no native subagent roster), no child session is announced to another owner, no other session's report is missing, partial, not yet heard from the host, or names the server only from Crew's own records (the wire roster, a pruned server), and the name is shorter than the report's 128-character cut and unchanged by its cleaner. A link that comes while an explicit sign-in of the same server holds the slot (the engine tags a link opened after the handshake `notification` even then) may be that attempt's, so it is also refused when the slot belongs to a session other than that holder. Anything else is refused with a JSON-RPC error and an INFO line, because two sessions (possibly two people) can hold servers of the same name and a link handed to the wrong one would bind that person's sign-in to another's connection. A delivered link is the same `_kiro.dev/mcp/oauth_request` frame as above. The runtime keeps the owner, queue and a sha256 of the link for each flow (at most 32; the oldest is dropped with an INFO line). While a flow is open, `mcp_sign_in_holds` answers true for its session and server, so the chat does not read the link as an ended attempt and the pre-turn drain keeps it. The same link again in one flow is answered `{success: true}` and queues nothing, while a new link in that flow is delivered with `replacesLink: true`, since the engine made a new code verifier for it; the session handle then lets it past its one-link-per-server dedupe and the chat retires the older card when it draws the new one. `_kiro/mcp/oauthCompleted` is matched by `oauthFlowId`, or by server name only when it has no id and exactly one open flow without an id names that server, and is put only on the queue the link went to (a session that left, or one registered since under the same id, gets nothing). The engine shares one connection among sessions with the same server config, so each later link in a flow is checked again: a flow whose owner changed goes to the new owner (the old card stays until its own end), and a link already delivered still completes the shared connection's sign-in as `_kiro.dev/mcp/server_initialized` (folded into the report, so the server reads as ready) or `_kiro.dev/mcp/server_init_failure` with `error` `sign-in did not finish` (not folded, so the server keeps reading as awaiting a sign-in); one that matches no flow is dropped. A link with no `serverName` (an identity-provider sign-in) keeps the slot rule.
 
@@ -5787,7 +5801,10 @@ message, and shows a failed fetch's own error text under its lead
   `/usage` scrape spawn through `kiro_prerequisite.spawn_supervised_oneshot`: the
   process-group supervisor runs in `--reap-survivors` mode in its own session and
   ends whatever the call left in the group, such as a credential helper a launcher
-  wrapper started. Where the supervisor is unavailable (Windows), the wrapper is
+  wrapper started. On Linux the supervisor's `python` is `/proc/self/exe`
+  (`supervised_tree.supervisor_interpreter`), the program the gateway runs, never a
+  virtual environment's `bin/python`, which the sandbox leaves writable; so is the one
+  `_run_process` starts around a probe. Where the supervisor is unavailable (Windows), the wrapper is
   not a trusted system binary, or the host cannot reap (no pidfd, e.g. macOS), the
   call runs unsupervised, noted once at INFO. The helper also defaults `creationflags` to
   `CREATE_NO_WINDOW` (`platform_compat._SUBPROCESS_NO_WINDOW`, `0` off Windows) and keeps a
@@ -6045,6 +6062,22 @@ when it starts under throttle) name its pid, and so does the `AcpClient`
 names the scope unit. Of the runtime's other lines, only the init line names the
 unit, and it logs only after `initialize` succeeds. The spawn line logs before the
 wait and names the pid.
+
+The `acp_cold_start stage=spawn` line also carries `steps=`: each step of the
+`AcpRuntime` start with its milliseconds, in the order first timed (`source`,
+`work_dir`, `plan`, `projection_lock` for the wait while another start projects its
+skills, `projection`, `checks`, `capabilities`, `private_state`, `launch`, `resume`,
+`track`, `scope_admission`, `initialize`, `post_init`; `kas_repair` when a failed KAS
+start repairs its extracted files, `retry_wait` when a start is retried in place,
+`engine_note` when a start of Kiro Crew's bundled engine records that it ran, and
+`failed_start_cleanup` when a start fails), so a slow start names the step that took
+the time. A retried start adds to
+the same names. When a new `AcpRuntime` session is ready and a server reported or a
+declared one has not, one `acp_session_mcp_init` line gives `ready_ms` from the moment
+the start leaves the session-start gate to send `session/new`, how many servers reported, how many declared ones are still
+starting, and the five slowest, each timed to the frame that first reported it up or
+failed (a frame keeps its arrival time, so one held until its session is known is not
+timed late). Neither line names a session or request id.
 
 `ensure_ready()` emits the `kirocrew.session.startup.duration` histogram (unit `ms`) timing the cold-start work — subprocess spawn + session init. The warm fast-path (an already-spawned, already-initialized session returns early) is intentionally **not** measured, since it does no startup work. The emit lives in a `finally` covering **every** exit path, with `outcome` recorded as `ready`, as `error` (the default, so any unexpected exception propagating through the `finally` is counted as a failure, never a false `ready`), as `cancelled` when an `asyncio.CancelledError` (Stop, a closed chat, a reset during the start) ended a start that had not already failed, as `timeout` when that cancel is the expiry of a caller's `kiro_crew/startup_deadline.py::startup_deadline` (the `asyncio.timeout` a caller puts around a start in place of `asyncio.wait_for`, so the emitter can read `Timeout.expired()`; `connections/mint.py` bounds both its ready waits with it, the mint's and the grant validation's, and `agent_sdk/drivers/acp.py::run_kiro_native_commands` bounds its readiness-and-commands batch), or as the start failure that ended it: `auth_required`, `tool_gate_unroutable`, `scope_admission_timeout`, `sandbox_init_failed`, `delegate_launch_failed`, `windows_spawn_blocked`, `install_removed` or `registration_rate_limited`. A cancel raised while a failure is being handled (its cleanup, its classification, the retry backoff) carries that failure as its `__context__` and keeps the failure's label. The kiro path (`_start_kiro_runtime`) applies the same rule and keeps `error`. The cancel is always re-raised. It also records `spawned` (bool — whether this call actually forked a new process), `channel` (`messaging.link::telemetry_channel_of` of the client's session key, `unknown` for a client built with none) and `backend` (the client's harness id, Kiro CLI's `""` filed as `kiro`), the same two labels the kiro path records, so a cold start here names the surface that paid it and the harness that ran. `get_recorder` is **lazily imported** inside the `finally` to break the `config.loader → acp.types → acp.client → metrics.provider → config.loader` import cycle, and the entire emit is wrapped in `try/except` so a telemetry failure can never break session startup.
 
@@ -6347,6 +6380,33 @@ pi), whose broker stubs are appended beside the cached array
 (`_pooled_mcp_servers`) and are not elements of it. It says what the session is
 handed, not what a started stub ends up doing. `test_shared_stub_read.py` pins it.
 
+**What a broker stub lists.** A broker stub the session is sent outranks the agent
+spec's entry of the same name, so the stub is what holds that server to the spec's
+`tools`: `@server/tool` mounts one tool, `@server`, `@server/*` and `*` the whole
+server, as for a server the spec declares itself. When `tools` names a server
+only by single tools (`mcp_refs.per_tool_grants`, read under the stub's own name),
+the rewriter writes those names on the stub (`--granted-tools`), and the stub
+narrows every `tools/list` answer it forwards to them
+(`StubSession.granted_tools_list_line`), the refresh kiro-cli asks for after
+`notifications/tools/list_changed` included. A whole-server grant writes no flag
+and the answer passes through byte for byte. Crew's own servers
+(`KIROCREW_BIN_MCP_SERVERS`) get no flag: they read per-tool refs themselves,
+under the managed tool policy. The flag is stub-local, never sent to the daemon,
+so one shared backend serves every grant, and gatewayd still reads the backend's
+whole list. A stub that cannot read the flag lists every tool, as before the flag,
+and logs a warning naming the server. A stub that runs the server itself (every
+stub of a per-chat session, and the fallback when the gateway cannot serve it)
+keeps it as a child behind the same check (`stub_fallback._fallback_filtered_child`)
+in place of the exec, which would hand the session the server's whole list; with
+no flag it still execs. A mirrored host and pi mount a server `tools` names
+whole, so they are handed their stubs without the flag
+(`session_servers.whole_server_stubs`, at both mirror arms and pi's MCP handoff) and
+list what a declared server lists there. KAS is handed them without it too
+(`runtime_session_setup._pooled_session_servers_and_ref_spec`): every agent of a KAS
+chat reaches the session's one stub, and KAS narrows each agent to its own `tools`
+itself. `test_mcp_gateway_stub_tools_grant.py` and
+`test_mcp_gateway_stub_tools_grant_harnesses.py` pin it.
+
 **What the progress suffix counts, and says it counts.** The roster
 `_mcp_init_progress` (and the dedicated client's `_mcp_timeout_progress`) reports
 against is the `mcpServers` array the session put ON THE WIRE — on kiro-cli the
@@ -6522,7 +6582,7 @@ message of spaced fragments from every start before the tail guard refused it.
 
 This leverages kiro-cli's `promptCapabilities.image: true` capability. The LLM receives the image inline — no tool call needed.
 
-**Attached sheets** (`acp/sheet_digest.py`, off by default). With `dashboard.attachment_sheet_digest` on, `build_prompt_blocks` follows the user's text with a short digest of each CSV, TSV or workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) it names that sits directly in the data home's `uploads/` folder (a file attached in dashboard chat): column names, an inferred type per column, a row count and the first `SAMPLE_ROWS` (3) rows. Each step is bounded: `MAX_READ_BYTES` (256 KiB) read per file, `MAX_COLUMNS` (20), `MAX_CELL_CHARS` (40), `MAX_FILES` (3) per prompt and `MAX_DIGEST_CHARS` (4000) per digest. A workbook larger than `MAX_WORKBOOK_BYTES` (8 MiB) is skipped; a smaller one is read through `workbook_rows.read_workbook_rows`, which refuses an archive past `WORKBOOK_MAX_MEMBERS` (1024) members or `WORKBOOK_MAX_EXPANDED_BYTES` (64 MiB) expanded, keeps at most `MAX_READ_BYTES` characters and stops at `WORKBOOK_WALL_SECS` (5 s). It gives one block per sheet, split where each sheet begins, for the first `MAX_SHEETS` (5) sheets, then a line counting the sheets not shown; when the walk stops early only the sheet it stopped in shows a floor, and the count of sheets not shown is a floor too. A path may end a sentence: a trailing `.`, `:`, `!` or `?` is dropped with the wrapping quotes and brackets. A `.csv` is read with `;` when its first non-blank record, read with comma rules, has a single field (a comma inside a quoted field does not count) and, read with `;` and the same quote rules, every non-blank record among the first `MAX_TYPED_ROWS` + 1 has the same number of cells, at least two (`_csv_delimiter`; when only part of the file was read and the read stopped inside a quoted field, the last record is cut short and is left out of this check); every other `.csv` is read with `,` and a `.tsv` with a tab. Every count comes from the file text as written; the column names, types and sample cells come from the same text after `redact_exfiltration_urls` and `redact_credentials`, so a secret in a cell never reaches the prompt. When redaction moves a row or cell break (a key spread over lines), in a CSV, TSV or workbook sheet, the block gives only the row and column counts and a note that the names, types and samples are left out. The digest's typed markers are escaped like the rest of the text. The setting is read per prompt (`digest_enabled`, false on any failure), so a change takes effect on the next message. Off, the agent gets the path alone.
+**Attached sheets** (`acp/sheet_digest.py`, off by default). With `dashboard.attachment_sheet_digest` on, `build_prompt_blocks` follows the user's text with a short digest of each CSV, TSV or workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) it names that sits directly in the data home's `uploads/` folder (a file attached in dashboard chat): column names, an inferred type per column, a row count and the first `SAMPLE_ROWS` (3) rows. Each step is bounded: `MAX_READ_BYTES` (256 KiB) read per file, `MAX_COLUMNS` (20), `MAX_CELL_CHARS` (40), `MAX_FILES` (3) per prompt and `MAX_DIGEST_CHARS` (4000) per digest. A workbook larger than `MAX_WORKBOOK_BYTES` (8 MiB) is skipped; a smaller one is read through `workbook_rows.read_workbook_rows`, which refuses an archive past `WORKBOOK_MAX_MEMBERS` (1024) members or `WORKBOOK_MAX_EXPANDED_BYTES` (64 MiB) expanded, keeps at most `MAX_READ_BYTES` characters and stops at `WORKBOOK_WALL_SECS` (5 s). It gives one block per sheet, split where each sheet begins, for the first `MAX_SHEETS` (5) sheets, then a line counting the sheets not shown; when the walk stops early only the sheet it stopped in shows a floor, and the count of sheets not shown is a floor too. A path may end a sentence: a trailing `.`, `:`, `!` or `?` is dropped with the wrapping quotes and brackets. A `.csv` is read with `;` when its first non-blank record, read with comma rules, has a single field (a comma inside a quoted field does not count) and, read with `;` and the same quote rules, every non-blank record among the first `MAX_TYPED_ROWS` + 1 has the same number of cells, at least two (`_csv_delimiter`; when only part of the file was read and the read stopped inside a quoted field, the last record is cut short and is left out of this check); every other `.csv` is read with `,` and a `.tsv` with a tab. Every count comes from the file text as written; the column names, types and sample cells come from the same text after `redact_exfiltration_urls` and `redact_credentials`, so a secret in a cell never reaches the prompt. When redaction moves a row or cell break (a key spread over lines), in a CSV, TSV or workbook sheet, the block gives only the row and column counts and a note that the names, types and samples are left out. The digest's typed markers are escaped like the rest of the text, and each block goes through `context_assembly.markers._neutralize_context_payload` first, so a header, sample cell or sheet title holding a context boundary marker (`[AGENT SYSTEM PROMPT]`, `[END OF SESSION CONTEXT]` and the rest) shows `[marker-removed]`; a digest with no marker is unchanged. The setting is read per prompt (`digest_enabled`, false on any failure), so a change takes effect on the next message. Off, the agent gets the path alone.
 
 **Text-only turns.** Every prompt entry point (`LLMProvider.stream`, the handle's `prompt`, the direct client's `stream_events`) takes a keyword-only `allow_image` (default `True`) and forwards it down to `build_prompt_blocks`. `False` builds the blocks with `allow_image=False`, whatever the agent advertises: no path in the message is read or inlined, and it stays in the text. `llm_helpers.stream_and_collect` (and `stream_and_collect_json`) forward the same keyword to every attempt. `run_bg_oneliner` sends every background one-liner this way, and the history consolidator every turn it sends, because its prompt is text about a session and any path in it is quoted history (see the history-scrub section of [session](session.md)). The default call shape is unchanged for every other caller.
 
@@ -7059,21 +7119,20 @@ kept, a file stays a file and a symlink a symlink, every overlay name must
 replace something). The x64 overlay's sha256 flag is `--onnx-overlay-sha256`,
 the arm64 one's `--onnx-overlay-linux-arm64-sha256`. An overlaid tarball is then
 no longer the same tar bytes as the build's; every other platform still is.
-The KAS Publish workflow (`.github/workflows/kas-publish.yml`, schedule and
-manual only) publishes a new engine release without a person
-(`packaging/kas-al2/README.md`, "Automated publish"), with three scripts:
-`scripts/kas_bundle_build.py` packages the engine tarballs itself from the
-published `@kiro/agent` npm package (an npm install per platform, kept to the
-server and the dependency closure of its `acp-server.externals.json`, only the
-platform's natives, refused when a Kiro-owned package ships a sourcemap or raw
-source or the server is not minified, staged only outside the checkout);
+Packaging a new engine release and uploading it happen outside this repository
+(the engine's registry is not reachable from GitHub); the publisher uses these
+scripts, and an agent proposes the pin with `scripts/kas_pin_bump.py`; no
+scheduled workflow publishes or bumps KAS (`packaging/kas-al2/README.md`,
+"New engine releases"):
 `scripts/kas_al2_reuse.py` reads the AL2 Node tarballs and onnxruntime overlays
 back out of the AL2 release the pin names (every byte checked against that
 manifest, whose digest is the pin's, and the overlay's file names taken from its
 `provenance.json`), and exits 3 instead when the new release changes the Node or
 the `onnxruntime-node` version, which needs a rebuild; `scripts/kas_pin_bump.py`
 reads both new releases back from the CDN, requires every listed file to serve
-its sha256, rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
+its sha256 (with `--find-newest` it first finds the newest release past the pin
+whose normal and AL2 manifests are both served, by probing the unlistable CDN),
+rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
 `-al2[.<n>]` suffix of `KAS_PIN_AL2_VERSION` and `KAS_PIN_AL2_MANIFEST_SHA256`,
 and with `--open-pr` pushes `chore/kas-pin-<al2-version>` and opens the pull request
 a person merges; where the workflow token may not open one, it comments once per

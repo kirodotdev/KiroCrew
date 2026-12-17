@@ -712,6 +712,8 @@ async def api_connections_mint_state(request: web.Request) -> web.Response:
         # safe to cross the wire; the card renders it in place of the unnamed
         # rejection message.
         payload["rejected_endpoint"] = view["rejected_endpoint"]
+    if view.get("port"):
+        payload["port"] = view["port"]
     return web.json_response(payload)
 
 

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _wait_secs,
         agent_dir_for_display,
         classify_persisted_ending,
+        grep_line_indexes,
         internal_memory_scope,
         is_sensitive_path,
         logger,
@@ -103,8 +104,10 @@ def _spawn_result_view(text: str, offset: int, limit: int, grep: str) -> tuple[s
     caps returned lines (0 = to end, hard-capped at ``_SPAWN_STATUS_MAX_LINES``).
     When *grep* is set, lines are filtered by a case-insensitive regex first, then
     offset/limit apply to the matches. Returns ``(view_text, meta)``; on a bad
-    regex ``meta['grep_error']`` is set and *view_text* is empty. Pure CPU — run
-    via ``asyncio.to_thread`` so a pathological regex never stalls the loop.
+    regex ``meta['grep_error']`` is set and *view_text* is empty, and the same holds
+    for a match that outlasts ``grep_lines.GREP_TIMEOUT_SECS``. The match runs in a
+    killable child (:func:`grep_line_indexes`): a thread would hold the GIL for the
+    whole of a catastrophic backtrack and stall the loop with it.
     """
     lines = text.splitlines()
     total = len(lines)
@@ -113,7 +116,10 @@ def _spawn_result_view(text: str, offset: int, limit: int, grep: str) -> tuple[s
             pat = re.compile(grep[:_SPAWN_STATUS_MAX_GREP_LEN], re.IGNORECASE)
         except re.error as exc:
             return "", {"grep_error": f"invalid grep regex: {exc}"}
-        lines = [ln for ln in lines if pat.search(ln)]
+        hits, grep_error = grep_line_indexes(pat.pattern, lines)
+        if grep_error:
+            return "", {"grep_error": grep_error}
+        lines = [lines[i] for i in hits]
     meta: dict = {"total_lines": total}
     if grep:
         meta["matched_lines"] = len(lines)
@@ -131,7 +137,8 @@ async def _apply_result_view(request: web.Request, text: str) -> tuple[str, dict
 
     Returns ``(text, {})`` unchanged when no paging/filter params are present, so
     the default ``spawn_status`` contract (full transcript) is preserved. Only a
-    paged/filtered request pays the split+regex cost, offloaded to a thread.
+    paged/filtered request pays the split+regex cost, offloaded to a thread that
+    waits on the grep child rather than matching itself.
     """
 
     def _q_int(name: str) -> int:

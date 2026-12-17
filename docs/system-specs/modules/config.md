@@ -52,6 +52,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections.py` | The facade other specs and tests name for the section DTOs below and for the three domain owners after them: it re-exports every name they define as the same object, and defines nothing of its own. |
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
+| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -1032,6 +1033,12 @@ names that test; every other report-only row gives its plain reason:
 | `instances.enabled` | false -> true, #39300 | reports | false is the owner's way to keep this gateway from opening SSH or SSM tunnels to remote crews; adopting would open them without consent. Its `note` says what the setting does and how to turn it on |
 | `memory.index.mode` | "off" -> "on", 0.16.0 | adopts | -- (only in a `config.json` whose `meta.lastTouchedVersion` stamp (`applies`) names a build before 0.16.0, its dev, rc, insider and nightly pre-releases included: those builds materialized the old default (main said 0.16.0 and still shipped `off`), and holding it makes every recall on a large store read the whole store. An `off` that a 0.16.0 release or later wrote, a hand-written one with no stamp, one that `config set`, a Settings save or `kirocrew config defaults --keep` acknowledged, and one set after the one-shot adoption are kept. `config defaults` holds every load it makes before it runs, so they adopt nothing and write nothing back, and `--keep` reaches the stored value. The gateway's stamp refresh keeps the old stamp while the adoption is due; a delta writer or a `save()` that lands between a deferred load and the adoption still restamps the file, and its `off` is then kept. The ledger is written before the config, so a failure after the ledger write (a disk error between the two writes) is not retried; `doctor` and `kirocrew config defaults` still list the drift and `--adopt` applies it. Replaced once, with the restore command in the load-path warning: a pre-0.16 owner's deliberate `off` (the same bytes as the materialized default); a hand edit to `off` on a file still stamped pre-0.16, made before the first load; and, on a pre-release built after this change, an `off` nobody acknowledged. The base `off` is removed even where `config.local.json` supplies `off`; the overlay still runs. A stable 0.16.0 promoted from a candidate's rc-stamped bytes (`release.yml` `promote_mode`) carries the same pre-release limit) |
 | `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
+| `memory.fact_origin_gate` | "off" -> "enforce", #53167 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` lets through |
+| `memory.member_lesson_dedup` | "off" -> "enforce", #53167 | reports | `off` is the dedup's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.kind_routing` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.lesson_fold` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.rule_authority_order` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.relevance_rule` | "off" -> "enforce", #43098 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
 
 A row whose old value is a supported configuration is not stale noise, whatever
 its type. `test_only_unpinned_broken_budgets_adopt_themselves` pins both sets by
@@ -1553,6 +1560,14 @@ detail for the latter. The public core registers no owner, so every pin it repor
 is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
 
+The Settings save (`core_config_patch`), `PUT /api/computer-use/config`,
+`PUT /api/decisions/provider` and `PUT /api/dashboard/config` ask `overlay_pins` for
+each key they write and refuse one the overlay sets with
+`409 {"code": "config_overlay_owned", "overlay_override": true}`, writing nothing,
+since the overlay would keep its own value in force. The decision switch does not
+refuse for `timeout_ms`, or for `model` on the `"none"` pick, since neither stops the
+pick taking effect ([decisions](decisions.md)).
+
 ### `config_local_path() -> Path`
 Returns `~/.kiro/crew/config.local.json` (or `$KIROCREW_HOME/config.local.json`).
 
@@ -1825,6 +1840,10 @@ descriptors into a private directory, where SQLite backs the pair up into one fi
 copies the pair again when the log restarted, or the database behind an empty log
 changed, in between; after three tries the export fails instead of carrying a library
 the import would refuse.
+The settings files and the crew teams document take their ZIP header date from
+`_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
+(a home seeded from an image built at the epoch) or after 2107 is exported with the nearest
+date ZIP holds instead of failing the download. The import reads no member's header date.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
@@ -2066,12 +2085,13 @@ keys`. Five exclusions from that warning are named in code:
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
   captured, dropped on the next save, never warned about.
-- `validation._APP_OWNED_TOP_KEYS` — a section a shipped builtin app reads
-  from the file directly, declared in that app's own host grants
+- `validation._APP_OWNED_TOP_KEYS` — a section a built-in app reads
+  from the file directly, declared in that app's own host grants, or in the
+  frozen ones its pin row carries once its wheel copy is deleted
   (`config_top_keys`, read once at import through `apps.builtin_host_grants`;
-  today Dev Fleet's `dev_fleet`, whose `dev_fleet.repo_path` the "no checkout
-  found" banner prescribes). The core spells no member, so the set is empty when
-  no builtin declares one. Captured and round-tripped like any unknown section,
+  today Dev Fleet's `dev_fleet`, from its pin row, whose `dev_fleet.repo_path` the
+  "no checkout found" banner prescribes). The core spells no member, so the set is
+  empty when no builtin or pin row declares one. Captured and round-tripped like any unknown section,
   and NOT reported as unrecognized: the product told the operator to write it.
   Private to the warning that is its only consumer.
 - `validation._CORE_OWNED_TOP_KEYS` (`voice_reply`, `connections`, `sel`) — a section this core
@@ -3689,7 +3709,16 @@ applier and no `current()` reader ever sees the all-defaults document the
 loader answers for an unparseable file (a forum activation of `always`, an
 empty allow-list, for the length of the tear). Once the file parses again the
 load is adopted as it is, still flagged, and a repair to new values diffs and
-dispatches them. The person who saved the torn file is told: the WARNING names
+dispatches them. A caller that loads the files itself instead of reading the
+snapshot goes through the same rule with `live.load_last_valid(prev)`, which
+also counts the load's own per-read flags (`_base_unreadable`,
+`_overlay_unreadable`) as torn, so a save landing between the load and the
+probe cannot pass the torn read's defaults off as whole. The MCP
+broker's applies (Share / Apply, the sharing switch, Refresh) rebind
+`orch._cfg` with it, and its declaration watch reads sharing and the routed set
+with it, so a tear neither hands the channels the loader's defaults (approval
+`auto`, no `slack.channels`) nor reads as sharing turned on with nothing
+routed. The person who saved the torn file is told: the WARNING names
 each torn file with the parser's line and column, and the watcher hands the same
 sentences to `ConfigWatch.tear_reporter`, which the gateway points at
 `notifications/config_syntax_note.publish_tear`. The position sentence is
@@ -3790,8 +3819,8 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `overnight_update`,
-`dashboard.update_reminders` and the
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
+`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
@@ -3959,7 +3988,7 @@ flip could resume a stale session persisted under the other namespace),
 `memory.ollama_aws_region`, `memory.ollama_aws_service`,
 `memory.ollama_aws_profile`, `memory.embed_model_path`,
 `memory.embed_model_id`,
-`knowledge.extraction_effort`, most of `mcp_gateway.*` (every field except
+`knowledge.extraction_effort`, `channel_servers.*` ([channel-host.md](channel-host.md)), most of `mcp_gateway.*` (every field except
 `enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
 `mcp.extra_path_dirs`, `mcp.honour_auto_approve`, `hooks.confirm_tools` (the gate
 follows it live, but the static grants it withholds are written when the agent
@@ -4195,7 +4224,7 @@ class MemoryConfig:
     pinned_memory: str = "off"  # off (default) | enforce: whether each session keeps pinned memory, existing memories of its own store the agent pins and unpins with the pinned_memory tool, each sent again as it reads now after every compaction and right after a mid-turn compaction on a steer-capable dashboard backend (each entry whole; past 30,000 characters together the most recently pinned that fit, the rest named to the agent on the block's last line); off stops sending and changing and keeps each chat's list; unknown values read as off; Settings -> Memory switch through /api/memory/settings (pinned_memory.py)
     lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)
     rule_authority_order: str = "enforce"  # off | enforce (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; an agent-triggered learn_add is user_explicit while lesson_origin_gate is off; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
-    member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
+    member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, when the matched group's leader is user_explicit or newer than it (a match with an older inferred leader keeps both and counts kept_newer), and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
     relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
     consolidation_selection: str = "newest"  # newest | relevance: which semantic rows an over-cap consolidation table shows; newest keeps the newest-first cut and reads no score or rotation cursor, relevance fills the block from the rotation, lessons, newest and relevant pools; unknown values read as newest (history_consolidation_selection.py)
@@ -4259,6 +4288,8 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
     refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
+    live: ComputerUseLiveConfig         # the owner's live view: enabled=False, max_fps=5
+    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False
 
 @dataclass
 class AwsConfig:
@@ -4284,7 +4315,7 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
 
 @dataclass
 class TelemetryConfig:
-    enabled: bool = True           # main switch for local-only JSONL metrics (no network egress); off = metric call sites are no-ops, nothing written
+    enabled: bool = True           # main switch for local JSONL metrics and, in the public build, their export to Kiro telemetry; off = metric call sites are no-ops, no metrics written or sent
     local_dir: str = ""            # local JSONL shard dir; empty = ~/.kiro/crew/metrics
     export_interval_seconds: int = 60  # local-exporter flush interval (>=1)
 
@@ -4307,8 +4338,10 @@ class DashboardConfig:
     expand_linked_items: bool = False  # session cards start with their linked pull requests and issues open (Settings → Display, Session Cards section); only a literal true opens it, and pressing a card's count still folds that card. PATCH-able via /api/config/kirocrew
     command_bar_enabled: bool = True  # what the quick-search shortcut opens (Settings → General → Controls): the Command Bar launcher, or with a literal false the search palette. Replaced the former `command-bar` app's enabled state; the boot cleanup carries a record's opt-out here (apps/builtin_fold.py). PATCH-able via /api/config/kirocrew
     channels_enabled: bool = False  # whether Channels (/channels) has a sidebar row and a Search Everywhere result; only a literal true shows them. Replaced the former hidden `channels` app's enabled state; the boot cleanup carries a record's opt-in here (apps/builtin_fold.py), and `kirocrew app enable/disable channels` writes it. The page and /api/channels are served either way. PATCH-able via /api/config/kirocrew
+    schedule_enabled: bool = True  # whether Schedule (/schedule) has a sidebar row and a Search Everywhere result; only a literal false hides them. Scheduled jobs run and the page is served either way. PATCH-able via /api/config/kirocrew
+    bots_enabled: bool = True  # whether Bots (/members) has a sidebar row and a Search Everywhere result; only a literal false hides them. Bots run and the page is served either way. PATCH-able via /api/config/kirocrew
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
-    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
+    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
@@ -4726,6 +4759,15 @@ An agent shell that can write `config.json` can turn it on, so "off by default" 
 not mean "nobody gets it without choosing". What it can then cause is bounded by the
 stream's own start conditions, not by this setting.
 
+#### `computer_use.desktop_agent`: the desktop agent panel's preferences
+
+`ComputerUseDesktopAgentConfig` (`config/sections_computer_use.py`) nests on
+`ComputerUseConfig` as `desktop_agent`, with one field, `speak_replies` (default
+**off**; only a real `true` turns it on). It is a preference the panel shows: it
+grants nothing and applies live, and the desktop agent's switch that does decide what
+the agent sees, screenshots, is the keystone's `desktop_agent_screenshots`, not a
+field here ([computer-use.md](computer-use.md#the-desktop-agent-macos)).
+
 ### Session Environments: configuration only
 
 `session_environments` (`SessionEnvironmentsConfig` in `config/sections_session.py`)
@@ -4763,10 +4805,11 @@ duplicate or over-cap profile is dropped with a warning).
 - `default_profile`: a saved profile id of any provider or `""` (this machine); a whole-section
   save refuses a default the same save drops, and a `sprites_profiles` or
   `boxd_profiles` leaf write refuses to drop the profile the saved default names
-  (`unknown_profile`). A default naming a profile of a retired key (below) that
-  no active profile list also holds loads as `""` (this machine)
-  (`names_retired_profile`); a whole-section save that submits a default naming
-  a profile of its own retired list stores `""`.
+  (`unknown_profile`). A default that no active profile list holds after the
+  load loads as `""` (this machine), where new sessions then run: a profile of a
+  retired key (below), or an id `kirocrew config set` left behind; a default
+  naming a saved profile loads as that id. A whole-section save that submits a
+  default naming a profile of its own retired list stores `""`.
 - `stop_on_shutdown`: a boolean, default `true`.
 - Retired keys (`RETIRED_SECTION_KEYS`): `kiro_cloud_profiles`, the profile
   list of the removed Kiro Cloud Sessions provider. The loader ignores it and a
@@ -5199,7 +5242,7 @@ pushes.
 `DashboardConfig.session_sort` is the chat sidebar's session sort key: `date-desc`
 (last settled activity, newest first; the default) or `date-asc`, `created-desc` /
 `created-asc` (the slot's creation time), `name-asc` / `name-desc` (the title),
-`manual` (below) and `active-then-date`.
+`manual` (below), `active-then-date` and `unread-then-date`.
 It is stored here rather than in the browser so a pick follows the person to every
 browser and the desktop app. Written only through the `PATCH /api/config/kirocrew`
 allowlist (`dashboard.session_sort`, enum `SESSION_SORT_MODES`). A carry-over PATCH
@@ -5250,6 +5293,16 @@ draw without date headers, as pinned rows do; the rest keep the date headers and
 the stale-session collapse. A drag in this sort seeds `manual` with the order on
 screen, running rows first. The History pane reads the key as `date-desc`. A
 build without `active-then-date` reads it as `date-desc`.
+
+`unread-then-date` does the same with the unpinned sessions the Unread filter
+chip matches. Opening an unread chat marks it read, but it keeps its place in
+the unread part while it is the open chat and settles into its date position
+once another chat opens (or on reload). While the pointer is over the list, or
+a key or touch press inside it holds, a chat turning unread in the background
+does not re-sort the list; it moves up once the hold ends. The unread rows draw
+without date headers. A drag seeds `manual` with the order on screen, unread
+rows first; the History pane reads the key as `date-desc`, and a build without
+it reads it as `date-desc`.
 
 ### Interactive model picker visibility
 

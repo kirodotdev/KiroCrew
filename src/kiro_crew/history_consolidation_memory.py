@@ -135,12 +135,12 @@ async def _semantic_snapshot(
     every page was read in the space the span's query is embedded in. Under
     ``relevance`` each page is whole rows, because the score reads each row's stored
     vector; under ``newest`` a page carries only the columns the pass reads. The
-    setting is one small config read on the loop; each page of the fetch serializes
-    on the store's lock, so the walk runs off it. On the private path the rows gain
+    setting is a config load and each page of the fetch serializes on the store's
+    lock, so both run off the loop. On the private path the rows gain
     their record metadata on *run_pool* (the background memory pool), and each entry
     carries its revision and metadata.
     """
-    selection = _consolidation_selection(logger)
+    selection = await asyncio.to_thread(_consolidation_selection, logger)
     fetched_in = vector_store.space_generation
     rows = await asyncio.to_thread(
         _semantic_snapshot_in_pages, vector_store, vectors=selection == "relevance"

@@ -988,6 +988,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redacting it would overwrite the user's own file with markers.",
     ),
     (
+        "Kiro cloud steering listing",
+        "dashboard/handlers/steering_cloud.py",
+        "Descriptions, declared front-matter values and display paths of the steering "
+        "Kiro cloud syncs, in the /api/steering listing, through the Steering tab's "
+        "_redact_meta. No document body leaves this route.",
+    ),
+    (
         "Per-chat steering list",
         "dashboard/handlers/chat_steering.py",
         "Display paths in the /api/chat/slots/{slot}/steering listing, through the "
@@ -1366,5 +1373,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
         "the body is the remote's own read, not model output carrying a link; binary "
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
+    ),
+    (
+        "Background-task rows",
+        "agent_sdk/background_tasks.py",
+        "A background job's description and notice, as the engine reported them, on "
+        "their way to the chat's `background_task_update` frames and its notice rows. "
+        "Each string becomes one printable line and passes the credential and "
+        "exfiltration-URL redactors before it is stored in the record.",
     ),
 )

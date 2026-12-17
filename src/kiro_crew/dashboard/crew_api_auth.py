@@ -25,7 +25,8 @@ would get now, or ``None`` while it still holds.
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
-list, one chat's items, the knowledge search and the notification send) served through
+list, one chat's items, the knowledge search, the notification send and the two file
+routes) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -110,6 +111,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.PATH: "crew_api.chats.list",
     # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
+    # The running turn of one chat (crew_api_chat_stream_route), the owner only.
+    crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
@@ -119,6 +122,9 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
     "/v1/crew/knowledge/search": "crew_api.knowledge.search",
     "/v1/crew/notifications": "crew_api.notifications.send",
+    # The path's DELETE deletes, under its own name (crew_api_files.DELETE_OPERATION).
+    "/v1/files": "crew_api.files.create",
+    "/v1/files/{file_id}": "crew_api.files.delete",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -160,6 +166,8 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/github/commands/{command_id}"),
         ("POST", "/v1/crew/knowledge/search"),
         ("POST", "/v1/crew/notifications"),
+        ("POST", "/v1/files"),
+        ("DELETE", "/v1/files/{file_id}"),
     }
 )
 

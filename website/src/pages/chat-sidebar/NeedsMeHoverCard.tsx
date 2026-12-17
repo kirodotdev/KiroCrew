@@ -36,6 +36,7 @@ import { ROW_META_CLS, ROW_STATUS_CLS } from '../../components/listShell'
 import { alreadyResolvedDecision, decisionVerdict, mintResponseId } from '../../components/chat-input/sharedDecision'
 import { toApiDecision } from '../../utils/approvalDecision'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import type { ChatSlot } from '../../types'
 import { crewApprovalDecidableHere } from '../../lib/crewMode'
@@ -400,14 +401,14 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
   const { t } = useTranslation()
   const box = 'rounded-lg bg-bg-hover px-2 py-[7px] text-[12px] leading-[16px]'
   if (ask.kind === 'approval') {
-    const tool = ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool')
+    const tool = showInvisible(ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool'))
     const done = outcome && outcome !== 'pending' && outcome !== 'error' ? outcome
       : ask.resolved ? (ask.resolved === 'stale' ? 'expired' : ask.resolved.startsWith('approved') ? 'elsewhere_approved' : 'elsewhere_denied') : undefined
     return (
       <li className={box} data-testid="needs-me-ask" data-kind="approval">
         <div className="flex items-center gap-2 min-w-0"><KindPill kind="approval" muted={!!done} /><span className="font-medium text-text-strong truncate">{tool}</span></div>
-        {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{ask.purpose}</div>}
-        <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{ask.command || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
+        {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{showInvisible(ask.purpose)}</div>}
+        <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{showInvisible(ask.command) || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 min-h-6" aria-live="polite">
           {done === 'approved' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok-text"><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approved')}</span>}
           {done === 'denied' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-danger-text"><X size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.denied')}</span>}

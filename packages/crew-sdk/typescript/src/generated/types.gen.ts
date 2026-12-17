@@ -540,6 +540,14 @@ export type CreateEntryGrantRequest = {
     scopes: Array<string>;
 };
 
+export type CreateFileRequest = {
+    /**
+     * One file, at most 20 MB.
+     */
+    file: Blob | File;
+    purpose: 'user_data';
+};
+
 /**
  * Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
  */
@@ -758,6 +766,17 @@ export type EventPage = {
 };
 
 export type ExpiredReason = 'timeout' | 'turn_cancelled';
+
+export type File = {
+    bytes: number;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    filename: string;
+    id: string;
+    mime_type?: string;
+    object: 'file';
+    purpose: 'user_data';
+};
 
 /**
  * Needs the client_tools capability.
@@ -1445,6 +1464,58 @@ export type OwnerApprovalList = {
 };
 
 export type OwnerApprovalState = 'pending' | 'allowed' | 'denied' | 'expired';
+
+/**
+ * An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+ */
+export type OwnerArtifactComments = {
+    comments: Array<{
+        /**
+         * The text the comment is attached to, when it has one.
+         */
+        anchor?: {
+            [key: string]: unknown;
+        };
+        author?: string;
+        body: string;
+        /**
+         * True for a comment an app wrote through the Crew API.
+         */
+        from_app: boolean;
+        id: string;
+        parent_id?: string | null;
+        status: string;
+        thread_id?: string;
+        [key: string]: unknown;
+    }>;
+    /**
+     * Why the provider's comments could not be fetched, or null.
+     */
+    remote_sync_error: string | null;
+};
+
+/**
+ * The artifact library as the dashboard reads it (GET /api/artifacts).
+ */
+export type OwnerArtifactList = {
+    /**
+     * One record per artifact, with the fields the store keeps for it.
+     */
+    artifacts: Array<{
+        kind: string;
+        name?: string;
+        /**
+         * The title of the chat that made it, when that chat still has one.
+         */
+        session_title?: string;
+        slug: string;
+        [key: string]: unknown;
+    }>;
+    /**
+     * How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+     */
+    output_cap: number;
+};
 
 /**
  * The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
@@ -2970,7 +3041,15 @@ export type CreateBotWakeErrors = {
      */
     404: Error;
     /**
-     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns). Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.
      */
     429: Error;
     /**
@@ -3199,6 +3278,79 @@ export type ListChatItemsResponses = {
 };
 
 export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
+
+export type GetChatStreamData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id from GET /v1/crew/chats.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * The id of the Response in this stream's response.created. With starting_after, resumes that run of the turn. An id that is not the chat's running turn is 410 response_ended.
+         */
+        response_id?: string;
+        /**
+         * Leave out the events up to this sequence_number. Needs response_id.
+         */
+        starting_after?: number;
+    };
+    url: '/v1/crew/chats/{chat_id}/stream';
+};
+
+export type GetChatStreamErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * not_found: no chat the list shows the caller has this id, the same answer for an unknown id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the reply.
+     */
+    404: Error;
+    /**
+     * response_ended: response_id is not the chat's running turn. It ended, or a regenerate reran the turn under a new id. Open the stream without response_id, or read the chat's items.
+     */
+    410: Error;
+    /**
+     * concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already holds 64 open chat streams. Not counted among the event streams.
+     */
+    429: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetChatStreamError = GetChatStreamErrors[keyof GetChatStreamErrors];
+
+export type GetChatStreamResponses = {
+    /**
+     * SSE. Each data: line is one ResponseStreamEvent JSON object.
+     */
+    200: string;
+};
+
+export type GetChatStreamResponse = GetChatStreamResponses[keyof GetChatStreamResponses];
 
 export type ListEventsData = {
     body?: never;
@@ -3801,6 +3953,155 @@ export type DecideOwnerApprovalResponses = {
 };
 
 export type DecideOwnerApprovalResponse = DecideOwnerApprovalResponses[keyof DecideOwnerApprovalResponses];
+
+export type ListOwnerArtifactsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Only artifacts with this tag.
+         */
+        tag?: string;
+        /**
+         * Only artifacts of this kind.
+         */
+        kind?: string;
+        /**
+         * A name substring; with content=1, a match in the name, the tags or the content.
+         */
+        q?: string;
+        /**
+         * 1 to match q against the tags and the content too.
+         */
+        content?: string;
+        /**
+         * 1 to add a short piece of the content around the match.
+         */
+        snippet?: string;
+        /**
+         * Only artifacts saved from this source.
+         */
+        source?: string;
+        /**
+         * Only the artifact made from this file.
+         */
+        source_path?: string;
+        /**
+         * Only artifacts in this folder id; empty for the artifacts in no folder.
+         */
+        folder?: string;
+        /**
+         * Only artifacts this chat session made.
+         */
+        session?: string;
+        /**
+         * Only artifacts this chat session made, read, changed or reverted.
+         */
+        touched_by?: string;
+        /**
+         * Only artifacts the chats filed in this sidebar folder, or in the folders under it, touched.
+         */
+        chat_folder?: string;
+        /**
+         * 1 for pinned artifacts only, 0 for the others.
+         */
+        pinned?: string;
+    };
+    url: '/v1/crew/owner/artifacts';
+};
+
+export type ListOwnerArtifactsErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+};
+
+export type ListOwnerArtifactsError = ListOwnerArtifactsErrors[keyof ListOwnerArtifactsErrors];
+
+export type ListOwnerArtifactsResponses = {
+    /**
+     * The artifacts that match, newest first
+     */
+    200: OwnerArtifactList;
+};
+
+export type ListOwnerArtifactsResponse = ListOwnerArtifactsResponses[keyof ListOwnerArtifactsResponses];
+
+export type ListOwnerArtifactCommentsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The artifact's slug, the id GET /api/artifacts lists.
+         */
+        artifact_id: string;
+    };
+    query?: {
+        /**
+         * 1 to list the comments an app wrote too, each marked from_app; without it they are left out.
+         */
+        include_app_comments?: string;
+        /**
+         * 1 to leave out resolved threads.
+         */
+        exclude_resolved?: string;
+    };
+    url: '/v1/crew/owner/artifacts/{artifact_id}/comments';
+};
+
+export type ListOwnerArtifactCommentsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+};
+
+export type ListOwnerArtifactCommentsError = ListOwnerArtifactCommentsErrors[keyof ListOwnerArtifactCommentsErrors];
+
+export type ListOwnerArtifactCommentsResponses = {
+    /**
+     * The artifact's comments, oldest first
+     */
+    200: OwnerArtifactComments;
+};
+
+export type ListOwnerArtifactCommentsResponse = ListOwnerArtifactCommentsResponses[keyof ListOwnerArtifactCommentsResponses];
 
 export type ListOwnerArtifactVersionsData = {
     body?: never;
@@ -4442,6 +4743,133 @@ export type CreateEntryTokenResponses = {
 };
 
 export type CreateEntryTokenResponse = CreateEntryTokenResponses[keyof CreateEntryTokenResponses];
+
+export type CreateFileData = {
+    body: CreateFileRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/files';
+};
+
+export type CreateFileErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateFileError = CreateFileErrors[keyof CreateFileErrors];
+
+export type CreateFileResponses = {
+    /**
+     * Stored
+     */
+    201: File;
+};
+
+export type CreateFileResponse = CreateFileResponses[keyof CreateFileResponses];
+
+export type DeleteFileData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * file_ id
+         */
+        file_id: string;
+    };
+    query?: never;
+    url: '/v1/files/{file_id}';
+};
+
+export type DeleteFileErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type DeleteFileError = DeleteFileErrors[keyof DeleteFileErrors];
+
+export type DeleteFileResponses = {
+    /**
+     * Success
+     */
+    200: Deleted;
+};
+
+export type DeleteFileResponse = DeleteFileResponses[keyof DeleteFileResponses];
 
 export type ListModelsData = {
     body?: never;

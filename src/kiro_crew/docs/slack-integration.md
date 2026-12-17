@@ -844,7 +844,8 @@ them; anything empty falls through:
 - model and effort: set here, else the agent's own;
 - approval mode (`approval_mode`): `ask` (the default: look-ups such as file reads, web
   searches and read-only shell commands run on their own, everything else waits for
-  approval), `trust_reads` (also searches of memory, past chats, skills and the knowledge
+  approval; on Windows a read of a network share outside your project, mapped drives and
+  home waits too), `trust_reads` (also searches of memory, past chats, skills and the knowledge
   library) or `trust` (every tool
   runs without asking). The page labels them Normal, Reads and Trust, as the session's own
   approval picker does.

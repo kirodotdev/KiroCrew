@@ -42,6 +42,7 @@ from kiro_crew.computer_use.atspi_tree import (
     IFACE_EDITABLE_TEXT,
     IFACE_TEXT,
     IFACE_VALUE,
+    ROLE_DOCUMENT_WEB,
     ROLE_SCROLL_BAR,
     STATE_EXPANDABLE,
     STATE_EXPANDED,
@@ -56,6 +57,8 @@ from kiro_crew.computer_use.atspi_tree import (
     WalkRefs,
 )
 from kiro_crew.computer_use.types import (
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
     REFUSAL_SECURE_TARGET,
     SCROLL_DOWN,
     SCROLL_LEFT,
@@ -230,11 +233,18 @@ class InsertResult:
 
 @dataclass(frozen=True)
 class ScrollResult:
-    """Whether a scroll moved, through which route, and which edge stopped it."""
+    """Whether a scroll moved, through which route, and which edge stopped it.
+
+    ``readback`` is what a scroll bar read back after its write, a ``READBACK_*`` code,
+    and empty for a named action, which reads nothing back. ``web`` is whether a
+    ``document web`` lies on the path from the element down to the scroll bar it wrote.
+    """
 
     moved: bool
     via: str
     edge: str
+    readback: str = ""
+    web: bool = False
 
 
 @dataclass(frozen=True)
@@ -884,9 +894,10 @@ def _find_scroll_bar(
     *,
     toolkit: tuple[str, str],
     deadline: float,
-) -> Ref | None:
+) -> tuple[Ref, bool] | None:
+    """The scroll bar to write, and whether a ``document web`` lies on the way to it."""
     if node.role == ROLE_SCROLL_BAR:
-        return ref if _is_scroll_bar(node, direction) else None
+        return (ref, False) if _is_scroll_bar(node, direction) else None
     found = client.scan(
         ref,
         max_nodes=SCROLL_SEARCH_NODES,
@@ -895,9 +906,12 @@ def _find_scroll_bar(
         toolkit=toolkit,
         deadline=deadline,
     )
-    for candidate in found[1:]:
-        if _is_scroll_bar(candidate, direction):
-            return candidate.ref
+    webs: list[bool] = []
+    for i, candidate in enumerate(found):
+        parent = candidate.parent
+        webs.append(candidate.role == ROLE_DOCUMENT_WEB or (0 <= parent < i and webs[parent]))
+        if i and _is_scroll_bar(candidate, direction):
+            return candidate.ref, webs[i]
     return None
 
 
@@ -939,9 +953,10 @@ def scroll(
                     ERR_ACTION_REFUSED.format(verb=VERB_SCROLL, index=index, app=app_label)
                 )
         return ScrollResult(moved=True, via=named, edge="")
-    bar = _find_scroll_bar(client, ref, node, direction, toolkit=toolkit, deadline=deadline)
-    if bar is None:
+    found = _find_scroll_bar(client, ref, node, direction, toolkit=toolkit, deadline=deadline)
+    if found is None:
         return None
+    bar, web = found
     try:
         low = _float_prop(client, bar, IFACE_VALUE, "MinimumValue", deadline)
         high = _float_prop(client, bar, IFACE_VALUE, "MaximumValue", deadline)
@@ -964,4 +979,6 @@ def scroll(
         raise ComputerUseError(
             ERR_ACTION_REFUSED.format(verb=VERB_SCROLL, index=index, app=app_label)
         )
-    return ScrollResult(moved=True, via=VIA_SCROLL_BAR, edge="")
+    toward = actual < current if backward else actual > current
+    readback = READBACK_MATCHED if toward else READBACK_INCONCLUSIVE
+    return ScrollResult(moved=True, via=VIA_SCROLL_BAR, edge="", readback=readback, web=web)

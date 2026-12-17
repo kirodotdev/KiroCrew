@@ -50,7 +50,7 @@ const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
-const { identityFamily } = require("./instance-guard");
+const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
 const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
@@ -75,6 +75,7 @@ const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi
 const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
+const { waitWhileGatewayStarts } = require("./gateway-wait");
 const {
   initCrewCompanion,
   shutdownCrewCompanion,
@@ -123,7 +124,10 @@ const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
-const { registerComputerUseGrant } = require("./computer-use-grant");
+const { registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
+const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { parseRecordedHotkey } = require("./global-hotkey");
+const { shellShortcutReservations } = require("./shell-shortcut-reservations");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -187,6 +191,8 @@ const store = new Store({
     // Written by gpu-crash-fallback.js when the GPU process dies at startup;
     // read before Chromium initializes on the next launch.
     gpuSoftwareFallback: null,
+    // Off, with no shortcut, until setup turns it on (runtime/desktop-agent/).
+    desktopAgent: { enabled: false, hotkey: "" },
   },
 });
 tightenStoreFileMode(store.path, { log: (message) => glog("store mode: " + message) });
@@ -341,6 +347,8 @@ let osSessionEnding = false;
 watchRelaunch(app);
 let desktopMetricsRecorder = null;
 let windows = null;
+// The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
+let desktopAgent = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
 // The window a start-time update apply shows while its command runs.
@@ -625,7 +633,11 @@ const gateway = createGatewaySupervisor({
   onStaleBundleRespawn: () => shellBundleWatch.checkNow(),
   // The tray's quit label depends on a gateway this app started: re-read it on
   // every spawn, exit, stop or switch to a remote gateway.
-  onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
+  onOwnedGatewayChange: () => { windows?.refreshTrayMenu(); void desktopAgent?.refresh(); },
+  // The desktop agent is offered only while this app's child holds the port,
+  // which a spawn does not yet when it is announced: re-check once it serves,
+  // at boot and after every respawn.
+  onOwnGatewayServing: () => { void desktopAgent?.refresh(); },
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
   readInternalSecret,
   onConnectedComputersState: (state) => {
@@ -695,6 +707,10 @@ windows = createWindowLifecycle({
   onConnectionEdited: syncConnectedComputers,
   downloadExpectations,
   desktopSharing,
+  trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // The panel starts listening on a global shortcut, not a click on its page,
+  // so it never raises the mic prompt; its setup step asks instead.
+  mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
 });
 
 // Read before any pet overlay opens, so the first ones already follow the setting.
@@ -953,7 +969,9 @@ app.whenReady().then(async () => {
     mintLocalToken: (url) => gateway.mintLocalToken(url),
   });
   // Behind the same gate, and before the first dashboard window so its first
-  // click is seen; see computer-use-grant.js.
+  // click is seen; see computer-use-grant.js. One real-input watch serves both
+  // asks that need a setup click.
+  const realInput = watchRealInput({ app });
   registerComputerUseGrant({
     ipcMain: electron.ipcMain,
     app,
@@ -962,6 +980,30 @@ app.whenReady().then(async () => {
     ownsLocalListener: () => gateway.ownsLocalListener(),
     systemPreferences: electron.systemPreferences,
     platform: process.platform,
+    log: glog,
+    inputWatch: realInput,
+  });
+  // Registers nothing until setup turns it on, and only for a gateway this app
+  // spawned (the same ownership test). Re-checked on every spawn, exit or
+  // switch the supervisor announces, and each time the main window connects to
+  // that gateway (onOwnGatewayServing above).
+  desktopAgent = initDesktopAgent({
+    electron,
+    store,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    getGatewayOwnership: () => gateway.getGatewayOwnership(),
+    ownsLocalListener: () => gateway.ownsLocalListener(),
+    inputWatch: realInput,
+    parseRecordedHotkey,
+    reservations: shellShortcutReservations,
+    refreshTrayMenu: () => windows.refreshTrayMenu(),
+    openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
     log: glog,
   });
   windows.syncTray();
@@ -1041,7 +1083,29 @@ app.whenReady().then(async () => {
   ipcRegistrar.registerUpdater();
 
   await gateway.start();
-  await gateway.connect(mainWindow);
+  // After an upgrade, drop the old build's cached copies once the gateway
+  // answers and before the dashboard first loads, so it loads once. A clear
+  // marks a first or upgraded launch, whose gateway can answer before it can
+  // serve the dashboard, so that one load also waits while it is starting.
+  await gateway.connect(mainWindow, BACKEND_URL, {
+    beforeNavigate: async () => {
+      const cleared = await clearCacheOnUpgrade({
+        session: session.defaultSession,
+        store,
+        appVersion: app.getVersion(),
+        probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
+          .then((response) => (response.ok ? response.json() : null)).catch(() => null),
+        log: glog,
+      });
+      if (!cleared) return;
+      const { readiness, waitedMs } = await waitWhileGatewayStarts({
+        readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
+          .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
+          .catch(() => "unknown"),
+      });
+      glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
+    },
+  });
   // After the window's crew answers, so the host's first SSH use never races
   // the launch's own tunnel. Never with the preview off (no desktopSharing);
   // false (nothing started) off Linux or with no Remote Crew configured; the
@@ -1055,18 +1119,6 @@ app.whenReady().then(async () => {
   // Armed for every launch mode, including a service-managed or adopted
   // gateway, whose backend never reports a stale bundle to this process.
   shellBundleWatch.start();
-  // The gateway now answers and the dashboard is loading. After an upgrade, drop
-  // the old build's cached copies and connect again: a fresh navigation replaces
-  // the pending one, where a reload would replay the uncommitted splash.
-  const cleared = await clearCacheOnUpgrade({
-    session: session.defaultSession,
-    store,
-    appVersion: app.getVersion(),
-    probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
-      .then((response) => (response.ok ? response.json() : null)).catch(() => null),
-    log: glog,
-  });
-  if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
   // After the cache clear, so a restored window does not load from the cache it drops.
   windows.connectionWindows.restore();
 
@@ -1184,10 +1236,11 @@ app.on("before-quit", () => {
   });
 });
 
-// Release only the shell summon accelerator. Mochi owns and removes its own
-// shortcuts on the before-quit path above.
+// Release only the shell's own accelerators: the summon hotkey and the desktop
+// agent's. Mochi owns and removes its own shortcuts on the before-quit path above.
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
+  desktopAgent?.dispose();
 });
 
 app.on("window-all-closed", () => {

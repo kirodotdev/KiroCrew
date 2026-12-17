@@ -71,14 +71,17 @@ def _service(mem: Any, slow: Any, **kwargs: Any) -> HeartbeatService:
 async def _beat_without_waiting_for(svc: HeartbeatService, slow: _SlowTask) -> None:
     """Run one tick and require it to return while ``slow`` is still blocked.
 
-    The tick is its own task so a tick that awaits the task pass fails here at
-    once, by name, instead of hanging until the lost-run bound.
+    The tick keeps awaiting its own upkeep after it starts the pass (the idle
+    sweep reads its switch in a worker thread), so it is waited for, not
+    sampled when the task starts. A tick that awaits the task pass never
+    returns while ``slow`` holds, and fails by name at the lost-run bound.
     """
     beat = asyncio.create_task(svc._beat())
     try:
         await await_until(slow.started, what="the slow task starting")
-        assert beat.done(), "the tick is still waiting on the HEARTBEAT.md pass"
-        await beat
+        await await_until(beat, what="the tick returning while the task still runs")
+        assert svc._process_task is not None
+        assert not svc._process_task.done(), "the HEARTBEAT.md pass ended with the tick"
     finally:
         if not beat.done():
             beat.cancel()

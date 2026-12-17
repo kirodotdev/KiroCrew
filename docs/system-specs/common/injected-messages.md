@@ -472,6 +472,17 @@ carries the cause in `meta.host_decline_cause`
 (`chat_utils.HOST_DECLINE_CAUSE_META_KEY`), so the dashboard withholds the
 reply's "Steered" chip for that turn, as it does for a tool-blocked row.
 
+**A desktop agent request's approval declined because its request had ended takes
+the same path**, with the cause `desktop_run_ended`
+(`deny_notice.DENY_CAUSE_DESKTOP_RUN_ENDED`): the run went back to idle with its
+turn, there is none, it is another desktop chat's, or the hold cannot be read
+(`desktop_agent.approval_declined_as_ended`). The agent is told the request had
+ended, that nobody judged or refused the call, not to reissue it, and that the
+person can ask again from the Ask Kiro Crew panel. The decline paints no card, so no
+row carries the cause. A run stopped for the request's own chat (the person's Stop,
+Computer Use turned off) records no cause, as the rejections a Stop sends do. See
+[computer-use](../modules/computer-use.md) (*The desktop agent (macOS)*, Approvals).
+
 **The headless funnel steers the same notice.** `llm_helpers._resolve_permission`
 answers permissions for every surface without a dashboard slot — cron, Slack and
 channel turns driven through `stream_and_collect`, workflows, heartbeat, Meetings
@@ -899,7 +910,9 @@ next turn into the same slot:
   a banner set, `content` carries that short stand-in instead of the message body and
   is not what the model reads — the prompt still carries the full message. The
   prompt is never shortened: re-delivering the whole instruction every cycle is the
-  guarantee the nudge exists to provide.
+  guarantee the nudge exists to provide. Since the row's text need not be the prompt,
+  a plain cycle hands its turn the row it wrote (`_current_message`), so a cold
+  start's replay leaves that row out of the turn that answers it.
 - **`banner` is optional on every arming surface** and defaults to absent.
   `POST /api/autonudge` and `PATCH /api/autonudge/{loop_id}` accept it; accepting it
   on `PATCH` is what lets a running loop be quieted without resetting its budgets. The
@@ -1062,6 +1075,34 @@ call, a permission, or an open question: those only resolve on their own cards.
 Any tool Kiro Crew gates asks the person first during this turn, even if the thread
 trusts. A tool the agent's own spec pre-allows (`allowedTools`) never reaches that gate
 and runs as usual.
+
+## Desktop agent request
+
+The desktop agent panel's ask (`POST /api/computer-use/desktop-agent/ask`) seats one
+pending-context entry on the desktop chat before the person's words are sent:
+
+```
+[Desktop agent request]
+The person's next message is a request to act on their desktop, sent from the desktop agent panel. Act on the front app below unless they name another.
+Front app: <name>
+Front window: <title, or unknown>
+Screen: on-screen text only | screenshots on
+```
+
+- Defined and built in `dashboard/handlers/computer_use_desktop_agent.py`
+  (`DESKTOP_AGENT_REQUEST_PREFIX`, `request_entry_text`).
+- It is a pending-context entry (source `desktop agent`, ephemeral, ten minutes at
+  most), not a turn: it rides the person's next message, which a person typed. It
+  starts nothing on its own and is not mirrored as user input.
+- The app name and the window title are the app's text: each is redacted, folded
+  onto one line, and the title is cut at 120 characters. A title the credential
+  screen refuses is left out and the entry is seated without it.
+
+**How to treat it:** the next message is the person's request; the entry tells you
+which app they were looking at and whether screenshots reach you. It grants nothing:
+the app is a hint the window list confirms, and the refusals of a desktop run (Stop,
+Pause, the person using the mouse or keyboard) still hold. See the `computer-use`
+skill and [computer-use](../modules/computer-use.md#the-desktop-agent-macos).
 
 ## Other injected envelopes
 

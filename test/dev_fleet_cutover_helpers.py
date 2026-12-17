@@ -1,14 +1,14 @@
-"""The make-live cutover's test seams, for the tests that drive Kiro Crew's cutover with
-Dev Fleet's copy.
+"""The make-live cutover's test seams, for the tests that drive Kiro Crew's cutover.
 
 The cutover is Kiro Crew's (:mod:`kiro_crew.gateway_cutover`), reached here through
-``gateway_cutover_facade``, which patches a name every owner reads. The fleet's own
-worktree discovery still shapes the targets, so a test's discovery stubs decide what
-the cutover's target check accepts. Plain module, never collected.
+``gateway_cutover_facade``, which patches a name every owner reads. ``_stub_make_live``
+registers the worktree a test makes live, and the cutover's target check accepts exactly
+the registered paths. Plain module, never collected.
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -16,8 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import gateway_cutover_facade as cutover_mod
 import pytest
 
-from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.gateway_cutover import target as cutover_target_mod
 
 
@@ -51,26 +50,43 @@ def _reset_make_live_committed_latch():
     cutover_mod._MAKE_LIVE_COMMITTED = False
 
 
-@pytest.fixture(autouse=True)
-def _cutover_targets_the_fleet(_floor_monkeypatch):
-    """Answer the cutover's target check from the fleet's worktree lookup.
+def _target_check(*known: Path):
+    """A stand-in for ``target.verify_cutover_target`` that knows exactly *known*.
 
-    Core's cutover asks the gateway's own check (``target.verify_cutover_target``),
-    which runs the trusted git against the checkout the gateway runs from. These
-    tests shape their targets through Dev Fleet's discovery stubs
-    (``repository._discover_worktrees`` and ``_find_worktree_by_path``), so here the
-    check resolves a path the way the fleet does: a worktree it discovered, by path,
-    and ``unknown_path`` otherwise. The check itself is pinned by
-    ``test_gateway_cutover_target.py``.
+    A path that resolves to one of them is a target, and any other path is
+    ``unknown_path``, as a path the repository's worktree list does not name is. The
+    paths resolve off the event loop, as the check's own walk does.
     """
 
-    async def _fleet_target(path: str) -> tuple[Path | None, str, str]:
-        found, err = await repository_mod._find_worktree_by_path(path)
-        if found is None:
-            return None, "unknown_path", err or f"path is not a known worktree: {path!r}"
-        return Path(found["path"]), "", ""
+    def _select(path: str) -> Path | None:
+        want = Path(path).resolve()
+        return next((wt for wt in known if wt.resolve() == want), None)
 
-    _floor_monkeypatch.setattr(cutover_target_mod, "verify_cutover_target", _fleet_target)
+    async def _check(path: str) -> tuple[Path | None, str, str]:
+        if not path or "\x00" in path:
+            return None, "unknown_path", f"invalid path: {path!r}"
+        try:
+            found = await asyncio.get_running_loop().run_in_executor(None, _select, path)
+        except (OSError, ValueError, RuntimeError):
+            return None, "unknown_path", f"invalid path: {path!r}"
+        if found is None:
+            return None, "unknown_path", f"path is not a known worktree: {path!r}"
+        return found, "", ""
+
+    return _check
+
+
+@pytest.fixture(autouse=True)
+def _cutover_targets_the_stubbed_worktree(_floor_monkeypatch):
+    """Answer the cutover's target check from the worktree ``_stub_make_live`` names.
+
+    Core's cutover asks the gateway's own check (``target.verify_cutover_target``),
+    which runs the trusted git against the checkout the gateway runs from. These tests
+    shape their targets through ``_stub_make_live``, which hands the check its
+    worktree; until a test does, the check knows no path. The check itself is pinned
+    by ``test_gateway_cutover_target.py``.
+    """
+    _floor_monkeypatch.setattr(cutover_target_mod, "verify_cutover_target", _target_check())
 
 
 def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_exec: bool = True):
@@ -135,7 +151,7 @@ def _stub_make_live(
     platform="linux",
     pointer_dir=None,
 ):
-    """Wire the make-live seams: the path resolves to *wt*, pod/live/unit state
+    """Wire the make-live seams: *wt* is a known target, pod/live/unit state
     fixed. ``unit_status`` stubs _live_user_unit_status so tests never depend on
     the host's real systemd --user state.
 
@@ -147,7 +163,7 @@ def _stub_make_live(
     The service-definition and command seams are isolated **unconditionally**,
     because forgetting them is not a test failure — it is a live-host outage.
     ``_dropin_path`` otherwise resolves ``$XDG_CONFIG_HOME``/``~/.config`` and
-    ``_run_cmd`` otherwise runs the real ``systemctl --user``, so a test reaching
+    ``host_tools.run_tool`` otherwise runs the real ``systemctl --user``, so a test reaching
     the cutover path would repoint and restart the developer's own gateway at a
     tmpdir. Both are redirected under *wt*'s parent and containment-asserted; a
     test that needs to observe or shape them re-patches after this call, which
@@ -162,11 +178,7 @@ def _stub_make_live(
     simulate_live_platform(monkeypatch, platform)
     tool = "/usr/bin/systemctl" if platform == "linux" else "/bin/launchctl"
     monkeypatch.setattr(cutover_mod, "shutil", MagicMock(which=MagicMock(return_value=tool)))
-    monkeypatch.setattr(
-        repository_mod,
-        "_discover_worktrees",
-        AsyncMock(return_value=[{"path": str(wt), "branch": "feat", "is_main": False}]),
-    )
+    monkeypatch.setattr(cutover_target_mod, "verify_cutover_target", _target_check(Path(str(wt))))
     monkeypatch.setattr(cutover_mod, "_live_worktree_path", AsyncMock(return_value=live))
     monkeypatch.setattr(cutover_mod, "_in_pod", lambda: in_pod)
     monkeypatch.setattr(cutover_mod, "_live_user_unit_status", AsyncMock(return_value=unit_status))
@@ -176,7 +188,7 @@ def _stub_make_live(
     )
     _assert_sandboxed(sandbox_dropin, "_dropin_path", sandbox_root)
     monkeypatch.setattr(cutover_mod, "_dropin_path", lambda: sandbox_dropin)
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "", "")))
+    monkeypatch.setattr(host_tools, "run_tool", AsyncMock(return_value=(0, "", "")))
     # Prove the redirect actually took: a rename of the production symbol would
     # otherwise leave the real path live while every test still looked green.
     _assert_sandboxed(cutover_mod._dropin_path(), "patched _dropin_path()", sandbox_root)

@@ -40,6 +40,7 @@ import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
 import McpRowClientSecret, { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
 import { kasCannotSignIn } from './mcpKasSignIn'
 import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
+import { McpOtherToolGrants } from './McpToolAlwaysAllow'
 import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
@@ -675,6 +676,12 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
   const onKas =
     configuredBackend === ACP_BACKEND_KAS
     || (configuredBackend === ACP_BACKEND_KIRO && harnessProbe?.kiro_selection_runs_on_kas === true)
+  // The one test for a row's `N tools` button and the open list it controls, so the
+  // list only ever hangs under that button; the Always allow list under the table
+  // reads it too. The Tools cell's later branches all need an empty tool list.
+  const listsTools = (s: McpServer) => !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
+    && !(mcpAuthState(s) === 'signed_in' && kasCannotSignIn(s, connectionProviderForServer(s), onKas, s.clientId ? undefined : vendorPendingProviderForServer(s)?.name))
+    && !!s.tools?.length
 
   const pendingCount = useMemo(() => {
     return servers.reduce((count, s) => {
@@ -771,9 +778,8 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
           continue
         }
         const change: McpApplyChange = { name: s.name }
-        // Always include effective presence so the backend never sees
-        // undefined scope fields and defaults them (which would remove
-        // the server from globals even if the user only edited tools).
+        // Always include effective presence, so every scope gets the value
+        // the page shows, also when the user only edited tools.
         // effectivePresence(s, undefined) correctly returns the server's
         // current on-disk presence.
         const eff = effectivePresence(s, p)
@@ -1110,11 +1116,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
             const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
             const commandOrUrl = s.command || s.url
-            // The one test for the `N tools` button and the open list it controls,
-            // so the list only ever hangs under that button. The Tools cell's later
-            // branches all need an empty tool list, so they never come first here.
-            const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
-              && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
+            const toolsListed = listsTools(s)
             return (<tbody key={s.name} className="group/mcprow">
               <tr className={`${zebra} transition-colors align-top`} ref={marked ? highlightedRow : undefined} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined} data-highlighted={marked ? 'true' : undefined}>
                 <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
@@ -1588,6 +1590,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
             </tbody>)
           })}</table>
         </div>
+        <McpOtherToolGrants servers={serversLoaded ? servers : undefined} listsTools={listsTools} />
         </div>
       )}
     </Card>

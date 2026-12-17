@@ -1923,6 +1923,14 @@
       "guidable": true
     },
     {
+      "id": "developer.artifacts-via-crew-api",
+      "label": "Artifacts via Crew API",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
+      "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+      "guidable": true
+    },
+    {
       "id": "developer.automatic-cards-for-all-sessions",
       "label": "Automatic cards for all sessions",
       "tab": "developer",
@@ -1981,12 +1989,29 @@
       "guidable": true
     },
     {
+      "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+      "label": "Give each bot its own Slack app and full Slack tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+      "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+      "guidable": true
+    },
+    {
       "id": "developer.jev-api-key",
       "label": "Jev API key",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.jev-api-key",
       "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it.",
       "guidable": false
+    },
+    {
+      "id": "developer.kas-background-jobs",
+      "label": "KAS background jobs",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.kas-background-jobs",
+      "description": "Each job that ends starts a turn, which uses credits.",
+      "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+      "guidable": true
     },
     {
       "id": "developer.kas-sub-agents",
@@ -2057,11 +2082,11 @@
       "guidable": true
     },
     {
-      "id": "developer.pages-read-through-the-crew-api",
-      "label": "Pages read through the Crew API",
+      "id": "developer.pause-agent-work-until-your-usage-limit-resets",
+      "label": "Pause agent work until your usage limit resets",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.pages-read-through-the-crew-api",
-      "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
+      "route": "/settings/developer/feature-previews?highlight=developer.pause-agent-work-until-your-usage-limit-resets",
+      "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
       "guidable": true
     },
     {
@@ -2448,6 +2473,13 @@
       "guidable": true
     },
     {
+      "id": "general.back-up-restore-configuration",
+      "label": "Back up & restore configuration",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.back-up-restore-configuration",
+      "guidable": true
+    },
+    {
       "id": "general.explore",
       "label": "Explore",
       "tab": "general",
@@ -2462,6 +2494,13 @@
       "tab": "general",
       "route": "/settings/general?highlight=general.hide-pets-from-screen-capture",
       "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+      "guidable": true
+    },
+    {
+      "id": "general.import-from-another-agent",
+      "label": "Import from another agent",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.import-from-another-agent",
       "guidable": true
     },
     {

@@ -299,10 +299,7 @@
 8 test/test_deny_session_override.py
 2 test/test_dep_sync.py
 7 test/test_dependency_ledger.py
-3 test/test_dev_fleet_git_facts_cache.py
 8 test/test_dev_fleet_pod_agent_api.py
-7 test/test_dev_fleet_release_worktree.py
-6 test/test_dev_fleet_removal_pod_start.py
 2 test/test_diag_procs.py
 4 test/test_dir_fd_create_race_ratchet.py
 6 test/test_dispatch_facade.py

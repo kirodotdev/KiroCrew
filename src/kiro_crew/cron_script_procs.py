@@ -5,7 +5,8 @@ so cancelling its asyncio task cannot stop it. Each child is registered here by 
 id while it is spawned and while it runs, so ``kill_running_process`` can kill its
 whole process group, and a cancel that arrives during the spawn is kept until the
 spawn settles. When a script child has finished, ``_log_run_timings`` logs how long
-each part of its run took.
+each part of its run took. A run, or the command shell probe's child, whose launch a
+config save refused under the sandbox pin starts once more.
 
 Part of :mod:`kiro_crew.cron_script`, the import path callers, tests and docs use: it
 reaches every name here, and a patch through it reaches this module too
@@ -24,6 +25,14 @@ import time
 from typing import Any, Callable, ParamSpec
 
 from kiro_crew import platform_compat
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    published_config_files,
+    refused_by_config_save,
+    run_limited,
+    wrap_argv,
+)
 
 logger = logging.getLogger("kiro_crew.cron_script")
 
@@ -366,3 +375,48 @@ def _once_more_after_a_config_save(run: Callable[_P, dict]) -> Callable[_P, dict
         return result
 
     return _run
+
+
+def _run_sandboxed_once_more_after_a_config_save(
+    argv: list[str], mode: str, env: dict[str, str], timeout: float, again: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run the short fixed child *argv* to completion in the sandbox at *mode*.
+
+    Its output is captured as UTF-8 text. It gets a real cron run's fork-bomb / RSS
+    ceilings (``cgroup_scope_argv``, and ``run_limited`` after exec). A launch that
+    ``sandbox.refused_by_config_save`` says another process's config save refused under
+    its pin is built and run once more with its own pass and pin, as
+    :func:`_once_more_after_a_config_save` does for a run. With *again* False that
+    refusal is the answer.
+    """
+    seen = published_config_files()
+    wrapped, launcher = wrap_argv(argv, mode=mode)
+    child_env = dict(env)
+    mark: int | None = None
+    try:
+        mark, fds = launch_refused_pipe(child_env, launcher)
+        try:
+            proc = run_limited(
+                cgroup_scope_argv(wrapped),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
+                env=child_env,
+                pass_fds=fds,
+            )
+        finally:
+            for fd in fds:
+                os.close(fd)
+        refused = proc.returncode != 0 and refused_by_config_save(proc.stderr, seen, mark)
+    finally:
+        if mark is not None:
+            os.close(mark)
+        if launcher:
+            try:
+                os.unlink(launcher)
+            except OSError:
+                pass
+    if refused and again:
+        return _run_sandboxed_once_more_after_a_config_save(argv, mode, env, timeout, False)
+    return proc

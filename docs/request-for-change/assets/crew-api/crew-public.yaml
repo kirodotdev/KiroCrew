@@ -210,7 +210,6 @@ paths:
       x-crew-not-served-yet:
         request-body:
         - background
-        - input[].content[].type=input_file
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
@@ -274,7 +273,19 @@ paths:
         kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
         a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
         Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
-        still apply, and the app still never answers an approval.'
+        still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An
+        `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field;
+        any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file''s
+        UTF-8 text as context ahead of the conversation, headed by its file id and filename, with
+        `[file: <file_id>]` in the part''s place. Neither a file''s name nor its text attaches anything.
+        The text counts toward the input limit of one turn (413 payload_too_large past it). The stored
+        response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line
+        alone, never the file''s name or content; the owner''s History of the turn''s session shows the turn
+        as the agent read it, file text included. (3) A file the caller did not
+        upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
+        app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
+        an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
       requestBody:
         required: true
         content:
@@ -676,6 +687,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/routes/taskrunner.py:70 (handlers.api_upload_file)
       x-crew-coverage: done
@@ -686,7 +706,21 @@ paths:
         When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream
         events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
-        deletes its responses and events.'
+        deletes its responses and events. Amendment, 2026-12-16, proposed; items (1) and (2) replace the size and
+        the type list above. (1) POST /v1/files accepts images (png, jpeg, webp, gif, checked by their bytes) of
+        at most 10 MiB, the largest picture the gateway sends to an agent, and UTF-8 text files (txt, md, csv, json,
+        by the file''s name) of at most 100 KiB, the input limit of one turn. Other types, PDF and SVG included,
+        are 422 capability_unavailable. A larger file is 413 payload_too_large, refused while it is read. (2) A
+        grant keeps at most 512 MiB of files, each file counting at least 64 KiB, so at most 8,192 files; past
+        that, POST /v1/files is 403 file_storage_full and stores nothing. The machine owner is not limited. (3) A file is used only by the caller that uploaded it. Any other caller,
+        the owner included for an app''s file, gets 404 not_found. No operation returns a file''s content. (4) A
+        revoked grant''s files are deleted within an hour. (5) The body holds one part named file and one named
+        purpose, whose value is user_data. A missing or second part, a part of another name, or an empty file is
+        400 invalid_request with param naming the part. The filename is kept without its folders and control
+        characters, at most 255 characters, and never becomes a path. (6) Idempotency-Key is honoured: a retry with
+        the same key, file, filename and purpose answers the first file and stores none. (7) The rate limit and
+        crew_api.retention_days are not served yet, so every file is kept 30 days.'
+      x-crew-stability: preview
   /v1/conversations:
     post:
       operationId: post_v1_conversations
@@ -2258,6 +2292,12 @@ paths:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
             X-Crew-Quota-Reset:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+            X-Crew-RateLimit-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Limit
+            X-Crew-RateLimit-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Remaining
+            X-Crew-RateLimit-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Reset
           content:
             application/json:
               schema:
@@ -2283,8 +2323,12 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
-          $ref: ./components.yaml#/components/responses/TooManyRequests
+          $ref: ./components.yaml#/components/responses/WakeTooManyRequests
         '500':
           $ref: ./components.yaml#/components/responses/InternalError
         '503':
@@ -2297,8 +2341,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2331,7 +2373,7 @@ paths:
         queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5)
         The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The
         429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake
-        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.'
+        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it. Amendment, 2026-12-16, proposed: (8) Idempotency-Key is honoured after the caller, body and Bot checks above, which answer a retry as they answer any request. A retry with the same key, Bot and ref answers the first 202 again, with its id, status and usage; it is not counted against either limit and starts no turn. The same key with another Bot or ref is 422 idempotency_key_reused. A 429 is not kept, so the same key runs again once the limit allows. A caller that holds the most keys the gateway keeps gets 429 rate_limited with retry_after and no limit field, as on every route that reads the key. A restart drops a waiting ref and a running turn, as (5) says, while a kept key survives it: a retry after a restart answers the first 202 again and runs no turn, and the caller''s instance stream requires resync. Each 202 and each 429 of this route carries X-Crew-RateLimit-Limit, X-Crew-RateLimit-Remaining and X-Crew-RateLimit-Reset for the limit with fewer wakes left; a replayed 202 carries the current numbers.'
       x-crew-stability: preview
   /v1/crew/chats:
     get:
@@ -2660,6 +2702,150 @@ paths:
         cron tab''s display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after
         is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what
         the parameters allow.'
+  /v1/crew/chats/{chat_id}/stream:
+    get:
+      operationId: get_v1_crew_chats_chat_id_stream
+      summary: Follow the running turn of one of the user's chats
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id from GET /v1/crew/chats.
+        schema:
+          type: string
+      - name: response_id
+        in: query
+        required: false
+        description: The id of the Response in this stream's response.created. With starting_after, resumes that
+          run of the turn. An id that is not the chat's running turn is 410 response_ended.
+        schema:
+          type: string
+          pattern: ^resp_[0-9a-f]{32}$
+      - name: starting_after
+        in: query
+        required: false
+        description: Leave out the events up to this sequence_number. Needs response_id.
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: The running turn as SSE, from its first event (or after starting_after), live until the
+            turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model
+            fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's
+            output.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE. Each data: line is one ResponseStreamEvent JSON object.'
+              x-crew-sse-data:
+                $ref: ./components.yaml#/components/schemas/ResponseStreamEvent
+              x-crew-sse-events:
+              - response.created
+              - response.in_progress
+              - response.output_item.added
+              - response.content_part.added
+              - response.output_text.delta
+              - response.output_text.done
+              - response.content_part.done
+              - response.output_item.done
+              - response.completed
+              - response.failed
+              - response.incomplete
+              example: |
+                event: response.created
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_0123456789abcdef0123456789abcdef","object":"response","status":"in_progress","metadata":{"chat":"chat_0123456789abcdef0123456789abcdef","turn":"3"}}}
+
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_0123456789abcdef0123456789abcdef_0","output_index":0,"content_index":0,"delta":"Done"}
+
+                event: response.completed
+                data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_0123456789abcdef0123456789abcdef","object":"response","status":"completed"}}
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          description: 'not_found: no chat the list shows the caller has this id, the same answer for an unknown
+            id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the
+            reply.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '410':
+          description: 'response_ended: response_id is not the chat''s running turn. It ended, or a regenerate
+            reran the turn under a new id. Open the stream without response_id, or read the chat''s items.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '429':
+          description: 'concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already
+            holds 64 open chat streams. Not counted among the event streams.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The Responses stream events of POST /v1/responses.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-15, proposed: The running turn of one of the user''s dashboard chats, as
+        Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is
+        stored. The stream starts with response.created and response.in_progress; the Response''s id names this
+        run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and
+        chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one
+        message output item. sequence_number counts within the run and is the same for every reader; with
+        response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn
+        under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The
+        stream ends with the turn''s terminal event, by its result, and closes; a stopped turn ends
+        response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or
+        the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends
+        response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat''s
+        items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
+        turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
+        reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
+        streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts
@@ -3431,8 +3617,8 @@ paths:
       description: 'Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485,
         is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway''s
         fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed.
-        The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what
-        follows. (1) Only the credential of a grant of kind
+        The answer carries the exit code and the redacted output, never a token. Amendments, 2026-12-12, accepted
+        by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111: what follows. (1) Only the credential of a grant of kind
         installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
         and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
         A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
@@ -4469,11 +4655,24 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
-      description: Only a file this grant uploaded can be deleted; others are 404. A later request that references
+      description: 'Only a file this grant uploaded can be deleted; others are 404. A later request that references
         it gets 404. An app that uploaded the wrong file of a user does not have to wait for the retention period.
+        Amendment, 2026-12-16, proposed: the machine owner deletes only the files the owner uploaded, and an app
+        only those its grant uploaded. Another caller''s file, an expired one and an unknown id all answer 404
+        not_found.'
+      x-crew-stability: preview
   /v1/crew/grant:
     get:
       operationId: get_v1_crew_grant
@@ -4656,8 +4855,7 @@ x-crew-scopes:
   knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
   github:run: 'Have the gateway run one command from its fixed gh catalog that the owner approved for this
     App, with the person''s gh login; the App gets the exit code and the redacted output, never the token. Only
-    a grant of kind installed holds it, with the entitlement github.run (proposed amendment, 2026-12-12; it rests
-    on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
+    a grant of kind installed holds it, with the entitlement github.run (amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded in #50485)'
 x-crew-owner-only-scopes:
 - approvals:answer
 - grants:manage
@@ -4680,8 +4878,8 @@ x-crew-entitlements:
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
     the scope bots:create (creating helper Bots at run time)
   github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
-    (proposed amendment, 2026-12-12; it rests on the sentence a maintainer accepted on 2026-12-10, as recorded
-    in #50485)
+    (amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111; it rests on the sentence a maintainer accepted
+    on 2026-12-10, as recorded in #50485)
 x-crew-entitlement-for-scope:
   memory:read: memory.read
   knowledge:read: knowledge.read

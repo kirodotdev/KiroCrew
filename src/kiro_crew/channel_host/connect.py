@@ -1,0 +1,93 @@
+"""The stdio facade a bot's agent spec lists to get one channel server's tools.
+
+    "mcpServers": {"chat": {"command": "<python>",
+                            "args": ["-P", "-m", "kiro_crew.channel_host", "connect",
+                                     "--server", "chat", "--bot", "momo"]}}
+
+It reads the bot's action key from the host's owner-only key file and relays
+the session's MCP traffic to the channel server with
+:class:`kiro_crew.kas_http_bridge.Bridge`, which keeps the header local and
+follows no redirect (``facade_bridge.ChannelBridge`` also asks the ``channels``
+policy and scrubs each tool call's text first). The key never sits in the spec, the session's environment
+or its arguments, and the chat app's own credential never leaves the server.
+
+A bot the server entry does not name gets no key, so the facade exits with a
+one-line reason and the session simply has no such server.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from kiro_crew.channel_host.settings import valid_name
+
+
+def connect(server: str, bot: str) -> int:
+    from kiro_crew.channel_host.boot import STATE_DIRNAME
+    from kiro_crew.channel_host.host import runtime_file
+    from kiro_crew.config.paths import config_dir
+
+    if not valid_name(server) or not valid_name(bot):
+        print("channel connect: --server and --bot must be plain names", file=sys.stderr)
+        return 2
+    path = runtime_file(config_dir() / STATE_DIRNAME, server, bot)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        url = record["url"]
+        key = record["key"]
+        member = record.get("channel_type", server)
+        session = record.get("session", "")
+    except (OSError, ValueError, KeyError, TypeError):
+        print(
+            f"channel connect: channel server {server!r} is not running for bot {bot!r} "
+            "(turn on 'Give each bot its own Slack app and full Slack tools' in Settings > Developer > Feature previews, "
+            "restart, and check channel_servers.servers)",
+            file=sys.stderr,
+        )
+        return 2
+    if (
+        not isinstance(url, str)
+        or not url.startswith("http://127.0.0.1:")
+        or not isinstance(key, str)
+        or not isinstance(member, str)
+        or not valid_name(member)
+        or not isinstance(session, str)
+    ):
+        print("channel connect: the key file is not one this host wrote", file=sys.stderr)
+        return 2
+    return _serve(url, key, server, member, session)
+
+
+def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
+    from kiro_crew.channel_host.facade_bridge import ChannelBridge
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.mcp_core_parts.governance import (
+        _vet_channel_governance,
+        _vet_messaging_governance,
+    )
+    from kiro_crew.platform import boot_platform
+    from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
+
+    # The gates below read the policy ceiling from the platform context, as the
+    # kirocrew-core stdio server does.
+    boot_platform(KiroCrewConfig.load())
+
+    def permitted() -> bool:
+        # The same two gates the core send_message tool asks, for the BOT's own
+        # session: its capabilities.messaging grant, then the channels member.
+        return (
+            _vet_messaging_governance(session, "channel_server") is None
+            and _vet_channel_governance(session, member, "channel_server") is None
+        )
+
+    bridge = ChannelBridge(
+        url,
+        {"Authorization": f"Bearer {key}"},
+        server=f"channel-{server}",
+        out=sys.stdout.buffer,
+        err=sys.stderr,
+        permitted=permitted,
+        redact=redact_exfiltration_urls_then_credentials,
+    )
+    return bridge.serve(sys.stdin.buffer)
