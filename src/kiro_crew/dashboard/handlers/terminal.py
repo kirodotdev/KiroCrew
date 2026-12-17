@@ -488,6 +488,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         - Client→Server: {"type":"resize","cols":N,"rows":N}
         - Client→Server: {"type":"ping"}
         - Server→Client: {"type":"pong"}
+        - Server→Client: {"type":"size","cols":N,"rows":N} -- before a
+          reconnect's replay: the PTY's size, which the replayed output was
+          drawn for.
         - Server→Client: {"type":"exit","status":N|null} -- the shell exited on
           its own; the socket closes with 4001 and the session is reaped, so
           the client closes the tab instead of redialing. ``status`` is null

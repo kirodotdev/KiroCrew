@@ -127,6 +127,7 @@ Terminal tabs in the chat side panel host a real shell (PTY) bound to the chat's
 | `resize` | client → server | `{cols, rows}` | Viewport size change |
 | `title` | server → client | `{text}` | Live tab title: foreground command name while one runs, else the shell cwd basename (polled ~1/s, pushed on change) |
 | `cwd` | server → client | `{path}` | The shell's full live working directory (same poll, pushed on change) |
+| `size` | server → client | `{cols, rows}` | The PTY's size, sent right before a reconnect replays the saved output; a tab that cannot measure itself yet (still opening, or hidden) resizes to it so the replay is drawn at that size |
 | `error` | server → client | `{message, code?}` | Session-level failure. `code: "displaced"` marks the one frame sent to a socket a newer connection has just replaced |
 | `pong` | server → client | — | Keepalive reply |
 
