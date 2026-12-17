@@ -286,6 +286,7 @@ async def _await_cron_fire_time_gate(
         # Already True from above; kept so this handler still reads correctly on
         # its own and a later reordering cannot silently drop the retention.
         job.run_never_started = True
+        logger.warning("Cron '%s' (%s): not started: %s", job.name, job.id, job.last_error)
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",

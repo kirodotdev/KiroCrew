@@ -263,10 +263,11 @@ async def _cron_run_single(
         # agent-less cron. `session.agent` stores the `agent` kwarg verbatim.
         _live_agent = self._retained_session_agent_mismatch(job, session_key, _dispatch_agent)
         if _live_agent is not None:
-            logger.info(
-                "Cron '%s': session retained under agent %r but this fire "
+            logger.warning(
+                "Cron '%s' (%s): session retained under agent %r but this fire "
                 "dispatches %r; deferring rather than reusing its runtime",
                 job.name,
+                job.id,
                 _live_agent,
                 _dispatch_agent or "",
             )
