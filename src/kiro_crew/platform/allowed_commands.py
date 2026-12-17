@@ -1068,7 +1068,8 @@ COMPOSITION_NOTICE = (
     "This command matches allowedCommands, but a chain (&&, ||, ;, |) runs without a "
     "prompt only when every command in it matches and it holds no quote, backslash, "
     "non-ASCII character or --%. $() and backticks always ask, and so does a redirect "
-    "before the command, into a protected file, or to a relative path inside a chain. "
+    "before the command, into a protected file, to an unfamiliar network share, or to a "
+    "relative path inside a chain. "
     "Run the script alone, or move the pipeline into the script."
 )
 
