@@ -12,10 +12,9 @@ from member_memory_helpers import make_request
 
 from kiro_crew import fabric_session_create as fab
 from kiro_crew import work_ledger
-from kiro_crew.dashboard import create_rate_limit
+from kiro_crew.dashboard import create_rate_limit, session_control
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers.session_control import api_session_control_create
-from kiro_crew.dashboard.session_control_parts import session_create
 
 ITEM = "it_open"
 
@@ -44,10 +43,16 @@ def _post(tmp_path, monkeypatch, body: dict, *, boom: bool = False):
     monkeypatch.setattr(fab, "_ledger_dispatch_exempt", _spy)
     if boom:
 
-        async def _raise():
-            raise RuntimeError("boom")
+        calls: list[None] = []
 
-        monkeypatch.setattr(session_create, "prewarm_enabled_check", _raise)
+        # The route warms the check through the facade before create_session, and
+        # create_session warms it again after the exemption is taken: the second fails.
+        async def _raise():
+            calls.append(None)
+            if len(calls) > 1:
+                raise RuntimeError("boom")
+
+        monkeypatch.setattr(session_control, "prewarm_enabled_check", _raise)
     state = _make_state(tmp_path)
     caller = state.get_or_create_slot("chat-1")
 
