@@ -33,12 +33,9 @@ _SHARED_SCOPES = frozenset({"module", "package", "session"})
 #: and delete its row.
 _KNOWN_UNGROUPED: frozenset[str] = frozenset(
     {
-        "test_aiohttp39_imports.py",
-        "test_cli_lazy_command_modules.py",
         "test_codex_session_mcp.py",
         "test_pi_real_adapter.py",
         "test_review_diff.py",
-        "test_spawn_tools_without_manager.py",
     }
 )
 
