@@ -617,6 +617,25 @@ describe('textPatterns: hover and tap', () => {
     expect(click.defaultPrevented).toBe(false)
   })
 
+  it("a phone's long-press menu after the card showed (pointercancel, no lift) keeps the card and leaves the next click alone", async () => {
+    const { a } = await message()
+    fireEvent.pointerDown(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    const [frame] = framesIn()
+    if (!frame) throw new Error('no frame')
+    fromFrame(frame, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    fromFrame(frame, 'open')
+    fireEvent.pointerCancel(a, touch)
+    fireEvent.pointerOut(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(frame.style.visibility).toBe('visible')
+    expect(types(frame)).not.toContain('leave')
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(false)
+  })
+
   it('a held finger on a link that drags, gets a second finger, is cancelled by a pan or starts in a scroll shows no card', async () => {
     const { a } = await message()
     const held = async (during: () => void) => {
