@@ -16,7 +16,7 @@ import { i18nT } from '../../../i18n/t'
 import { fmtElapsed } from '../../../i18n/format'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../../types'
-import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead } from './backgroundTasksData'
+import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead, useLiveWakeTurn } from './backgroundTasksData'
 import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, taskLabel, taskRunMs, taskStopCause, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, promptBeforeTool } from './wakeTurns'
 import { clearTaskFocus, useTaskFocus } from './taskFocus'
@@ -165,7 +165,8 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
   const running = tasks.filter(isTaskRunning)
   const ended = tasks.filter(t => !isTaskRunning(t))
   const now = useTick(running.some(t => !isEndUnknown(t)))
-  const approval = useMemo(() => pendingWakeApproval(messages, tasks), [messages, tasks])
+  const live = useLiveWakeTurn(slot)
+  const approval = useMemo(() => pendingWakeApproval(messages, tasks, live), [messages, tasks, live])
   const loadedCalls = useMemo(() => new Set(messages.map(m => m.meta?.tool_call_id).filter((id): id is string => typeof id === 'string')), [messages])
   if (readFailed && !list) {
     return (

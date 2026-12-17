@@ -210,7 +210,6 @@ paths:
       x-crew-not-served-yet:
         request-body:
         - background
-        - input[].content[].type=input_file
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
@@ -274,7 +273,19 @@ paths:
         kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
         a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
         Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
-        still apply, and the app still never answers an approval.'
+        still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An
+        `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field;
+        any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file''s
+        UTF-8 text as context ahead of the conversation, headed by its file id and filename, with
+        `[file: <file_id>]` in the part''s place. Neither a file''s name nor its text attaches anything.
+        The text counts toward the input limit of one turn (413 payload_too_large past it). The stored
+        response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line
+        alone, never the file''s name or content; the owner''s History of the turn''s session shows the turn
+        as the agent read it, file text included. (3) A file the caller did not
+        upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
+        app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
+        an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
       requestBody:
         required: true
         content:

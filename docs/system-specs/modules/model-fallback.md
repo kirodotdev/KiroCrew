@@ -140,7 +140,8 @@ and each error surface must receive the same safe text.
 - A cron agent turn's post-token resume (`_cron_stream_with_posttoken_resume`,
   `slack/gateway_runtime/cron_dispatch.py`) covers the turn after that point.
   It gives the model one CONTINUE re-prompt on the live session after a
-  transient error that lands once text has streamed. When that continue fails
+  transient error that lands once text has streamed or a tool call has fired
+  (`acp_error_after_tool_activity`). When that continue fails
   on a capacity or throttle error, the function moves the live session through
   `llm_helpers.advance_fallback_after_activity` (the sub-agent's helper, with
   `surface="cron"`) and the candidate gets its own continue, never the task
@@ -742,8 +743,8 @@ covers dashboard fallback and slot restore. `test/test_subagent_turn_resilience_
 and `test/test_cron_gateway_integration_llm.py` cover sub-agent and gateway wiring.
 `test/test_cron_posttoken_fallback.py` drives cron's post-token resume through the
 real `stream_and_collect` with a scripted session: the swap and the candidate's own
-continue, the walk over several candidates, the spent chain's story, and the errors
-that never walk.
+continue, a throttle after a tool call and before any text, the walk over several
+candidates, the spent chain's story, and the errors that never walk.
 `test/test_config_loader_agent_section.py`, `test/test_role_models.py`, and
 `test/test_dashboard_handlers_core_coverage_agent_settings.py` cover configuration
 loading and PATCH validation.

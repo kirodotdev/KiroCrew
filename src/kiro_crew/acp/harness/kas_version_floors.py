@@ -127,3 +127,19 @@ def kas_client_origin_issue(
         return ""
     step = kiro_cli_update_step(binary, environ)
     return f"The Kiro service may not know this chat is Kiro Crew: {below}. {step}"
+
+
+#: Oldest kiro-cli whose KAS sends background jobs the way Kiro Crew reads them:
+#: 3.11.0 relayed KAS 0.66.168, the first engine seen sending the job frames and the
+#: ``turn_start`` / ``turn_end`` of a job's wake (``acp/kas_background_jobs.py``).
+#: The bundled engine is pinned past it (``acp/kas_pin.py``).
+KAS_JOBS_MIN_KIRO_CLI: tuple[int, int, int] = (3, 11, 0)
+
+
+def kas_jobs_floor_met(version: tuple[int, int, int] | None) -> bool:
+    """Whether a relay-route KAS on kiro-cli *version* may get background jobs.
+
+    An unknown version says nothing here: the engine's own ``initialize`` answer then
+    decides (``kas_background_jobs.engine_has_jobs``).
+    """
+    return version is None or version >= KAS_JOBS_MIN_KIRO_CLI

@@ -2,7 +2,8 @@
  * A chat's background tasks (`/api/chat/slots/{slot}/background-tasks`): the
  * list, Stop, Move to background and the output read. The live updates ride the
  * dashboard WebSocket (`background_task_update`, `background_tasks_reset`,
- * `background_wake_state`); `pages/chat/backgroundTasks/backgroundTasksData.ts`
+ * `background_wake_state`, and `background_wake_turn` / `background_wake_turn_end`
+ * when a turn the agent starts for a task begins and ends); `pages/chat/backgroundTasks/backgroundTasksData.ts`
  * folds them into the list query this module's read fills.
  */
 

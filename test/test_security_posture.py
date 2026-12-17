@@ -1245,6 +1245,9 @@ class TestRedactionSinkRegistry:
             # THEN redact_credentials on every string, dict keys included; the
             # Kiro Workflows routes import it rather than defining their own pair.
             "_redact_obj(",
+            # redact_exfiltration_urls_then_credentials (security/exfil.py) is
+            # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
+            "redact_exfiltration_urls_then_credentials(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
