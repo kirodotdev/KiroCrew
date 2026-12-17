@@ -1,6 +1,6 @@
 /**
  * The two Knowledge reads behind the audience feature say when they fail
- * instead of going quiet: the Memory page's "Sources for this bot" line, and
+ * instead of going quiet: the Memory page's "Knowledge for this bot" line, and
  * the bot list of the Knowledge page's audience picker. The picker also
  * shrinks to fit a narrow screen.
  */

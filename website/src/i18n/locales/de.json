@@ -14121,7 +14121,7 @@
         "all_sources": "Alle Quellen",
         "global": "Global",
         "show_documents_for": "Dokumente zeigen für",
-        "bots_failed": "Die Bots konnten nicht geladen werden, daher lassen sich nur Global oder alle Quellen anzeigen.",
+        "bots_failed": "Die Bots konnten nicht geladen werden.",
         "for_bot": "Für {{name}}",
         "removed_bot": "einen entfernten Bot",
         "adds_for_bot": "Neue Quellen hier sind nur für {{name}}.",
@@ -22125,7 +22125,7 @@
     "copy_reason_restored": "Angehalten: Der Speicher von {{store}} wurde aus einer Sicherung wiederhergestellt. Kopiere erneut, um weiterzumachen.",
     "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen.",
     "knowledge_docs_failed": "Die Knowledge-Quellen dieses Bots konnten nicht gelesen werden.",
-    "knowledge_docs": "Quellen für diesen Bot: {{formatted}}"
+    "knowledge_docs": "Wissen für diesen Bot: {{formatted}}"
   },
   "uiLocations": {
     "description": {

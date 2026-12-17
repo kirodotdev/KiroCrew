@@ -7748,7 +7748,7 @@
         "all_sources": "All sources",
         "global": "Global",
         "show_documents_for": "Show documents for",
-        "bots_failed": "Couldn't load the bots. Only Global and every source can be shown.",
+        "bots_failed": "Couldn't load the bots.",
         "for_bot": "For {{name}}",
         "removed_bot": "a removed bot",
         "adds_for_bot": "New sources here are for {{name}} only.",
@@ -12571,7 +12571,7 @@
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
     "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
     "knowledge_docs_failed": "Couldn't read this bot's Knowledge sources.",
-    "knowledge_docs": "Sources for this bot: {{formatted}}"
+    "knowledge_docs": "Knowledge for this bot: {{formatted}}"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

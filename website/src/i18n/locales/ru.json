@@ -14817,7 +14817,7 @@
         "all_sources": "Все источники",
         "global": "Глобально",
         "show_documents_for": "Показать документы для",
-        "bots_failed": "Не удалось загрузить список Bot, поэтому можно показать только Global или все источники.",
+        "bots_failed": "Не удалось загрузить список Bot.",
         "for_bot": "Для {{name}}",
         "removed_bot": "удалённого Bot",
         "adds_for_bot": "Новые источники здесь только для {{name}}.",
@@ -23161,7 +23161,7 @@
     "copy_reason_restored": "Остановлено: память {{store}} восстановлена из резервной копии. Скопируй снова, чтобы продолжить.",
     "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить.",
     "knowledge_docs_failed": "Не удалось прочитать источники Knowledge этого Bot.",
-    "knowledge_docs": "Источники этого Bot: {{formatted}}"
+    "knowledge_docs": "Знания этого Bot: {{formatted}}"
   },
   "uiLocations": {
     "description": {

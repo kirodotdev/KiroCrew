@@ -14121,7 +14121,7 @@
         "all_sources": "সব উৎস",
         "global": "গ্লোবাল",
         "show_documents_for": "যার নথি দেখাবে",
-        "bots_failed": "Bot তালিকা লোড করা যায়নি, তাই শুধু Global বা সব উৎস দেখানো যাবে।",
+        "bots_failed": "Bot তালিকা লোড করা যায়নি।",
         "for_bot": "{{name}}-এর জন্য",
         "removed_bot": "সরানো একটি Bot",
         "adds_for_bot": "এখানে নতুন উৎস শুধু {{name}}-এর জন্য।",
@@ -22125,7 +22125,7 @@
     "copy_reason_restored": "থেমেছে: {{store}}-এর মেমোরি ব্যাকআপ থেকে ফিরিয়ে আনা হয়েছে। চালিয়ে যেতে আবার কপি করো।",
     "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।",
     "knowledge_docs_failed": "এই Bot-এর Knowledge উৎস পড়া যায়নি।",
-    "knowledge_docs": "এই Bot-এর উৎস: {{formatted}}"
+    "knowledge_docs": "এই Bot-এর জ্ঞান: {{formatted}}"
   },
   "uiLocations": {
     "description": {

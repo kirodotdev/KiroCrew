@@ -20,12 +20,7 @@ from pathlib import Path
 from aiohttp import web
 
 from kiro_crew.dashboard import part_stream
-from kiro_crew.dashboard.handlers._shared import (
-    next_part,
-    open_multipart,
-    read_bounded_json,
-    require_owner_for_dashboard_caller,
-)
+from kiro_crew.dashboard.handlers._shared import next_part, open_multipart, read_bounded_json
 from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS, _content_matches_ext
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
