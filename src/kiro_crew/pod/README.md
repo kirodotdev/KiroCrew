@@ -535,6 +535,13 @@ file under it. A lock that cannot be probed counts as in use. A `systemctl stop`
 that fails on a unit systemd was not running (it answers `Unit … not loaded` when
 there is no template to load the instance from) then just means there is nothing
 to stop. A HOME still in use is not listed, and `pod down` refuses and names why.
+The text `pod ls` also asks the unit state of each listed HOME named like a pod (a
+directory with another name has no unit and stays listed as an orphan): one whose
+unit is not `inactive` or `failed` (`activating` in its `Restart=` backoff) is
+printed apart, as a unit systemd still holds, with no reclaim line; one whose state
+cannot be read is printed in a section of its own, also with no reclaim line. The
+`--json` documents do not ask the unit state, so `--orphans` still lists such a
+HOME with `unused` `true`.
 Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
 pod's own processes are gone, a HOME whose lock is still held is not listed, and
 `pod down` refuses to delete it.
