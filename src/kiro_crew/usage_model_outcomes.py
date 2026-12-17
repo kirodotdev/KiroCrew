@@ -27,6 +27,11 @@ effort: the row's ``reasoning_effort`` as ``kirocrew usage --by effort`` reads i
 continued at another effort counts once per effort: a model's runs by effort can add up to
 more than its runs by model, while its credits add up to the same figure. Each result row
 then carries ``effort``, and rows sort by model, then by effort with the blank one last.
+
+With ``by_kind`` (``kirocrew usage models --by-kind``) a run is also one kind of work: the
+``task_kind`` the spawn named (``research``, ``coding``, ``writing`` or ``review``), blank
+when it named none or the row predates the stamp. The two splits combine, and each adds its
+own column. A conversation continued under another kind counts once per kind, as for effort.
 """
 
 from __future__ import annotations
@@ -47,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
+from kiro_crew.config.sections import TASK_KINDS
 from kiro_crew.dashboard.handlers.usage import (
     _parse_row_day,
     _parse_row_ts,
@@ -75,6 +81,12 @@ def _amount(row: Mapping[str, Any], key: str) -> float:
     return float(value) if value is not None and value > 0 else 0.0
 
 
+def _kind_of(row: Mapping[str, Any]) -> str:
+    """The row's ``task_kind`` when it is on the closed list of kinds, else ``""``."""
+    kind = _text(row, "task_kind")
+    return kind if kind in TASK_KINDS else ""
+
+
 def _ending(row: Mapping[str, Any]) -> str | None:
     """``clean``, ``partial`` or ``error`` from the row's stop reason; ``None`` with none."""
     reason = row.get("stop_reason")
@@ -87,13 +99,14 @@ def _ending(row: Mapping[str, Any]) -> str | None:
 
 
 def model_outcomes(
-    rows: Iterable[Mapping[str, Any]], *, by_effort: bool = False
+    rows: Iterable[Mapping[str, Any]], *, by_effort: bool = False, by_kind: bool = False
 ) -> list[dict[str, Any]]:
     """One row per model of the sub-agent runs in *rows* (see the module doc).
 
     With *by_effort*, one row per model and reasoning effort, each carrying ``effort``.
+    With *by_kind*, one row per model and kind of work, each carrying ``task_kind``.
     """
-    runs: dict[tuple[str, str, str | int], dict[str, Any]] = {}
+    runs: dict[tuple[str, str, str, str | int], dict[str, Any]] = {}
     for index, row in enumerate(rows):
         if row.get("surface") != SUBAGENT_SURFACE:
             continue
@@ -101,8 +114,9 @@ def model_outcomes(
             _text(row, "model"), _text(row, "provider")
         )
         effort = _effort_of(dict(row)) if by_effort else ""
+        kind = _kind_of(row) if by_kind else ""
         run = runs.setdefault(
-            (model, effort, _text(row, "slot") or index),
+            (model, effort, kind, _text(row, "slot") or index),
             {"credits": [], "cost": 0.0, "duration": 0.0, "order": None, "ending": None},
         )
         run["credits"].append(_amount(row, "credits"))
@@ -112,10 +126,10 @@ def model_outcomes(
         order = (-math.inf if ts is None else ts, index)
         if run["order"] is None or order > run["order"]:
             run["order"], run["ending"] = order, _ending(row)
-    cells: dict[tuple[str, str], dict[str, Any]] = {}
-    for (model, effort, _key), run in runs.items():
+    cells: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for (model, effort, kind, _key), run in runs.items():
         cell = cells.setdefault(
-            (model, effort),
+            (model, effort, kind),
             {"runs": 0, "clean": 0, "partial": 0, "error": 0, "credits": [], "ms": []},
         )
         cell["runs"] += 1
@@ -126,14 +140,17 @@ def model_outcomes(
         if run["duration"] > 0:
             cell["ms"].append(run["duration"])
     result = []
-    for model, effort in sorted(cells, key=lambda k: (k[0] == "", k[0], k[1] == "", k[1])):
-        cell = cells[model, effort]
+    for model, effort, kind in sorted(
+        cells, key=lambda k: (k[0] == "", k[0], k[1] == "", k[1], k[2] == "", k[2])
+    ):
+        cell = cells[model, effort, kind]
         credits = math.fsum(cell["credits"])
         shown = round(credits, _CREDIT_DECIMALS) if credits or not cell["cost"] else None
         per_clean = round(credits / cell["clean"], _CREDIT_DECIMALS) if cell["clean"] else None
         result.append(
             {"model": model}
             | ({"effort": effort} if by_effort else {})
+            | ({"task_kind": kind} if by_kind else {})
             | {k: cell[k] for k in ("runs", "clean", "partial", "error")}
             | {"credits": shown, "credits_per_clean": None if shown is None else per_clean}
             | {"median_duration_ms": statistics.median(cell["ms"]) if cell["ms"] else None}
@@ -174,26 +191,31 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     return rows
 
 
-def print_view(days: int, today: date, *, as_json: bool, by_effort: bool = False) -> None:
+def print_view(
+    days: int, today: date, *, as_json: bool, by_effort: bool = False, by_kind: bool = False
+) -> None:
     """``kirocrew usage models``: the window's rows as a table, or one JSON document.
 
-    *by_effort* (``--by-effort``) splits each model's row by reasoning effort.
+    *by_effort* (``--by-effort``) splits each model's row by reasoning effort and *by_kind*
+    (``--by-kind``) by the kind of work the spawn named.
     """
-    rows = model_outcomes(read_rows(days, today), by_effort=by_effort)
+    rows = model_outcomes(read_rows(days, today), by_effort=by_effort, by_kind=by_kind)
     oldest, last_day = first_day(days, today), today.isoformat()
     if as_json:
         print(json.dumps({"from": oldest, "to": last_day, "days": days, "rows": rows}))
         return
-    what = "model and effort" if by_effort else "model"
+    split = ["model", *(["effort"] if by_effort else []), *(["kind"] if by_kind else [])]
+    what = ", ".join(split[:-1]) + " and " + split[-1] if len(split) > 1 else split[0]
     print(f"Sub-agent runs by {what} {oldest} .. {last_day} ({days} day{'s' if days != 1 else ''})")
     if not rows:
         print("No sub-agent runs recorded in this window.")
         return
-    names = ["Model", "Effort"] if by_effort else ["Model"]
+    names = ["Model", *(["Effort"] if by_effort else []), *(["Kind"] if by_kind else [])]
     header = names + ["Runs", "Clean", "Partial", "Error", "Credits", "Per clean", "Median"]
     table = [header] + [
         [row["model"] or _UNATTRIBUTED_LABEL]
         + ([row["effort"] or _UNATTRIBUTED_LABEL] if by_effort else [])
+        + ([row["task_kind"] or _UNATTRIBUTED_LABEL] if by_kind else [])
         + [str(row[f]) for f in ("runs", "clean", "partial", "error")]
         + [_figure(row[f], _MONEY_DECIMALS) for f in ("credits", "credits_per_clean")]
         + ["-" if (ms := row["median_duration_ms"]) is None else f"{ms / 1000:.1f}s"]
