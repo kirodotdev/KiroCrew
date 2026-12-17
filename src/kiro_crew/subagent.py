@@ -323,6 +323,7 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     MEMORY_CAUSE_READ_UNANSWERED,
     _agent_spawns_wrapped,
     _agents_slice_available_gb,
+    _agents_slice_binding,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,

@@ -817,22 +817,27 @@ def _agents_slice_available_gb() -> float:
     slice (``sandbox._agents_slice_name``), the shared slice and its parent binds.
     -1.0 when not Linux, the slice is not materialized, or no ceiling is set.
     """
+    return _agents_slice_binding()[1]
+
+
+def _agents_slice_binding() -> tuple[Path | None, float]:
+    """The slice level whose ceiling binds agent memory and its headroom (GB).
+
+    ``(None, -1.0)`` when no level carries a ceiling. Agents run in this
+    instance's own child slice (a pod puts its MemoryMax there), under the shared
+    slice and its parent (``kirocrew.slice``, below the user manager); each
+    level's ceiling is paired with that level's usage. The directory is what
+    ``resource_status_agent_ceiling`` names, so an advisory reads the ceiling and
+    shared memory of the level that bound.
+    """
     slice_dir = _agents_slice_cgroup_dir()
     if slice_dir is None:
-        return -1.0
-    # Agents run in this instance's own child slice (a pod puts its MemoryMax
-    # there), under the shared slice and its parent (``kirocrew.slice``, below the
-    # user manager): each level's ceiling is paired with that level's usage.
-    readings = [
-        gb
-        for gb in (
-            _slice_dir_headroom_gb(slice_dir / _agents_slice_name()),
-            _slice_dir_headroom_gb(slice_dir),
-            _slice_dir_headroom_gb(slice_dir.parent),
-        )
-        if gb >= 0
-    ]
-    return min(readings) if readings else -1.0
+        return None, -1.0
+    levels = (slice_dir / _agents_slice_name(), slice_dir, slice_dir.parent)
+    measured = [(level, gb) for level in levels if (gb := _slice_dir_headroom_gb(level)) >= 0]
+    if not measured:
+        return None, -1.0
+    return min(measured, key=lambda reading: reading[1])
 
 
 def _slice_dir_headroom_gb(slice_dir: Path) -> float:

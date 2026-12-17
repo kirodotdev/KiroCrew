@@ -84,6 +84,7 @@ def read_agent_ceiling() -> AgentCeiling | None:
         from kiro_crew import sandbox
         from kiro_crew.subagent_standalone import (
             _agents_slice_available_gb,
+            _agents_slice_binding,
             _container_cgroup_available_gb,
         )
 
@@ -100,7 +101,9 @@ def read_agent_ceiling() -> AgentCeiling | None:
         container_gb = _container_cgroup_available_gb(measured_only=True)
         if 0 <= container_gb < slice_gb:
             return None
-        slice_dir = sandbox._agents_slice_cgroup_dir()
+        # The level that bound (this instance's child slice, the shared slice or
+        # kirocrew.slice), so the ceiling and shared memory named are its own.
+        slice_dir, _slice_gb = _agents_slice_binding()
         if slice_dir is None:
             return None
         ceilings = [

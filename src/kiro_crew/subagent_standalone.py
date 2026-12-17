@@ -143,6 +143,11 @@ def _agents_slice_available_gb() -> float:
     return _facade_first(host_memory, "_agents_slice_available_gb")()
 
 
+def _agents_slice_binding() -> tuple[Any, float]:
+    """The binding agents-slice level and its headroom (``subagent._agents_slice_binding``)."""
+    return _facade_first(host_memory, "_agents_slice_binding")()
+
+
 def _container_cgroup_available_gb(**options: Any) -> float:
     """The container cgroup's memory headroom in GB (``subagent._container_cgroup_available_gb``)."""
     return _facade_first(host_memory, "_container_cgroup_available_gb")(**options)

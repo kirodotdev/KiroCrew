@@ -210,7 +210,12 @@ def test_this_instance_child_slice_ceiling_binds_agent_memory(host):
     instance = host["slice_dir"] / "kirocrew-agents-0123456789ab.slice"
     _write_level(instance, maximum=8 * GIB, current=int(6.5 * GIB))
     assert sa._agents_slice_available_gb() == pytest.approx(1.5)
-    assert _probe().decision_posture == rs.POSTURE_CRITICAL
+    status = _probe()
+    assert status.decision_posture == rs.POSTURE_CRITICAL
+    # The advisory names the child's 8 GiB ceiling, the one that bound.
+    assert status.agent_ceiling is not None
+    assert status.agent_ceiling.ceiling_gb == pytest.approx(8.0)
+    assert "under the 8.0 GB agent memory ceiling" in status.memory_reading()
 
 
 def test_each_gateway_level_is_judged_against_its_own_limit(host):
