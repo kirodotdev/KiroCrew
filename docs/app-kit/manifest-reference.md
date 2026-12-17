@@ -2127,8 +2127,10 @@ install (which clones the app's git source) runs `pip install .` (or
 into the Gateway's own interpreter — the one that imports your hooks (see the
 publishing guide's install flow) — but only when the app's source directory
 (the `subdirectory` when one is declared) has no `package.json`, which takes
-precedence and routes the build to npm instead. Two caveats: a failed `pip` run
-fails the install, and **the desktop app's bundled interpreter cannot be
+precedence and routes the build to npm instead. That `pip` run takes the version
+ranges the Gateway's own dependencies declare as constraints, so a dependency that
+needs a release outside them fails the build instead of replacing the copy the
+Gateway runs on. Two caveats: a failed `pip` run fails the install, and **the desktop app's bundled interpreter cannot be
 installed into at all** — it lives inside the signed application bundle, so on
 that build the step is refused with a loud error for anything that would have to
 land in the Gateway's interpreter (`pyproject.toml`, `setup.py`). A Gateway
