@@ -1551,10 +1551,11 @@ def priority_of(start_priority: Any) -> int:
     return PRIORITY_PERSON if start_priority is StartPriority.FOREGROUND else PRIORITY_BACKGROUND
 
 
-# This module is the facade of the agent budget's family: ``agent_budget_price`` owns what
-# one session or claim costs, and every name is still reached here. A write through this
-# module (``monkeypatch.setattr``, ``mock.patch``) reaches every member holding the name
-# (:mod:`kiro_crew._facade_mirror`); the owner never imports this module at run time.
+# This module is the facade of the agent budget's family: ``agent_budget_records`` owns
+# its two records (``_Held``, ``_Waiter``), ``agent_budget_price`` owns what one session or
+# claim costs, and every name is reached here. A write through this module
+# (``monkeypatch.setattr``, ``mock.patch``) reaches every member holding the name
+# (:mod:`kiro_crew._facade_mirror`); the owners never import this module at run time.
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = ("kiro_crew.agent_budget_records", "kiro_crew.agent_budget_price")
 for _owner in _OWNERS:
