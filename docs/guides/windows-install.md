@@ -739,6 +739,20 @@ DACL and — because Windows grants *Bypass Traverse Checking* to Everyone by
 default — stays reachable through the tightened parent, so repairing an
 existing install needs a per-file pass, not a parent tighten.
 
+Startup runs that pass for the trust-root files right after it locks the data
+home: the files the agent sandbox keeps read-only (`security_policy.json`,
+`admission_policy.json`, `denied_commands.json`, `computer_use.json`,
+`config.json`, the consent records, ...) and `profiles\` with the files in it.
+An entry your account owns whose DACL grants anyone but Owner Rights and you
+gets the owner-only DACL above. One whose only entries are those two grants,
+inherited from the locked folder, is already right and is not written, so a
+start with nothing to repair writes nothing. An entry another account owns is
+left as it is: on a relocated `KIROCREW_HOME` on a local volume, the gateway log
+and `kirocrew doctor` name it and say to move your data to a new folder your own
+account created, copying only files you trust. An entry owned by SYSTEM, the
+local Administrators group (an elevated run) or TrustedInstaller is left as it
+is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
+
 ### The memory store: why a per-file pass, not just the directory
 
 `memory.db` (semantic/episodic memories and their embeddings) is the first
