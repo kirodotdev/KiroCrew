@@ -526,10 +526,17 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         from kiro_crew.tracing import turns as trace_turns
 
         _trace_root = trace_subagents.bind_child(info)
+        # Before the session starts: a KAS session states background jobs on, and the
+        # run reads the turns its jobs' ends start before it ends
+        # (``agent_sdk.background_settle``). Off while the preview is.
+        from kiro_crew.agent_sdk import background_settle
+
+        background_settle.admit(session_key)
         try:
             async with asyncio.timeout(info.timeout_secs) as info._exec_timeout:
                 await self._manager._run_inner(info, session_key)
         finally:
+            background_settle.release(session_key)
             info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:

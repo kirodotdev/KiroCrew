@@ -216,7 +216,10 @@ def _provider_for(state: Any, session_id: str) -> Any:
     slot_key = _registry(state)["slot_by_sid"].get(session_id)
     slot = state._slots.get(slot_key) if slot_key else None
     if slot is None:
-        return None
+        # A cron run's or a sub-agent's session has no chat slot; the run holds it.
+        from kiro_crew.agent_sdk.background_settle import provider_for_session
+
+        return provider_for_session(session_id)
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     try:
@@ -289,9 +292,16 @@ def _on_any_change(state: Any) -> bt.Listener:
         # A card that a YOLO switched on while it waited answered (the sweep in
         # chat_api/slot_approval.py) counts too, unless that YOLO has no end.
         running = task.status == bt.STATUS_RUNNING
+        # A cron run's or a sub-agent's job (no chat slot), first seen: no chat card
+        # records who approved its call, so a time-limited grant on now, or one that
+        # ended during the run, may have.
+        # Once per job: a stop already marked (this one's own notify) is not judged again.
+        first = running and not task.limits_seen and task.stop_reason is None
+        run_since = _run_started(state, session_id) if first else None
         if running and (
             _approved_by_timed_grant(task.tool_call_id)
             or (_card_swept_by_yolo(state, task.tool_call_id) and not _permanent_grant_active())
+            or (run_since is not None and (_timed_grant_active() or _GRANT_ENDED_AT[0] > run_since))
         ):
             if _timed_grant_active():
                 bt.STORE.mark_under_timed_grant(session_id, task.id)
@@ -315,6 +325,20 @@ def _on_any_change(state: Any) -> bt.Listener:
             )
 
     return heard
+
+
+def _run_started(state: Any, session_id: str) -> float | None:
+    """When the cron run or sub-agent whose session (no slot) is *session_id* started."""
+    if _registry(state)["slot_by_sid"].get(session_id):
+        return None
+    from kiro_crew.agent_sdk.background_settle import run_started
+
+    return run_started(session_id)
+
+
+#: When a time-limited grant last ended (``on_timed_grant_expired``), on the clock
+#: a run's start reads (``background_settle.stamp``).
+_GRANT_ENDED_AT = [0.0]
 
 
 #: Tool calls that YOLO alone approved, newest last (``note_timed_grant_call``).
@@ -412,6 +436,9 @@ def on_timed_grant_expired(state: Any) -> int:
 
     How many were stopped. Called by the gateway's override-expiry hook.
     """
+    from kiro_crew.agent_sdk.background_settle import stamp
+
+    _GRANT_ENDED_AT[0] = stamp()
     stopped = 0
     for session_id, task in bt.STORE.under_timed_grant():
         notice = _TRUST_NOTICE.format(description=task.description or task.id)

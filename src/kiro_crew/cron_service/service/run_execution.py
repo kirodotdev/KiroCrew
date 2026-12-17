@@ -500,6 +500,9 @@ async def _execute_with_timeout(
     job.failure_recorded = False
     # Read by the timeout handler too: set only while this run waits on an approval.
     job.awaiting_approval = ""
+    if claim is not None:
+        # The deadline as armed, which a run waiting for its background jobs reads.
+        claim.deadline_awake = platform_compat.awake_now() + deadline
     # One trace per run (tracing/surfaces.py): a ``cron <kind>`` anchor the run's
     # turns join, each retry the callback re-enters is the next attempt of the
     # same turn, and a script or command run is a step span. Opened around the
