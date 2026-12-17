@@ -3,8 +3,8 @@ title: Feishu two-way dashboard link, numbered-text tool approval and owner-only
 status: draft
 author: jhua-labs
 created: 2026-11-06
-last-audited: 2026-12-14
-audited-at: cd66319097
+last-audited: 2026-12-17
+audited-at: 684945d42b
 doc-pr: null
 implementation-prs: []
 tracking-issues: [31448]
@@ -16,7 +16,8 @@ superseded-by: []
 
 - Status: draft. A prototype of all four phases runs on the author's own gateway (a fork branch on current main, not proposed for merge). It exists to test the design, not to replace review: each phase still needs a maintainer design sign-off and its own implementation pull request. Tracking issue [#31448](https://github.com/kirodotdev/KiroCrew/issues/31448). A maintainer asked on that issue for this RFC as its own docs-only pull request; whether the design is accepted is decided in that pull request's review, and each implementation pull request needs a maintainer design sign-off before it merges.
 - Related: #31283 (Feishu proactive send, merged), [rfc-notification-bridge-actions.md](rfc-notification-bridge-actions.md) and its tracking issue [#32902](https://github.com/kirodotdev/KiroCrew/issues/32902) (B4: answering a bridged approval by reply; Phase 3 here defers to it), #36602 (Feishu heads-up when a dashboard approval is waiting, merged; closed #32130), #7548 (Feishu interactive cards; a later, nicer approval UI, not required here), [rfc-session-address-model.md](rfc-session-address-model.md) (the longer-term surface model this should not contradict), [rfc-goal-loop-approval-hold.md](rfc-goal-loop-approval-hold.md) (what an unanswered approval does to a loop).
-- Measured at `dc4692c96f` (main, 2026-11-15). Code is cited by file and symbol, read at that commit.
+- Measured at `684945d42b` (main, 2026-12-16). Code is cited by file and symbol, re-read at that commit for the 2026-12-17 revision; the 2026-11-15 revision was read at `dc4692c96f`.
+- Revision 2026-12-17: the RFC keeps the owner-only rule for groups. Q3 option (d), team groups driven by every allow-listed member, is left to a later RFC (section 9). One owner rule (section 5.1) now applies to every phase, and section 7 lists the new `feishu.owner_open_id` key.
 - Revision 2026-12-14: section 5.5 records what a running prototype showed; Q3 gains option (d) for team groups; Phase 2 and Phase 3 share one owner, named by a new `feishu.owner_open_id` setting when several people are allow-listed.
 - Revision 2026-11-15: the first draft (audited at `e30915e712`) proposed its own channel-neutral linked-approval registry as Phase 3. B4 has since shipped that seam for Telegram, Discord and Webex, so Phase 3 now asks only for Feishu to join B4. Phase 4 (owner-only group resume, one group per Bot) is new.
 
@@ -24,7 +25,7 @@ superseded-by: []
 
 A user who is reachable only on Feishu cannot steer a dashboard session or a Bot chat from the phone. **Connect to a channel** to Feishu is outbound-only, Feishu has no approval decider, and a Feishu group is never more than a place a Bot posts to. This RFC proposes four phases that can each ship or be dropped on their own:
 
-1. **Two-way owner DM.** Make **Connect to Feishu DM** two-way for the single allow-listed owner, the way Telegram does today.
+1. **Two-way owner DM.** Make **Connect to Feishu DM** two-way for the owner (section 5.1), the way Telegram and Discord do today.
 2. **Numbered-text approval on the Feishu path.** Reuse `TextReplyApprovalDecider` as WhatsApp does, so a turn running on the Feishu path asks instead of refusing.
 3. **Dashboard approvals answered from Feishu, through B4.** Add Feishu to B4's reply transports. No new seam.
 4. **Owner-only group resume.** Let an allow-listed Feishu group linked to a session or a Bot carry the owner's replies back into it, so each Bot can have its own two-way Feishu group. Depends on Phase 1 and on Q3.
@@ -62,11 +63,11 @@ Phase 1 copies Telegram and Discord. Phase 4 goes beyond both: they keep every s
 
 ## 3. Goals
 
-- G1. **Connect to Feishu DM** produces a two-way binding for the single allow-listed owner: while bound, every owner message in that DM continues the linked session or Bot chat, visibly in its tab; the owner can leave the binding from the DM or the dashboard menu.
+- G1. **Connect to Feishu DM** produces a two-way binding for the owner (section 5.1): while bound, every owner message in that DM continues the linked session or Bot chat, visibly in its tab; the owner can leave the binding from the DM or the dashboard menu.
 - G2. A turn on the Feishu path in `interactive` mode asks for approval as a numbered message instead of refusing; silence denies.
 - G3. A bridged approval note on Feishu can be answered by replying to it, through B4, with B4's owner-only admission.
 - G4. An allow-listed Feishu group linked to a session or a Bot carries the owner's @-mentioned replies back into it; nobody else's message drives it.
-- G5. Only the allow-listed owner can bind, approve or resume. Every other sender keeps today's behaviour.
+- G5. Only the owner (section 5.1) can bind, approve or resume. Every other sender keeps today's behaviour.
 - G6. `src/kiro_crew/docs/channel-capabilities.md` and `src/kiro_crew/docs/feishu-integration.md` say what is true after each phase.
 
 ## 4. Non-goals
@@ -74,13 +75,17 @@ Phase 1 copies Telegram and Discord. Phase 4 goes beyond both: they keep every s
 - Interactive cards / buttons (#7548). The text protocol is designed so a card can replace the rendering later without changing the decision path.
 - Changing the approval ladder, the deny floor, what needs approval, or the dashboard approval timeout.
 - Multiple Feishu apps per gateway (one Feishu bot per Kiro Crew Bot). Out of scope; one app, one bot identity.
-- Group resume for any sender other than the owner, or for a group with more than one allow-listed person driving it.
+- Group resume for any sender other than the owner, or for a group with more than one allow-listed person driving it. A team group driven by every allow-listed member is left to a later RFC (section 9).
 
 ## 5. Design
 
 ### 5.1 Phase 1: two-way owner DM
 
-- Declare `supports_session_resume=True` and override `may_resume_from` with Telegram's rule: a DM, and exactly one allow-listed owner (`feishu.allowed_open_ids` of length 1). Groups do not qualify in this phase.
+- **The owner.** One rule names the owner for every phase:
+  1. If `feishu.owner_open_id` is set, the owner is that `open_id`. It must also be in `feishu.allowed_open_ids`; it grants no access on its own. It is read through `explicit_owner_target`, as `discord.owner_id` is.
+  2. Otherwise, if `feishu.allowed_open_ids` has exactly one entry, the owner is that entry (Telegram's rule).
+  3. Otherwise there is no owner, and every Feishu link stays one-way.
+- Declare `supports_session_resume=True` and override `may_resume_from`: the conversation is the owner's DM. Groups do not qualify in this phase.
 - Add `feishu/session_resume.py`, modelled on `telegram/session_resume.py`, implementing `ResumeSurface`, with Chinese copy consistent with `feishu/commands.py`.
 - **Routing.** An owner DM message consults the binding through the shared routing state machine and, when bound, hands off with `hand_to_resumed_slot` as Telegram does. An unbound DM keeps its own session.
 - **One binding per DM.** The existing conflict rule in `chat_mirror.py` already allows one inbound-capable binding per conversation. On bind the DM is told which session or Bot it now drives; `/help` shows the binding. This also fixes the 2026-11-14 case: the owner sees where a reply goes, and linking a Bot to the DM moves the inbound side to the Bot instead of leaving it with the previous owner session.
@@ -107,7 +112,7 @@ The design and sequencing belong to B4 and are tracked on #32902. This section r
 
 Depends on Phase 1. Blocked on Q3.
 
-- **Admission.** Extend `may_resume_from` to admit an allow-listed group (`allow_group` on, `chat_id` in `allowed_group_ids`), still requiring exactly one allow-listed owner. Inbound resume additionally requires that the message's sender is that owner. The group gates in `FeishuTransport.receive` (allow-listed group, @-mention, `authorize()` on the sender) stay in front, so the change is one more check, not a new gate.
+- **Admission.** Extend `may_resume_from` to admit an allow-listed group (`allow_group` on, `chat_id` in `allowed_group_ids`), still requiring an owner (section 5.1). Inbound resume additionally requires that the message's sender is that owner. The group gates in `FeishuTransport.receive` (allow-listed group, @-mention, `authorize()` on the sender) stay in front, so the change is one more check, not a new gate.
 - **Other members.** A message from anyone else in the group never resumes the session. It keeps today's behaviour: refused if the sender is not allow-listed; if the owner rule rejects it, it is answered with a one-line refusal and does not start a turn in the linked session.
 - **Binding.** One group, one linked session or Bot. A group binding and the owner DM binding are separate conversations and do not conflict.
 - **Context.** Today a group turn is always `minimal_context`, and `_route` keeps group traffic out of the DM session so private content is not read back to the group. Resuming a linked session from a group would bring that session's transcript, memory and lessons into replies that every group member reads. Q3 asks how to resolve this; the options are in section 10.
@@ -143,11 +148,13 @@ driven from a phone. It changed or confirmed these points:
   with `1`/`2`/`3` (or 允许/拒绝/信任) only in the conversation it was posted in. In
   a linked group it is posted in the group and only the owner's answer counts;
   another member's answer is refused and resolves nothing.
-- **A team group needs a named owner.** With several allow-listed people, "exactly
-  one allow-listed `open_id`" names nobody, so a team group could never be asked.
-  The prototype adds `feishu.owner_open_id` (it must also be allow-listed and admits
-  nobody), read through `explicit_owner_target`, as `discord.owner_id` is. Phases
-  1, 2 and 3 then name the same owner.
+- **A gateway with several allow-listed people needs a named owner.** With several
+  allow-listed people, "exactly one allow-listed `open_id`" names nobody, so no link
+  could ever be two-way. The prototype adds `feishu.owner_open_id`, which this
+  revision adopts as the owner rule in section 5.1.
+- **The prototype also ran team groups.** It let every allow-listed member of a
+  linked group drive the session (the former Q3 option (d)). This RFC does not
+  propose that mode; section 9 says why.
 - **Finding a group's `chat_id` is the main setup friction.** The working path is: add
   the bot to the group, @-mention it once, and read the denied entry
   (`denied_group_not_allowed chat_id=oc_...`) from the SEL audit log. The Feishu
@@ -157,23 +164,24 @@ driven from a phone. It changed or confirmed these points:
 
 | Phase | PR-sized change | Exit criteria |
 |---|---|---|
-| 1 | Feishu resume adapter, `may_resume_from`, leave command, capability flag, docs row | **Connect to Feishu DM** yields a `direction: both` binding (menu reads `Two-way`); an owner DM reply continues that session or Bot (row visible in its tab); leaving returns the DM to its own session; a non-owner cannot bind; a group cannot bind; with two allow-listed `open_id`s the link stays one-way; tests mirror the Telegram resume suite. |
+| 1 | Feishu resume adapter, `may_resume_from`, leave command, capability flag, docs row | **Connect to Feishu DM** yields a `direction: both` binding (menu reads `Two-way`); an owner DM reply continues that session or Bot (row visible in its tab); leaving returns the DM to its own session; a non-owner cannot bind; a group cannot bind; with two allow-listed `open_id`s and no `feishu.owner_open_id` the link stays one-way; with `feishu.owner_open_id` set, only that owner's DM is two-way; tests mirror the Telegram resume suite. |
 | 2 | Feishu text decider + reply consumption | In `interactive` mode a Feishu-path tool call produces a numbered prompt; `1` runs it, `2` denies, `3` trusts the session; silence denies at 300 s with a notice; a non-owner's `1` is a normal message. |
 | 3 | Feishu quoted-message reader + B4 reply reader | A reply to a bridged approval note on Feishu resolves it as on Telegram; a reply from a non-owner, or to a different message, resolves nothing. Sequenced by #32902. |
-| 4 | Group admission in `may_resume_from` + owner-sender check | An owner @-mention in an allow-listed, linked group continues the linked session or Bot; another member's message never does; with two allow-listed owners the group link stays one-way; behaviour under Q3's answer is tested. |
+| 4 | Group admission in `may_resume_from` + owner-sender check | An owner @-mention in an allow-listed, linked group continues the linked session or Bot; another member's message never does; with no owner (section 5.1) the group link stays one-way; behaviour under Q3's answer is tested. |
 
 Each phase is independently abandonable: 1 is useful alone, 2 is useful for Feishu-native sessions, 3 follows B4's plan, and 4 needs 1.
 
 ## 7. Backward compatibility
 
-- No config keys change. A user who never links Feishu sees no change.
+- One config key is added, in Phase 1: `feishu.owner_open_id` (string, default empty). Empty keeps the length-1 rule in section 5.1, so an existing user with one allow-listed `open_id` sees no change, and a user with several sees every link stay one-way, as today, until they set it. A value that is not in `feishu.allowed_open_ids` names no owner.
+- A user who never links Feishu sees no change.
 - An existing one-way Feishu binding may need to be reconnected once to pick up `accepts_inbound`, which is computed when the link is made (to be verified in Phase 1).
 - Phase 2 changes `interactive` on Feishu from "refuse silently" to "ask" for the owner only. Call it out in the changelog.
 - Phase 4 changes nothing for a group that is not linked to a session.
 
 ## 8. Security considerations
 
-- **Who can bind, approve or resume.** Only the single allow-listed owner, following Telegram's `may_resume_from` and WhatsApp's operator-only decider. A second allow-listed `open_id` makes every Feishu link one-way again.
+- **Who can bind, approve or resume.** Only the owner named by section 5.1, following Telegram's and Discord's `may_resume_from` and WhatsApp's operator-only decider. With several allow-listed `open_id`s and no `feishu.owner_open_id` there is no owner, and every Feishu link stays one-way.
 - **Group senders (Phase 4).** Admission moves from the conversation to the sender: the group must be allow-listed and linked, and the sender must be the owner. A group member cannot drive the session even if they are allow-listed for their own DM.
 - **Private context in a group (Phase 4).** See Q3. Until it is answered, Phase 4 does not ship.
 - **Exact-answer parsing.** `parse_approval_reply` counts only a reply that is entirely an answer.
@@ -186,7 +194,8 @@ Each phase is independently abandonable: 1 is useful alone, 2 is useful for Feis
 
 - **A Feishu-only linked-approval registry** (the first draft's Phase 3). Superseded by B4, which already owns this seam for three transports.
 - **Wait for interactive cards (#7548).** Better UX, but parked; the text protocol works now.
-- **Group resume for every allow-listed sender.** Rejected in the first draft in favour of the owner-sender rule. Reopened as Q3 option (d) for team groups, after the prototype showed the owner-only rule leaves a team's shared group unable to drive the session or Bot it is linked to.
+- **Group resume for every allow-listed sender (team groups).** Rejected in favour of the owner-sender rule, and left to a later RFC. The prototype ran it, and it lets a team's shared group drive the session or Bot it is linked to. It moves a trust boundary: every allow-listed member would drive the session with the owner's context, and in `auto` approval mode would run tools with the owner's credentials, memory and lessons with no prompt. A later RFC would have to say how `auto` mode is handled (refuse group resume, force `minimal_context` for non-owner senders, or state that linking grants every allow-listed member the owner's tool reach), and rewrite G4, non-goal 4 and section 8 to match.
+  - **Intended follow-up.** The author still wants team groups, in a later RFC: every allow-listed member of a linked Feishu group can @-mention the bot, and the team shares one Bot, with its memory, from that group. This pairs with Shared Crew, where several people already use one Crew. The natural basis is the accepted per-person execution RFC ([rfc-per-person-execution.md](rfc-per-person-execution.md)): its section 6 binds a channel user to a person, and its R9 and R10 keep a member's turn from running with the owner's identity. A team-group RFC would run each member's turn as that member, under their own role, rather than as the owner, which also answers the `auto` mode case above. This RFC's owner-only rule does not block that path: Phase 4's sender check is where a per-person check would replace the owner check.
 - **One Feishu app per Bot.** Gives each Bot its own name and avatar, but needs several long connections per gateway and routing by app. Out of scope.
 - **Set `auto` approval for unattended loops.** Works today and removes the human gate. Not a substitute.
 
@@ -195,10 +204,8 @@ Each phase is independently abandonable: 1 is useful alone, 2 is useful for Feis
 - Q1. Command names for leaving a binding (and the optional picker) on Feishu: reuse the Telegram/Discord names, or Feishu-specific ones?
 - Q2. While a DM is bound, should a Feishu-native session's own pending approval (Phase 2) and a bridged approval (Phase 3) coexist? This draft says no: binding suspends the DM's own session.
 - Q3. **Private context in a resumed group (Phase 4).** Which of these should apply?
-  - (a) Admit only a group whose members are exactly the owner and the bot, checked at bind time and on each turn through the Feishu chat-members API, and run the turn with full context.
+  - (a) Admit only a group whose person members are exactly the owner, and run the turn with full context. The member list is read through the Feishu chat-members API at bind time and again when the gateway connects, and kept current from the group member events (`im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`), so a turn needs no API call.
   - (b) Admit any allow-listed group, but run a group-resumed turn with `minimal_context`, so the linked transcript continues while memory, lessons and skills are withheld.
   - (c) Leave groups outbound-only and rely on the DM.
-  - (d) **Team group.** Admit any allow-listed member (the group gates in `FeishuTransport.receive` already require an allow-listed group, an @-mention and an allow-listed sender), run the turn with the linked session's own context, and prefix each message with its sender so the session can tell members apart. Tool approvals stay owner-only: a Phase 2 prompt in the group is answered only by the owner, and a bridged note (Phase 3) only in the owner's DM. (d) applies to any session the owner links, a Bot or an ordinary dashboard session: linking is the owner's own act, done from the dashboard, and the group is told which session it drives. The owner chooses what to link, so a session holding personal context should simply not be linked to a group. The prototype uses (d) for both a team Bot and an ordinary study session.
-
-  This draft now leans to (d) for any linked session, with (b) available for an owner who wants a group to continue a session without its memory and lessons.
+  Option (d), a team group driven by every allow-listed member, is not part of this RFC; it is left to a later RFC (section 9). This draft leans to (a): the motivating layout is one group per Bot, where the only people in the group are the owner and the bot, so the turn can keep its full context without anyone else reading it. When `im.chat.member.user.added_v1` reports another person joining, the link turns one-way at once: the group is told in one line, the menu reads `One-way`, and owner messages stop resuming the session. It turns two-way again when `im.chat.member.user.deleted_v1` shows that person has left. Events missed while the gateway was offline are covered by the re-read on connect. (a) needs the Feishu app to read a group's member list and to subscribe to these two events; the Phase 4 pull request names the permission and documents both in the Feishu setup guide.
 - Q4. Should a refused group message from another member get a visible refusal, or be dropped silently as today's non-mentioned chatter is?
