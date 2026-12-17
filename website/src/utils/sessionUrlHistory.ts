@@ -1,4 +1,5 @@
 import { appPathname } from '../lib/basePath'
+import { isEmbeddedPane } from '../lib/embedded'
 
 /**
  * Whether a `?sid=` URL write should REPLACE the current history entry rather
@@ -105,7 +106,7 @@ export function sessionEntryState(sessionBelow: string | null): { sessionBelow: 
  *  instance pane) shares that history with its parent, so a Back issued in it
  *  can pop the parent's entry instead of its own. */
 export function isTopLevelDocument(): boolean {
-  return window.self === window.top
+  return !isEmbeddedPane()
 }
 
 /** The session the entry under the one the browser stands on names, as this
