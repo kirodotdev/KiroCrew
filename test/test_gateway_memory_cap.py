@@ -85,7 +85,9 @@ def host(tmp_path, monkeypatch):
     state["slice_dir"] = slice_dir
     state["root"] = PurePosixPath(str(tmp_path))
     state["manager"] = manager
-    monkeypatch.setattr(sa, "_agents_slice_name", lambda: "kirocrew-agents-0123456789ab.slice")
+    monkeypatch.setattr(
+        sa, "_agents_slice_name", lambda: "kirocrew-agents-0123456789ab.slice", raising=False
+    )
     root = PurePosixPath(str(tmp_path))
     monkeypatch.setattr(sa, "_cgroup_memory_roots", lambda: [(PurePosixPath(str(pod)), root, True)])
     template = str(tmp_path / "user.slice" / "user-{uid}.slice" / "user@{uid}.service")
