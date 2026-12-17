@@ -415,3 +415,11 @@ def test_a_grant_revoked_during_the_conversation_check_stops_the_next_part(
     with pytest.raises(Exception, match=r"does not let this bot.*parts 1-1 of 3"):
         _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
     assert len(_posted(fake)) == 1
+
+
+def test_a_leading_blank_line_in_a_refenced_fence_adds_no_blank_line() -> None:
+    opener = "```\n"
+    budget = 100 - len(opener) - len("```\n") - 1
+    body = "\n" + "y" * (budget - 1) + "\nz\n"
+    parts = slack_md.split(opener + body + "```\n", limit=100)
+    assert "".join(p[len(opener) : -len("```\n")] for p, _ in parts) == body
