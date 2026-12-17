@@ -1158,6 +1158,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Published for the summary, so a reload mid-reply names this directory
     # rather than the chip's live pick.
     slot._turn_project_pin = (slot._turn_generation, _turn_project, "")
+
+    async def _claim_after_person_reset() -> tuple[Any, bool, bool]:
+        # Called only after the re-projection's reset: the slot drops what it
+        # recorded about the session that reset ended, as every teardown does.
+        slot.forget_session_model_state()
+        return await _claim_session(True)
+
     # The pre-claim reset is declined for a session another turn holds, and
     # this claim may have waited for exactly that turn. So the decision is made
     # again on the session this turn now holds, under its lease, before any of
@@ -1170,7 +1177,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 session_key,
                 kiro_agent or slot.agent or "",
                 (client, turn.is_new, turn.resumed),
-                lambda: _claim_session(True),
+                _claim_after_person_reset,
                 lambda: _subagents_pending(state, session_key),
             )
             turn.is_new = is_new
