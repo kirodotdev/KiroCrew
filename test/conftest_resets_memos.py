@@ -67,6 +67,8 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
     ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
     ("kiro_crew.mcp_gateway.per_chat_copy", "_WRAP_REAPS"),
+    ("kiro_crew.mcp_gateway.per_chat_record", "_HELD"),
+    ("kiro_crew.mcp_gateway.per_chat_record", "_SIZES"),
     ("kiro_crew.proc_walk_shared", "_RECENT"),
     ("kiro_crew.providers.chat_share_fabric", "_FRESH_MCP_FAILURES"),
     ("kiro_crew.turn_timing_probe", "_samples"),
