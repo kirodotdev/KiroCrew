@@ -194,6 +194,68 @@ def iso_time(value: Any) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+#: Interrupted jobs kept across a gateway restart: per chat, and chats.
+INTERRUPTED_PER_CHAT = 20
+INTERRUPTED_CHATS = 256
+_PERSISTED_FIELDS = (
+    "id",
+    "backend",
+    "kind",
+    "description",
+    "started_at",
+    "ended_at",
+    "tool_call_id",
+    "notice",
+)
+
+
+#: The saved file's entry for what its bounds left out; never a session key.
+OMITTED_KEY = "~omitted"
+_COUNT_MAX = 1_000_000
+
+
+def _count_of(value: Any) -> int | None:
+    """A saved count: a whole number from 0 to a million, else None."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _COUNT_MAX:
+        return None
+    return value
+
+
+def _one_per_id(tasks: "list[BackgroundTask]") -> "list[BackgroundTask]":
+    """*tasks* with one row per id: the last one, at its place, so newer wins."""
+    by_id: dict[str, BackgroundTask] = {}
+    for task in tasks:
+        by_id.pop(task.id, None)
+        by_id[task.id] = task
+    return list(by_id.values())
+
+
+def _persisted(task: "BackgroundTask") -> dict[str, Any]:
+    return {name: getattr(task, name) for name in _PERSISTED_FIELDS}
+
+
+def _restored(row: Any) -> "BackgroundTask | None":
+    """A saved row back as an ``outcome_unknown`` task; None for a row that is not one."""
+    if not isinstance(row, dict):
+        return None
+    task_id = plain_id(row.get("id"))
+    backend = row.get("backend")
+    kind = row.get("kind")
+    if task_id is None or backend not in BACKEND_ACTIONS or kind not in KINDS:
+        return None
+    return BackgroundTask(
+        id=task_id,
+        backend=backend,
+        kind=kind,
+        description=one_line(row.get("description"), DESCRIPTION_MAX),
+        status=STATUS_OUTCOME_UNKNOWN,
+        started_at=iso_time(row.get("started_at")),
+        ended_at=iso_time(row.get("ended_at")),
+        tool_call_id=plain_id(row.get("tool_call_id")),
+        notice=one_line(row.get("notice"), NOTICE_MAX) or None,
+    )
+
+
 @dataclass
 class BackgroundTask:
     """One background task. Field meanings: the contract's record table."""
@@ -233,7 +295,9 @@ class BackgroundTask:
             "backend": self.backend,
             "kind": self.kind,
             "description": self.description,
-            "status": self.status,
+            # The dashboard shows a Claude ``running`` task as launched (its end may
+            # never be reported), so ``launched`` stays a record-only state.
+            "status": STATUS_RUNNING if self.status == STATUS_LAUNCHED else self.status,
             "stop_reason": self.stop_reason,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -287,6 +351,14 @@ class BackgroundTaskStore:
 
     def __init__(self) -> None:
         self._records: OrderedDict[str, _Session] = OrderedDict()
+        #: Jobs a gateway stop interrupted, by Kiro Crew session key: the engine that
+        #: ran them is gone, so no session of this process holds them
+        #: (``restore_interrupted``).
+        self._interrupted: OrderedDict[str, list[BackgroundTask]] = OrderedDict()
+        #: Per chat in :attr:`_interrupted`, how many jobs the per-chat bound left
+        #: out; and how many chats the chat bound left out (``interrupted_snapshot``).
+        self._interrupted_omitted: dict[str, int] = {}
+        self._interrupted_chats_omitted = 0
         #: Called after every change of any session (the gateway-wide job cap).
         self._global: list[Listener] = []
 
@@ -318,6 +390,11 @@ class BackgroundTaskStore:
             task = BackgroundTask(id=task_id, backend=backend)
         status = fields.pop("status", None)
         resumed = fields.pop("resumed", False) is True
+        if resumed and not task.live:
+            # A resumed task's new run: the earlier run's end is not its own.
+            task.ended_at = task.exit_code = task.duration_ms = None
+            task.stop_reason = task.notice = None
+            changed = True
         if status in STATUSES and status != task.status:
             if task.live or status not in LIVE_STATUSES or resumed:
                 task.status = status
@@ -335,12 +412,17 @@ class BackgroundTaskStore:
                 continue
             setattr(task, name, value)
             changed = True
+        if changed and not task.live and task.ended_at is None:
+            # A backend that names no end time (Claude Code's notification): the
+            # record's own, so the dashboard keeps the ended task in its recent list.
+            task.ended_at = _now_iso()
         if not changed:
             return task
         task.updated_at = _now_iso()
         if task_id not in sess.tasks:
             sess.tasks[task_id] = task
             self._trim(sess)
+            self._settle_interrupted(sess.session_key, (task_id,))
         sess.touched = time.monotonic()
         self._records.move_to_end(session_id)
         self._notify(session_id, sess, task)
@@ -566,6 +648,22 @@ class BackgroundTaskStore:
             sess = self._session(session_id, "")
         sess.session_key = session_key
         sess.listener = listener
+        self._settle_interrupted(session_key, sess.tasks)
+
+    def _settle_interrupted(self, session_key: str, task_ids: Any) -> None:
+        """Drop from *session_key*'s interrupted rows each job a live session of it holds.
+
+        That session's own row tells how the job ended now, and keeps telling it
+        after the session is forgotten: the restored row does not come back.
+        """
+        rows = self._interrupted.get(session_key) if session_key else None
+        if not rows:
+            return
+        kept = [t for t in rows if t.id not in task_ids]
+        if kept:
+            self._interrupted[session_key] = kept
+        else:
+            del self._interrupted[session_key]
 
     def add_global_listener(self, listener: Listener) -> Callable[[], None]:
         """Hear every change of every session; the returned call stops it."""
@@ -614,6 +712,84 @@ class BackgroundTaskStore:
         return frozenset(
             sid for sid, s in self._records.items() if any(t.live for t in s.tasks.values())
         )
+
+    def interrupted(self, session_key: str) -> list[BackgroundTask]:
+        """The jobs of the chat *session_key* that an earlier gateway stop interrupted."""
+        return list(self._interrupted.get(session_key, ()))
+
+    def interrupted_snapshot(self) -> dict[str, Any]:
+        """By session key, every interrupted job to keep across a gateway restart.
+
+        The ones restored at start, and every ``outcome_unknown`` task of a session a
+        chat owns; newest last, at most :data:`INTERRUPTED_PER_CHAT` per chat.
+        """
+        live: dict[str, list[BackgroundTask]] = {}
+        for sess in self._records.values():
+            if sess.session_key:
+                live.setdefault(sess.session_key, []).extend(sess.tasks.values())
+        out: dict[str, list[BackgroundTask]] = {}
+        for key, rows in self._interrupted.items():
+            # A job its chat's session loaded again is that session's now, ended or not.
+            seen = {t.id for t in live.get(key, ())}
+            out[key] = [t for t in rows if t.id not in seen]
+        for key, tasks in live.items():
+            ended = [t for t in tasks if t.status == STATUS_OUTCOME_UNKNOWN]
+            out[key] = _one_per_id(out.get(key, []) + ended)
+        # Only chats that hold a row count against the bound.
+        chats = [(key, rows) for key, rows in out.items() if rows]
+        kept = chats[-INTERRUPTED_CHATS:]
+        saved: dict[str, Any] = {
+            key: [_persisted(t) for t in rows[-INTERRUPTED_PER_CHAT:]] for key, rows in kept
+        }
+        # What the bounds left out is counted, so the list can say so.
+        omitted = {
+            key: n
+            for key, rows in kept
+            if (
+                n := self._interrupted_omitted.get(key, 0)
+                + max(0, len(rows) - INTERRUPTED_PER_CHAT)
+            )
+        }
+        chats_left_out = self._interrupted_chats_omitted + len(chats) - len(kept)
+        if omitted or chats_left_out:
+            saved[OMITTED_KEY] = {"chats": omitted, "dropped_chats": chats_left_out}
+        return saved
+
+    def interrupted_omitted(self, session_key: str) -> int:
+        """How many of *session_key*'s interrupted jobs the kept bound left out."""
+        return self._interrupted_omitted.get(session_key, 0)
+
+    def restore_interrupted(self, saved: Any) -> int:
+        """Load what :meth:`interrupted_snapshot` saved; how many rows. Bad rows drop."""
+        if not isinstance(saved, dict):
+            return 0
+        left_out = saved.get(OMITTED_KEY)
+        counts = left_out.get("chats") if isinstance(left_out, dict) else None
+        chats = [
+            (key, rows)
+            for key, rows in saved.items()
+            if isinstance(key, str) and key and key != OMITTED_KEY and isinstance(rows, list)
+        ]
+        dropped = left_out.get("dropped_chats") if isinstance(left_out, dict) else 0
+        self._interrupted_chats_omitted = (_count_of(dropped) or 0) + max(
+            0, len(chats) - INTERRUPTED_CHATS
+        )
+        count = 0
+        for key, rows in chats[-INTERRUPTED_CHATS:]:
+            kept = _one_per_id(
+                [t for t in (_restored(r) for r in rows[-INTERRUPTED_PER_CHAT:]) if t]
+            )
+            # A job a live session of the chat already holds is that session's.
+            held = {tid for s in self._records.values() if s.session_key == key for tid in s.tasks}
+            kept = [t for t in kept if t.id not in held]
+            n = (_count_of(counts.get(key)) if isinstance(counts, dict) else None) or 0
+            n += max(0, len(rows) - INTERRUPTED_PER_CHAT)
+            if kept:
+                self._interrupted[key] = kept
+                count += len(kept)
+                if n:
+                    self._interrupted_omitted[key] = n
+        return count
 
     def busy_session_ids(self) -> frozenset[str]:
         return frozenset(sid for sid, s in self._records.items() if s.running())

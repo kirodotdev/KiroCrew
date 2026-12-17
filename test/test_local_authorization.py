@@ -537,6 +537,7 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "entitlements": [],
         "memory": None,
         "chat_titles": None,
+        "memory_global": False,
         "status": "active",
         "pause": None,
         "created_at": listed[0]["created_at"],
