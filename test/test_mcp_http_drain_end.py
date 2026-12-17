@@ -29,6 +29,17 @@ async def test_stop_ends_the_draining_task_of_a_closed_session() -> None:
     assert draining.cancelled()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_open", [False, True])
+async def test_stop_closes_the_writer_of_a_drain_that_never_ran(keep_open: bool) -> None:
+    session = await _opened(_Daemon(keep_open=keep_open))
+    writer = session.writer
+    assert writer is not None
+    session.close()
+    await http_front.stop()  # the drain is cancelled before its first step
+    assert writer.transport.is_closing()
+
+
 class _ClosedLoopWriter:
     def close(self) -> None:
         raise RuntimeError("Event loop is closed")
