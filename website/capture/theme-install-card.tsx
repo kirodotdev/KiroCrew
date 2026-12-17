@@ -6,7 +6,9 @@
  * the real stylesheet, theme tokens and live i18n catalog, fed the card the
  * gateway's `build_preview` returns for the kind (rows, risk, plan).
  *
- * Scene comes from the query string: ?scene=replace|new|selected|applied&theme=dark|light
+ * Scene comes from the query string: ?scene=replace|new|selected|applied|retry&theme=dark|light.
+ * `retry` is the selected card after its press: the install answers, the theme
+ * catalog refresh fails (stubbed), and the card offers Refresh and select.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -16,6 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ChangeCard from '../src/cards/ChangeCard'
 import type { Card } from '../src/api/cards'
 import { initI18n } from '../src/i18n/all'
+import { ThemeProvider } from '../src/hooks/useTheme'
 import { store } from '../src/store'
 import '../src/index.css'
 
@@ -23,7 +26,23 @@ const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
 const scene = params.get('scene') || 'replace'
 
+localStorage.setItem('mc-theme', theme)
+localStorage.setItem('mc-color-theme', 'kiro')
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
+
+// The press's only request is the install route, which answers with the slug;
+// the catalog read after it fails, which is the state `retry` shows.
+const json = (status: number, body: unknown) =>
+  Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }))
+const realFetch = globalThis.fetch.bind(globalThis)
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const path = new URL(url, location.href).pathname
+  if (path === '/api/themes/install') return json(200, { ok: true, slug: 'daybreak' })
+  if (path === '/api/themes') return json(503, { error: 'theme catalog unavailable' })
+  if (path.startsWith('/api/')) return json(200, {})
+  return realFetch(input, init)
+}) as typeof globalThis.fetch
 
 const now = Date.now()
 const SOURCE = { type: 'local', path: '/home/dev/themes/lcars' }
@@ -47,6 +66,7 @@ const replace: Card = {
     { field: 'replaces', label: 'Installed', before: 'installed', after: 'replaces this pack' },
     { field: 'selected_theme', label: 'Current theme', after: 'Matrix (unchanged)' },
     { field: 'theme_files', label: 'File changes', after: '1 added, 2 changed' },
+    { field: 'level2', label: 'Level 2 contents', after: 'overlay or top-bar HTML, audio' },
   ],
   plan: { apply: [{ method: 'POST', path: '/api/themes/install', body: { source: SOURCE } }], undo: null },
 }
@@ -71,18 +91,20 @@ const selected: Card = {
   changes: fresh.changes.map(c => (c.field === 'selected_theme' ? { ...c, after: 'Matrix → Daybreak' } : c)),
 }
 const applied: Card = { ...fresh, status: 'applied', result: { summary: 'Done: installed theme “Daybreak” (daybreak, L0)' } }
-const card = { replace, new: fresh, selected, applied }[scene as 'replace' | 'new' | 'selected' | 'applied'] ?? replace
+const card = { replace, new: fresh, selected, applied, retry: selected }[scene as 'replace' | 'new' | 'selected' | 'applied' | 'retry'] ?? replace
 
 initI18n('en')
 const queryClient = new QueryClient()
 createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <div data-capture-root style={{ width: 720, margin: '16px auto', background: 'var(--bg)', padding: 16 }}>
-          <ChangeCard card={card} store={() => {}} refresh={() => {}} remove={() => {}} />
-        </div>
-      </MemoryRouter>
+      <ThemeProvider>
+        <MemoryRouter>
+          <div data-capture-root style={{ width: 720, margin: '16px auto', background: 'var(--bg)', padding: 16 }}>
+            <ChangeCard card={card} store={() => {}} refresh={() => {}} remove={() => {}} />
+          </div>
+        </MemoryRouter>
+      </ThemeProvider>
     </QueryClientProvider>
   </Provider>,
 )

@@ -1,8 +1,10 @@
 /**
  * Screenshots of the `theme.install` change card from the isolated capture entry
  * website/capture/theme-install-card.html: an L2 pack that replaces an installed
- * one (code_exec risk, file diff), a new L0 pack, the same card with Select it
- * after install ticked, and the applied result line, each light and dark.
+ * one (code_exec risk, file diff, Level 2 contents), a new L0 pack, the same card
+ * with Select it after install ticked, the applied result line, and that selected
+ * card after a press whose catalog refresh failed (Refresh and select), each light
+ * and dark.
  *
  * Usage:
  *   npx vite --host 127.0.0.1 --port 6817 --strictPort   # in another shell
@@ -15,10 +17,10 @@ const BASE = process.argv[2] || 'http://127.0.0.1:6817'
 const OUT = process.argv[3] || '../temp-screenshots/theme-install-card'
 mkdirSync(OUT, { recursive: true })
 
-const SCENES = ['replace', 'new', 'selected', 'applied']
+const SCENES = ['replace', 'new', 'selected', 'applied', 'retry']
 const THEMES = ['dark', 'light']
 // Whether the select checkbox is ticked in each scene (null: no checkbox drawn).
-const SELECT_BOX = { replace: false, new: false, selected: true, applied: null }
+const SELECT_BOX = { replace: false, new: false, selected: true, applied: null, retry: true }
 
 // mise's node injects LD_LIBRARY_PATH at its own bundled libstdc++, which is
 // older than the system Mesa needs; children inherit it, so scrub it here.
@@ -38,6 +40,11 @@ for (const scene of SCENES) {
       if (await box.count()) { console.error(`FAIL: scene=${scene} theme=${theme} still draws the select box`); failures++ }
     } else if ((await box.isChecked()) !== want) {
       console.error(`FAIL: scene=${scene} theme=${theme} select box checked=${!want}, want ${want}`); failures++
+    }
+    if (scene === 'retry') {
+      await page.locator('[data-testid="change-card-apply"]').click()
+      await page.locator('[data-testid="change-card-theme-select-retry"]').waitFor()
+      await page.waitForTimeout(400)
     }
     await page.locator('[data-capture-root]').screenshot({ path: `${OUT}/${scene}-${theme}.png` })
     console.log(scene, theme, 'ok')
