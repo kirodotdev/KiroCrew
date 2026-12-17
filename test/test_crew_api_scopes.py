@@ -249,6 +249,8 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         INSTALLED_ONLY,
         KNOWLEDGE,
         NOTIFICATIONS,
+        ("POST", "/v1/files"),
+        ("DELETE", "/v1/files/{file_id}"),
     }
     # A served route needs no entitlement, except one an installed App's grant alone
     # holds and the knowledge search's and notification send's, which local
@@ -320,15 +322,6 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
 @pytest.mark.parametrize(
     ("method", "pattern", "scope", "code", "why", "message"),
     [
-        # The row admits it, and no route serves an app: refused, and the row says why.
-        (
-            "POST",
-            "/v1/files",
-            "responses:write",
-            "owner_only",
-            "owner_only:no-app-route",
-            crew_api_auth.APP_CREDENTIAL_REFUSED,
-        ),
         (
             "POST",
             "/v1/crew/bots/{bot_id}/wake",
@@ -394,6 +387,30 @@ async def test_the_answer_and_the_audit_row_come_from_the_row(
         why,
     )
     assert row["resources"] == f"{path} client_id={CLIENT}"
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_admits_a_route_no_handler_serves_says_why(
+    store, clock, audit, monkeypatch
+) -> None:
+    # Every route whose row admits a local scope serves apps today, so one is taken
+    # out of both tables, as a route is before the change that serves it.
+    key = ("POST", "/v1/files")
+    monkeypatch.setattr(crew_api_auth, "APP_SERVED_ROUTES", crew_api_auth.APP_SERVED_ROUTES - {key})
+    monkeypatch.setattr(
+        crew_api_auth,
+        "OWNER_ONLY_PUBLIC_ROUTES",
+        {k: v for k, v in crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES.items() if k != key[1]},
+    )
+    tokens = _grant(store, clock, scope="responses:write")
+    resp, _request, ran = await _send(
+        _every_row_router(), path=key[1], method=key[0], headers=_bearer(tokens["access_token"])
+    )
+    assert (resp.status, ran) == (403, False)
+    assert _error(resp)["code"] == "owner_only"
+    assert _error(resp)["message"] == crew_api_auth.APP_CREDENTIAL_REFUSED
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["outcome"], row["error"]) == ("denied", "owner_only:no-app-route")
 
 
 @pytest.mark.asyncio

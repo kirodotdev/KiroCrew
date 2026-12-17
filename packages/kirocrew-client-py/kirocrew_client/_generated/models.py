@@ -283,6 +283,14 @@ class CreateEntryGrantRequest(BaseModel):
     """
 
 
+class CreateFileRequest(BaseModel):
+    file: bytes
+    """
+    One file, at most 20 MB.
+    """
+    purpose: Literal["user_data"]
+
+
 class CreateNotificationRequest(BaseModel):
     """
     Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
@@ -1343,6 +1351,23 @@ class EventPage(BaseModel):
     has_more: bool
     latest_seq: int
     oldest_seq: int | None = None
+
+
+class File(BaseModel):
+    bytes: int
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    filename: str
+    id: Annotated[str, Field(pattern="^file_")]
+    mime_type: str | None = None
+    object: Literal["file"]
+    purpose: Literal["user_data"]
 
 
 class Pause(BaseModel):

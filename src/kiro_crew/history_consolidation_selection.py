@@ -13,6 +13,10 @@ its prompt, held under ``_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION``
   without relevance, :data:`_SEMANTIC_OMISSION_NOTICE_UNSCORED`
   (:func:`_bounded_semantic_table`).
 
+Every render keeps non-ASCII as written (``ensure_ascii=False``), as the per-turn facts
+block and the refused-values notice of the same prompt do: the cap counts characters, and
+an escaped ``\\u4e2d`` would cost six of them for the one the model reads.
+
 :func:`_recency` ranks a row's ``updated_at`` for the newest-first cuts. The two table
 functions read only their arguments; :func:`_select_semantic_block` reads the store's
 rotation cursor and the scores off the event loop. The pass
@@ -195,7 +199,7 @@ def _bounded_semantic_table(
     reached.
     """
     keys = [str(r.get("key", "")) for r in rows]
-    whole = json.dumps(entries, indent=1) if entries else "[]"
+    whole = json.dumps(entries, indent=1, ensure_ascii=False) if entries else "[]"
     if len(whole) <= cap:
         return _BoundedTable(whole, 0, frozenset(keys), None)
     total = len(rows)
@@ -228,7 +232,7 @@ def _bounded_semantic_table(
     room = cap - len("\n" + widest_notice) - 2
     if room < 0:
         return _BoundedTable("[]" if cap >= 2 else "", total, frozenset(), None)
-    cost = [len(json.dumps([entry], indent=1)) - 2 for entry in entries]
+    cost = [len(json.dumps([entry], indent=1, ensure_ascii=False)) - 2 for entry in entries]
     lesson = [key.startswith("lesson.") for key in keys]
     recency = [_recency(r.get("updated_at")) for r in rows]
     taken = [False] * total
@@ -282,7 +286,7 @@ def _bounded_semantic_table(
     take([i for i in newest if not lesson[i]] + [i for i in newest if lesson[i]], None)
 
     shown = [i for i in range(total) if taken[i]]
-    table = json.dumps([entries[i] for i in shown], indent=1) if shown else "[]"
+    table = json.dumps([entries[i] for i in shown], indent=1, ensure_ascii=False) if shown else "[]"
     if len(table) > room + 2:
         # The costs above are exact for any JSON value, so this does not happen;
         # if a row ever rendered unlike its cost, the bound would still hold, and
@@ -327,7 +331,7 @@ def _newest_semantic_table(rows: list[dict], entries: list[dict], cap: int) -> _
     table is ``[]`` and every row counts as omitted, because a value cut short
     would read as the fact itself.
     """
-    whole = json.dumps(entries, indent=1) if entries else "[]"
+    whole = json.dumps(entries, indent=1, ensure_ascii=False) if entries else "[]"
     if len(whole) <= cap:
         return _BoundedTable(whole, 0, frozenset(str(r.get("key", "")) for r in rows), None)
     # Newest first; key as the tiebreak so rows written in the same second keep
@@ -337,7 +341,9 @@ def _newest_semantic_table(rows: list[dict], entries: list[dict], cap: int) -> _
 
     def _render(count: int) -> str:
         kept = sorted(by_recency[:count])
-        return json.dumps([entries[i] for i in kept], indent=1) if kept else "[]"
+        return (
+            json.dumps([entries[i] for i in kept], indent=1, ensure_ascii=False) if kept else "[]"
+        )
 
     fits, overflows = 0, len(rows)
     rendered = "[]"
@@ -406,7 +412,9 @@ async def _select_semantic_block(
         return await asyncio.to_thread(_newest_semantic_table, rows, entries, cap), None
     semantic_scores: list[float] | None = None
     rotation_after: str | None = None
-    overflows = await asyncio.to_thread(lambda: len(json.dumps(entries, indent=1)) > cap)
+    overflows = await asyncio.to_thread(
+        lambda: len(json.dumps(entries, indent=1, ensure_ascii=False)) > cap
+    )
     if overflows:
         # Both reads are still before the billed turn, where an error would re-arm
         # the pass every idle tick, so each degrades on its own: a cursor that cannot

@@ -8163,6 +8163,7 @@
       "default_colour": "默认颜色",
       "delete": "删除",
       "delete_connector": "删除连接线",
+      "delete_stroke": "删除笔画",
       "dismiss": "忽略",
       "edge_white": "白色（默认）",
       "shadow": "阴影",
@@ -8272,6 +8273,7 @@
       "tool_diamond": "菱形",
       "tool_ellipse": "椭圆",
       "tool_hand": "抓手",
+      "tool_pen": "画笔",
       "tool_rect": "矩形",
       "tool_section": "分区",
       "tool_select": "选择",
@@ -10388,13 +10390,6 @@
         "state_disabled": "已关闭",
         "list_label": "本会话的 MCP 服务器"
       },
-      "turnClock": {
-        "running_for": "已运行 {{elapsed}}",
-        "notify_offer": "完成时通知我",
-        "notify_offer_hint": "当你不在此窗口时，聊天一完成就显示桌面通知。",
-        "dismiss_offer": "不再提示",
-        "load_failed": "运行时长加载失败。请检查与网关的连接，然后重试。"
-      },
       "taskProgressBar": {
         "all_tasks_complete": "所有任务已完成",
         "aria_collapse_task_list": "已完成 {{done}}/{{total}} 个任务。折叠任务列表",
@@ -11679,7 +11674,11 @@
       "fork_point_forked_into": "已分叉到",
       "fork_point_continued_in": "后续消息已分叉到",
       "fork_point_show_all": "显示全部",
-      "fork_point_open": "打开 {{name}}"
+      "fork_point_open": "打开 {{name}}",
+      "external_prefill_body": "此提示词由外部链接预先填入。提交前，请确认你已检查其内容。",
+      "external_prefill_close": "关闭",
+      "external_prefill_submit": "提交",
+      "external_prefill_title": "请检查此提示词"
     },
     "chatSidebar": {
       "sessions_settings": "会话设置…",

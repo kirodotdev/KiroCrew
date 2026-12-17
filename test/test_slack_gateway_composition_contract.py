@@ -1370,7 +1370,7 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),
-    "eventlog_hooks": frozenset({"exit_path", "nudge_wiring", "service_boot"}),
+    "eventlog_hooks": frozenset({"nudge_wiring", "service_boot"}),
     "autonudge_state": frozenset({"nudge_wiring"}),
     "_run_chat": frozenset(
         {

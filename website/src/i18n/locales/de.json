@@ -8324,6 +8324,7 @@
       "default_colour": "Standardfarbe",
       "delete": "Löschen",
       "delete_connector": "Verbindung löschen",
+      "delete_stroke": "Strich löschen",
       "dismiss": "Schließen",
       "edge_white": "Weiß (Standard)",
       "shadow": "Schatten",
@@ -8433,6 +8434,7 @@
       "tool_diamond": "Raute",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Hand",
+      "tool_pen": "Stift",
       "tool_rect": "Rechteck",
       "tool_section": "Abschnitt",
       "tool_select": "Auswählen",
@@ -10619,13 +10621,6 @@
         "state_disabled": "Ausgeschaltet",
         "list_label": "MCP-Server dieser Sitzung"
       },
-      "turnClock": {
-        "running_for": "Läuft seit {{elapsed}}",
-        "notify_offer": "Benachrichtigen, wenn fertig",
-        "notify_offer_hint": "Zeigt eine Desktop-Benachrichtigung, wenn ein Chat fertig wird, während du nicht in diesem Fenster bist.",
-        "dismiss_offer": "Nicht mehr anbieten",
-        "load_failed": "Die Laufzeit konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut."
-      },
       "taskProgressBar": {
         "all_tasks_complete": "Alle Aufgaben abgeschlossen",
         "aria_collapse_task_list": "{{done}} von {{total}} Aufgaben abgeschlossen. Aufgabenliste einklappen",
@@ -11944,7 +11939,11 @@
       "fork_point_forked_into": "Verzweigt nach",
       "fork_point_continued_in": "Spätere Nachrichten verzweigt nach",
       "fork_point_show_all": "Alle anzeigen",
-      "fork_point_open": "{{name}} öffnen"
+      "fork_point_open": "{{name}} öffnen",
+      "external_prefill_body": "Dieser Prompt wurde über einen externen Link vorausgefüllt. Bitte bestätige, dass du den Inhalt geprüft hast, bevor du ihn absendest.",
+      "external_prefill_close": "Schließen",
+      "external_prefill_submit": "Absenden",
+      "external_prefill_title": "Prompt prüfen"
     },
     "chatSidebar": {
       "sessions_settings": "Sitzungseinstellungen…",

@@ -8163,6 +8163,7 @@
       "default_colour": "기본 색상",
       "delete": "삭제",
       "delete_connector": "연결선 삭제",
+      "delete_stroke": "획 삭제",
       "dismiss": "닫기",
       "edge_white": "흰색(기본값)",
       "shadow": "그림자",
@@ -8272,6 +8273,7 @@
       "tool_diamond": "마름모",
       "tool_ellipse": "타원",
       "tool_hand": "손 도구",
+      "tool_pen": "펜",
       "tool_rect": "사각형",
       "tool_section": "섹션",
       "tool_select": "선택",
@@ -10388,13 +10390,6 @@
         "state_disabled": "꺼짐",
         "list_label": "이 세션의 MCP 서버"
       },
-      "turnClock": {
-        "running_for": "{{elapsed}}째 실행 중",
-        "notify_offer": "완료되면 알림",
-        "notify_offer_hint": "이 창을 떠나 있는 동안 채팅이 끝나면 데스크톱 알림을 표시합니다.",
-        "dismiss_offer": "다시 표시 안 함",
-        "load_failed": "실행 시간을 불러오지 못했습니다. 게이트웨이 연결을 확인한 뒤 다시 시도하세요."
-      },
       "taskProgressBar": {
         "all_tasks_complete": "모든 작업이 완료되었습니다",
         "aria_collapse_task_list": "{{total}}개 중 {{done}}개 작업 완료. 작업 목록 접기",
@@ -11679,7 +11674,11 @@
       "fork_point_forked_into": "포크된 채팅",
       "fork_point_continued_in": "이후 메시지가 포크된 채팅",
       "fork_point_show_all": "모두 보기",
-      "fork_point_open": "{{name}} 열기"
+      "fork_point_open": "{{name}} 열기",
+      "external_prefill_body": "이 프롬프트는 외부 링크에서 미리 입력되었습니다. 제출하기 전에 내용을 검토했는지 확인해 주세요.",
+      "external_prefill_close": "닫기",
+      "external_prefill_submit": "제출",
+      "external_prefill_title": "이 프롬프트 검토"
     },
     "chatSidebar": {
       "sessions_settings": "세션 설정…",
