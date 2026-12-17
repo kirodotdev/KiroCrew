@@ -298,7 +298,10 @@ they cannot override those gateway facts. Bot DM keys remain excluded. The
 session has no channel dispatcher, Slack link (paused links included), outbound
 mirror or inbound-resume mirror. No app owns the session; the chat's privacy
 mode reads stored memory at all (`persistent` or `incognito`, never `temporary`); and nobody but the local
-operator can reach this Crew (`crew_reachable_by_others`, which fails closed —
+operator can reach this Crew (`crew_reachable_by_others`: a network sharing path
+on, an unreadable tailnet login allowlist (`tailnet_identity_unknown` over the
+config's `degraded_sections`), a team binding on the Kiro relay before any teammate
+has been seen, or anyone else seen; it fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and

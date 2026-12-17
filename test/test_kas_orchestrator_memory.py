@@ -215,6 +215,51 @@ class TestCrewReachableByOthers:
         # Then: it fails closed.
         assert kas_memory.crew_reachable_by_others() is True
 
+    def test_an_unreadable_tailnet_allowlist_counts_as_shared(self, monkeypatch):
+        # Given: the loader could not read dashboard.tailscale, so it admits any
+        # tailnet login, and no teammate has been seen yet.
+        from types import SimpleNamespace
+
+        degraded = SimpleNamespace(degraded_sections=frozenset({"dashboard.tailscale"}))
+        monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig", SimpleNamespace(load=lambda: degraded)
+        )
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When: chat recall asks whether anyone else can reach this Crew.
+        # Then: it withholds the memories.
+        assert kas_memory.crew_reachable_by_others() is True
+
+    def test_a_team_relay_binding_counts_before_any_teammate_is_seen(self, monkeypatch):
+        # Given: the relay client holds a host connection as a team Crew, and
+        # nobody but the operator has been seen.
+        import sys
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When: chat recall asks whether anyone else can reach this Crew.
+        # Then: it withholds the memories.
+        assert kas_memory.crew_reachable_by_others() is True
+
+    def test_a_personal_relay_binding_alone_does_not_count(self, monkeypatch):
+        # Given: the relay client holds a personal binding (the owner's own Remote
+        # Control), and nobody but the operator has been seen.
+        import sys
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(binding=SimpleNamespace(crew_kind=CrewKind.PERSONAL))
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: the Crew still reads as private.
+        assert kas_memory.crew_reachable_by_others() is False
+
 
 class TestWhatReachesTheWire:
     def test_a_reading_session_states_the_mode_and_mounts_the_memory_tool(self):

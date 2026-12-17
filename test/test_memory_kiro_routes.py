@@ -24,6 +24,9 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 #: The handler's own audit writer, kept before the fixtures stub it.
 REAL_AUDIT = handlers._audit
 
+#: The real sharing gate, kept before the fixtures stub it.
+REAL_REACHABLE = __import__("kiro_crew.acp.kas_memory", fromlist=["x"]).crew_reachable_by_others
+
 ROUTES = [
     (handlers.api_memory_kiro_list, "/api/memory/kiro", None),
     (handlers.api_memory_kiro_item, "/api/memory/kiro/items/m1", {"id": "m1"}),
@@ -78,13 +81,16 @@ def gates(monkeypatch):
     from kiro_crew.acp import kas_memory, kas_route
     from kiro_crew.config import loader
 
-    values = {"switch": True, "shared": False, "lapsed": False, "reads": 0}
+    values = {"switch": True, "shared": False, "lapsed": False, "reads": 0, "degraded": frozenset()}
 
     class Cfg:
         @staticmethod
         def load():
             values["reads"] += 1
-            return SimpleNamespace(agent=SimpleNamespace(orchestrator_memory=values["switch"]))
+            return SimpleNamespace(
+                agent=SimpleNamespace(orchestrator_memory=values["switch"]),
+                degraded_sections=values["degraded"],
+            )
 
     monkeypatch.setattr(loader, "KiroCrewConfig", Cfg)
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: values["shared"])
@@ -476,3 +482,32 @@ async def test_an_unreadable_sharing_state_answers_shared(
     assert (
         status == 200 and body == {"available": False, "reason": "shared"} and recorder.sent == []
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler, path, match", ROUTES)
+@pytest.mark.parametrize("reach", ["private", "tailscale_unreadable", "team_relay"])
+async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
+    monkeypatch, state, recorder, gates, handler, path, match, reach
+) -> None:
+    """The real sharing gate: a team relay binding or an unreadable tailnet
+    allowlist reads as shared before any teammate is seen; a private Crew does not."""
+    import sys
+
+    from kiro_crew.acp import kas_memory
+    from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+    monkeypatch.setattr(kas_memory, "crew_reachable_by_others", REAL_REACHABLE)
+    if reach == "tailscale_unreadable":
+        gates["degraded"] = frozenset({"dashboard.tailscale"})
+    elif reach == "team_relay":
+        binding = SimpleNamespace(crew_kind=CrewKind.TEAM)
+        ingress = SimpleNamespace(binding=binding)
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+    status, body = await body_of(handler, owner_request(state, path, match))
+    if reach == "private":
+        assert status == 200 and body["available"] is True and len(recorder.sent) == 1
+    else:
+        assert (status, body) == (200, {"available": False, "reason": "shared"})
+        assert recorder.sent == [] and recorder.borrows == 0
