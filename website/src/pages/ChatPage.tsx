@@ -23,7 +23,7 @@ import { useChatPageTranscriptEarlyController } from './chat/useChatPageTranscri
 import { useChatPageSessionController } from './chat/useChatPageSessionController'
 import { usePromoteSlot } from './chat/usePromoteSlot'
 import { useChatPageResourcesController } from './chat/useChatPageResourcesController'
-import { useComposerDraftLifecycle, useComposerDraftStores, useStagedDraftPersistence } from './chat/page/composerDrafts'
+import { useComposerDraftLifecycle, useComposerDraftStores, useSplitPaneDrafts, useStagedDraftPersistence } from './chat/page/composerDrafts'
 import { useComposerStaging, useStagedFolderRefs } from './chat/page/composerStaging'
 import { useFileMentionActions } from './chat/page/composerFileMentions'
 import { useChatEventBridges, useColdFileTabHydration } from './chat/page/eventBridges'
@@ -365,9 +365,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The sessions-only embed renders no transcript, so its active slot stays off
   // screen; a pane hidden by its container is off screen too.
   useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount(chatPaneEl)), [embedMode, chatPaneEl])
+  // Split View panes show this page's draft of their chat and keep the saved copy here current.
+  const paneDraftHost = useSplitPaneDrafts({ prevSlot, composerSlotRef, inputRef, setInput, stores: draftStores, staging, quote: messageQuote.pendingQuote, knowledgeFetchRef, widgetPrefillRef })
   const { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef } = useComposerDraftLifecycle({
     activeSlot,
     stores: draftStores,
+    putFirst: paneDraftHost.putFirst,
+    paneWrites: paneDraftHost.paneWrites,
     staging,
     prevSlot,
     composerSlotRef,
@@ -1299,6 +1303,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
             carryHostDraft={carryHostDraft}
+            draftHost={paneDraftHost}
             // The single-chat surface's own sign-in rule (transcriptRendering).
             noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}

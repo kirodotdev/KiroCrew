@@ -3,6 +3,7 @@ import type { ThreadHooks } from '../app-sdk/messageRenderers'
 import type { ComposerBusyMode } from './ChatInput'
 import type { ChatInputProps } from './chat-input/props'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
+import type { PaneDraftHost } from '../utils/chatPaneDrafts'
 
 /** What the top-left split pane does about the shell's sidebar toggle — see
  *  ChatPane's `leading` prop. */
@@ -27,6 +28,9 @@ export interface ChatPaneProps {
   onReplaceSession?: (slot: string) => void
   /** Moves the host page's own unsent draft of a session the pane replaces to its replacement. */
   carryHostDraft?: (from: string, next: string) => void
+  /** The chat page this Split View pane sits in: the pane opens with the
+   *  page's unsent draft of its chat and keeps the page's saved copy current. */
+  draftHost?: PaneDraftHost
   /** The host declares the slot's agent server-pinned (member DM threads):
    *  the agent picker is not offered at all, instead of offering a control
    *  whose every selection the backend 409s. */

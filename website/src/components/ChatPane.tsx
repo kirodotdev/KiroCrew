@@ -155,6 +155,7 @@ export default function ChatPane({
   onOpenFull,
   onReplaceSession,
   carryHostDraft,
+  draftHost,
   agentLocked,
   composerInput: ComposerInput = ChatInput,
   frameless,
@@ -189,10 +190,10 @@ export default function ChatPane({
   // Same gate the main chat uses: hide a Connections-owned OAuth banner only
   // while the card that owns that flow is reachable.
   const connectionsUiOn = useConnectionsUiEnabled()
-  const draft = useChatPaneDraft(slotKey)
+  const draft = useChatPaneDraft(slotKey, draftHost)
   const {
     input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, carryIntoComposer,
-    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied, readPastes,
+    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied,
   } = draft
   // In-pane report of a title rename / regenerate that did not land (#9727):
   // the main header routes the same failure into its action banner.
@@ -789,8 +790,7 @@ export default function ChatPane({
 
   const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
-  const readDraft = useCallback(() => ({ text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() }), [inputRef, pendingFilesRef, readPastes])
-  const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft, readDraft, mountedRef, showError: setSwitchError })
+  const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft: carryHostDraft && draft.handOver(carryHostDraft), readDraft: draft.readDraft, mountedRef, showError: setSwitchError })
   const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage, memory: onReplaceSession ? memorySwitch : undefined })
 
   const {
