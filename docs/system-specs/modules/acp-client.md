@@ -5783,7 +5783,11 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   request queued drops its terminal frame and the frames queued for it
   (`AgentTurnQueue.kept_between_turns`). The step's other updates are dropped, and
   the turn ends after one empty `QUEUE_POLL_SECS` poll
-  (`agent_turn_ends_on_quiet`), because KAS sends no frame that closes the cycle. An
+  (`agent_turn_ends_on_quiet`), because KAS sends no frame that closes the cycle. A
+  request queued while a turn runs opens nothing, so every turn end (`_turn_done.set()`, the
+  one seam; `fabric_session_handle_reshow`, installed at each turn's start, `_run_turn`)
+  shows the queue to that hand-off again: a request still queued, that no cancelled
+  turn left (`oldest()`), opens the next turn. An
   observed turn (`observe_turn`, whose drain carries `observe_idle`) shares the
   agent-started request id but never ends on that poll: it ends on its `turn_end`, or
   on the idle window with a synthetic completion, as on main. A
