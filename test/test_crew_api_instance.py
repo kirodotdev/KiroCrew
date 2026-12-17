@@ -61,7 +61,11 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
     assert resp.status == 200
     assert resp.headers["X-Request-Id"].startswith("req_")
     assert resp.headers["Crew-API-Version"] == "1.0"
-    agent = {"input_modalities": ["text"], "structured_output": False, "reasoning_summary": []}
+    agent = {
+        "input_modalities": ["text", "file"],
+        "structured_output": False,
+        "reasoning_summary": [],
+    }
     assert json.loads(resp.body) == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text.
