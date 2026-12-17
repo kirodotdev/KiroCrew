@@ -67,6 +67,36 @@ describe('lastOwnTabOpen', () => {
     expect(store.getState().chat.lastOwnTabOpen ?? null).toBeNull()
   })
 
+  it('takes the tab ask of the latest click when a repeat merges into a pending resume', async () => {
+    const { api } = await import('../api/client')
+    const answers: Array<(v: unknown) => void> = []
+    vi.mocked(api.resumeChatSlot).mockImplementation(() => new Promise(r => { answers.push(r) }) as never)
+    try {
+      const landed = { ok: true, key: 'Z', messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }
+      const store = makeStore()
+      await store.dispatch(switchSlot({ key: 'X', gesture: true }))
+      const resuming = store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z' }))
+      await store.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
+      expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Z', requestId: resuming.requestId })
+      answers[0](landed)
+      await resuming
+      expect(store.getState().chat.activeSlot).toBe('Z')
+      expect(store.getState().chat.lastOwnTabOpen).toEqual({ slot: 'Z', requestId: resuming.requestId })
+
+      const other = makeStore()
+      await other.dispatch(switchSlot({ key: 'X', gesture: true }))
+      const asked = other.dispatch(resumeFromHistory({ key: 'Z', title: 'Z', opensTab: true }))
+      await other.dispatch(resumeFromHistory({ key: 'Z', title: 'Z' }))
+      expect(other.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+      answers[1](landed)
+      await asked
+      expect(other.getState().chat.activeSlot).toBe('Z')
+      expect(other.getState().chat.lastOwnTabOpen ?? null).toBeNull()
+    } finally {
+      vi.mocked(api.resumeChatSlot).mockImplementation((key: string) => Promise.resolve({ ok: true, key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) as never)
+    }
+  })
+
   it('records nothing for an open of the session already on screen', async () => {
     const store = makeStore()
     await store.dispatch(switchSlot({ key: 'X', gesture: true }))

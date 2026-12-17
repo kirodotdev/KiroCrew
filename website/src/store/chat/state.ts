@@ -444,8 +444,9 @@ export interface ChatState {
    *  pending create or fork. Ordering stays with `lastResumeRequestId`.
    *  `origin` is where the user stood at the last click that asked for this
    *  resume, re-taken when a repeat is dropped; the fulfilled reducer asks
-   *  `forkMayOpen` against it. */
-  pendingResumes?: Record<string, { key: string; startedAt: number; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
+   *  `forkMayOpen` against it. `opensTab` is that same click's tab ask, read
+   *  by the fulfilled reducer in place of the first request's arg. */
+  pendingResumes?: Record<string, { key: string; startedAt: number; opensTab?: boolean; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
   /** A history delete the gateway REFUSED (409 with a `code`), sibling of
    *  `unresumableResume` above and rendered at the same site. The row is still
    *  in `history` -- nothing was deleted -- so without this the click looked
