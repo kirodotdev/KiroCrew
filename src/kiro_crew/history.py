@@ -128,6 +128,7 @@ from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
+    HistoryLockBusy,
     HistoryLockTimeout,
 )
 from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
@@ -325,6 +326,7 @@ AttemptedSpan.__module__ = __name__
 ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
+HistoryLockBusy.__module__ = __name__
 OnLoopPersistError.__module__ = __name__
 TranscriptWithheld.__module__ = __name__
 TranscriptBusy.__module__ = __name__
