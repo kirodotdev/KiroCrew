@@ -1,0 +1,26 @@
+[
+  {
+    "action": "skip",
+    "frame": "_claude/sdkMessage",
+    "params": {
+      "message": {
+        "claude_code_version": "2.1.331",
+        "mcp_servers": [
+          {
+            "name": "probe",
+            "source": "dynamic",
+            "status": "connected"
+          }
+        ],
+        "subtype": "init",
+        "tools": [
+          "Task",
+          "ToolSearch",
+          "mcp__probe__probe_note"
+        ],
+        "type": "system"
+      },
+      "sessionId": "s-1"
+    }
+  }
+]
