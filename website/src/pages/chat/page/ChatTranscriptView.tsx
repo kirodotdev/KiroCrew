@@ -267,6 +267,7 @@ export default function ChatTranscriptView({
           originIndex={visibleDisplayItems[0]?.index ?? Math.max(0, renderedDisplayItems.length - 1)}
           isMeasured={virt.farmIsMeasured}
           isMounted={virt.farmRowMounted}
+          inReach={virt.farmInReach}
           keyAt={(i) => { const it = renderedDisplayItems[i]; return it ? virtualKey(it, i) : null }}
           record={virt.farmRecord}
           renderItem={renderFarmItem}
