@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import random
 from test import mcp_http_memory_wire as wire
@@ -286,6 +287,44 @@ async def test_a_pump_ended_by_a_reader_error_closes_and_reads_to_eof(
     assert isinstance(pump.exception(), ValueError)
     assert session.tasks[-1].exception() is None
     assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_during_the_read_to_eof_ends_it_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The daemon's end resets while the close reads to EOF: the read ends, nothing raised."""
+    wire.install(monkeypatch, http_front)
+    daemon = _Daemon(gate=asyncio.Event())  # serve reads nothing, so it sends no EOF
+    session = await _opened(daemon)
+    await asyncio.sleep(0)  # a yield: the pump reaches its readline
+    session.close()
+    reading = session.tasks[-1]
+    daemon.writer.transport.abort()  # an RST: the front's read raises ConnectionResetError
+    await asyncio.wait([reading], timeout=30)
+    assert reading.done() and reading.exception() is None
+    assert session.writer is not None and session.writer.is_closing()
+    await _settled(session)
+
+
+@pytest.mark.asyncio
+async def test_the_close_retrieves_the_pumps_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pump that ended on a reader error leaves no "never retrieved" to the loop."""
+    wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)
+    loop = asyncio.get_running_loop()
+    reported: list[str] = []
+    monkeypatch.setattr(  # restored by monkeypatch before the loop closes
+        loop, "call_exception_handler", lambda context: reported.append(context["message"])
+    )
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    daemon.writer.write(b"x" * 10_000 + b"\n")  # past the reader's limit: readline raises
+    await async_wait_until(lambda: session.closed)
+    await _settled(session)
+    session.tasks.clear()  # no reference left: a task the close did not look at is reported
+    gc.collect()
+    assert not [m for m in reported if "never retrieved" in m]
 
 
 @pytest.mark.asyncio
