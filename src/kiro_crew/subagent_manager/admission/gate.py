@@ -124,6 +124,7 @@ class _GateMixin(ManagerComponent):
         label: str = "",
         isolate: str = "",
         require: "tuple[str, ...] | list[str]" = (),
+        task_kind: str = "",
         _execution_context: dict | None = None,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
@@ -137,6 +138,7 @@ class _GateMixin(ManagerComponent):
         _root_session_key: str | None = None,
         _card_turn: bool = False,
         _first_run_key: str | None = None,
+        _guard_consent: "tuple | None" = None,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -782,17 +784,13 @@ class _GateMixin(ManagerComponent):
         # The asking unit, turn and attempt, read once on the first pass and carried
         # on the row below, so a durable replay after a restart pins the unit that
         # asked rather than the parent's post-restart one.
-        if _crew_log_asked is None and not _from_queue:
-            # Imported here: this body runs on the facade's globals.
-            from kiro_crew.subagent_manager.admission.gate_reporting import crew_log_asking_origin
+        # The trace origin is pinned on the same first pass. Imported here: this body
+        # runs on the facade's globals.
+        from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
-            _crew_log_asked = crew_log_asking_origin(self._manager._sessions, parent_session_key)
-        if not _from_queue:
-            # Where this child's turns go in the parent's trace, read while the
-            # spawn tool call is still open (tracing/subagents.py).
-            from kiro_crew.tracing import subagents as trace_subagents
-
-            trace_subagents.pin_origin(agent_id, self._manager._sessions, parent_session_key)
+        _crew_log_asked = pin_spawn_origins(
+            self._manager._sessions, agent_id, parent_session_key, _crew_log_asked, _from_queue
+        )
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,
@@ -805,11 +803,15 @@ class _GateMixin(ManagerComponent):
             "backend": backend,
             # Same reason: a queued row would otherwise lose the hop it reports.
             "failover_from": failover_from,
+            # Same reason (``subagent_backend_guards``); a durable row drops it.
+            "_guard_consent": _guard_consent,
             # Same reason: a queued row would otherwise start under its task text.
             "label": label,
             # Same reason: a queued row would otherwise start in the shared checkout.
             "isolate": isolate,
             **({"require": list(require)} if require else {}),  # same; absent unrequired
+            # Same reason: a queued row would otherwise lose the owner's per-kind default.
+            "task_kind": task_kind,
             "allowed_tools": allowed_tools,
             "bare": bare,
             "cwd": resolved_cwd,
@@ -1146,6 +1148,7 @@ class _GateMixin(ManagerComponent):
             "reasoning_effort": reasoning_effort or "",
             "backend": backend,
             "failover_from": failover_from,
+            "guard_consent": _guard_consent,
             "allowed_tools": list(allowed_tools) if allowed_tools else [],
             "bare": bare,
             "keep": keep,
@@ -1153,6 +1156,7 @@ class _GateMixin(ManagerComponent):
             "cwd": resolved_cwd,
             "isolate": isolate,
             "require": tuple(require),
+            "task_kind": task_kind or "",
         }
         # A remote session's child works in that workspace; only its engine runs
         # here, and it is never put on its parent's runtime (``_run_inner``).
@@ -1849,25 +1853,21 @@ class _GateMixin(ManagerComponent):
 
         _yolo = bool(self._manager._is_yolo and self._manager._is_yolo())
         _hooks = self._manager._ctx_builder.hooks if self._manager._ctx_builder else None
-        # A moved Bot's held ``subagent`` limit: no rung below starts the sub-agent
-        # on its own, and rung 5's approver is told the spawn is held, so only a
-        # person answers it (rung 6 still rejects). The event-loop entry points
-        # hand in their off-loop read; the synchronous callers read it here.
-        if _parent_held_spawn is None and parent_session_key:
-            from kiro_crew.mate_held_rules import held_spawn_limits
+        # A moved Bot's held ``subagent`` limit, or a planned start on a backend that runs
+        # without its agent's guards (``subagent_backend_guards``): no rung below starts
+        # it alone; rung 5's approver is told it is held, so only a person answers (rung 6
+        # still rejects). Event-loop entries hand in an off-loop read; sync ones read here.
+        from kiro_crew import subagent_backend_guards as guards
 
-            _parent_held_spawn = tuple(
-                held_spawn_limits(
-                    parent_session_key,
-                    self._manager._sessions.get_agent(parent_session_key) or _parent_live_agent,
-                )
-            )
+        _parent_held_spawn = guards.admission_holds(
+            self._manager, info, starts_shared, _parent_held_spawn, _parent_live_agent, loaded_cfg
+        )
         held_spawn = bool(_parent_held_spawn)
         # Counted in startup from here when the run starts now; a start sent to
         # the approval prompt below is counted only once the pump releases it.
         info._startup_before_exec = starts_shared
         if held_spawn:
-            logger.info("Subagent %s asks a person: its Bot holds a sub-agent limit", agent_id)
+            logger.info("Subagent %s asks a person before it starts", agent_id)
 
         if _yolo and not held_spawn:
             self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
@@ -1921,7 +1921,7 @@ class _GateMixin(ManagerComponent):
                     source="subagent",
                     tool_name="spawn_run",
                     outcome="rejected_spawn",
-                    metadata={"subagent_id": agent_id, "reason": "no_approval_mechanism"},
+                    metadata=guards.refused(info, _parent_held_spawn, "no_approval_mechanism"),
                 )
                 # Batch members must still reach the gateway's completion
                 # consumer: this is a REGISTERED rejection
@@ -1949,7 +1949,7 @@ class _GateMixin(ManagerComponent):
                 source="subagent",
                 tool_name="spawn_run",
                 outcome="rejected",
-                metadata={"subagent_id": agent_id, "reason": "no approval mechanism"},
+                metadata=guards.refused(info, _parent_held_spawn, "no approval mechanism"),
             )
             logger.warning("Subagent %s rejected: no approval callback", agent_id)
             if self._manager._on_done:

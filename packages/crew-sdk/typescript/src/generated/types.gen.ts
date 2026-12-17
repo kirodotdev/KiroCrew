@@ -38,6 +38,10 @@ export type Approval = {
     tool?: string;
 };
 
+export type ApprovalDecisionRequest = {
+    decision: 'allow' | 'deny';
+};
+
 /**
  * Paged list. Page by id cursor: the next page passes `after=last_id`.
  */
@@ -359,6 +363,17 @@ export type ChatInstance = {
 };
 
 /**
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+ */
+export type ChatItemList = {
+    data: Array<MessageItem | McpCallItem>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+/**
  * The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
  */
 export type ChatList = {
@@ -383,7 +398,7 @@ export type ChatSummary = {
      */
     created_at: Timestamp | null;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat, and no route outside the chat list accepts it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
      */
     id: string;
     /**
@@ -505,6 +520,52 @@ export type CreateConversationRequest = {
     metadata?: Metadata;
 };
 
+export type CreateEntryGrantRequest = {
+    /**
+     * Bots of this Kiro Crew the app may use. Left out, none.
+     */
+    bots?: Array<string>;
+    /**
+     * Whether a grant that holds the chat list scope lists titles. Left out, it does.
+     */
+    chat_titles?: boolean;
+    /**
+     * The app's name as the owner wants to read it in the grant list.
+     */
+    client_name: string;
+    /**
+     * Left out, 90 (proposal).
+     */
+    expires_in_days?: number;
+    kind: 'entry';
+    /**
+     * Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing.
+     */
+    scopes: Array<string>;
+};
+
+export type CreateFileRequest = {
+    /**
+     * One file, at most 20 MB.
+     */
+    file: Blob | File;
+    purpose: 'user_data';
+};
+
+/**
+ * Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+ */
+export type CreateNotificationRequest = {
+    body?: string;
+    conversation?: string;
+    group_key?: string;
+    /**
+     * Third parties cannot send critical.
+     */
+    priority?: 'default' | 'passive';
+    title: string;
+};
+
 /**
  * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
  */
@@ -580,6 +641,21 @@ export type CreateResponseRequest = {
     top_p?: number;
 };
 
+/**
+ * Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+ */
+export type CreateWorkflowRunRequest = {
+    args?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Not served yet: a request that sends it is 400 invalid_request.
+     */
+    budget_total?: number;
+    input?: string;
+    workflow: string;
+};
+
 export type Deleted = {
     deleted: true;
     id: string;
@@ -590,6 +666,33 @@ export type Deleted = {
  * What Kiro allows an app to ask for. It is a second gate beside scope: an entitlement decides whether the app may ask, a scope whether the user granted it. The crew checks ent from phase 1 on; phase 1 has only local-development entitlements, which an owner sets for apps they registered themselves; review by Kiro starts in phase 2. Open enum.
  */
 export type Entitlement = 'memory.read' | 'memory.global' | 'knowledge.read' | 'workflows.run' | 'schedules.manage' | 'notifications.send' | 'quota.elevated' | 'bots.create';
+
+export type EntryGrantCreated = {
+    client_id: string;
+    /**
+     * Shown in this answer alone.
+     */
+    client_secret: string;
+    grant: Grant;
+};
+
+export type EntryToken = {
+    access_token: string;
+    crew_endpoint?: string;
+    expires_in: number;
+    grant_id: string;
+    scope: string;
+    token_type: 'Bearer';
+};
+
+/**
+ * Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+ */
+export type EntryTokenRequest = {
+    client_id: string;
+    client_secret: string;
+    grant_type: 'client_credentials';
+};
 
 /**
  * Unified error body. Shape follows OpenAI. Clients treat an unknown code by its HTTP status.
@@ -651,7 +754,7 @@ export type ErrorCode = string;
 export type ErrorType = string;
 
 /**
- * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+ * In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
  */
 export type Event = {
     conversation?: string | null;
@@ -671,7 +774,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started';
 };
 
 export type EventPage = {
@@ -682,6 +785,17 @@ export type EventPage = {
 };
 
 export type ExpiredReason = 'timeout' | 'turn_cancelled';
+
+export type File = {
+    bytes: number;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    filename: string;
+    id: string;
+    mime_type?: string;
+    object: 'file';
+    purpose: 'user_data';
+};
 
 /**
  * Needs the client_tools capability.
@@ -743,9 +857,9 @@ export type Grant = {
     grant_type?: 'backend' | 'embed';
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind?: 'remote' | 'local' | 'installed';
+    kind?: 'remote' | 'local' | 'installed' | 'entry';
     last_used_at?: number | null;
     /**
      * Team Crew: the member who granted it.
@@ -895,7 +1009,7 @@ export type GrantRequest = {
      */
     sample_titles?: Array<string>;
     /**
-     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
      */
     scope_notices?: {
         [key: string]: string;
@@ -965,9 +1079,9 @@ export type GrantSelf = {
     entitlements?: Array<Entitlement>;
     id: string;
     /**
-     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it.
+     * remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.
      */
-    kind: 'remote' | 'local' | 'installed';
+    kind: 'remote' | 'local' | 'installed' | 'entry';
     memory_global?: boolean;
     object: 'grant';
     /**
@@ -1070,6 +1184,23 @@ export type KeyResult = {
     updated_at?: number | null;
 };
 
+export type KnowledgeResult = {
+    results: Array<{
+        score?: number;
+        snippet?: string;
+        source_id?: string;
+        title?: string;
+    }>;
+};
+
+export type KnowledgeSearchRequest = {
+    limit?: number;
+    /**
+     * Search query.
+     */
+    query: string;
+};
+
 /**
  * Paged list. Page by id cursor: the next page passes `after=last_id`.
  */
@@ -1109,7 +1240,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
  */
 export type McpCallItem = {
     /**
@@ -1187,6 +1318,12 @@ export type ModelList = {
     object: 'list';
 };
 
+export type Notification = {
+    created_at: Timestamp;
+    id: string;
+    object: 'notification';
+};
+
 export type OutputItem = ({
     type: 'message';
 } & MessageItem) | ({
@@ -1223,6 +1360,68 @@ export type OwnerApproval = {
          */
         truncated: boolean;
     };
+    /**
+     * Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
+     */
+    background_request?: {
+        /**
+         * Set when the call is a first use of an AWS account and role, which a person must approve.
+         */
+        aws_first_use?: string;
+        /**
+         * The refused command, redacted.
+         */
+        deny_override_command?: string;
+        /**
+         * More detail on the rule, redacted.
+         */
+        deny_override_detail?: string;
+        /**
+         * The rule's family, which names what it protects.
+         */
+        deny_override_family?: string;
+        /**
+         * The rule's reason.
+         */
+        deny_override_reason?: string;
+        /**
+         * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+         */
+        deny_override_rule?: string;
+        /**
+         * The id the job gave the request. It can recur; instance names this request.
+         */
+        id: string;
+        instance: string;
+        /**
+         * Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.
+         */
+        requester?: string;
+        /**
+         * The task run a task gate belongs to.
+         */
+        run_task_id?: string;
+        /**
+         * Names the high-risk row the call matched, set when a person must confirm it.
+         */
+        soft_confirm?: string;
+        /**
+         * That row's reason.
+         */
+        soft_confirm_why?: string;
+        /**
+         * Which kind of job raised it. Open set.
+         */
+        source: string;
+        /**
+         * The task in that run.
+         */
+        task_index?: number;
+        /**
+         * When the request was raised, in Unix seconds.
+         */
+        ts: number;
+    } | null;
     /**
      * The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).
      */
@@ -1284,6 +1483,137 @@ export type OwnerApprovalList = {
 };
 
 export type OwnerApprovalState = 'pending' | 'allowed' | 'denied' | 'expired';
+
+/**
+ * An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+ */
+export type OwnerArtifactComments = {
+    comments: Array<{
+        /**
+         * The text the comment is attached to, when it has one.
+         */
+        anchor?: {
+            [key: string]: unknown;
+        };
+        author?: string;
+        body: string;
+        /**
+         * True for a comment an app wrote through the Crew API.
+         */
+        from_app: boolean;
+        id: string;
+        parent_id?: string | null;
+        status: string;
+        thread_id?: string;
+        [key: string]: unknown;
+    }>;
+    /**
+     * Why the provider's comments could not be fetched, or null.
+     */
+    remote_sync_error: string | null;
+};
+
+/**
+ * The artifact library as the dashboard reads it (GET /api/artifacts).
+ */
+export type OwnerArtifactList = {
+    /**
+     * One record per artifact, with the fields the store keeps for it.
+     */
+    artifacts: Array<{
+        kind: string;
+        name?: string;
+        /**
+         * The title of the chat that made it, when that chat still has one.
+         */
+        session_title?: string;
+        slug: string;
+        [key: string]: unknown;
+    }>;
+    /**
+     * How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+     */
+    output_cap: number;
+};
+
+/**
+ * The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+ */
+export type OwnerArtifactVersions = {
+    slug: string;
+    versions: Array<number>;
+};
+
+/**
+ * A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+ */
+export type OwnerBotGoals = {
+    dropped_characters?: Array<string>;
+    goal_id?: string;
+    goals: Array<{
+        [key: string]: unknown;
+    }>;
+    key_results: Array<{
+        [key: string]: unknown;
+    }>;
+    limits: {
+        [key: string]: unknown;
+    };
+    member: string;
+    ok?: boolean;
+    removed_goal: {
+        [key: string]: unknown;
+    } | null;
+    removed_key_result: {
+        [key: string]: unknown;
+    } | null;
+    reports: Array<{
+        [key: string]: unknown;
+    }>;
+    schedules: {
+        [key: string]: unknown;
+    };
+    slug: string;
+    spend?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+/**
+ * The Bot's exact name, as an undo of the Goals tab sends it.
+ */
+export type OwnerGoalMember = {
+    member: string;
+};
+
+/**
+ * One goal's new text (PUT /api/members/{slug}/goals/long-term).
+ */
+export type OwnerGoalWrite = {
+    expected?: string;
+    goal_id?: string;
+    heartbeat_offer?: 'accepted' | 'declined';
+    long_term: string;
+    member: string;
+};
+
+/**
+ * The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+ */
+export type OwnerKeyResultsWrite = {
+    expected?: Array<{
+        target?: string;
+        text?: string;
+    }>;
+    items: Array<{
+        current?: string;
+        goal_ids?: Array<string>;
+        id?: string;
+        target: string;
+        text: string;
+    }>;
+    member: string;
+};
 
 /**
  * This grant's quota and usage.
@@ -1453,6 +1783,35 @@ export type Usage = {
 export type WakeLimits = {
     per_bot_per_hour?: number;
     per_grant_per_hour?: number;
+};
+
+export type WorkflowRun = {
+    created_at: Timestamp;
+    error?: string | null;
+    finished_at?: number | null;
+    id: string;
+    object: 'workflow.run';
+    /**
+     * The workflow's return value; its shape is defined by the workflow.
+     */
+    result?: unknown;
+    status: 'queued' | 'running' | 'finished' | 'failed' | 'cancelled';
+    usage?: Usage;
+    /**
+     * Slug of a saved workflow.
+     */
+    workflow?: string | null;
+};
+
+/**
+ * Paged list. Page by id cursor: the next page passes `after=last_id`.
+ */
+export type WorkflowRunList = {
+    data: Array<WorkflowRun>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
 };
 
 /**
@@ -2007,6 +2366,78 @@ export type GetApprovalResponses = {
 };
 
 export type GetApprovalResponse = GetApprovalResponses[keyof GetApprovalResponses];
+
+export type DecideApprovalData = {
+    body: ApprovalDecisionRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * apr_ id
+         */
+        approval_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/approvals/{approval_id}/decision';
+};
+
+export type DecideApprovalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type DecideApprovalError = DecideApprovalErrors[keyof DecideApprovalErrors];
+
+export type DecideApprovalResponses = {
+    /**
+     * Success
+     */
+    200: Approval;
+};
+
+export type DecideApprovalResponse = DecideApprovalResponses[keyof DecideApprovalResponses];
 
 export type ListArtifactsData = {
     body?: never;
@@ -2801,7 +3232,15 @@ export type CreateBotWakeErrors = {
      */
     404: Error;
     /**
-     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns). Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.
      */
     429: Error;
     /**
@@ -2956,6 +3395,154 @@ export type ListChatsResponses = {
 
 export type ListChatsResponse = ListChatsResponses[keyof ListChatsResponses];
 
+export type ListChatItemsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the caller.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * Start after this id.
+         */
+        after?: string;
+        limit?: number;
+        order?: 'asc' | 'desc';
+    };
+    url: '/v1/crew/chats/{chat_id}/items';
+};
+
+export type ListChatItemsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the running turn cannot be told apart: a run holds the chat's linked cron session, a turn started or ended during the read, or the row the running turn opened at is not in the transcript. Read again after chat.turn.completed, or after Retry-After seconds.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ListChatItemsError = ListChatItemsErrors[keyof ListChatItemsErrors];
+
+export type ListChatItemsResponses = {
+    /**
+     * Success
+     */
+    200: ChatItemList;
+};
+
+export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
+
+export type GetChatStreamData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id from GET /v1/crew/chats.
+         */
+        chat_id: string;
+    };
+    query?: {
+        /**
+         * The id of the Response in this stream's response.created. With starting_after, resumes that run of the turn. An id that is not the chat's running turn is 410 response_ended.
+         */
+        response_id?: string;
+        /**
+         * Leave out the events up to this sequence_number. Needs response_id.
+         */
+        starting_after?: number;
+    };
+    url: '/v1/crew/chats/{chat_id}/stream';
+};
+
+export type GetChatStreamErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * not_found: no chat the list shows the caller has this id, the same answer for an unknown id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the reply.
+     */
+    404: Error;
+    /**
+     * response_ended: response_id is not the chat's running turn. It ended, or a regenerate reran the turn under a new id. Open the stream without response_id, or read the chat's items.
+     */
+    410: Error;
+    /**
+     * concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already holds 64 open chat streams. Not counted among the event streams.
+     */
+    429: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetChatStreamError = GetChatStreamErrors[keyof GetChatStreamErrors];
+
+export type GetChatStreamResponses = {
+    /**
+     * SSE. Each data: line is one ResponseStreamEvent JSON object.
+     */
+    200: string;
+};
+
+export type GetChatStreamResponse = GetChatStreamResponses[keyof GetChatStreamResponses];
+
 export type ListEventsData = {
     body?: never;
     headers?: {
@@ -2978,6 +3565,10 @@ export type ListEventsData = {
          * With it, a conversation stream; without it, the instance stream.
          */
         conversation?: string;
+        /**
+         * With it, the stream of one dashboard chat, a `chat_` id GET /v1/crew/chats lists to the machine owner. Machine owner only; not with `conversation`.
+         */
+        chat?: string;
         /**
          * Instance stream only: receive bot.reply and bot.turn.completed for these Bots only; may be repeated. Needs bots:wake; each one must be in the grant's Bot range, else 404. Only turns this grant woke are sent.
          */
@@ -3239,6 +3830,132 @@ export type GetInfoResponses = {
 
 export type GetInfoResponse = GetInfoResponses[keyof GetInfoResponses];
 
+export type SearchKnowledgeData = {
+    body: KnowledgeSearchRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/knowledge/search';
+};
+
+export type SearchKnowledgeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type SearchKnowledgeError = SearchKnowledgeErrors[keyof SearchKnowledgeErrors];
+
+export type SearchKnowledgeResponses = {
+    /**
+     * Success
+     */
+    200: KnowledgeResult;
+};
+
+export type SearchKnowledgeResponse = SearchKnowledgeResponses[keyof SearchKnowledgeResponses];
+
+export type CreateNotificationData = {
+    body: CreateNotificationRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/notifications';
+};
+
+export type CreateNotificationErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateNotificationError = CreateNotificationErrors[keyof CreateNotificationErrors];
+
+export type CreateNotificationResponses = {
+    /**
+     * Success
+     */
+    201: Notification;
+};
+
+export type CreateNotificationResponse = CreateNotificationResponses[keyof CreateNotificationResponses];
+
 export type ListOwnerApprovalsData = {
     body?: never;
     headers?: {
@@ -3428,6 +4145,207 @@ export type DecideOwnerApprovalResponses = {
 
 export type DecideOwnerApprovalResponse = DecideOwnerApprovalResponses[keyof DecideOwnerApprovalResponses];
 
+export type ListOwnerArtifactsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Only artifacts with this tag.
+         */
+        tag?: string;
+        /**
+         * Only artifacts of this kind.
+         */
+        kind?: string;
+        /**
+         * A name substring; with content=1, a match in the name, the tags or the content.
+         */
+        q?: string;
+        /**
+         * 1 to match q against the tags and the content too.
+         */
+        content?: string;
+        /**
+         * 1 to add a short piece of the content around the match.
+         */
+        snippet?: string;
+        /**
+         * Only artifacts saved from this source.
+         */
+        source?: string;
+        /**
+         * Only the artifact made from this file.
+         */
+        source_path?: string;
+        /**
+         * Only artifacts in this folder id; empty for the artifacts in no folder.
+         */
+        folder?: string;
+        /**
+         * Only artifacts this chat session made.
+         */
+        session?: string;
+        /**
+         * Only artifacts this chat session made, read, changed or reverted.
+         */
+        touched_by?: string;
+        /**
+         * Only artifacts the chats filed in this sidebar folder, or in the folders under it, touched.
+         */
+        chat_folder?: string;
+        /**
+         * 1 for pinned artifacts only, 0 for the others.
+         */
+        pinned?: string;
+    };
+    url: '/v1/crew/owner/artifacts';
+};
+
+export type ListOwnerArtifactsErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+};
+
+export type ListOwnerArtifactsError = ListOwnerArtifactsErrors[keyof ListOwnerArtifactsErrors];
+
+export type ListOwnerArtifactsResponses = {
+    /**
+     * The artifacts that match, newest first
+     */
+    200: OwnerArtifactList;
+};
+
+export type ListOwnerArtifactsResponse = ListOwnerArtifactsResponses[keyof ListOwnerArtifactsResponses];
+
+export type ListOwnerArtifactCommentsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The artifact's slug, the id GET /api/artifacts lists.
+         */
+        artifact_id: string;
+    };
+    query?: {
+        /**
+         * 1 to list the comments an app wrote too, each marked from_app; without it they are left out.
+         */
+        include_app_comments?: string;
+        /**
+         * 1 to leave out resolved threads.
+         */
+        exclude_resolved?: string;
+    };
+    url: '/v1/crew/owner/artifacts/{artifact_id}/comments';
+};
+
+export type ListOwnerArtifactCommentsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+};
+
+export type ListOwnerArtifactCommentsError = ListOwnerArtifactCommentsErrors[keyof ListOwnerArtifactCommentsErrors];
+
+export type ListOwnerArtifactCommentsResponses = {
+    /**
+     * The artifact's comments, oldest first
+     */
+    200: OwnerArtifactComments;
+};
+
+export type ListOwnerArtifactCommentsResponse = ListOwnerArtifactCommentsResponses[keyof ListOwnerArtifactCommentsResponses];
+
+export type ListOwnerArtifactVersionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The artifact's slug, the id GET /api/artifacts lists.
+         */
+        artifact_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/artifacts/{artifact_id}/versions';
+};
+
+export type ListOwnerArtifactVersionsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+};
+
+export type ListOwnerArtifactVersionsError = ListOwnerArtifactVersionsErrors[keyof ListOwnerArtifactVersionsErrors];
+
+export type ListOwnerArtifactVersionsResponses = {
+    /**
+     * The version numbers the artifact keeps
+     */
+    200: OwnerArtifactVersions;
+};
+
+export type ListOwnerArtifactVersionsResponse = ListOwnerArtifactVersionsResponses[keyof ListOwnerArtifactVersionsResponses];
+
 export type ListOwnerBotsData = {
     body?: never;
     headers?: {
@@ -3474,6 +4392,497 @@ export type ListOwnerBotsResponses = {
 };
 
 export type ListOwnerBotsResponse = ListOwnerBotsResponses[keyof ListOwnerBotsResponses];
+
+export type GetOwnerBotGoalsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals';
+};
+
+export type GetOwnerBotGoalsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerBotGoalsError = GetOwnerBotGoalsErrors[keyof GetOwnerBotGoalsErrors];
+
+export type GetOwnerBotGoalsResponses = {
+    /**
+     * The goal record (goals, key results with their readings, check-in switches, reports)
+     */
+    200: OwnerBotGoals;
+};
+
+export type GetOwnerBotGoalsResponse = GetOwnerBotGoalsResponses[keyof GetOwnerBotGoalsResponses];
+
+export type DeleteOwnerBotGoalData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A goal's id, the id of an entry of goals in the record.
+         */
+        goal_id: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals/items/{goal_id}';
+};
+
+export type DeleteOwnerBotGoalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotGoalError = DeleteOwnerBotGoalErrors[keyof DeleteOwnerBotGoalErrors];
+
+export type DeleteOwnerBotGoalResponses = {
+    /**
+     * The goal record after the removal
+     */
+    200: OwnerBotGoals;
+};
+
+export type DeleteOwnerBotGoalResponse = DeleteOwnerBotGoalResponses[keyof DeleteOwnerBotGoalResponses];
+
+export type CancelOwnerBotGoalRemovalData = {
+    body: OwnerGoalMember;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A goal's id, the id of an entry of goals in the record.
+         */
+        goal_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore';
+};
+
+export type CancelOwnerBotGoalRemovalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * undo_unavailable: the removed item can no longer be put back
+     */
+    410: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelOwnerBotGoalRemovalError = CancelOwnerBotGoalRemovalErrors[keyof CancelOwnerBotGoalRemovalErrors];
+
+export type CancelOwnerBotGoalRemovalResponses = {
+    /**
+     * The goal record after the undo
+     */
+    200: OwnerBotGoals;
+};
+
+export type CancelOwnerBotGoalRemovalResponse = CancelOwnerBotGoalRemovalResponses[keyof CancelOwnerBotGoalRemovalResponses];
+
+export type UpdateOwnerBotKeyResultsData = {
+    body: OwnerKeyResultsWrite;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results';
+};
+
+export type UpdateOwnerBotKeyResultsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotKeyResultsError = UpdateOwnerBotKeyResultsErrors[keyof UpdateOwnerBotKeyResultsErrors];
+
+export type UpdateOwnerBotKeyResultsResponses = {
+    /**
+     * The goal record after the write
+     */
+    200: OwnerBotGoals;
+};
+
+export type UpdateOwnerBotKeyResultsResponse = UpdateOwnerBotKeyResultsResponses[keyof UpdateOwnerBotKeyResultsResponses];
+
+export type DeleteOwnerBotKeyResultData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A key result's id, the id of an entry of key_results in the record.
+         */
+        kr_id: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name, the name field of the same row (slugs are lossy).
+         */
+        member: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}';
+};
+
+export type DeleteOwnerBotKeyResultErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotKeyResultError = DeleteOwnerBotKeyResultErrors[keyof DeleteOwnerBotKeyResultErrors];
+
+export type DeleteOwnerBotKeyResultResponses = {
+    /**
+     * The goal record after the removal
+     */
+    200: OwnerBotGoals;
+};
+
+export type DeleteOwnerBotKeyResultResponse = DeleteOwnerBotKeyResultResponses[keyof DeleteOwnerBotKeyResultResponses];
+
+export type CancelOwnerBotKeyResultRemovalData = {
+    body: OwnerGoalMember;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * A key result's id, the id of an entry of key_results in the record.
+         */
+        kr_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore';
+};
+
+export type CancelOwnerBotKeyResultRemovalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * undo_unavailable: the removed item can no longer be put back
+     */
+    410: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelOwnerBotKeyResultRemovalError = CancelOwnerBotKeyResultRemovalErrors[keyof CancelOwnerBotKeyResultRemovalErrors];
+
+export type CancelOwnerBotKeyResultRemovalResponses = {
+    /**
+     * The goal record after the undo
+     */
+    200: OwnerBotGoals;
+};
+
+export type CancelOwnerBotKeyResultRemovalResponse = CancelOwnerBotKeyResultRemovalResponses[keyof CancelOwnerBotKeyResultRemovalResponses];
+
+export type UpdateOwnerBotGoalData = {
+    body: OwnerGoalWrite;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}/goals/long-term';
+};
+
+export type UpdateOwnerBotGoalErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotGoalError = UpdateOwnerBotGoalErrors[keyof UpdateOwnerBotGoalErrors];
+
+export type UpdateOwnerBotGoalResponses = {
+    /**
+     * The goal record after the write
+     */
+    200: OwnerBotGoals;
+};
+
+export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
 
 export type ListOwnerGrantRequestsData = {
     body?: never;
@@ -3711,6 +5120,61 @@ export type ListOwnerGrantsResponses = {
 
 export type ListOwnerGrantsResponse = ListOwnerGrantsResponses[keyof ListOwnerGrantsResponses];
 
+export type CreateOwnerEntryGrantData = {
+    body: CreateEntryGrantRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/grants';
+};
+
+export type CreateOwnerEntryGrantErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerEntryGrantError = CreateOwnerEntryGrantErrors[keyof CreateOwnerEntryGrantErrors];
+
+export type CreateOwnerEntryGrantResponses = {
+    /**
+     * The grant, its client_id and its client_secret. The secret is in this answer alone.
+     */
+    201: EntryGrantCreated;
+};
+
+export type CreateOwnerEntryGrantResponse = CreateOwnerEntryGrantResponses[keyof CreateOwnerEntryGrantResponses];
+
 export type RevokeOwnerGrantData = {
     body?: never;
     headers?: {
@@ -3902,6 +5366,452 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type CreateEntryTokenData = {
+    body: EntryTokenRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/token';
+};
+
+export type CreateEntryTokenErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateEntryTokenError = CreateEntryTokenErrors[keyof CreateEntryTokenErrors];
+
+export type CreateEntryTokenResponses = {
+    /**
+     * A 5-minute access token of the entry grant. No refresh token.
+     */
+    200: EntryToken;
+};
+
+export type CreateEntryTokenResponse = CreateEntryTokenResponses[keyof CreateEntryTokenResponses];
+
+export type ListWorkflowRunsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Start after this id.
+         */
+        after?: string;
+        limit?: number;
+    };
+    url: '/v1/crew/workflows/runs';
+};
+
+export type ListWorkflowRunsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ListWorkflowRunsError = ListWorkflowRunsErrors[keyof ListWorkflowRunsErrors];
+
+export type ListWorkflowRunsResponses = {
+    /**
+     * Success
+     */
+    200: WorkflowRunList;
+};
+
+export type ListWorkflowRunsResponse = ListWorkflowRunsResponses[keyof ListWorkflowRunsResponses];
+
+export type CreateWorkflowRunData = {
+    body: CreateWorkflowRunRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/workflows/runs';
+};
+
+export type CreateWorkflowRunErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateWorkflowRunError = CreateWorkflowRunErrors[keyof CreateWorkflowRunErrors];
+
+export type CreateWorkflowRunResponses = {
+    /**
+     * Success
+     */
+    202: WorkflowRun;
+};
+
+export type CreateWorkflowRunResponse = CreateWorkflowRunResponses[keyof CreateWorkflowRunResponses];
+
+export type GetWorkflowRunData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * wfr_ id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/workflows/runs/{run_id}';
+};
+
+export type GetWorkflowRunErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type GetWorkflowRunError = GetWorkflowRunErrors[keyof GetWorkflowRunErrors];
+
+export type GetWorkflowRunResponses = {
+    /**
+     * Success
+     */
+    200: WorkflowRun;
+};
+
+export type GetWorkflowRunResponse = GetWorkflowRunResponses[keyof GetWorkflowRunResponses];
+
+export type CancelWorkflowRunData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * wfr_ id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/workflows/runs/{run_id}/cancel';
+};
+
+export type CancelWorkflowRunErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CancelWorkflowRunError = CancelWorkflowRunErrors[keyof CancelWorkflowRunErrors];
+
+export type CancelWorkflowRunResponses = {
+    /**
+     * Success
+     */
+    200: WorkflowRun;
+};
+
+export type CancelWorkflowRunResponse = CancelWorkflowRunResponses[keyof CancelWorkflowRunResponses];
+
+export type CreateFileData = {
+    body: CreateFileRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/files';
+};
+
+export type CreateFileErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateFileError = CreateFileErrors[keyof CreateFileErrors];
+
+export type CreateFileResponses = {
+    /**
+     * Stored
+     */
+    201: File;
+};
+
+export type CreateFileResponse = CreateFileResponses[keyof CreateFileResponses];
+
+export type DeleteFileData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * file_ id
+         */
+        file_id: string;
+    };
+    query?: never;
+    url: '/v1/files/{file_id}';
+};
+
+export type DeleteFileErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type DeleteFileError = DeleteFileErrors[keyof DeleteFileErrors];
+
+export type DeleteFileResponses = {
+    /**
+     * Success
+     */
+    200: Deleted;
+};
+
+export type DeleteFileResponse = DeleteFileResponses[keyof DeleteFileResponses];
 
 export type ListModelsData = {
     body?: never;

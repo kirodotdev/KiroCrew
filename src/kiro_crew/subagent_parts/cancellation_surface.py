@@ -224,7 +224,7 @@ def commit_identity_sweep_retire(
     recorded no child since it opened; it then becomes this key's COMMITTED
     teardown fence, so the cancel's store sweep inherits any concurrent
     admission. False means a child arrived (or a newer sweep owns the key) and
-    the caller must defer and release. Removes the F1 window between the final
+    the caller must defer and release. Closes the window between the final
     fenced-child check and the committed fence opening.
     """
     return self._cancellation.commit_identity_sweep_retire_inner(parent_session_key, expected)

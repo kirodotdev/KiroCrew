@@ -32,13 +32,20 @@ from kiro_crew.dashboard.chat_persistence import (
     _transfer_basis_to_worker,
     register_guarded_history_write,
 )
-from kiro_crew.dashboard.chat_runner import _run_chat, _start_next_queued_turn
+from kiro_crew.dashboard.chat_runner import (
+    _REPLAYS_COMPLETION_KEY,
+    _run_chat,
+    _start_next_queued_turn,
+    settle_drained_subagent_notices,
+)
 from kiro_crew.dashboard.chat_utils import (
+    SUBAGENT_COMPLETION_KIND,
     effective_session_key,
     reject_if_slot_under_construction,
     slot_history_key,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -509,9 +516,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         dispatch_commit = False
 
         # Decided at request time, carried by the dispatch: see ``api_chat``.
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-
-        _owner_sent = is_owner_dashboard_request(request)
+        _owner_sent = source_providers.is_host_owner_dashboard_request(request)
 
         async def _rewind_dispatch() -> None:
             await dispatch_ready.wait()
@@ -834,6 +839,18 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)
+                # A report still queued for the cut suffix is settled as a held one is: a
+                # completion, or a recovery that replays one (its debt is keyed by its text).
+                settle_drained_subagent_notices(
+                    state,
+                    slot,
+                    [
+                        entry["content"]
+                        for entry in removed_queue
+                        if entry.get("kind") == SUBAGENT_COMPLETION_KIND
+                        or entry.get(_REPLAYS_COMPLETION_KEY) is True
+                    ],
+                )
                 # ``_pending`` is edited in place for the same reason the question
                 # set is: ``drain()`` does ``slot._pending.clear()``, so a client
                 # that drains mid-boundary has already DELIVERED those rows.

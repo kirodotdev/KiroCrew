@@ -27,13 +27,23 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 @per_test_guard
 def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no driver state left by another.
+    """Start and end every test with no driver or live view state left by another.
 
     The shared supervisor keeps the data home it was first built for (and a child),
     ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, and ``stuck_windows._held``
-    the calls into each window that have not returned, all process-wide. A test that
-    never imported a module pays one dict lookup.
+    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
+    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    into each window that have not returned, all process-wide. So do the live view's
+    two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
+    the dashboard app binds to that app's senders and event loop and a watcher gives a
+    thread, and ``live_source._shared_driving``, which keeps which session drives
+    which window, when a model capture last returned an image, the key fold the routes
+    install and every hub's listener. A later test on the same worker would otherwise
+    send through an earlier test's senders, or read its model image as the macOS
+    capture consent. ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
+    latch, whose run keeps a poll thread, and ``desktop_agent.identity._lookups`` the
+    lookups a dashboard app installed; left over, a later test would read an earlier
+    test's run or slots. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -46,6 +56,7 @@ def _fresh_computer_use_driver_runtime():
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
             setup._install_thread = None
+            setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
             handler._inflight = None
@@ -55,6 +66,20 @@ def _fresh_computer_use_driver_runtime():
         if stuck_windows is not None:
             with stuck_windows._lock:
                 stuck_windows._held.clear()
+        hub_module = sys.modules.get("kiro_crew.dashboard.computer_use_live_hub")
+        if hub_module is not None:
+            hub, hub_module._hub = hub_module._hub, None
+            if hub is not None:
+                hub.close()
+        source = sys.modules.get("kiro_crew.computer_use.live_source")
+        if source is not None:
+            source._shared_driving = source.DrivingRegistry()
+        hold = sys.modules.get("kiro_crew.computer_use.desktop_agent.hold")
+        if hold is not None:
+            hold._HOLD.reset()
+        identity = sys.modules.get("kiro_crew.computer_use.desktop_agent.identity")
+        if identity is not None:
+            identity.clear_lookups()
 
     clear()
     try:
@@ -65,17 +90,47 @@ def _fresh_computer_use_driver_runtime():
 
 @per_test_guard
 def _fresh_computer_use_gateway_facts():
-    """Start and end every test with no Windows gateway fact remembered.
+    """Start and end every test with no gateway fact remembered.
 
     ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
     life of the process, so an answer a test scripted would otherwise decide the
-    allowed-apps check of a later test on the same worker.
+    allowed-apps check of a later test on the same worker. ``lifecycle_hooks._gateway``
+    says this process is a gateway, which lets the private desktop's owner start, and
+    ``private_desktop._shared`` is the owner a read made, with its offer read from an
+    earlier test's environment and home; each goes back to none, the owner stopped.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
         if module is not None:
             module.reset_gateway_facts()
+        hooks = sys.modules.get("kiro_crew.computer_use.lifecycle_hooks")
+        if hooks is not None:
+            hooks._gateway = False
+        desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
+        if desktop is not None:
+            desktop.shutdown_shared(forget=True)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_macos_keyboard_layout():
+    """Start and end every test with no keyboard layout bound or remembered.
+
+    ``macos_keyboard_layout._carbon`` keeps the Carbon handle bound on first use and
+    ``_tables`` each layout's table by input source, so a fake Carbon or a fake layout
+    one test installed would otherwise answer a later test's key press.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_keyboard_layout")
+        if module is not None:
+            module.reset()
 
     clear()
     try:

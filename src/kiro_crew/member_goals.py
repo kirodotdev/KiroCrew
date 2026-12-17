@@ -333,11 +333,11 @@ def goal_numbers(rec: dict[str, Any]) -> dict[str, int]:
 
 
 def _clean_text(raw: Any, *, max_chars: int, multiline: bool, what: str) -> str:
-    from kiro_crew.members import _strip_controls
+    from kiro_crew.members import _clean_keeping_new_emoji, external_text_requires_redaction
 
     if not isinstance(raw, str):
         raise GoalError("invalid_text", f"{what} must be text")
-    text = _strip_controls(raw, keep_newlines=multiline).strip()
+    text = _clean_keeping_new_emoji(raw, multiline, scrub_text, external_text_requires_redaction)
     if len(text) > max_chars:
         raise GoalError("too_long", f"{what} is longer than {max_chars} characters")
     try:

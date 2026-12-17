@@ -755,6 +755,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"
@@ -888,6 +889,20 @@ custom-rules:
         from anything but that constant, the selection gate raising, a refusal
         or change that reaches a session whose resolved backend is kiro, or a
         silent fall back to kiro in an LTS build.
+      - The background backend seam (background_backend.background_backend_for,
+        registered through register_background_backend_policy): an
+        edition-registered background harness, none in public builds. A build
+        may register a policy that answers which selectable backend runs its
+        kirocrew-lite background turns (memory consolidation, chat titles),
+        and that answer reaches the one selection gate as the session's
+        backend_override (H3), so it can move a Kiro CLI pick's background
+        sessions onto another harness. The maintainer accepted this seam on
+        #50586. With no policy registered every background session reaches
+        the gate exactly as before, so the kiro construction path gains
+        nothing (H13). Still FLAG the public core registering a policy, the
+        override bypassing the gate or adding a second one, the policy
+        reaching a session that is not a kirocrew-lite background session, or
+        an answer that is not a selectable backend reaching the gate.
 
   - id: memory-store-seam
     blocking: true
@@ -1260,6 +1275,8 @@ custom-rules:
     blocking: false
     file-patterns:
       - "src/kiro_crew/**/*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
     rule: |
       Defect patterns harvested from this repository's own fix history (each
       appeared as a SERIES of shipped bugs, not a one-off). Flag a changed
@@ -1275,6 +1292,12 @@ custom-rules:
         saying "denies by default" above a loader that permits). Either the
         prose or the code is wrong; both shipped as bugs here. Flag the
         contradiction itself — do not guess which side is intended.
+      - PR text that the diff contradicts: a claim in the PR description
+        (`What changed`, `Backwards compatibility`, `Not a goal`, `Tests`,
+        or "unchanged", "removes nothing", "every path", "no API change")
+        or in a comment the diff adds, in Python or TypeScript, that the
+        changed lines do not bear out. Quote the claim and the line, and
+        ask the author to fix one side.
       - A documented allowlist/denylist whose entries have no round-trip
         assertion: when a diff adds or edits such a list alongside prose
         (docstring, spec, comment) enumerating its members, expect a test
@@ -1783,6 +1806,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"
@@ -2200,3 +2224,51 @@ custom-rules:
       size; sizes below the floor a test expects to be refused; tests in
       modules that already import `_isolate_pod_host_state` once it pins the
       host size.
+  - id: a-file-size-limit-is-linux-only
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      `RLIMIT_FSIZE` fails a write partway only on Linux. macOS checks the
+      limit against the descriptor's offset (0 for a fresh `O_APPEND`
+      descriptor) and refuses the take-back `ftruncate`, so the write either
+      never fails or fails before the code under test runs.
+      `test_sel_disk_full_append.py` set the limit on every platform and
+      failed the macOS backend shard on six pull requests (#52972, fixed in
+      #53164). See "A full disk or a file-size limit, faked portably" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that calls
+        `resource.setrlimit(resource.RLIMIT_FSIZE, ...)` to make a write fail
+        on a path macOS reaches: no `sys.platform` branch sends macOS to a
+        Python-side failure instead, and the test is not skipped on macOS.
+
+      Allowed (do NOT flag): an `RLIMIT_FSIZE` branch macOS does not take, whose
+      macOS branch fails the write in Python (a patched write helper raising
+      `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
+      a call that only restores the previous limit.
+  - id: a-many-git-test-stubs-the-hook-scan
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      On macOS each sandboxed spawn costs about 0.3 s, and every git call
+      through `worktree._run_git` first runs the hook scan: three more
+      sandboxed gits. `test_crewmate_worktree.py`'s removal case asked for
+      `sandboxed_git` and kept the scan, so it made 230 spawns. It grew to
+      177 s on `Backend Tests (macOS) (7)` as the removal path grew, then ran
+      past `--timeout=180` on four pull requests and the Nightly (fixed in
+      #54182). See "Sandbox only the cases whose subject is the sandbox" and
+      "Scan only the cases whose subject is the hook scan" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that asks for the real sandbox
+        (`sandboxed_git`, or no `sandboxed_spawn_argv` stub) and runs a code
+        path with more than a few git calls, when it does not stub
+        `config_hook_disable_args_sandboxed` at every name that binds it.
+
+      Allowed (do NOT flag): the one case per module whose subject is the
+      hook scan under the sandbox (today
+      `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch`);
+      tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
+      tests that run plain git.

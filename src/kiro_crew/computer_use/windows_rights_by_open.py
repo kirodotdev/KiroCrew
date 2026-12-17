@@ -120,20 +120,28 @@ def _single_rights(rights: int) -> "list[int]":
     return [1 << bit for bit in range(32) if rights & (1 << bit)]
 
 
-def _privilege_enabled(raw: bytes, luids: "frozenset[int]") -> "bool | None":
-    """Whether a ``TOKEN_PRIVILEGES`` buffer has one of *luids* enabled; ``None`` if malformed."""
+def _privilege_entries(raw: bytes) -> "list[tuple[int, int, int]] | None":
+    """Each ``(low, high, attributes)`` in a ``TOKEN_PRIVILEGES`` buffer; ``None`` if malformed."""
     if len(raw) < _PRIVILEGE_COUNT.size:
         return None
     (count,) = _PRIVILEGE_COUNT.unpack_from(raw, 0)
     if _PRIVILEGE_COUNT.size + count * _PRIVILEGE_ENTRY.size > len(raw):
         return None
-    for index in range(count):
-        low, high, attributes = _PRIVILEGE_ENTRY.unpack_from(
-            raw, _PRIVILEGE_COUNT.size + index * _PRIVILEGE_ENTRY.size
-        )
-        if high == 0 and low in luids and attributes & _SE_PRIVILEGE_ENABLED:
-            return True
-    return False
+    return [
+        _PRIVILEGE_ENTRY.unpack_from(raw, _PRIVILEGE_COUNT.size + index * _PRIVILEGE_ENTRY.size)
+        for index in range(count)
+    ]
+
+
+def _privilege_enabled(raw: bytes, luids: "frozenset[int]") -> "bool | None":
+    """Whether a ``TOKEN_PRIVILEGES`` buffer has one of *luids* enabled; ``None`` if malformed."""
+    entries = _privilege_entries(raw)
+    if entries is None:
+        return None
+    return any(
+        high == 0 and low in luids and attributes & _SE_PRIVILEGE_ENABLED
+        for low, high, attributes in entries
+    )
 
 
 def _backup_or_restore_enabled() -> "bool | None":
@@ -141,6 +149,27 @@ def _backup_or_restore_enabled() -> "bool | None":
 
     ``None`` off Windows and when the token's privileges cannot be read. Never raises.
     """
+    raw = _token_privileges()
+    return None if raw is None else _privilege_enabled(raw, _BACKUP_AND_RESTORE_PRIVILEGES)
+
+
+def held_privileges() -> "frozenset[int] | None":
+    """The LUID of every privilege this process's token holds, enabled or not.
+
+    Only LUIDs with a high part of 0 are listed, as Windows fixes every privilege's. A
+    process may enable any privilege its own token holds, so holding one is what counts for
+    what this account could do. ``None`` off Windows and when the token's privileges cannot
+    be read. Never raises.
+    """
+    raw = _token_privileges()
+    entries = None if raw is None else _privilege_entries(raw)
+    if entries is None:
+        return None
+    return frozenset(low for low, high, _attributes in entries if high == 0)
+
+
+def _token_privileges() -> "bytes | None":
+    """This process's ``TokenPrivileges`` buffer; ``None`` off Windows or unread. Never raises."""
     if not platform_compat.IS_WINDOWS:
         return None
     try:
@@ -181,7 +210,7 @@ def _backup_or_restore_enabled() -> "bool | None":
                 token, _TOKEN_PRIVILEGES_CLASS, buffer, needed.value, ctypes.byref(needed)
             ):
                 return None
-            return _privilege_enabled(buffer.raw, _BACKUP_AND_RESTORE_PRIVILEGES)
+            return buffer.raw
         finally:
             kernel32.CloseHandle(token)
     except Exception:  # noqa: BLE001 - an unread privilege list leaves the answer unknown
@@ -286,4 +315,4 @@ def rights_granted_by_open(path: str, rights: int) -> "bool | None":
         return None
 
 
-__all__ = ["rights_granted_by_open"]
+__all__ = ["held_privileges", "rights_granted_by_open"]

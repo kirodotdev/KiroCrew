@@ -194,6 +194,7 @@ jobs:
               - "src/kiro_crew/sandbox_staging.py"
               - "src/kiro_crew/sandbox_workspace.py"
               - "src/kiro_crew/sandbox_argv.py"
+              - "src/kiro_crew/sandbox_artifact_sweep.py"
               - "src/kiro_crew/sandbox_delegation.py"
               - "src/kiro_crew/sandbox_probe.py"
               - "src/kiro_crew/sandbox_unavailable.py"

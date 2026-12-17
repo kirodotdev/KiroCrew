@@ -16,7 +16,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
-``_model_pick_lock``, ``_model_withheld``,
+``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
@@ -352,6 +352,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: ``parent`` -- ``_created_by`` alone is restored for authorization, never
     #: promoted to lineage.
     self._lineage_minted = False
+    #: The slot key of the open tab the host owner's ``POST /api/chat/slots`` named as
+    #: this tab's ``parent``, or "". Set once at mint and never rewritten. DISPLAY ONLY:
+    #: the sidebar's lineage join nests the row under it, and nothing that decides
+    #: reach, approvals, lineage or turn attribution reads it, so the parent's agent
+    #: gains no right over this tab. Kept apart from ``_created_by`` for that reason.
+    self._nest_parent = ""
+    #: True only when THIS gateway process set ``_nest_parent`` at mint, the role
+    #: ``_lineage_minted`` plays for ``_created_by``. Never persisted or restored: a
+    #: ``nest_parent`` read back from an agent-editable metadata line is a claim, and
+    #: the join nests nothing on a claim.
+    self._nest_minted = False
     #: True once the slot's own creator sent it a message through session-control
     #: in THIS process. With ``_lineage_minted`` it is the live witness that a
     #: crewmate's worker report may wake its creator

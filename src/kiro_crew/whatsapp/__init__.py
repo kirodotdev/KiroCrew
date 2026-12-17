@@ -5,7 +5,8 @@ The channel pairs as a *linked device* on the operator's own WhatsApp account
 once, and the session persists in a local database. Inbound and outbound ride
 the shared ``kiro_crew.messaging`` pipeline; the protocol layer is `neonize
 <https://github.com/krypton-byte/neonize>`_ (Apache-2.0 Python bindings to
-whatsmeow), an optional dependency installed with ``kirocrew[whatsapp]``.
+whatsmeow), the optional ``whatsapp`` extra's dependency, installed by its own
+name.
 
 Because the agent sends *as the operator*, two properties are load-bearing:
 

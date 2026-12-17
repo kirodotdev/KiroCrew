@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -94,7 +95,10 @@ def _make_id() -> str:
 # Scrubbed from CALLER content only, and deliberately NOT added to
 # ``context._STRUCTURAL_MARKER_RES``: ``ContextBuilder.build_message`` neutralizes
 # the whole turn with that global set, so a global entry would strip the fences
-# added below and collapse the separation it is meant to create.
+# added below and collapse the separation it is meant to create. Matched on the raw
+# text, then on the markers module's normalized view, which folds the characters
+# ``build_message`` later turns into hyphens, so a look-alike cannot become a
+# genuine fence there.
 #
 # A match starts only at the first dash of a run (``(?<!-)``). Any match that
 # starts inside a run is the tail of the one that starts at the run's first
@@ -120,6 +124,9 @@ def _scrub_caller_fences(text: str) -> str:
     """Remove this module's own framing fences and role labels from caller content."""
     for pattern in _CALLER_FENCE_RES:
         text = pattern.sub(_FENCE_NEUTRALIZED, text)
+    for pattern in _CALLER_FENCE_RES:
+        spans = _marker_spans(text, (pattern,), drop_controls=True)
+        text = _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
     spans = _marker_spans(text, _CALLER_ROLE_LABEL_RES, drop_controls=True)
     return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
 
@@ -393,7 +400,20 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "no user message found", "type": "invalid_request_error"}},
             status=400,
         )
-    if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
+    encoded = _utf8_or_none(prompt)
+    if encoded is None:
+        return web.json_response(
+            {
+                "error": {
+                    "message": "prompt must be valid Unicode text",
+                    "type": "invalid_request_error",
+                    "code": "content_not_encodable",
+                },
+                "code": "content_not_encodable",
+            },
+            status=400,
+        )
+    if len(encoded) > _MAX_PROMPT_BYTES:
         return web.json_response(
             {"error": {"message": "prompt too large", "type": "invalid_request_error"}},
             status=413,
@@ -653,11 +673,13 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         slot._dashboard_card_exempt = True
 
     # App-Kit ownership enforcement — mirror chat_handlers.api_chat
-    # Non-app callers (dashboard, CLI) have no app identity and legitimately
-    # skip this check — they access all slots, same as /api/chat. This is
-    # safe because mixed_internal_paths already gates access via X-Internal-Secret.
+    # Non-app callers (dashboard, CLI) have no app identity and skip this check,
+    # as on /api/chat. mixed_internal_paths admits an X-Internal-Secret caller and
+    # a dashboard session alike; the per-slot checkpoint decides the session
+    # first (slot_ownership.PERSON_CHECKPOINT_ROUTES): only the owner or an
+    # admitted teammate reaches this handler.
     # Note: app_middleware only runs for app-scoped paths; for mixed_internal_paths
-    # callers (dashboard, CLI, curl), request["app"] is unset — treat as non-app.
+    # callers (dashboard, CLI, curl), request["app"] is "" or unset — treat as non-app.
     request_app = request.get("app", "") or ""
     is_dashboard_caller = request_app == ""
     if not is_dashboard_caller:

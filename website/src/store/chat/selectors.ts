@@ -202,11 +202,13 @@ export const selectActiveSlotProject = (state: RootState): string | undefined =>
  * a stop in flight, an optimistic local turn, a running subagent, or a queued
  * message the runner is about to pick up itself.
  *
- * Computed locally on purpose: `messages`, `slotRunning`, `slotStopping` and the
- * queue are all already in this store, so no server field is needed to decide
- * what to SHOW. The server re-checks under the slot lock when the button is
- * actually pressed — this view is a lagging WS snapshot, so it cannot be the
- * authority for dispatching a turn.
+ * Computed locally: `messages`, `slotRunning`, `slotStopping` and the queue are
+ * all already in this store. One case needs the server: when the loaded rows hold
+ * no floor (a long turn's tool rows fill them), the slot row's `has_conversation`
+ * decides, since the server's guard reads rows this tab has not loaded. The
+ * server re-checks under the slot lock when the button is actually pressed —
+ * this view is a lagging WS snapshot, so it cannot be the authority for
+ * dispatching a turn.
  *
  * An empty transcript returns false, which keeps a brand-new chat's send button
  * disabled exactly as it is today.
@@ -271,7 +273,10 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       return true
     }
   }
-  return false
+  // The loaded rows hold no floor: a long turn's tool rows can fill every row
+  // this tab loaded, or the server's whole window. The server's own guard has
+  // seen more of the transcript, so its answer decides.
+  return dashSlot?.has_conversation === true
 }
 
 /** First whitespace-separated token by PYTHON's splitting rule, or undefined

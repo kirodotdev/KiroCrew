@@ -186,15 +186,38 @@ def _argv_tokens(cmdline: bytes) -> list[bytes]:
 
 
 # The CPython executable, as ``sandbox.namespace_argv`` spells it in argv0 of the
-# launcher it builds: ``sys.executable``, so whatever interpreter the GATEWAY itself
-# runs under -- ``python``, ``python3`` or ``python3.<minor>``. Matched as a PREFIX of
-# the lowercased basename because the minor version is open-ended, and the direction of
-# that looseness is the safe one: it cannot admit a command line on its own, since the
-# launcher flags and the generated script name still have to be in their exact
-# positions, and a host whose interpreter is named something else entirely (a renamed or
-# embedded build) costs a MISSED reclaim rather than a signal to a process Crew never
-# spawned.
+# launcher it builds: ``supervised_tree.running_interpreter_path()``, the program the
+# GATEWAY itself runs by its own path on Linux (``python3.<minor>`` for a CPython
+# install) and ``sys.executable`` elsewhere (``python``, ``python3`` or
+# ``python3.<minor>``). Matched as a PREFIX of the lowercased basename because the
+# minor version is open-ended, and the direction of that looseness is the safe one: it
+# cannot admit a command line on its own, since the launcher flags and the generated
+# script name still have to be in their exact positions, and a host whose interpreter
+# is named something else entirely (a renamed or embedded build) costs a MISSED reclaim
+# rather than a signal to a process Crew never spawned. The one other spelling, once
+# that path names another file, is :func:`_names_a_running_program_by_pid`.
 _LAUNCHER_INTERPRETER_NAME_PREFIX = b"python"
+
+#: Around the pid in ``/proc/<pid>/exe``, the gateway's own program as
+#: ``supervised_tree.running_interpreter_path()`` names it once the path the kernel gives
+#: for it names another file (the runtime was replaced while the gateway runs).
+_RUNNING_PROGRAM_BY_PID = (b"/proc/", b"/exe")
+
+
+def _names_a_running_program_by_pid(token: bytes) -> bool:
+    """Whether *token* is exactly ``/proc/<pid>/exe``, the launcher's other ``argv[0]``.
+
+    Its basename is ``exe``, which names no interpreter, so the whole token is matched,
+    in the one spelling the writer produces (``str(os.getpid())``): ``/proc/``, decimal
+    digits with no leading zero, ``/exe``. ``/proc/self/exe``, another ``/proc`` entry, a
+    longer or relative path and a ``proc`` folder anywhere else all fail. It names a
+    program only; the launcher flags and the generated script still decide.
+    """
+    head, tail = _RUNNING_PROGRAM_BY_PID
+    if not token.startswith(head) or not token.endswith(tail):
+        return False
+    pid = token[len(head) : len(token) - len(tail)]
+    return pid.isdigit() and not pid.startswith(b"0")
 
 
 def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
@@ -229,7 +252,8 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     process out of a KILL path:
 
     * ``argv[0]``'s basename is a CPython spelling
-      (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`);
+      (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`), or ``argv[0]`` is exactly
+      ``/proc/<pid>/exe`` (:func:`_names_a_running_program_by_pid`);
     * the launcher's interpreter flags occupy the next positions EXACTLY, in order;
     * that token's basename carries the prefix AND the suffix ``sandbox_argv.py`` generates
       its launcher tempfile with -- the suffix because the ``.sb`` seatbelt profile is
@@ -279,7 +303,10 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     """
     if len(tokens) < 3:
         return None
-    if not _basename_of(tokens[0]).lower().startswith(_LAUNCHER_INTERPRETER_NAME_PREFIX):
+    if not (
+        _basename_of(tokens[0]).lower().startswith(_LAUNCHER_INTERPRETER_NAME_PREFIX)
+        or _names_a_running_program_by_pid(tokens[0])
+    ):
         return None
     try:
         flags, script_prefix, script_suffix = _namespace_launcher_shape()

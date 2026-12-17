@@ -18,6 +18,7 @@ const http = require("http");
 const { hostOwnsAppWindows } = require("../app-window-host-rules");
 const { sessionCookieHeader } = require("../mochi-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
+const { createIdleTicks } = require("../idle-ticks");
 const {
   hostsDashboard: sharedHostsDashboard,
   openDashboardSession: sharedOpenDashboardSession,
@@ -47,6 +48,7 @@ const {
   closePetWindow,
   petWindowCount,
   rearmBlankedCompanionWindows,
+  setOverlayContentProtection,
   setOverlayLogger,
   setOverlayTarget,
   registerOverlayIpc,
@@ -56,7 +58,10 @@ const { seedHostDisplayMemory } = require("./displayHandOff");
 
 const APP_NAME = "crew-companion";
 
-/** Reconcile cadence. Fast enough that Enable feels immediate, cheap on loopback. */
+/**
+ * Reconcile cadence. Fast enough that Enable feels immediate; a settled stand-down
+ * (off, released or absent, no window open) leaves ticks out (../idle-ticks.js).
+ */
 const TICK_MS = 5_000
 
 let backendUrl = "";
@@ -76,6 +81,7 @@ let fetchGatewayAuth = null;
 let log = () => {};
 let timer = null;
 let reconciling = false;
+let idleTicks = createIdleTicks(() => false);
 // Latched true by suspendCrewCompanion() while an update install is stopping the
 // gateway and quitting. The reconcile loop treats a gateway it cannot reach as
 // "unknown" and LEAVES every window as-is, so without this latch the overlay
@@ -197,7 +203,10 @@ let surfaceApp = {};
  * ``released`` means the row is no longer this built-in's (see below): the windows
  * close as for ``disabled``, whatever the row's enabled flag says.
  *
- * @returns {Promise<"enabled"|"disabled"|"released"|"unauthorized"|"unknown">}
+ * ``absent`` means the gateway answered and lists no companion row: the windows
+ * stay as they are, as for ``unknown``, but the answer is a real one.
+ *
+ * @returns {Promise<"enabled"|"disabled"|"released"|"absent"|"unauthorized"|"unknown">}
  */
 function probeEnabled(auth) {
   const { value, viaCookie } = auth || NO_AUTH;
@@ -227,12 +236,13 @@ function probeEnabled(auth) {
         if (res.statusCode !== 200) return resolve("unknown");
         try {
           const parsed = JSON.parse(body);
-          const rows = Array.isArray(parsed) ? parsed : parsed.apps || [];
+          const rows = Array.isArray(parsed) ? parsed : parsed.apps;
+          // A response shape we did not expect is no answer at all.
+          if (!Array.isArray(rows)) return resolve("unknown");
           const row = rows.find((a) => a && a.name === APP_NAME);
           // ABSENT is not DISABLED: an older gateway that does not ship this
-          // builtin, or a response shape we did not expect, must not be read as
-          // an instruction to tear the windows down.
-          if (!row) return resolve("unknown");
+          // builtin must not be read as an instruction to tear the windows down.
+          if (!row) return resolve("absent");
           // A row the gateway no longer runs as this built-in (an adopted copy is a
           // registry app) is drawn by the desktop window host from that app's own
           // manifest, so these windows would be a second avatar and a second
@@ -280,6 +290,12 @@ function openDashboardSession(slotKey) {
   );
 }
 
+/**
+ * One reconcile tick.
+ *
+ * @returns {Promise<boolean|undefined>} true when the gateway answered that the
+ *   built-in is off, released or absent and no companion window is open.
+ */
 async function reconcileOnce() {
   if (suspended) return;
   if (reconciling) return;
@@ -316,6 +332,7 @@ async function reconcileOnce() {
     // resume here and reopen the overlay we just closed for the update quit.
     if (suspended) return;
     if (state === "unknown") return; // leave every window exactly as it is
+    if (state === "absent") return petWindowCount() === 0; // the same, but answered
     if (state === "disabled" || state === "released") {
       if (petWindowCount() > 0) {
         closePanelWindow();
@@ -325,7 +342,7 @@ async function reconcileOnce() {
           ? "crew-companion: the app's own copy is installed; built-in overlays closed"
           : "crew-companion: disabled, overlays closed");
       }
-      return;
+      return true;
     }
     if (petWindowCount() === 0) {
       openPetWindow();
@@ -347,14 +364,20 @@ async function reconcileOnce() {
   }
 }
 
+async function settleTick() {
+  idleTicks.record(Boolean(await reconcileOnce()));
+}
+
 /**
  * Start following the app's enabled state.
  *
  * @param {{backendUrl: string,
  *   fetchGatewayAuth?: () => Promise<{value: string, viaCookie?: boolean}>,
  *   glog: (m: string) => void,
- *   getDashboardWindow?: () => (object | null)}} deps
- *   `fetchGatewayAuth` is the full credential chain main.js passes.
+ *   getDashboardWindow?: () => (object | null),
+ *   userActive?: () => boolean}} deps
+ *   `fetchGatewayAuth` is the full credential chain main.js passes; `userActive`
+ *   is true while one of the shell's windows is focused.
  */
 function initCrewCompanion(deps) {
   suspended = false;
@@ -366,6 +389,7 @@ function initCrewCompanion(deps) {
   }
   reportedNoCredential = false;
   log = (deps && deps.glog) || (() => {});
+  idleTicks = createIdleTicks((deps && deps.userActive) || (() => false));
   getDashboardWindow = (deps && deps.getDashboardWindow) || null;
   surfaceApp = (deps && deps.surfaceApp) || {};
   // Before main.js starts the window host, which reads its display memory once, on
@@ -452,13 +476,15 @@ function initCrewCompanion(deps) {
 
 
   if (timer) clearInterval(timer);
-  timer = setInterval(() => void reconcileOnce(), TICK_MS);
+  timer = setInterval(() => {
+    if (!idleTicks.skip()) void settleTick();
+  }, TICK_MS);
   // A background poll must never be the reason a process cannot exit. Electron's
   // main process is kept alive by the app itself, so this timer has no business
   // holding the event loop open — and an un-unref'd one turns any early return
   // that skips shutdown into a process that hangs forever instead of exiting.
   timer.unref?.();
-  void reconcileOnce();
+  void settleTick();
 }
 
 function shutdownCrewCompanion() {
@@ -502,7 +528,7 @@ function resumeCrewCompanion() {
   if (!suspended) return;
   suspended = false;
   log("crew-companion: update install did not proceed — resuming");
-  void reconcileOnce();
+  void settleTick();
 }
 
 module.exports = {
@@ -510,6 +536,8 @@ module.exports = {
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  // The desktop app's pet content-protection setting (pet-content-protection.js).
+  setCrewCompanionContentProtection: setOverlayContentProtection,
   // Exported for tests: they drive the tick directly rather than waiting 5s.
   reconcileOnce,
   probeEnabled,

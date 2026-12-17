@@ -5,7 +5,8 @@ gateway serves it:
 
 * ``x-crew-status: available``. An operation without it is planned.
 * ``x-crew-available-to``: the callers the gateway serves it to, ``owner`` alone or the
-  list ``owner``, ``app``.
+  list ``owner``, ``app``; ``embed`` alone on the route that takes only the embed
+  credential.
 
 These tests hold both marks equal to the gateway: the routes a default startup
 registers under the Crew API's contract (``crew_api_errors.is_crew_api_path``), and for
@@ -39,6 +40,7 @@ STATUSES = frozenset({AVAILABLE, "planned"})
 OWNER = frozenset({"owner"})
 OWNER_AND_APP = frozenset({"owner", "app"})
 APP = frozenset({"app"})
+EMBED = frozenset({"embed"})
 _METHODS = frozenset({"get", "put", "post", "delete", "patch", "head", "options", "trace"})
 
 Route = tuple[str, str]
@@ -75,8 +77,14 @@ def _callers_served(
 
     *owner_only* holds the Public path patterns behind the owner gate and
     *app_served* the routes an app credential reaches. An Owner route serves the
-    owner alone. ``None`` when no list names the route.
+    owner alone, and a route that trades an app's secret for a token
+    (``crew_api_auth.SECRET_EXCHANGE_ROUTES``) the app alone. ``None`` when no list
+    names the route.
     """
+    if route in crew_api_auth.SECRET_EXCHANGE_ROUTES:
+        return APP
+    if route in crew_api_auth.EMBED_ROUTES:
+        return EMBED
     if route in app_served:
         # A route whose entitlement only an installed App's grant holds has no owner
         # caller: its handler answers a first-party session 404.

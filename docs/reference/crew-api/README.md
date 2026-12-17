@@ -20,7 +20,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
 | [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner and apps | preview |
 | [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
-| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Planned | stable |
+| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Available now: owner and apps | preview |
 | [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner and apps | preview |
 | [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner and apps | preview |
 | [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner and apps | preview |
@@ -33,13 +33,15 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/events`](public-events.md#get-v1crewevents) | In-instance event stream (conversation stream or instance stream) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals`](public-approvals.md#get-v1crewapprovals) | List approvals (read only) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner and apps | preview |
-| [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Planned | stable |
+| [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Available now: the embed page only | preview |
 | [`GET /v1/crew/bots`](public-bots.md#get-v1crewbots) | List Bots and their status | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Planned | stable |
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
+| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
@@ -49,23 +51,54 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/github/commands/{command_id}`](public-crew.md#post-v1crewgithubcommandscommand_id) | Run an approved gh command for an installed App | Available now: apps only | preview |
-| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Planned | preview |
+| [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Available now: owner and apps | preview |
 | [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
 | [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |
 | [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |
 | [`DELETE /v1/crew/schedules/{schedule_id}`](public-schedules.md#delete-v1crewschedulesschedule_id) | Delete a schedule | Planned | stable |
 | [`POST /v1/crew/schedules/{schedule_id}/run`](public-schedules.md#post-v1crewschedulesschedule_idrun) | Trigger once now | Planned | stable |
-| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Planned | stable |
-| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Planned | stable |
-| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Planned | stable |
-| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Planned | stable |
+| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Available now: owner and apps | preview |
+| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Available now: owner and apps | preview |
 | [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Planned | stable |
-| [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Planned | stable |
+| [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Available now: owner and apps | preview |
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
-| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Planned | stable |
+| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
+| [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
+| [`GET /v1/crew/channels`](public-channels.md#get-v1crewchannels) | List channels | Planned | stable |
+| [`POST /v1/crew/channels`](public-channels.md#post-v1crewchannels) | Create a channel | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}`](public-channels.md#get-v1crewchannelschannel_id) | Read a channel | Planned | stable |
+| [`PATCH /v1/crew/channels/{channel_id}`](public-channels.md#patch-v1crewchannelschannel_id) | Change a channel's name, purpose, rules or memo | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/close`](public-channels.md#post-v1crewchannelschannel_idclose) | Close a channel | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/members`](public-channels.md#get-v1crewchannelschannel_idmembers) | List a channel's members | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members`](public-channels.md#post-v1crewchannelschannel_idmembers) | Add a member | Planned | stable |
+| [`PATCH /v1/crew/channels/{channel_id}/members/{member_id}`](public-channels.md#patch-v1crewchannelschannel_idmembersmember_id) | Change a member's role, admin mark or wake setting | Planned | stable |
+| [`DELETE /v1/crew/channels/{channel_id}/members/{member_id}`](public-channels.md#delete-v1crewchannelschannel_idmembersmember_id) | Remove a member, or leave | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members/{member_id}/read`](public-channels.md#post-v1crewchannelschannel_idmembersmember_idread) | Record how far a member has read | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/messages`](public-channels.md#get-v1crewchannelschannel_idmessages) | Read messages after a cursor | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/messages`](public-channels.md#post-v1crewchannelschannel_idmessages) | Post a message | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/messages/{message_id}`](public-channels.md#get-v1crewchannelschannel_idmessagesmessage_id) | Read one message in full | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/messages/{message_id}/reactions`](public-channels.md#post-v1crewchannelschannel_idmessagesmessage_idreactions) | Add a reaction | Planned | stable |
+| [`DELETE /v1/crew/channels/{channel_id}/messages/{message_id}/reactions/{emoji}`](public-channels.md#delete-v1crewchannelschannel_idmessagesmessage_idreactionsemoji) | Remove one's own reaction | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/events`](public-channels.md#get-v1crewchannelschannel_idevents) | A channel's event stream | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/pause`](public-channels.md#post-v1crewchannelschannel_idpause) | Pause a channel | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members/{member_id}/pause`](public-channels.md#post-v1crewchannelschannel_idmembersmember_idpause) | Pause one Bot in a channel | Planned | stable |
+| [`GET /v1/crew/boards`](public-work.md#get-v1crewboards) | List boards | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}`](public-work.md#get-v1crewboardsboard_id) | Read a board | Planned | stable |
+| [`PATCH /v1/crew/boards/{board_id}`](public-work.md#patch-v1crewboardsboard_id) | Change a board's goal | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/items`](public-work.md#get-v1crewboardsboard_iditems) | List a board's items | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items`](public-work.md#post-v1crewboardsboard_iditems) | Create an item | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/items/{item_id}`](public-work.md#get-v1crewboardsboard_iditemsitem_id) | Read an item and its history | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/bind`](public-work.md#post-v1crewboardsboard_iditemsitem_idbind) | Hand an item to a worker | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/reports`](public-work.md#post-v1crewboardsboard_iditemsitem_idreports) | A worker's report | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/decision`](public-work.md#post-v1crewboardsboard_iditemsitem_iddecision) | The lead's next instruction | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/verdict`](public-work.md#post-v1crewboardsboard_iditemsitem_idverdict) | Record a check's result | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/close`](public-work.md#post-v1crewboardsboard_iditemsitem_idclose) | Close an item | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/events`](public-work.md#get-v1crewboardsboard_idevents) | A board's event stream | Planned | stable |
 
 ## Owner endpoints
 
@@ -74,7 +107,15 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore`](owner-bots.md#post-v1crewownerbotssluggoalsitemsgoal_idrestore) | Put back the goal removed last (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}/goals/key-results`](owner-bots.md#put-v1crewownerbotssluggoalskey-results) | Replace a Bot's key results (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}`](owner-bots.md#delete-v1crewownerbotssluggoalskey-resultskr_id) | Remove one of a Bot's key results (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore`](owner-bots.md#post-v1crewownerbotssluggoalskey-resultskr_idrestore) | Put back the key result removed last (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
+| [`POST /v1/crew/owner/grants`](owner-grants.md#post-v1crewownergrants) | Make an entry grant for an app on another machine | Available now: owner only | preview |
 | [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
 | [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Available now: owner only | stable |
@@ -85,9 +126,19 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/artifacts/{artifact_id}/comments`](owner-artifacts.md#get-v1crewownerartifactsartifact_idcomments) | An artifact's comments (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/connectors`](owner-connectors.md#get-v1crewownerconnectors) | List consented connectors | Planned | stable |
 | [`GET /v1/crew/owner/connectors/{client_id}`](owner-connectors.md#get-v1crewownerconnectorsclient_id) | Read a connector's manifest and hash | Planned | stable |
 | [`GET /v1/crew/owner/bundles`](owner-bundles.md#get-v1crewownerbundles) | List capability bundles that came from apps | Planned | stable |
 | [`GET /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#get-v1crewownerbundlesbundle_id) | Read one capability bundle | Planned | stable |
 | [`PATCH /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#patch-v1crewownerbundlesbundle_id) | Change a capability bundle's settings | Planned | stable |
 | [`DELETE /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#delete-v1crewownerbundlesbundle_id) | Remove a capability bundle from this crew | Planned | stable |
+| [`POST /v1/crew/owner/channels/pause-all`](owner-channels.md#post-v1crewownerchannelspause-all) | Pause every channel | Planned | stable |
+| [`POST /v1/crew/owner/channels/{channel_id}/resume`](owner-channels.md#post-v1crewownerchannelschannel_idresume) | Resume a channel | Planned | stable |
+| [`POST /v1/crew/owner/channels/{channel_id}/members/{member_id}/resume`](owner-channels.md#post-v1crewownerchannelschannel_idmembersmember_idresume) | Resume one Bot in a channel | Planned | stable |
+| [`PATCH /v1/crew/owner/channels/{channel_id}/members/{member_id}/budget`](owner-channels.md#patch-v1crewownerchannelschannel_idmembersmember_idbudget) | Set a Bot's budget in a channel | Planned | stable |
+| [`GET /v1/crew/owner/channel-invitations`](owner-channels.md#get-v1crewownerchannel-invitations) | Invitations for the owner's Bots | Planned | stable |
+| [`POST /v1/crew/owner/channel-invitations/{invitation_id}/decision`](owner-channels.md#post-v1crewownerchannel-invitationsinvitation_iddecision) | Accept or decline an invitation | Planned | stable |
+| [`POST /v1/crew/owner/boards/{board_id}/items/{item_id}/steer`](owner-work.md#post-v1crewownerboardsboard_iditemsitem_idsteer) | Tell a worker something | Planned | stable |

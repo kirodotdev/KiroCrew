@@ -16,6 +16,7 @@ import InfoTip from '../components/InfoTip'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { formatCost } from '../utils/formatCost'
+import { shlexQuote } from '../utils/posixQuote'
 
 import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
@@ -172,7 +173,11 @@ export default function ArtifactDeployPage() {
   const [npRole, setNpRole] = useState('')
   const [npCreate, setNpCreate] = useState(false)
 
-  const cfgQ = useQuery<{ cloudDeploymentEnabled?: boolean; reaperInstallScript?: string }>({
+  const cfgQ = useQuery<{
+    cloudDeploymentEnabled?: boolean
+    cloudDeploymentDisabledReason?: string
+    reaperInstallScript?: string
+  }>({
     queryKey: ['deploy-web', 'config'],
     queryFn: () => jget('/config'),
   })
@@ -428,7 +433,9 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.cloud_deployment_disabled')}
           </CardTitle>
           <p style={{ fontSize: 13, color: 'var(--muted)', margin: 0 }}>
-            {i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
+            {deployCfg?.cloudDeploymentDisabledReason === 'native_windows'
+              ? i18nT('pages.artifactDeployPage.cloud_deployment_disabled_windows_detail')
+              : i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
           </p>
         </Card>
       )}
@@ -513,7 +520,10 @@ export default function ArtifactDeployPage() {
               <b>{i18nT('pages.artifactDeployPage.4_optional_install_auto_cleanup')}</b>
               <div>{i18nT('pages.artifactDeployPage.auto_cleanup_explainer')}</div>
               <div style={{ marginTop: 6 }}>
-                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile || '<profile>'} --region ${npRegion || 'us-west-2'}`} />
+                {/* The script path arrives already shlex-quoted from the gateway; the
+                    profile and region are quoted here the same way, so a value with a
+                    space or `;` stays one argument when the line is pasted. */}
+                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile ? shlexQuote(defaultProfile) : '<profile>'} --region ${shlexQuote(npRegion.trim() || 'us-west-2')}`} />
               </div>
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>

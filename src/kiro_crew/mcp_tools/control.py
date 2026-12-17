@@ -58,7 +58,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
-from kiro_crew.session_surface import has_dashboard_surface
+from kiro_crew.session_surface import has_dashboard_surface, is_task_review_session_key
 from kiro_crew.validation import (
     ASK_QUESTION_SCHEMA,
     ASK_WAIT_SLICE_SECS,
@@ -265,7 +265,9 @@ class _WaitStep(DeferredTool):
             # read from a reply that named this wait, so it cannot describe
             # someone else's sleep.
             return self._finish(
-                ended_early=True, ended_by=str(reply.get("end_wait_by") or "")[:128]
+                ended_early=True,
+                ended_by=str(reply.get("end_wait_by") or "")[:128],
+                queued=reply.get("end_wait_reason") == "queued",
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -306,7 +308,14 @@ class _WaitStep(DeferredTool):
             outcome="success",
         )
 
-    def _finish(self, *, ended_early: bool, ended_by: str, process_exited: bool = False) -> str:
+    def _finish(
+        self,
+        *,
+        ended_early: bool,
+        ended_by: str,
+        process_exited: bool = False,
+        queued: bool = False,
+    ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
         waited = max(0.0, mcp_core.time.monotonic() - self.started)
@@ -320,6 +329,12 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
+            )
+        if ended_early and queued:
+            return (
+                f"Wait ended early after {elapsed}: a message is queued for this session. "
+                "It reaches you only after this turn ends, so end the turn instead of "
+                f"waiting again. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -464,8 +479,10 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # user's authority. When no card can be shown the tool says so in its result
     # and the agent asks in plain text instead.
     sk, _ = mcp_core.require_strict_session_key("ask_question")
-    # Dashboard-born sessions only: a surfaced channel session is steered by its channel's members, not the owner.
-    if not sk or not sk.startswith("dashboard:") or not has_dashboard_surface(sk):
+    # Sessions the owner steers only: a dashboard-born chat, or a Task Runner result chat, whose
+    # tab the dashboard checks. A surfaced channel session is steered by its channel's members.
+    dashboard_born = bool(sk) and sk.startswith("dashboard:") and has_dashboard_surface(sk)
+    if not (dashboard_born or (sk and is_task_review_session_key(sk))):
         return (
             "ask_question only works from a dashboard chat session with its tab "
             "open. Ask in plain text instead, or end your turn with an "

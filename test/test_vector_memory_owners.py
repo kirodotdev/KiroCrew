@@ -52,6 +52,8 @@ FACADE_DIR = Path(vm.__file__).resolve().parent
 #: owner module -> the members the class binds from it, frozen at the split.
 BOUND_MEMBERS = {
     f"{RUNTIME_PACKAGE}.bulk_ingest": "import_memory migrate_from_markdown promote_episodic_patterns",
+    f"{RUNTIME_PACKAGE}.consolidation_relevance": """advance_consolidation_rotation
+        consolidation_rotation_cursor score_consolidation_rows""",
     f"{RUNTIME_PACKAGE}.derived_state": """_embedding_config_guard _embedding_current
         _embedding_token _invalidate_episodic_scoring _invalidate_semantic_scoring
         _sqlite_data_version invalidate_semantic_content""",
@@ -66,7 +68,7 @@ BOUND_MEMBERS = {
         get_episodic_list list_by_facets memory_stats""",
     "kiro_crew.vector_memory_lifecycle": """_apply_migration _crew_stamps_missing
         _init_database _release_store_use_lock _restrict_memory_files _schema_steps
-        _secret_bearing_files _stamp_crew_lineage close init""",
+        _secret_bearing_files _stamp_crew_lineage close init reopen_if_wal_unlinked""",
     "kiro_crew.vector_memory_member": """_append_history _read_editable_history_for_day
         _write_history append_history apply_consolidation consolidation_receipt
         read_editable_history read_history_entries rebuild_memory_index replace_today_history

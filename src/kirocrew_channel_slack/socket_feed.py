@@ -1,0 +1,684 @@
+"""Real Slack inbound: Socket Mode envelopes -> a durable journal -> :class:`Inbox`.
+
+Socket Mode has no read position, so this module makes one. Each envelope Slack
+pushes is turned into one update row with the next sequence number, appended to
+a journal file and fsynced, and only THEN acked to Slack. The inbox reads rows
+by sequence number exactly as it reads the fake Slack's ``events.poll``.
+
+* ``kill -9`` before the ack: Slack retries the envelope; the row key (channel
+  and message ``ts``) is already in the journal, so the retry is dropped.
+* ``kill -9`` while no socket is open: on every ``hello`` (each connect and
+  reconnect) the feed reads ``conversations.history`` after the newest ``ts`` it
+  holds for each conversation it has seen, through the same key check, so a gap
+  is filled and nothing is doubled.
+
+Mentions arrive twice (``message.*`` and ``app_mention``) with the same channel
+and ``ts``, so the key check also keeps them single.
+
+The Socket Mode client is the official ``slack_sdk`` one (``builtin`` transport,
+no extra dependency); its listeners run on its own threads, hence the lock.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from pathlib import Path
+from typing import IO, Any
+
+from slack_sdk.errors import SlackApiError
+from slack_sdk.socket_mode import SocketModeClient
+from slack_sdk.socket_mode.client import BaseSocketModeClient
+from slack_sdk.socket_mode.request import SocketModeRequest
+from slack_sdk.socket_mode.response import SocketModeResponse
+from slack_sdk.web import WebClient
+
+from kirocrew_channel_slack.files import file_rows
+from kirocrew_channel_slack.owner import open_state, read_state
+
+#: Message subtypes that are a person (or bot) saying something new. Edits,
+#: deletes, joins and the like are not delivered.
+_SAID = frozenset({"", "thread_broadcast", "file_share", "bot_message", "me_message"})
+#: Agent-session events (the app's ``agent_view``); the same names as the built-in
+#: Slack's ``slack/agent_sessions/session_events.py``.
+EVENT_STOPPED = "agent_session_stopped"
+EVENT_TITLE = "agent_session_title_changed"
+#: Journal rows kept after a compaction, for the key check and the backfill marks.
+KEEP_ROWS = 5_000
+#: Compact once the journal holds this many rows.
+COMPACT_AT = 10_000
+#: Backfill reads at most this many messages per conversation per connect.
+# shortcut: a gap longer than this is held, not filled: nothing is taken, so the
+# mark does not move and nothing is skipped, and the log says backfill_cut. Raise
+# it, or keep a durable page position, if outages that long must self-heal.
+BACKFILL_MAX = 10_000
+#: How far before a hello the backfill mark may sit, for clock skew with Slack.
+CLOCK_SKEW_S = 5.0
+#: Threads (and roots, which may get a first reply) whose replies are re-read on
+#: connect, most recently active first. Each costs one conversations.replies call.
+# shortcut: Slack has no "replies since" call, so a thread pushed out of this set
+# by newer activity is not re-read; the log says backfill_thread_dropped. Raise
+# it, or keep a durable per-thread mark file, if bots work in more threads at once.
+BACKFILL_THREADS = 200
+#: Conversation kinds listed for the start window. Private channels and group DMs
+#: need groups:read / mpim:read, which the app may not hold.
+SEED_TYPES = "public_channel,im"
+
+
+def _envelope_team(kind: str, payload: dict[str, Any]) -> str:
+    """The workspace a Socket Mode envelope came from ("" when it names none)."""
+    if kind == "interactive":
+        return str((payload.get("team") or {}).get("id") or "")
+    return str(payload.get("team_id") or (payload.get("event") or {}).get("team") or "")
+
+
+def _conversation_kind(conv: dict[str, Any]) -> str:
+    """The Slack ``channel_type`` (channel, group, mpim, im) of a conversation object."""
+    if conv.get("is_im"):
+        return "im"
+    if conv.get("is_mpim"):
+        return "mpim"
+    if conv.get("is_private") or conv.get("is_group"):
+        return "group"
+    return "channel" if conv.get("is_channel") else ""
+
+
+def open_append_nofollow(path: Path) -> IO[bytes]:
+    """*path* opened to append, owner-only, refusing to follow a link at it.
+
+    The server runs outside the agents' sandbox, and an agent can write in the data
+    home: a link it plants at a state path must not turn this write onto a file it
+    picked.
+    """
+    return open_state(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, "ab")
+
+
+def _is_dm(conversation: str) -> bool:
+    """A direct message (Slack ids start with ``D``): ``message.im`` brings every one."""
+    return conversation.startswith("D")
+
+
+def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, Any]] | None:
+    """(key, inbox message) for a Slack event, or None when it is not delivered."""
+    kind = ev.get("type")
+    if kind == "reaction_added":
+        item = ev.get("item") or {}
+        if item.get("type") != "message":
+            return None
+        user = str(ev.get("user", ""))
+        name = str(ev.get("reaction", ""))
+        msg: dict[str, Any] = {
+            "kind": "reaction",
+            "key": f"reaction:{ev.get('event_ts')}:{user}:{name}",
+            "message_id": item.get("ts"),
+            "conversation": item.get("channel"),
+            "user": user,
+            "text": f"(reaction) :{name}: on message {item.get('ts')}",
+            "thread": None,
+            "mentions_bot": False,
+            "ts": float(ev.get("event_ts") or 0),
+        }
+        return msg["key"], msg
+    if kind in (EVENT_STOPPED, EVENT_TITLE):
+        channel, thread = str(ev.get("channel") or ""), str(ev.get("thread_ts") or "")
+        if not channel:
+            return None
+        title = str(ev.get("title") or "").strip()
+        msg = {
+            "kind": "stop" if kind == EVENT_STOPPED else "title",
+            "key": f"{kind}:{channel}:{thread}:{ev.get('event_ts')}",
+            "message_id": thread or str(ev.get("event_ts") or ""),
+            "conversation": channel,
+            "user": str(ev.get("user") or ""),
+            "text": (
+                "(stop) the person pressed Stop" if kind == EVENT_STOPPED else f"(title) {title}"
+            ),
+            "value": title if kind == EVENT_TITLE else "",
+            "thread": thread or None,
+            "mentions_bot": False,
+            "ts": float(ev.get("event_ts") or 0),
+        }
+        return msg["key"], msg
+    if kind not in ("message", "app_mention"):
+        return None
+    if str(ev.get("subtype") or "") not in _SAID or ev.get("hidden"):
+        return None
+    channel, ts = str(ev.get("channel") or ""), str(ev.get("ts") or "")
+    if not channel or not ts:
+        return None
+    text = str(ev.get("text") or "")
+    thread = str(ev.get("thread_ts") or "")
+    msg = {
+        "kind": "message",
+        "key": f"message:{channel}:{ts}",
+        "message_id": ts,
+        "conversation": channel,
+        "user": str(ev.get("user") or ev.get("bot_id") or ""),
+        # Another app's or bot's post. ``"*"`` lets every person through, never a
+        # bot: two bots on "*" would otherwise answer each other without end.
+        "is_bot": bool(ev.get("bot_id")) or ev.get("subtype") == "bot_message",
+        "text": text,
+        "thread": thread if thread and thread != ts else None,
+        "mentions_bot": bool(bot_user) and f"<@{bot_user}>" in text,
+        "ts": float(ts),
+        "files": file_rows(ev.get("files")),
+    }
+    return msg["key"], msg
+
+
+def interactive_updates(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """One row per action of a ``block_actions`` payload: the raw ids, no meaning.
+
+    What a click means (an approval, say) is for whoever reads the queue.
+    """
+    if payload.get("type") != "block_actions":
+        return []
+    user = str((payload.get("user") or {}).get("id") or "")
+    container = payload.get("container") or {}
+    channel = str((payload.get("channel") or {}).get("id") or container.get("channel_id") or "")
+    message = payload.get("message") or {}
+    ts = str(container.get("message_ts") or message.get("ts") or "")
+    thread = message.get("thread_ts")
+    out: list[tuple[str, dict[str, Any]]] = []
+    for act in payload.get("actions") or []:
+        action_id = str(act.get("action_id") or "")
+        value = act.get("value")
+        if value is None and act.get("selected_option"):
+            value = (act["selected_option"] or {}).get("value")
+        key = f"interactive:{payload.get('trigger_id')}:{action_id}:{act.get('action_ts')}"
+        out.append(
+            (
+                key,
+                {
+                    "kind": "interactive",
+                    "key": key,
+                    "message_id": ts,
+                    "conversation": channel,
+                    "user": user,
+                    "text": f"(button) {action_id} {value or ''}".strip(),
+                    "action_id": action_id,
+                    "value": str(value or ""),
+                    "thread": thread if thread and thread != ts else None,
+                    "mentions_bot": False,
+                    "ts": float(act.get("action_ts") or 0),
+                },
+            )
+        )
+    return out
+
+
+def _cut_torn_tail(journal: Path) -> None:
+    """Drop a last line a crash cut mid-write, so the next append starts a fresh line.
+
+    That line's envelope was never acked (the ack follows the fsync), so Slack sends
+    it again. Left in place, the next row would be glued onto it and lost on replay.
+    """
+    with open_state(journal, os.O_RDWR, "r+b") as fh:
+        data = fh.read()
+        if not data or data.endswith(b"\n"):
+            return
+        fh.truncate(data.rfind(b"\n") + 1)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+class SocketFeed:
+    def __init__(
+        self,
+        app_token: str,
+        web: WebClient,
+        bot_user: str,
+        journal: Path | None,
+        start_seq: int,
+        log: Callable[..., None] = lambda event, /, **kw: None,
+        seed_since_s: float = 0,
+        team_id: str = "",
+    ):
+        self.web, self.bot_user, self.journal, self.log = web, bot_user, journal, log
+        #: The workspace the token signed in to, the one the posture admitted. An
+        #: envelope from any other workspace (an app installed in several) is acked
+        #: and dropped, never journaled.
+        # shortcut: an org-wide Enterprise Grid install sends every workspace's
+        # events; admit each by its own posture question if that is needed.
+        self.team_id = team_id
+        self._lock = threading.Lock()
+        self._rows: list[dict[str, Any]] = []
+        self._keys: OrderedDict[str, None] = OrderedDict()
+        #: conversation id -> newest top-level ts held, the backfill start point.
+        self.latest: dict[str, str] = {}
+        #: (conversation, thread ts) -> newest reply ts held, most recent thread last.
+        self.latest_thread: dict[tuple[str, str], str] = {}
+        #: The marks as of the last compaction, for rows it dropped. A live arrival
+        #: moves ``latest`` but never these, so a reconnect still starts a quiet
+        #: conversation from its last journaled message.
+        self.kept: dict[str, str] = {}
+        self.kept_threads: dict[tuple[str, str], str] = {}
+        #: Gaps a backfill has not read yet (in flight, an API error, a cut): where
+        #: each must start next time. A live arrival moves the marks above, never these.
+        self.gaps: dict[tuple[str, str], str] = {}
+        #: The conversation kinds (Slack ``channel_type``: channel, group, mpim) whose
+        #: every message the app's subscription brings, learned from live ``message``
+        #: events and kept with the marks, and the kind of each conversation seen.
+        #: Until a kind is learned, a backfill takes from a conversation of it only
+        #: what mentions the bot, as an ``app_mention``-only subscription delivers.
+        self.full_types: set[str] = set()
+        self.conv_types: dict[str, str] = {}
+        #: user id -> whether Slack says it is a bot, for reaction events, which
+        #: carry no bot marker of their own.
+        self._bot_users: dict[str, bool] = {}
+        #: Seconds of history to read, on start, in a conversation the bot is in but
+        #: has no mark for. 0 (the default) reads nothing older than this process.
+        self.seed_since_s = seed_since_s
+        #: (channel, thread) -> the title this server last set; Slack echoes our
+        #: own rename as agent_session_title_changed, which is not a person's act.
+        self.own_titles: dict[tuple[str, str], str] = {}
+        #: Quiet while the journal loads: its old roots are dropped from the thread
+        #: set as a matter of course, not lost by this run.
+        self._loading = True
+        #: The backfill marks as of the last compaction: the rows behind them are gone
+        #: from the journal, so a restart reads the marks from here first.
+        self.marks_file = journal.with_name(journal.name + ".marks") if journal else None
+        self._load_marks()
+        if journal and journal.exists():
+            _cut_torn_tail(journal)
+            for line in read_state(journal).decode("utf-8").splitlines():
+                try:
+                    self._remember(json.loads(line))
+                except (ValueError, KeyError, TypeError):
+                    continue  # a line cut by kill -9 mid-write; its envelope was never acked
+        self._loading = False
+        self.seq = max([start_seq] + [int(r["update_id"]) for r in self._rows])
+        self.client = SocketModeClient(
+            app_token=app_token, web_client=web, on_message_listeners=[self._on_raw]
+        )
+        self.client.socket_mode_request_listeners.append(self._on_request)
+
+    def _remember(self, row: dict[str, Any]) -> None:
+        self._rows.append(row)
+        self._keys[row["key"]] = None
+        m = row["message"]
+        if str(m.get("key", "")).startswith("message:"):
+            conv, ts = str(m["conversation"]), str(m["message_id"])
+            thread = str(m.get("thread") or "")
+            if thread:
+                # A thread reply is not in conversations.history; its thread is read
+                # with conversations.replies instead.
+                where = (conv, thread)
+                old = self.latest_thread.pop(where, "0")
+                self.latest_thread[where] = ts if float(ts) > float(old) else old
+                self._trim_threads()
+            else:
+                if float(ts) > float(self.latest.get(conv, "0")):
+                    self.latest[conv] = ts
+                # A root may get its first reply while no socket is open, and a
+                # reply is not in conversations.history: track the root as a thread.
+                where = (conv, ts)
+                self.latest_thread.setdefault(where, ts)
+                self._trim_threads()
+
+    def _trim_threads(self) -> None:
+        while len(self.latest_thread) > BACKFILL_THREADS:
+            conv, thread = next(iter(self.latest_thread))
+            self.latest_thread.pop((conv, thread))
+            if not self._loading:
+                self.log("backfill_thread_dropped", conversation=conv, thread=thread)
+
+    def take(self, key: str, message: dict[str, Any], via: str = "socket") -> bool:
+        """Journal one message unless its key was seen. True when it was new.
+
+        *via* (socket or backfill) is kept in the journal row only, for audits.
+        """
+        with self._lock:
+            if key in self._keys:
+                return False
+            row = {"update_id": self.seq + 1, "key": key, "via": via, "message": message}
+            if self.journal:
+                with open_append_nofollow(self.journal) as fh:
+                    fh.write((json.dumps(row) + "\n").encode("utf-8"))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            self.seq += 1
+            self._remember(row)
+            return True
+
+    def _on_request(self, client: BaseSocketModeClient, req: SocketModeRequest) -> None:
+        rows: list[tuple[str, dict[str, Any]]] = []
+        if self.team_id and _envelope_team(req.type, req.payload) != self.team_id:
+            self.log("socket_event_other_workspace", kind=req.type)
+            client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+            return
+        if req.type == "events_api":
+            event = req.payload.get("event") or {}
+            if event.get("type") == "message":
+                self._note_channel_type(
+                    str(event.get("channel") or ""), str(event.get("channel_type") or "")
+                )
+            got = message_update(event, self.bot_user)
+            if got is not None and got[1]["kind"] == "reaction":
+                got[1]["is_bot"] = self._is_bot_user(str(got[1]["user"]))
+            if got is not None and not self._own_title(got[1]):
+                rows.append(got)
+        elif req.type == "interactive":
+            rows = interactive_updates(req.payload)
+        for row in rows:
+            new = self.take(*row)
+            self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
+        # Acked only after the journal write: a crash before this line makes Slack retry.
+        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+
+    def _own_title(self, msg: dict[str, Any]) -> bool:
+        if msg.get("kind") != "title":
+            return False
+        where = (str(msg["conversation"]), str(msg.get("thread") or ""))
+        if self.own_titles.get(where) == msg.get("value"):
+            del self.own_titles[where]  # one echo per rename
+            return True
+        return False
+
+    def _on_raw(self, raw: str) -> None:
+        if '"hello"' not in raw:
+            return
+        try:
+            if json.loads(raw).get("type") != "hello":
+                return
+        except ValueError:
+            return
+        # Taken here, on the hello: a live message this connection brings may be
+        # journaled before the backfill thread reads its marks.
+        hello_at = time.time()
+        threading.Thread(
+            target=self.backfill, args=(hello_at,), name="slack-backfill", daemon=True
+        ).start()
+
+    def _seed_marks(self, marks: dict[str, str]) -> None:
+        """Start marks for conversations the bot is in but has none for (opt-in)."""
+        start = f"{time.time() - self.seed_since_s:.6f}"
+        cursor = None
+        try:
+            while True:
+                r = self.web.users_conversations(
+                    types=SEED_TYPES, exclude_archived=True, limit=200, cursor=cursor
+                )
+                for conv in r.get("channels") or []:
+                    marks.setdefault(str(conv.get("id")), start)
+                    kind = _conversation_kind(conv)
+                    if kind:
+                        # Its kind only, so a seeded channel's history is judged
+                        # by what the app subscribes to; no subscription is added.
+                        with self._lock:
+                            self.conv_types.setdefault(str(conv.get("id")), kind)
+                cursor = (r.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    break
+        except SlackApiError as exc:
+            self.log("seed_failed", error=exc.response.get("error"))
+
+    def _read_pages(
+        self, kind: str, conv: str, oldest: str, call: Callable[..., Any], thread: str = ""
+    ) -> list[tuple[str, str]]:
+        """Take one gap, oldest first. Returns the thread parents it read that have
+        replies, so the reply sweep of the same backfill reads them too.
+
+        A gap it cannot take whole is kept (:attr:`gaps`, saved with the marks), so
+        the next backfill starts it from here, whatever arrived live meanwhile."""
+        where = (conv, thread)
+        added, cursor, read = 0, None, 0
+        msgs: list[dict[str, Any]] = []
+        try:
+            while True:
+                r = call(cursor)
+                msgs.extend(r.get("messages") or [])
+                read = len(msgs)
+                cursor = (r.get("response_metadata") or {}).get("next_cursor")
+                if not r.get("has_more") or not cursor:
+                    break
+                if read >= BACKFILL_MAX:
+                    # Taking the newest part would move the mark past the older,
+                    # unread part, and the next connect would never read it.
+                    self.log("backfill_cut", kind=kind, conversation=conv, read=read)
+                    self._keep_gap(where, oldest)
+                    return []
+        except SlackApiError as exc:
+            self.log(
+                "backfill_failed", kind=kind, conversation=conv, error=exc.response.get("error")
+            )
+            self._keep_gap(where, oldest)
+            return []
+        # Taken only once the whole gap is read, oldest first: the restart mark is the
+        # newest row journaled, so a crash part way leaves it before what is not yet in.
+        # conversations.replies always returns the thread's parent, however old; the
+        # mark already covers it, and a parent dropped from the keys would be new.
+        msgs = [m for m in msgs if float(m.get("ts") or 0) > float(oldest)]
+        msgs.sort(key=lambda m: float(m.get("ts") or 0))
+        for ev in msgs:
+            got = message_update({**ev, "channel": conv}, self.bot_user)
+            if got is not None and not self._subscribed(conv, got[1]):
+                continue  # the live subscription would not have brought it
+            if got is not None and self.take(*got, via="backfill"):
+                added += 1
+        self.log("backfill", kind=kind, conversation=conv, added=added)
+        found = [
+            (conv, str(m["ts"]))
+            for m in msgs
+            if m.get("reply_count") and str(m.get("thread_ts") or "") == str(m["ts"])
+        ]
+        with self._lock:
+            # A thread found here is saved as a gap from its parent, in the same
+            # write that clears this one: a crash before its replies are read must
+            # not leave a live reply as the only mark for it.
+            for t in found:
+                self.gaps.setdefault(t, t[1])
+            if self.gaps.get(where) is not None and float(self.gaps[where]) >= float(oldest):
+                del self.gaps[where]
+            if found or where not in self.gaps:
+                self._save_marks()
+        return found
+
+    def _marks_before(self, cutoff: float) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+        """The newest ``ts`` per conversation and per thread among rows older than *cutoff*.
+
+        A row this connection brought live is newer than its hello, so it cannot move
+        a mark past a message sent while no socket was open. A conversation whose
+        rows were all compacted away falls back to its kept mark, capped at *cutoff*,
+        and one known only from rows newer than *cutoff* is read from *cutoff* on.
+        """
+        marks: dict[str, str] = {}
+        threads: dict[tuple[str, str], str] = {}
+        for row in self._rows:
+            m = row["message"]
+            if not str(m.get("key", "")).startswith("message:"):
+                continue
+            ts = str(m["message_id"])
+            if float(ts) >= cutoff:
+                continue
+            conv, thread = str(m["conversation"]), str(m.get("thread") or "")
+            book: dict[Any, str] = threads if thread else marks  # type: ignore[assignment]
+            where: Any = (conv, thread) if thread else conv
+            if float(ts) > float(book.get(where, "0")):
+                book[where] = ts
+            if not thread:
+                threads.setdefault((conv, ts), ts)  # a root with no reply seen yet
+        cap = f"{cutoff:.6f}"
+        # Then a compaction's kept mark, and last any conversation or thread known
+        # only from rows newer than the cutoff: read from the cutoff on.
+        for book, kept, known in (
+            (marks, self.kept, self.latest),
+            (threads, self.kept_threads, self.latest_thread),
+        ):
+            for where, ts in kept.items():
+                book.setdefault(where, ts if float(ts) < cutoff else cap)
+            for where in known:
+                book.setdefault(where, cap)
+        threads = {w: threads[w] for w in self.latest_thread if w in threads}
+        return marks, threads
+
+    def backfill(self, hello_at: float | None = None) -> None:
+        """Read what was said while no socket was open: each conversation and recent
+        thread seen, plus (opt-in) a start window for conversations the bot is in."""
+        with self._lock:
+            if hello_at is None:
+                marks, threads = dict(self.latest), dict(self.latest_thread)
+            else:
+                # A little before the hello: Slack's clock and this one differ; a
+                # message read twice is dropped by its key.
+                marks, threads = self._marks_before(hello_at - CLOCK_SKEW_S)
+            # A gap an earlier backfill left unread starts there, not at a newer mark.
+            for (conv, thread), start in self.gaps.items():
+                book: dict[Any, str] = threads if thread else marks  # type: ignore[assignment]
+                key: Any = (conv, thread) if thread else conv
+                if float(start) < float(book.get(key, start)) or key not in book:
+                    book[key] = start
+        if self.seed_since_s > 0:
+            self._seed_marks(marks)
+        # Every start is saved as a gap before the first read and cleared only once
+        # its range is journaled: a crash part way must not let live rows journaled
+        # meanwhile move the next backfill's start past what was never read.
+        with self._lock:
+            for where, start in (
+                *(((c, ""), s) for c, s in marks.items()),
+                *threads.items(),
+            ):
+                old = self.gaps.get(where)
+                if old is None or float(start) < float(old):
+                    self.gaps[where] = start
+            self._save_marks()
+        parents: list[tuple[str, str]] = []
+        for conv, oldest in marks.items():
+            parents += self._read_pages(
+                "history",
+                conv,
+                oldest,
+                lambda cur, c=conv, o=oldest: self.web.conversations_history(
+                    channel=c, oldest=o, limit=200, cursor=cur
+                ),
+            )
+        # A parent posted while no socket was open is new to the thread list; its
+        # replies are read from the parent on.
+        for where in parents:
+            threads.setdefault(where, where[1])
+        for (conv, thread), oldest in reversed(list(threads.items())):
+            self._read_pages(
+                "replies",
+                conv,
+                oldest,
+                lambda cur, c=conv, t=thread, o=oldest: self.web.conversations_replies(
+                    channel=c, ts=t, oldest=o, limit=200, cursor=cur
+                ),
+                thread,
+            )
+
+    async def fetch(self, offset: int) -> list[dict[str, Any]]:
+        """Rows with ``update_id >= offset``; the inbox has saved every row before it."""
+        with self._lock:
+            out = [
+                {"update_id": r["update_id"], "message": r["message"]}
+                for r in self._rows
+                if r["update_id"] >= offset
+            ]
+            if len(self._rows) > COMPACT_AT:
+                self._compact(offset)
+        return out
+
+    def _note_channel_type(self, conv: str, kind: str) -> None:
+        if not conv or not kind or kind == "im":
+            return
+        with self._lock:
+            if kind not in self.full_types or self.conv_types.get(conv) != kind:
+                self.full_types.add(kind)
+                self.conv_types[conv] = kind
+                self._save_marks()
+
+    def _subscribed(self, conv: str, msg: dict[str, Any]) -> bool:
+        """Whether the live subscription would have delivered *msg* from *conv*."""
+        if _is_dm(conv) or msg.get("mentions_bot"):
+            return True
+        return self.conv_types.get(conv, "") in self.full_types
+
+    def _is_bot_user(self, user: str) -> bool:
+        """Whether *user* is a bot (``users.info``, cached); an error answers yes."""
+        if user not in self._bot_users:
+            try:
+                info = self.web.users_info(user=user).get("user") or {}
+                self._bot_users[user] = bool(info.get("is_bot")) or user == "USLACKBOT"
+            except SlackApiError:
+                return True  # fail closed: a bot not listed by id is never heard
+        return self._bot_users[user]
+
+    def _keep_gap(self, where: tuple[str, str], oldest: str) -> None:
+        with self._lock:
+            old = self.gaps.get(where)
+            if old is None or float(oldest) < float(old):
+                self.gaps[where] = oldest
+                self._save_marks()
+
+    def _load_marks(self) -> None:
+        if not self.marks_file or not self.marks_file.exists():
+            return
+        try:
+            data = json.loads(read_state(self.marks_file).decode("utf-8"))
+            latest = {str(c): str(t) for c, t in data["latest"].items()}
+            threads = {(str(c), str(t)): str(ts) for c, t, ts in data["threads"]}
+            gaps = {(str(c), str(t)): str(ts) for c, t, ts in data.get("gaps", [])}
+            full_types = {str(t) for t in data.get("full_types", [])}
+            conv_types = {str(c): str(t) for c, t in data.get("conv_types", {}).items()}
+            for v in (*latest.values(), *threads.values(), *gaps.values()):
+                float(v)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.log("marks_unreadable", path=str(self.marks_file))
+            return
+        self.kept, self.kept_threads = dict(latest), dict(threads)
+        self.latest, self.latest_thread = latest, threads
+        self.gaps = gaps
+        self.full_types, self.conv_types = full_types, conv_types
+        self._trim_threads()
+
+    def _save_marks(self) -> None:
+        if not self.marks_file:
+            return
+        data = {
+            "latest": self.kept,
+            "threads": [[c, t, ts] for (c, t), ts in self.kept_threads.items()],
+            "gaps": [[c, t, ts] for (c, t), ts in self.gaps.items()],
+            "full_types": sorted(self.full_types),
+            "conv_types": self.conv_types,
+        }
+        from kiro_crew.atomic_write import atomic_write
+
+        atomic_write(self.marks_file, json.dumps(data))
+
+    def _compact(self, offset: int) -> None:
+        # The backfill marks outlive the rows dropped here: they are saved first, so
+        # a quiet conversation or thread is still re-read after a restart.
+        for conv, ts in self.latest.items():
+            if float(ts) > float(self.kept.get(conv, "0")):
+                self.kept[conv] = ts
+        for where, ts in self.latest_thread.items():
+            if float(ts) > float(self.kept_threads.get(where, "0")):
+                self.kept_threads[where] = ts
+        self.kept_threads = {
+            w: self.kept_threads[w] for w in self.latest_thread if w in self.kept_threads
+        }
+        self._save_marks()
+        keep = [
+            r
+            for i, r in enumerate(self._rows)
+            if r["update_id"] >= offset or i >= len(self._rows) - KEEP_ROWS
+        ]
+        self._rows, self._keys = [], OrderedDict()
+        for r in keep:
+            self._rows.append(r)
+            self._keys[r["key"]] = None
+        if self.journal:
+            from kiro_crew.atomic_write import atomic_write
+
+            atomic_write(self.journal, "".join(json.dumps(r) + "\n" for r in keep))
+
+    def start(self) -> None:
+        self.client.connect()
+
+    def stop(self) -> None:
+        self.client.close()

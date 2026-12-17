@@ -757,6 +757,7 @@ async def _dispatch_queued(
                 thread_ts,
                 msg_ts,
                 kwargs.get("sender_id", ""),
+                team_id=str(kwargs.get("team_id") or ""),
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
                 approval_mode=_resolve_approval_mode(orch),

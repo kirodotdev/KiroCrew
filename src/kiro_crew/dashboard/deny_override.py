@@ -98,8 +98,9 @@ class DenyOverrideOffer:
 #: only keys. The rest get ``""``, the card's generic line, because no family line
 #: fits: the SSM read rules only read a command's output, the SSM run rules run
 #: commands on remote instances, and the export rules set keys rather than read
-#: or send them.
+#: or send them. The bcdedit rule changes how Windows starts, which no family names.
 _FAMILY_BY_RULE_ID: dict[str, str] = {
+    "local-destructive-win-bcdedit-change": "",
     "credential-exfil-s3-cp": "file_upload",
     "credential-exfil-s3-mv": "file_upload",
     "credential-exfil-s3-sync": "file_upload",
@@ -131,6 +132,9 @@ _FAMILY_BY_RULE_PREFIX: tuple[tuple[str, str], ...] = (
     ("local-destructive-chmod-", "permissions"),
     ("local-destructive-chown-", "permissions"),
     ("local-destructive-git-reset-", "discard_changes"),
+    ("local-destructive-win-icacls-", "permissions"),
+    ("local-destructive-win-takeown-", "permissions"),
+    ("local-destructive-win-", "wipe"),
     ("pipe-to-shell-", "download_run"),
     ("sql-", "database"),
 )
@@ -272,19 +276,27 @@ def turn_opens_in_chat_mode(actor: str, owner_origin: object, *, others_wrote: b
     return actor in _BACKGROUND_TURN_ACTORS and not others_wrote
 
 
-def note_turn_opener(slot: Any, actor: str, owner_origin: object) -> None:
+def note_turn_opener(
+    slot: Any, actor: str, owner_origin: object, *, background: bool = False
+) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
     A turn that does not and is not a background turn marks the chat
     (``_others_wrote``), so its later background turns keep today's refusal. Under
     the Shared Crew preview a background turn never follows: a teammate can arm a
-    loop on the owner's chat.
+    loop on the owner's chat. *background* names one of the chat's own background
+    turns whose actor says only that the agent started it: a turn Kiro Agent starts
+    when one of the chat's background jobs ends (``dashboard.background_tasks``).
     """
+    is_background = background or actor in _BACKGROUND_TURN_ACTORS
     others = getattr(slot, "_others_wrote", False) is True
-    if actor in _BACKGROUND_TURN_ACTORS and not others:
+    if is_background and not others:
         others = not _crew_is_owners_alone()
-    slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
-    if not slot._turn_mode_opener and actor not in _BACKGROUND_TURN_ACTORS:
+    if background:
+        slot._turn_mode_opener = not others
+    else:
+        slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
+    if not slot._turn_mode_opener and not is_background:
         slot._others_wrote = True
 
 
@@ -376,6 +388,19 @@ def call_may_override(event: Any) -> bool:
     return bool(tool_input and extract_bash_command(tool_input))
 
 
+def request_is_agents_own(event: Any) -> bool:
+    """Whether *event* is a call of the agent's own, never a sub-agent's.
+
+    Only on a backend whose transport is proven to mark a sub-agent's call
+    (``deny_waiver.child_calls_marked``); on any other, codex included, a child's
+    call would look like the parent's. A native KAS sub-agent shares the session's
+    id, so it has no ``sub_session_id``; the transport marks its calls instead.
+    A cron run's waivers (``cron_deny_allow``) take this test:
+    :func:`call_is_agents_own`, and never a low-fidelity child request.
+    """
+    return call_is_agents_own(event) and not getattr(event, "child_low_fidelity", False)
+
+
 def deny_override_enabled() -> bool:
     """``agent.deny_override``, read on each call.
 
@@ -455,13 +480,7 @@ def unlocked_deny_key(tier: str, reason: str) -> str | None:
         return None
     key = deny_reason_key(reason or "")
     # A self-guard rule keeps its flat refusal: no card, so no waiver either.
-    if key is None or deny_key_is_self_guard(key):
-        return None
-    pinned = _pinned_rule_ids()
-    if pinned is None or deny_key_is_pinned(key, pinned):
-        return None
-    overlay = _overlay_patterns()
-    if overlay is None or deny_key_is_overlay(key, overlay):
+    if key is None or not key_may_be_overridden(key):
         return None
     return key
 
@@ -653,6 +672,23 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
         info._deny_follows_chat_mode = False
 
 
+def key_may_be_overridden(key: str) -> bool:
+    """Whether the rule *key* names is one a person may override at all.
+
+    Not a self-guard rule (it keeps its flat refusal: no card, so no waiver
+    either), not pinned by a governance policy, not a companion overlay pattern.
+    A read that fails offers nothing. The dashboard card and a cron job's allowed
+    rules (``cron_deny_allow``) both take this one test.
+    """
+    if not key or deny_key_is_self_guard(key):
+        return False
+    pinned = _pinned_rule_ids()
+    if pinned is None or deny_key_is_pinned(key, pinned):
+        return False
+    overlay = _overlay_patterns()
+    return overlay is not None and not deny_key_is_overlay(key, overlay)
+
+
 def override_decision(outcome: str) -> tuple[str, str]:
     """``(outcome, scope)`` for the answer an override card received.
 
@@ -684,3 +720,33 @@ def client_accepts_deny_waivers(client: Any) -> bool:
     return "deny_waivers" in params or any(
         p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
+
+
+def request_waivers(keys: frozenset[str]) -> frozenset[str]:
+    """*keys* without every key a governance pin or the companion overlay holds.
+
+    For a cron run's allowed rules (``cron_deny_allow``), read per request as the
+    hook gate reads them, so a pin that lands mid-run holds on the next call, and
+    so does ``agent.deny_override``. A read that fails waives nothing.
+    """
+    from kiro_crew import security
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.security.deny_waiver import waivable_keys
+
+    if not deny_override_enabled():
+        return frozenset()
+    try:
+        return waivable_keys(
+            keys,
+            security.pinned_builtin_command_ids_for_snapshot(),
+            current_context().security.effective_patterns(),
+        )
+    except Exception:
+        logger.warning("governance pins or security overlay unreadable; no waiver", exc_info=True)
+        return frozenset()
+
+
+def request_takes_waivers(provider: Any, event: Any) -> bool:
+    """Whether a deny waiver could reach *event* on *provider* at all: the agent's
+    own call, on a provider that carries waivers to its transport floor."""
+    return request_is_agents_own(event) and client_accepts_deny_waivers(provider)

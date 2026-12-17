@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock("@radix-ui/react-popover", async () => await import("./__mocks__/@radix-ui/react-popover"))
@@ -18,7 +18,7 @@ import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { api } from '../api/client'
 import type { RootState } from '../store'
 import { sseChatMessage } from '../store/chatSlice'
-import { DOCK_CARD_ATTR, DOCK_CARD_CAP_H, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 
 // A security-rule override card: the server refused the command by
 // a deny rule and asks the owner whether to let that one rule step aside.
@@ -94,6 +94,12 @@ beforeEach(() => {
 })
 
 describe('ChatInput security-rule override card', () => {
+  it('shows the refused command once, in its warning, not again as the call payload', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
+    expect(screen.getByTestId('deny-override-warning').textContent).toContain('rm -rf /')
+    expect(screen.queryByTestId('approval-input')).not.toBeInTheDocument()
+  })
+
   it('names the rule and offers no Allow once or Trust control', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
     expect(screen.getByTestId('deny-override-warning').textContent).toContain('rm -rf /.*')
@@ -242,7 +248,7 @@ describe('ChatInput security-rule override card', () => {
 
   // A pane too short for the whole card, such as one half of a stacked split.
   const LONG_COMMAND = `rm -rf ${Array.from({ length: 200 }, (_, i) => `/srv/demo/cache-${i}`).join(' ')}`
-  const longCard = () => stateWithOverrideCard({ tool_input: JSON.stringify({ command: LONG_COMMAND }), tool_title: `Running: ${LONG_COMMAND}`, deny_override_command: LONG_COMMAND })
+  const longCard = () => stateWithOverrideCard({ tool_input: JSON.stringify({ command: LONG_COMMAND, cwd: '/srv/demo' }), tool_title: `Running: ${LONG_COMMAND}`, deny_override_command: LONG_COMMAND })
 
   it('caps an override card to its pane: the buttons keep their height and the warning under them gives way', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
@@ -252,6 +258,7 @@ describe('ChatInput security-rule override card', () => {
     expect(card).toHaveAttribute(DOCK_CARD_ATTR)
     const buttons = screen.getByTestId('approval-actions-row')
     expect(buttons).toHaveClass('shrink-0')
+    expect(screen.getByTestId('approval-header')).toHaveClass('shrink-0')
     expect(buttons.contains(screen.getByTestId('deny-override-trigger'))).toBe(true)
     const warning = screen.getByTestId('deny-override-warning')
     expect(warning).toHaveClass('min-h-0', 'overflow-y-auto')
@@ -262,14 +269,6 @@ describe('ChatInput security-rule override card', () => {
     expect(command).toHaveAttribute('tabindex', '0')
   })
 
-  // The mirror mounts after its settle delay and an animated entrance; the
-  // ceiling is for that chain under load (website/docs/testing.md).
-  const findPayload = () => waitFor(() => {
-    const el = document.querySelector('[class*="max-h-[160px]"]')
-    expect(el).not.toBeNull()
-    return el!
-  }, { timeout: 5000 })
-
   function measureScroll(box: HTMLElement, scrollHeight: number, scrollTop = 0) {
     Object.defineProperties(box, {
       clientHeight: { configurable: true, value: 80 },
@@ -279,10 +278,9 @@ describe('ChatInput security-rule override card', () => {
     fireEvent.scroll(box)
   }
 
-  it.each(['deny-override-warning', 'approval-ghost-scroll'])('fades %s only while content remains below', async id => {
+  it('fades the warning only while content remains below', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
-    await findPayload()
-    const box = screen.getByTestId(id)
+    const box = screen.getByTestId('deny-override-warning')
     measureScroll(box, 80)
     expect(box).not.toHaveClass(MORE_BELOW_MASK)
     measureScroll(box, 200)
@@ -291,167 +289,73 @@ describe('ChatInput security-rule override card', () => {
     expect(box).not.toHaveClass(MORE_BELOW_MASK)
   })
 
-  it('lets the mirror above the buttons give way and scroll, with its payload a tab stop, on an override card', async () => {
+  // The request region is this card's mirror of the call: the warning repeats
+  // the refused command whole, so the region is the part that gives way first.
+  it('gives the request region up first in a capped card, so the warning that holds the refused command keeps its room', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
-    const payload = await findPayload()
-    const mirror = screen.getByTestId('approval-ghost-scroll')
-    expect(mirror).toHaveClass('min-h-0', 'overflow-y-auto')
-    expect(mirror.parentElement).toHaveClass('flex', 'flex-col', 'min-h-0')
-    expect(mirror.contains(screen.getByTestId('approval-actions-row'))).toBe(false)
-    // The arrow keys on the mirror never reach the payload's own scroller, so the payload takes focus itself.
-    expect(mirror.contains(payload)).toBe(true)
-    expect(payload).toHaveAttribute('tabindex', '0')
-    // Its focus ring is drawn inside it: the clipped wrapper would hide one drawn outside.
-    expect(payload).toHaveClass('focus-visible:outline-offset-[-2px]')
-  })
-
-  it('gives the mirror up first in a capped card, so the warning that holds the refused command keeps its room', async () => {
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
-    await findPayload()
-    expect(screen.getByTestId('approval-ghost-scroll').parentElement).toHaveClass('shrink-[999]')
+    const region = screen.getByTestId('approval-request-region')
+    expect(region).toHaveClass('min-h-0', 'shrink-[999]', 'overflow-y-auto')
+    expect(region.contains(screen.getByTestId('approval-actions-row'))).toBe(false)
+    // What the call carries beyond the command stays in it, to scroll to.
+    expect(region.contains(screen.getByTestId('approval-input'))).toBe(true)
     const card = screen.getByTestId('approval-card')
     for (let el: HTMLElement | null = screen.getByTestId('deny-override-warning'); el && el !== card; el = el.parentElement) {
       expect(el).not.toHaveClass('shrink-[999]')
     }
   })
 
-  // An observer that delivers only when the test says so; heights come from stubbed offsetHeight.
-  function installManualResizeObserver() {
-    const watched: { target: Element; cb: ResizeObserverCallback; ro: ResizeObserver }[] = []
-    class ManualResizeObserver {
-      constructor(private cb: ResizeObserverCallback) {}
-      observe(target: Element) { watched.push({ target, cb: this.cb, ro: this as unknown as ResizeObserver }) }
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal('ResizeObserver', ManualResizeObserver)
-    return (target: Element) => act(() => {
-      for (const w of watched) if (w.target === target) w.cb([{ target } as unknown as ResizeObserverEntry], w.ro)
-    })
-  }
-
-  // The probe, the mirror's wrapper and the card, each given an offsetHeight and fired.
-  async function mountMirror() {
-    const fire = installManualResizeObserver()
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
-    await findPayload()
-    const mirror = screen.getByTestId('approval-ghost-scroll')
-    const probe = screen.getByTestId('approval-ghost-probe')
-    const wrapper = probe.parentElement!
-    const card = screen.getByTestId('approval-card')
-    const layout = (cap: number, cardH: number, wrapperH: number) => {
-      Object.defineProperty(probe, 'offsetHeight', { configurable: true, value: cap })
-      Object.defineProperty(card, 'offsetHeight', { configurable: true, value: cardH })
-      Object.defineProperty(wrapper, 'offsetHeight', { configurable: true, value: wrapperH })
-      fire(probe)
-    }
-    return { mirror, probe, wrapper, card, layout }
-  }
-
-  it('does not draw a mirror with no room for its title line and a row of details, and draws it again once it has', async () => {
-    try {
-      const { mirror, probe, wrapper, card, layout } = await mountMirror()
-      expect(wrapper).toBe(mirror.parentElement)
-      expect(probe).toHaveAttribute('aria-hidden', 'true')
-      // The probe is as tall as the card's cap, or the room it reads is not the card's.
-      expect(probe).toHaveClass(DOCK_CARD_CAP_H)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      // Room = cap 300 - (card 300 - wrapper 71) = 71.
-      layout(300, 300, 71)
-      expect(mirror).toHaveAttribute('data-cut')
-      expect(mirror).toHaveClass('hidden', 'peer')
-      // The rule under the mirror goes with it, or it would underline an empty band.
-      expect(mirror.nextElementSibling).toHaveClass('peer-[.hidden]:hidden')
-      // A cut mirror comes back with 4 px to spare, not at the line it was cut at.
-      layout(300, 300, 75)
-      expect(mirror).toHaveAttribute('data-cut')
-      layout(300, 300, 76)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      expect(mirror).not.toHaveClass('hidden')
-      // A drawn mirror stays down to the line.
-      layout(300, 300, 72)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      // Watched together, so a change of any of them is measured.
-      layout(300, 300, 10)
-      expect(mirror).toHaveAttribute('data-cut')
-      expect(card).toHaveClass('group/card')
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('decides nothing while the probe has no height, as in a DOM that lays nothing out', async () => {
-    try {
-      const { mirror, layout } = await mountMirror()
-      layout(0, 300, 0)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      layout(300, 300, 10)
-      layout(0, 300, 0)
-      expect(mirror).toHaveAttribute('data-cut')
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('reads the same room whether the mirror is drawn or not, so the two states cannot chase each other', async () => {
-    try {
-      const { mirror, layout } = await mountMirror()
-      // Drawn at 100 px in a capped card of 300; hidden, the wrapper is 0 and the card 100 shorter.
-      layout(300, 300, 100)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      layout(300, 200, 0)
-      expect(mirror).not.toHaveAttribute('data-cut')
-      layout(300, 300, 60)
-      expect(mirror).toHaveAttribute('data-cut')
-      layout(300, 240, 0)
-      expect(mirror).toHaveAttribute('data-cut')
-      // Heights are whole pixels, each rounded on its own: a room read as 71 drawn can read 72, 73 or 74 cut.
-      for (const cutRoom of [72, 73, 74]) {
-        layout(301, 301, 71)
-        expect(mirror).toHaveAttribute('data-cut')
-        layout(301, 301 - cutRoom, 0)
-        expect(mirror).toHaveAttribute('data-cut')
-      }
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('moves the title to the buttons row only while the mirror is cut, and drops the spacer then', async () => {
-    try {
-      await mountMirror()
-      const row = screen.getByTestId('approval-actions-row')
-      const title = row.querySelector('.hidden')!
-      expect(title).not.toBeNull()
-      expect(title).toHaveClass('group-has-[[data-cut]]/card:contents')
-      expect(title.querySelector('svg')).not.toBeNull()
-      const spacer = Array.from(row.children).find(el => el.classList.contains('flex-1'))
-      expect(spacer).toHaveClass('group-has-[[data-cut]]/card:hidden')
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('leaves an ordinary approval card as it was: no cap, no scrolling mirror, no added tab stop', async () => {
+  it('leaves an ordinary approval card as it was: no cap and no region that gives way', () => {
     const state = longCard()
     const meta = (state.chat!.messages as unknown as { meta: Record<string, unknown> }[])[1].meta
     for (const key of Object.keys(meta)) if (key.startsWith('deny_override_')) delete meta[key]
-    installManualResizeObserver()
-    try {
-      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
-      const payload = await findPayload()
-      expect(payload).not.toHaveAttribute('tabindex')
-      const mirror = screen.getByTestId('approval-ghost-scroll')
-      expect(mirror).not.toHaveClass('overflow-y-auto')
-      measureScroll(mirror, 200)
-      expect(mirror).not.toHaveClass(MORE_BELOW_MASK)
-      expect(screen.queryByTestId('approval-ghost-probe')).toBeNull()
-      expect(document.querySelector('[data-cut]')).toBeNull()
-      expect(screen.getByTestId('approval-actions-row').querySelector('.hidden')).toBeNull()
-      expect(screen.getByTestId('approval-card')).not.toHaveClass(DOCK_CARD_MAX_H)
-      expect(screen.getByTestId('approval-card')).not.toHaveClass('flex-col')
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-card')).not.toHaveClass(DOCK_CARD_MAX_H)
+    expect(screen.getByTestId('approval-card')).not.toHaveClass('flex-col')
+    expect(screen.getByTestId('approval-request-region')).not.toHaveClass('shrink-[999]')
+  })
+
+  it('prints the refused call in the menu when it carries more than the command, which the menu covers', () => {
+    const command = 'rm -rf /'
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ tool_input: JSON.stringify({ command, cwd: '/srv' }) })) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-pending-call')).toHaveTextContent('Either option runs this now')
+    // Two blocks, as on the card: the working directory never reads as a second command line.
+    expect(screen.getByTestId('deny-override-pending-call-command').textContent).toBe(command)
+    expect(screen.getByTestId('deny-override-pending-call-text').textContent).toBe('{"cwd":"/srv"}')
+  })
+
+  it('the override menu cues its own scroll on a short screen', () => {
+    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const ch = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const menu = (el: Element) => (el as HTMLElement).dataset?.testid === 'deny-override-menu'
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return menu(this) ? 400 : 0 } })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return menu(this) ? 200 : 0 } })
+    onTestFinished(() => {
+      if (sh) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', sh)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (ch) Object.defineProperty(HTMLElement.prototype, 'clientHeight', ch)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ tool_input: JSON.stringify({ command: 'ls', cwd: '/srv' }) })) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-menu')).toHaveAttribute('data-more-below')
+  })
+
+  it('an override menu left open closes when the next request takes the card', () => {
+    const store = createTestStore(stateWithOverrideCard())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-menu')).toBeInTheDocument()
+    act(() => {
+      store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: curl x', meta: { approval_id: 'ap-2', mid: 'mid-2', tool_input: '{"command":"curl x"}', is_shell: '1', tool_call_id: 'tc-2', deny_override_rule: 'curl .*', deny_override_reason: 'Blocked by security policy: curl .*', deny_override_command: 'curl x' } }))
+    })
+    expect(screen.getByTestId('deny-override-command')).toHaveTextContent('curl x')
+    expect(screen.queryByTestId('deny-override-menu')).not.toBeInTheDocument()
+  })
+
+  it('leaves the refused command to the warning when it is the whole call', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.queryByTestId('deny-override-pending-call')).not.toBeInTheDocument()
   })
 })

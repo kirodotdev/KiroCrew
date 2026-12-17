@@ -155,6 +155,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/members_app.py", "app_bot_list"),
                 # The Crew API's Bot list reports it the same way.
                 ("crew_api_bots.py", "_list_bots"),
+                # A chat's items look up the running turn's opening row while a
+                # send holds the reservation, so the turn's own rows are left out.
+                ("crew_api_chat_items.py", "_turn_start"),
                 ("chat_folders.py", "api_chat_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),

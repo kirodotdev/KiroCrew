@@ -632,14 +632,22 @@ class HistoryRewriteCoordinator:
         # data a page read checks again, so a failure here only leaves it out.
         from kiro_crew import history_archive_text
 
+        # A row an earlier rotation already archived (an open tab saved its whole
+        # window back into the file) is not archived again: the segment that holds
+        # it stays, and a second copy per append is what filled disks.
         try:
-            plan = history_archive_text.rotation_plan(self._log._dir, path, dropped, kept)
+            copies = history_archive_text.already_archived(self._log._dir, path.stem, dropped)
+        except (OSError, RecursionError):
+            copies = set()
+        to_archive = [line for i, line in enumerate(dropped) if i not in copies]
+        try:
+            plan = history_archive_text.rotation_plan(self._log._dir, path, to_archive, kept)
         except (OSError, RecursionError):
             plan = None
         try:
             archived = _facade_archive_lines(
                 path.stem,
-                dropped,
+                to_archive,
                 reason="rotate",
                 base=self._log._dir,
             )
@@ -655,6 +663,7 @@ class HistoryRewriteCoordinator:
                 exc_info=True,
             )
             return
+        history_archive_text.remember_segment(archived, to_archive)
 
         # Retained row offsets have changed.  Reset consolidation progress and
         # advance the content identity so any in-flight consolidation or derived

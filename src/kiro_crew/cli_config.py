@@ -327,7 +327,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     if action == "get":
 
         cfg = KiroCrewConfig.load()
-        d = cfg.to_dict()
+        d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
         sel().log_api_access(
@@ -447,8 +447,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     stamp_meta=not use_local,
                 )
             except ConfigReadError as e:
-                # The file cannot be read, so its bytes cannot be kept before the
-                # reset replaces them: nothing was written.
+                # The file cannot be read, or its bytes cannot be kept aside, so it
+                # is not reset: nothing was written.
                 print(f"Error: {fp}: {e}", file=sys.stderr)
                 sys.exit(1)
             except ConfigWriteRefused as e:
@@ -505,6 +505,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     parsed = _parse_list_value(key, value)
                 else:
                     parsed = _parse_value(value)
+                    escaped = _escaped_control_error(key, value, parsed)
+                    if escaped:
+                        raise ValueError(escaped)
             except ValueError as list_error:
                 print(f"❌ {key}: {list_error}", file=sys.stderr)
                 sys.exit(1)
@@ -599,8 +602,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
             # (e.g. `config set --local memory.enabled false`).
-            _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
+            _refuse_unknown_key(key, parsed)
+            model_error = _model_pin_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)
@@ -633,8 +636,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                         p, mutate=_mutate_local_overlay, stamp_meta=False, on_corrupt="reset"
                     )
                 except ConfigReadError as e:
-                    # The overlay cannot be read, so its bytes cannot be kept before
-                    # the reset replaces them: nothing was written.
+                    # The overlay cannot be read, or its bytes cannot be kept aside,
+                    # so it is not reset: nothing was written.
                     print(f"Error: {key}: {e}", file=sys.stderr)
                     sys.exit(1)
                 except ConfigWriteRefused as e:
@@ -1311,7 +1314,7 @@ def _dict_set(d: dict, key: str, value: object) -> bool:
     return True
 
 
-def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> None:
+def _refuse_unknown_key(key: str, parsed: object) -> None:
     """Exit with ``Unknown key`` unless *key* is one the loaded config can hold.
 
     Validated before any lock is taken. A declared leaf counts as existing even
@@ -1319,20 +1322,33 @@ def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> N
     or not: the generic parser turns ``007`` into ``7`` and ``true`` into a bool,
     so a stored string leaf would otherwise save a non-string
     (kirodotdev/KiroCrew#24957). A ``null`` on a stored leaf keeps passing, as
-    it always has; the type check refuses it only on a first write.
+    it always has, except on the section keys below; the type check refuses it
+    only on a first write.
 
-    With *overlay* (``--local``) a ``<section>.<name>`` listed in
-    ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is also accepted: the loader reads it
-    in that section, but ``to_dict()`` writes it from outside the section, so
-    the loaded document may not show it. Its value is still checked.
+    A ``<section>.<name>`` listed in ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is
+    accepted on both destinations: the loader reads it in that section, but
+    ``to_dict()`` writes it from outside the section, so the loaded document may
+    not show it. Its value is checked as on a first write, ``null`` included.
+    The top-level registry row of such a field exits 1 and names the key the
+    loader reads. A key under that row when it is an object
+    (``slack_channels.<id>.activation``) exits 1 too, saying nothing reads it
+    (:func:`_section_key_read_for`).
     """
-    if overlay:
-        parts = key.split(".")
-        if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(
-            parts[0], frozenset()
-        ):
-            _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
-            return
+    parts = key.split(".")
+    if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(parts[0], frozenset()):
+        _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
+        return
+    unread = _section_key_read_for(key)
+    if unread is not None:
+        row, read_from = unread
+        if key == row:
+            print(f"❌ {key} is read from {read_from}. Set that key instead.", file=sys.stderr)
+        else:
+            print(
+                f"❌ {key}: {row} is read from {read_from}, so nothing reads a key under it.",
+                file=sys.stderr,
+            )
+        sys.exit(1)
     cfg = KiroCrewConfig.load()
     d = cfg.to_dict()
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a
@@ -1393,6 +1409,31 @@ def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: o
             f"❌ {key}: {parsed!r} is not one of the selectable values: {allowed}", file=sys.stderr
         )
         sys.exit(1)
+
+
+def _section_key_read_for(key: str) -> tuple[str, str] | None:
+    """The top-level registry row *key* is or sits under, and the key the loader reads.
+
+    These rows are the dataclass spellings :func:`_refuse_emitted_elsewhere_value`
+    takes its types from (``slack_dm_activation``, ``slack_channels``,
+    ``observe_max_messages``, ``observe_ttl_hours``). The dataclass prefixes some
+    of these fields with the section and not others, so both spellings are
+    tried, and only a declared row counts: ``channels`` and
+    ``slack_trusted_bot_ids`` have none and stay unknown keys. The loader reads
+    each field only from its section, so nothing reads a value stored under the
+    row, or under it when the row is an object (``slack_channels.C1.activation``
+    gives ``("slack_channels", "slack.channels")``). A key under a scalar row
+    stays an unknown key. None for every other key.
+    """
+    head, dot, rest = key.partition(".")
+    for section, names in _SECTION_KEYS_EMITTED_ELSEWHERE.items():
+        for name in names:
+            if head not in (f"{section}_{name}", name):
+                continue
+            entry = _declared_entry(head)
+            if entry is not None and (not dot or (rest and entry.type == "object")):
+                return head, f"{section}.{name}"
+    return None
 
 
 def _overlay_keys_dropped(old: object, new: object, prefix: str) -> list[str]:
@@ -1581,29 +1622,46 @@ def _declared_type_error(entry: ConfigEntry, value: object) -> str | None:
     return None
 
 
-def _extraction_model_error(key: str, value: object) -> str | None:
-    """Why Settings would refuse this write of ``knowledge.extraction_model``, or None.
+#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
+#: bound and pattern, with the ids each takes. The installer copies
+#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
+#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
+#: outside the bare-id grammar from every judge decision. The other model pins keep
+#: taking any id: one no catalog claims, such as a regional Bedrock profile,
+#: reaches the wire unchanged.
+_CHECKED_MODEL_PINS = {
+    "knowledge.extraction_model": "a bare id, or provider/model",
+    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
+}
 
-    The installer copies that id into the knowledge agent's spec as written, so
-    ``config set`` holds it to the Settings PATCH spec's length bound and pattern,
-    whether it is set by its dotted key or inside a ``knowledge`` object
-    (kirodotdev/KiroCrew#30336). The other model pins keep taking any id: one no
-    catalog claims, such as a regional Bedrock profile, reaches the wire unchanged.
+
+def _model_pin_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
+
+    The pin is checked whether it is set by its dotted key or inside an object
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
+    object the pin must be a string, as the dotted key's type check already requires;
+    a ``null`` there passes, as it does on a stored leaf.
     """
-    if key == "knowledge" and isinstance(value, dict):
-        value = value.get("extraction_model")
-    elif key != "knowledge.extraction_model":
-        return None
-    if not isinstance(value, str):
-        return None
-    # Deferred: it loads the whole dashboard handlers package, which only this key pays for.
-    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+    for pin, takes in _CHECKED_MODEL_PINS.items():
+        if pin != key and not pin.startswith(key + "."):
+            continue
+        leaf = value
+        if pin != key:
+            for name in pin[len(key) + 1 :].split("."):
+                leaf = leaf.get(name) if isinstance(leaf, dict) else None
+            if leaf is not None and not isinstance(leaf, str):
+                return f"expected string at {pin}, got {type(leaf).__name__}"
+        if not isinstance(leaf, str):
+            continue
+        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
-    spec = _EDITABLE_CONFIG["knowledge.extraction_model"]
-    if len(value) > spec["max_len"]:
-        return f"must be at most {spec['max_len']} characters"
-    if not re.fullmatch(spec["pattern"], value):
-        return f"{value!r} is not a model id Settings accepts (a bare id, or provider/model)"
+        spec = _EDITABLE_CONFIG[pin]
+        if len(leaf) > spec["max_len"]:
+            return f"must be at most {spec['max_len']} characters"
+        if not re.fullmatch(spec["pattern"], leaf):
+            return f"{leaf!r} is not a model id Settings accepts ({takes})"
     return None
 
 
@@ -1699,12 +1757,35 @@ def _parse_list_value(key: str, raw: str) -> list:
                 raise ValueError(
                     f"item {number} holds a control character (a JSON escape such as \\t)\n"
                     + _list_hint(key, backslash=True)
-                    + "\n   A value that needs a tab or a newline is saved in config.json with"
-                    " kirocrew config edit."
+                    + _CONTROL_CHARACTER_EDIT_LINE
                 )
         return loaded
     raise ValueError(
         f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
+    )
+
+
+_CONTROL_CHARACTER_EDIT_LINE = (
+    "\n   A value that needs a tab or a newline is saved in config.json with kirocrew config edit."
+)
+
+
+def _escaped_control_error(key: str, raw: str, parsed: object) -> str | None:
+    """The refusal of *raw* for *key*, not list-typed, when JSON put a control character in it.
+
+    JSON refuses a raw control character inside a string, so one in a value read as
+    JSON came from an escape: the ``\\t`` and ``\\n`` of a typed ``C:\\temp\\new.pem``,
+    which a shell passes through unchanged (the list rule of ``_parse_list_value``).
+    Text the parser kept as typed (*parsed* equals *raw*) is never refused: None.
+    The retry example is an object for an object value, a JSON string otherwise.
+    """
+    if parsed == raw or not _holds_control_character(parsed):
+        return None
+    example = '{"NAME": "C:\\\\tools"}' if isinstance(parsed, dict) else '"C:\\\\tools"'
+    return (
+        "the value holds a control character (a JSON escape such as \\t)\n"
+        + _list_hint(key, backslash=True, example=example)
+        + _CONTROL_CHARACTER_EDIT_LINE
     )
 
 
@@ -1735,7 +1816,7 @@ def _doubled_backslashes_mend(raw: str) -> bool:
     return isinstance(loaded, list) and not _holds_control_character(loaded)
 
 
-def _list_hint(key: str, *, backslash: bool = False) -> str:
+def _list_hint(key: str, *, backslash: bool = False, example: str | None = None) -> str:
     """The retry lines for a refused list value: the forms that survive PowerShell.
 
     Both the example items (``["a","b"]``) and the key are rendered so that nothing
@@ -1755,8 +1836,10 @@ def _list_hint(key: str, *, backslash: bool = False) -> str:
     which only an escape puts in a parsed string, and for a value that doubling
     each backslash makes an accepted list. Every other refusal gets the quote
     lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
+    *example* replaces the static array with another static JSON text, for
+    ``_escaped_control_error``'s value that is not a list.
     """
-    as_json = '["C:\\\\tools"]' if backslash else '["a","b"]'
+    as_json = example or ('["C:\\\\tools"]' if backslash else '["a","b"]')
     escaped = as_json.replace('"', '\\"')
     safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
     safe_key = key if key and set(key) <= safe_chars else "<key>"

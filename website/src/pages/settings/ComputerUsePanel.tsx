@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput, SettingsSelect } from '../../components/settings'
 import { Badge, Btn, FormSkeleton } from '../../components/ui'
 import { LockedByPolicyBadge, lockedNote } from '../../components/settingRef/LockedByPolicyBadge'
 import { api } from '../../api/client'
@@ -14,12 +14,18 @@ import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../compon
 import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
 import { SETUP_QUERY_PARAM } from './computerUseSetup'
 import { COMPUTER_USE_SETUP_QK, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
+import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 
 // The setup dialog opens only on a click (or ?setup=1), so it is its own chunk
 // rather than part of the Settings page bundle.
 const ComputerUseSetupDialog = lazy(() =>
   import('./ComputerUseSetupDialog').then(m => ({ default: m.ComputerUseSetupDialog })),
 )
+
+// The desktop agent's setup steps show only in the macOS desktop app that started
+// this gateway, so they are their own chunk, and Settings search leaves them out.
+const DesktopAgentCard = lazy(() => import('../desktop-agent/DesktopAgentCard'))
 
 const QK = ['computer-use-config']
 /** The locked-by-policy note under the enable, which the switch's description points at. */
@@ -142,6 +148,16 @@ function MacUpstreamRecovery({
   return <ComputerUseSetupStatus part="summary" onOpenSetup={onOpenSetup} permissions={permissions} locked={locked} handoff />
 }
 
+/**
+ * The settings a save is expected to leave, shown until the PUT answers: the patch
+ * over `prev`, with `live` merged key by key as the PUT merges it, so saving the
+ * switch keeps the frame rate and its choices.
+ */
+export function optimisticConfig(prev: ComputerUseConfigData, patch: Partial<ComputerUseConfigSave>): ComputerUseConfigData {
+  const { live, ...flat } = patch
+  return { ...prev, ...flat, ...(live && prev.live ? { live: { ...prev.live, ...live } } : {}) }
+}
+
 export function ComputerUsePanel() {
   const qc = useQueryClient()
   const [saveError, setSaveError] = useState('')
@@ -193,7 +209,7 @@ export function ComputerUsePanel() {
     onMutate: async patch => {
       await qc.cancelQueries({ queryKey: QK })
       const prev = qc.getQueryData<ComputerUseConfigData>(QK)
-      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, { ...prev, ...patch })
+      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, optimisticConfig(prev, patch))
       setRestarted(false)
       return { prev }
     },
@@ -216,11 +232,14 @@ export function ComputerUsePanel() {
       // The setup card reads its own document, which the enable switch changes
       // (off <-> the setup state), so it must be read again too.
       if (patch && 'enabled' in patch) void qc.invalidateQueries({ queryKey: COMPUTER_USE_SETUP_QK })
+      // The desktop agent's State carries the screenshot leaf (and Computer Use itself).
+      if (patch && ('desktop_agent_screenshots' in patch || 'enabled' in patch)) void qc.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
     },
   })
 
   const cfg = cfgQ.data
   const busy = saveMut.isPending
+  const desktopAgentOffered = useDesktopAgentOffered()
   // An LTS build ignores the local opt-in; the enable is shown greyed out.
   const locked = cfg?.locked_by_policy === true
   // No policy term can lift the lock: the note names the edition, not a policy.
@@ -405,6 +424,20 @@ export function ComputerUsePanel() {
         </Suspense>
       )}
 
+      {desktopAgentOffered && (
+        <Suspense fallback={null}>
+          <DesktopAgentCard
+            computerUseOn={cfg.enabled}
+            permissions={cfg.permissions}
+            configReadAt={cfgQ.dataUpdatedAt}
+            saving={busy}
+            onSave={save}
+            computerUseLocked={locked}
+            onOpenSystemSettings={() => setPollSince(Date.now())}
+          />
+        </Suspense>
+      )}
+
       {/* The one main control an ordinary user changes. */}
       <div className="mt-3">
         <SettingsCard>
@@ -455,6 +488,30 @@ export function ComputerUsePanel() {
                 onChange={v => save({ cursor_motion: v })}
                 disabled={busy}
               />
+            )}
+            {/* The owner's live view: a display preference in config.json, never an enable. */}
+            {cfg.live && (
+              <>
+                <SettingsToggle
+                  label={i18nT('pages.settings.computerUsePanel.live_view')}
+                  description={i18nT('pages.settings.computerUsePanel.live_view_summary')}
+                  configKey="computer_use.live.enabled"
+                  checked={cfg.live.enabled}
+                  onChange={v => save({ live: { enabled: v } })}
+                  disabled={busy}
+                />
+                {cfg.live.enabled && (
+                  <SettingsSelect
+                    label={i18nT('pages.settings.browserPanel.max_fps_label')}
+                    configKey="computer_use.live.max_fps"
+                    value={String(cfg.live.max_fps)}
+                    options={cfg.live.max_fps_choices.map(String)}
+                    optionLabels={cfg.live.max_fps_choices.map(n => i18nT('pages.settings.browserPanel.fps_value', { fps: n }))}
+                    onChange={v => save({ live: { max_fps: Number(v) } })}
+                    disabled={busy}
+                  />
+                )}
+              </>
             )}
             <SettingsInput
               label={i18nT('pages.settings.computerUsePanel.max_tree_nodes')}

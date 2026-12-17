@@ -110,6 +110,7 @@ components:
       - token_revoked
       - stale_session_reauth
       - third_party_disabled
+      - app_disabled
       - entitlement_required
       - insufficient_scope
       - owner_only
@@ -121,6 +122,7 @@ components:
       - model_not_found
       - method_not_supported
       - response_in_progress
+      - chat_busy
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
@@ -483,7 +485,10 @@ components:
       - server_label
       - name
       description: Arguments and output are summaries only, as in the crew log. A delegated credential sees only
-        its own connector's tool names; built-in tools show as "internal tool".
+        its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed
+        - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the
+        dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own
+        tools.
       properties:
         type:
           const: mcp_call
@@ -1001,7 +1006,9 @@ components:
       - created_at
       - data
       description: In-instance event. Types and fields are only ever added; clients skip unknown types but still
-        advance their cursor.
+        advance their cursor. After a gateway restart, an app may receive chat.created for a chat it
+        already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed
+        is sent only from the first complete list after the restore for saved chats that never returned.
       properties:
         seq:
           type: integer
@@ -1031,6 +1038,10 @@ components:
           - bot.reply
           - bot.turn.completed
           - chat.turn.completed
+          - chat.created
+          - chat.updated
+          - chat.closed
+          - chat.turn.started
           description: Open enum.
         conversation:
           type:
@@ -1216,6 +1227,60 @@ components:
                 - cancelled
                 - failed
                 - incomplete
+        chat.created:
+          description: After a gateway restart, an app may receive chat.created for a chat it already knows.
+            Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+            from the first complete list after the restore for saved chats that never returned.
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              status:
+                type: string
+                description: The row's status now; an open set, read as idle when unknown.
+        chat.updated:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              changed:
+                type: array
+                minItems: 1
+                items:
+                  type: string
+                description: The names of the row's fields that changed, in the row's order.
+              status:
+                type: string
+                description: The row's status now.
+        chat.closed:
+          stream: instance stream, only to a caller that GET /v1/crew/chats listed this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+        chat.turn.started:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              turn:
+                type: integer
+                description: The number chat.turn.completed carries for the same turn.
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
             amendments, 2026-12-04)
@@ -1519,7 +1584,8 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat, and no route outside the chat list accepts it.
+            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
+            and the `chat` parameter of GET /v1/crew/events accept it.
         object:
           const: chat
         instance:
@@ -1616,6 +1682,24 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/ChatInstance'
+    ChatItemList:
+      description: One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls
+        amended 2026-12-16, proposed.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            items:
+              oneOf:
+              - $ref: '#/components/schemas/MessageItem'
+              - $ref: '#/components/schemas/McpCallItem'
+              discriminator:
+                propertyName: type
+                mapping:
+                  message: '#/components/schemas/MessageItem'
+                  mcp_call: '#/components/schemas/McpCallItem'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
@@ -2107,7 +2191,7 @@ components:
           type: string
         budget_total:
           type: integer
-          description: Token ceiling; cannot exceed the grant quota.
+          description: "Not served yet: a request that sends it is 400 invalid_request."
     RecallResult:
       type: object
       required:
@@ -2523,6 +2607,45 @@ components:
           type: boolean
         projections:
           type: object
+    EntryTokenRequest:
+      type: object
+      description: Other form fields are ignored, as an OAuth token endpoint ignores unrecognized
+        request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+      required:
+      - grant_type
+      - client_id
+      - client_secret
+      properties:
+        grant_type:
+          const: client_credentials
+        client_id:
+          type: string
+          pattern: ^ent_
+        client_secret:
+          type: string
+          pattern: ^ecs_
+    EntryToken:
+      type: object
+      required:
+      - access_token
+      - token_type
+      - expires_in
+      - scope
+      - grant_id
+      properties:
+        access_token:
+          type: string
+        token_type:
+          const: Bearer
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        crew_endpoint:
+          type: string
+        grant_id:
+          type: string
+          pattern: ^grt_
     GrantSelf:
       type: object
       required:
@@ -2548,9 +2671,10 @@ components:
           - remote
           - local
           - installed
+          - entry
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
             this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
-            the owner turned an installed App on; no request can choose it.'
+            the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
         scopes:
           type: array
           items:
@@ -2651,6 +2775,800 @@ components:
           minimum: 1
           maximum: 10
           default: 5
+    ChannelCursor:
+      type: string
+      pattern: ^cv1\.
+      description: 'Opaque cursor of a channel or board stream. It holds how far each writer (a gateway, gw_ id)
+        was read, so it keeps its shape when more than one gateway writes. Clients never parse it; they send it
+        back as since. Planned.'
+    ChannelState:
+      enum:
+      - active
+      - paused
+      - closed
+    ChannelRole:
+      enum:
+      - owner
+      - member
+      - lead
+      - worker
+      - verifier
+      - monitor
+      - observer
+      description: 'owner: the owner of this Kiro Crew, always a member. member: another person (phase 3). lead:
+        the Bot that leads and owns the linked board, at most one. worker and verifier: Bots that do and check
+        work. monitor: a Bot that may post and pause but whose mentions wake nobody. observer: a party that
+        only reads, usually an app.'
+    ChannelWake:
+      enum:
+      - mentions
+      - all
+      description: 'When a Bot member is woken. mentions (the default): only when a message names it in
+        mentions[]. all: by every message another member posts. Each member sets its own; an admin or the owner
+        may set any member''s.'
+    ChannelMemo:
+      type: object
+      properties:
+        decided:
+          type: array
+          items:
+            type: string
+          description: What has been decided.
+        dont:
+          type: array
+          items:
+            type: string
+          description: What a person said not to do.
+    Channel:
+      type: object
+      required:
+      - id
+      - object
+      - name
+      - state
+      - created_by
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^ch_
+        object:
+          const: channel
+        name:
+          type: string
+        purpose:
+          type:
+          - string
+          - 'null'
+        state:
+          $ref: '#/components/schemas/ChannelState'
+        waiting_for_person:
+          type: boolean
+          description: A message asked for a person; no Bot is woken until a person posts.
+        created_by:
+          type: string
+          description: mem_ id of the member that created the channel.
+        created_at:
+          type: integer
+          description: Unix time in milliseconds.
+        board:
+          type:
+          - string
+          - 'null'
+          description: board_ id of the linked work-ledger board.
+        rules:
+          type:
+          - string
+          - 'null'
+          description: Channel rules the Bots read when woken. They only add limits; a Bot's own rules and the
+            owner's words come first.
+        memo:
+          $ref: '#/components/schemas/ChannelMemo'
+        latest_cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+    ChannelList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+        has_more:
+          type: boolean
+    ChannelMemberInput:
+      type: object
+      required:
+      - kind
+      properties:
+        kind:
+          enum:
+          - bot
+          - person
+          - app
+        bot:
+          type: string
+          description: Bot id, for kind bot; must be in the grant's Bot range, else 404.
+        role:
+          $ref: '#/components/schemas/ChannelRole'
+        admin:
+          type: boolean
+          default: false
+        wake:
+          $ref: '#/components/schemas/ChannelWake'
+    ChannelCreateRequest:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+        purpose:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelMemberInput'
+        board:
+          type: boolean
+          default: false
+          description: Open a work-ledger board for the lead and link it.
+        creator_role:
+          $ref: '#/components/schemas/ChannelRole'
+        rules:
+          type: string
+        memo:
+          $ref: '#/components/schemas/ChannelMemo'
+    ChannelUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+        purpose:
+          type: string
+        rules:
+          type: string
+        memo:
+          $ref: '#/components/schemas/ChannelMemo'
+    ChannelCloseRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: One line, written into channel.closed.
+    ChannelBudget:
+      type: object
+      required:
+      - credits
+      - used
+      properties:
+        credits:
+          type: number
+        used:
+          type: number
+    ChannelMember:
+      type: object
+      required:
+      - id
+      - object
+      - kind
+      - role
+      - admin
+      - state
+      properties:
+        id:
+          type: string
+          pattern: ^mem_
+        object:
+          const: channel.member
+        kind:
+          enum:
+          - person
+          - bot
+          - app
+        bot:
+          type:
+          - string
+          - 'null'
+        role:
+          $ref: '#/components/schemas/ChannelRole'
+        admin:
+          type: boolean
+        wake:
+          $ref: '#/components/schemas/ChannelWake'
+        state:
+          enum:
+          - active
+          - paused
+          - invited
+        pause_reason:
+          type:
+          - string
+          - 'null'
+          description: budget_exhausted, or null for a pause a member asked for.
+        last_read:
+          oneOf:
+          - $ref: '#/components/schemas/ChannelCursor'
+          - type: 'null'
+        budget:
+          oneOf:
+          - $ref: '#/components/schemas/ChannelBudget'
+          - type: 'null'
+    ChannelMemberList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelMember'
+        has_more:
+          type: boolean
+    ChannelMemberUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        role:
+          $ref: '#/components/schemas/ChannelRole'
+        admin:
+          type: boolean
+        wake:
+          $ref: '#/components/schemas/ChannelWake'
+    ChannelReadMark:
+      type: object
+      required:
+      - cursor
+      properties:
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+    ChannelAttachment:
+      type: object
+      required:
+      - artifact_id
+      properties:
+        artifact_id:
+          type: string
+        name:
+          type: string
+        size:
+          type: integer
+        content_type:
+          type: string
+    ChannelRef:
+      type: object
+      required:
+      - kind
+      - id
+      properties:
+        kind:
+          type: string
+          description: What it points at, for example work_item, artifact, pr or channel.
+        id:
+          type: string
+    ChannelMessageCreateRequest:
+      type: object
+      required:
+      - text
+      properties:
+        text:
+          type: string
+        mentions:
+          type: array
+          items:
+            type: string
+          description: mem_ ids of members of this channel. Never parsed from text. Non-empty needs bots:wake.
+        thread:
+          type: string
+          description: chmsg_ id of an earlier message in this channel.
+        ref:
+          $ref: '#/components/schemas/ChannelRef'
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelAttachment'
+        wait_for_person:
+          type: boolean
+          default: false
+    ChannelWakeResult:
+      type: object
+      required:
+      - member
+      - status
+      properties:
+        member:
+          type: string
+        status:
+          enum:
+          - started
+          - queued
+          - coalesced
+          - deferred
+          - paused
+          - rate_limited
+          - waiting_for_person
+    ChannelReaction:
+      type: object
+      required:
+      - emoji
+      - count
+      properties:
+        emoji:
+          type: string
+        count:
+          type: integer
+        mine:
+          type: boolean
+    ChannelMessage:
+      type: object
+      required:
+      - id
+      - object
+      - channel
+      - author
+      - author_kind
+      - text
+      - created_at
+      - writer
+      - seq
+      properties:
+        id:
+          type: string
+          pattern: ^chmsg_
+        object:
+          const: channel.message
+        channel:
+          type: string
+        author:
+          type: string
+          description: mem_ id, set by the gateway from the caller.
+        author_kind:
+          enum:
+          - person
+          - bot
+          - app
+        same_owner:
+          type: boolean
+          description: Whether the author and the reader have the same owner. Set by the gateway.
+        text:
+          type: string
+        mentions:
+          type: array
+          items:
+            type: string
+        thread:
+          type:
+          - string
+          - 'null'
+        ref:
+          oneOf:
+          - $ref: '#/components/schemas/ChannelRef'
+          - type: 'null'
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelAttachment'
+        reactions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelReaction'
+        created_at:
+          type: integer
+        writer:
+          type: string
+          description: gw_ id of the gateway that wrote the message.
+        seq:
+          type: integer
+          description: The message's number in its writer's lane, from 1.
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        wakes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelWakeResult'
+          description: Only in the answer to the post. One entry for each Bot the message woke or would have woken.
+    ChannelMessagePage:
+      type: object
+      required:
+      - object
+      - data
+      - cursor
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelMessage'
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        has_more:
+          type: boolean
+    ChannelReactionRequest:
+      type: object
+      required:
+      - emoji
+      properties:
+        emoji:
+          type: string
+    ChannelEvent:
+      type: object
+      required:
+      - event_id
+      - type
+      - channel
+      - cursor
+      - created_at
+      - data
+      properties:
+        event_id:
+          type: string
+        type:
+          type: string
+        channel:
+          type: string
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        created_at:
+          type: integer
+        data:
+          type: object
+          description: 'For channel.message.created: message (chmsg_ id), author, author_kind, mentions and
+            preview, the first 200 characters of the text (a proposal); no full text. For approval.requested and
+            approval.decided: approval_id and state only. Other types carry ids and state words.'
+    ChannelEventPage:
+      type: object
+      required:
+      - object
+      - data
+      - cursor
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelEvent'
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        has_more:
+          type: boolean
+    ChannelPauseAll:
+      type: object
+      required:
+      - paused
+      properties:
+        paused:
+          type: array
+          items:
+            type: string
+          description: ch_ ids that this call paused.
+    ChannelBudgetRequest:
+      type: object
+      required:
+      - credits
+      properties:
+        credits:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          description: null removes the budget.
+    ChannelInvitation:
+      type: object
+      required:
+      - id
+      - object
+      - channel
+      - bot
+      - state
+      properties:
+        id:
+          type: string
+          pattern: ^chinv_
+        object:
+          const: channel.invitation
+        channel:
+          type: string
+        channel_name:
+          type: string
+        bot:
+          type: string
+        invited_by:
+          type: string
+        state:
+          enum:
+          - pending
+          - accepted
+          - declined
+    ChannelInvitationList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChannelInvitation'
+        has_more:
+          type: boolean
+    ChannelInvitationDecisionRequest:
+      type: object
+      required:
+      - decision
+      properties:
+        decision:
+          enum:
+          - accept
+          - decline
+    WorkItemState:
+      enum:
+      - open
+      - accepted
+      - rejected
+      - abandoned
+    WorkReportStatus:
+      enum:
+      - progress
+      - done
+      - blocked
+      - question
+    Board:
+      type: object
+      required:
+      - id
+      - object
+      - lead
+      properties:
+        id:
+          type: string
+          pattern: ^board_
+        object:
+          const: board
+        goal:
+          type:
+          - string
+          - 'null'
+        lead:
+          type: string
+          description: Bot id of the lead. No session key is answered.
+        channel:
+          type:
+          - string
+          - 'null'
+        items:
+          type: object
+          description: The number of items in each WorkItemState.
+          additionalProperties:
+            type: integer
+    BoardList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Board'
+        has_more:
+          type: boolean
+    BoardUpdateRequest:
+      type: object
+      required:
+      - goal
+      properties:
+        goal:
+          type: string
+    WorkItem:
+      type: object
+      required:
+      - id
+      - object
+      - board
+      - title
+      - state
+      properties:
+        id:
+          type: string
+          pattern: ^it_
+        object:
+          const: work.item
+        board:
+          type: string
+        title:
+          type: string
+        acceptance:
+          type: object
+          description: The item's acceptance condition, as the lead wrote it.
+        state:
+          $ref: '#/components/schemas/WorkItemState'
+        worker:
+          type:
+          - string
+          - 'null'
+          description: Bot id or mem_ id of the bound worker; never a session key.
+        status:
+          oneOf:
+          - $ref: '#/components/schemas/WorkReportStatus'
+          - type: 'null'
+        summary:
+          type:
+          - string
+          - 'null'
+        artifacts:
+          type: object
+          additionalProperties:
+            type: string
+        pr:
+          type:
+          - integer
+          - 'null'
+        decision:
+          type:
+          - string
+          - 'null'
+        verdict:
+          type:
+          - string
+          - 'null'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkEvent'
+          description: Only on GET of one item.
+    WorkItemList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkItem'
+        has_more:
+          type: boolean
+    WorkItemCreateRequest:
+      type: object
+      required:
+      - title
+      - acceptance
+      properties:
+        title:
+          type: string
+        acceptance:
+          type: object
+    WorkBindRequest:
+      type: object
+      required:
+      - bot
+      properties:
+        bot:
+          type: string
+          description: Bot id of the worker, a Bot of the same owner.
+    WorkReportRequest:
+      type: object
+      required:
+      - status
+      - summary
+      properties:
+        status:
+          $ref: '#/components/schemas/WorkReportStatus'
+        reason:
+          enum:
+          - approval
+          - needs_human
+        summary:
+          type: string
+        artifacts:
+          type: object
+          additionalProperties:
+            type: string
+        pr:
+          type: integer
+    WorkDecisionRequest:
+      type: object
+      required:
+      - decision
+      properties:
+        decision:
+          type: string
+    WorkVerdictRequest:
+      type: object
+      required:
+      - verdict
+      properties:
+        verdict:
+          enum:
+          - pass
+          - fail
+        notes:
+          type: string
+    WorkCloseRequest:
+      type: object
+      required:
+      - state
+      properties:
+        state:
+          enum:
+          - accepted
+          - rejected
+          - abandoned
+        reason:
+          type: string
+    WorkSteerRequest:
+      type: object
+      required:
+      - text
+      properties:
+        text:
+          type: string
+    WorkEvent:
+      type: object
+      required:
+      - event_id
+      - type
+      - board
+      - cursor
+      - created_at
+      properties:
+        event_id:
+          type: string
+        type:
+          type: string
+        board:
+          type: string
+        item:
+          type:
+          - string
+          - 'null'
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        created_at:
+          type: integer
+        data:
+          type: object
+    WorkEventPage:
+      type: object
+      required:
+      - object
+      - data
+      - cursor
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkEvent'
+        cursor:
+          $ref: '#/components/schemas/ChannelCursor'
+        has_more:
+          type: boolean
   headers:
     WWW-Authenticate:
       description: Sent on every 401. The value is `Bearer error="invalid_token"` (RFC 6750). It tells the client
@@ -2679,6 +3597,23 @@ components:
         type: number
     X-Crew-Quota-Reset:
       description: When the quota resets, Unix seconds.
+      schema:
+        type: integer
+    X-Crew-RateLimit-Limit:
+      description: 'Amendment, 2026-12-16, proposed. On POST /v1/crew/bots/{bot_id}/wake: the size of the hourly
+        wake limit with fewer wakes left, the Bot''s (bot_wakes) or the caller''s in all (grant_wakes); the Bot''s on
+        a tie. Sent on each 202 and on each 429 of that route, to the machine owner
+        and to an app alike. Apart from X-Crew-Quota-*, which is the daily credit quota.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Remaining:
+      description: 'Amendment, 2026-12-16, proposed. The wakes left in that limit now, after this request.'
+      schema:
+        type: integer
+    X-Crew-RateLimit-Reset:
+      description: 'Amendment, 2026-12-16, proposed. When the oldest wake that limit counts leaves the hour, in
+        Unix seconds, rounded up; now when it counts none. On a 429 with limit bot_wakes or grant_wakes, Retry-After
+        counts the whole seconds up to that instant, plus one.'
       schema:
         type: integer
     Retry-After:
@@ -3567,6 +4502,56 @@ components:
                   message: The grant's notification limit was reached (10 per hour by default); with Retry-After.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    WakeTooManyRequests:
+      description: '429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or
+        no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns).
+        Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+        X-Crew-Quota-Limit:
+          $ref: '#/components/headers/X-Crew-Quota-Limit'
+        X-Crew-Quota-Remaining:
+          $ref: '#/components/headers/X-Crew-Quota-Remaining'
+        X-Crew-Quota-Reset:
+          $ref: '#/components/headers/X-Crew-Quota-Reset'
+        X-Crew-RateLimit-Limit:
+          $ref: '#/components/headers/X-Crew-RateLimit-Limit'
+        X-Crew-RateLimit-Remaining:
+          $ref: '#/components/headers/X-Crew-RateLimit-Remaining'
+        X-Crew-RateLimit-Reset:
+          $ref: '#/components/headers/X-Crew-RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rate_limited:
+              summary: Too many wakes in the last hour (limit bot_wakes or grant_wakes); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: rate_limited
+                  message: too many wakes in the last hour
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 3001
+                  limit: bot_wakes
+            concurrency_limit:
+              summary: Too many sessions are live (limit turns); retry after Retry-After.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: concurrency_limit
+                  message: too many sessions are live
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 5
+                  limit: turns
     TooManyRequestsNoQuota:
       description: '429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential
         endpoints: no quota headers.'

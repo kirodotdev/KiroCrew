@@ -58,6 +58,7 @@ class ClaudeSharedSession(ClaudeAcpClient):
         permission_mode: str | None = None,
         side_read_only: bool = False,
         include_memory: bool = True,
+        governance_app: str = "",
     ) -> None:
         super().__init__(
             work_dir=work_dir,
@@ -70,6 +71,8 @@ class ClaudeSharedSession(ClaudeAcpClient):
             side_read_only=side_read_only,
             include_memory=include_memory,
         )
+        # The app the gate judges this session's calls under (``_harness_session_options``).
+        self._governance_app = governance_app
         self._shared_send: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self._shared_close: Callable[[], Awaitable[None]] | None = None
         # Set by :meth:`adopt_allowlist_spec`; the envelope is refused until then.

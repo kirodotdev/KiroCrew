@@ -4,10 +4,6 @@
 causes damage before a pointer could be read. Everything else is a link you MUST
 open before touching that area. The backend router is [`../AGENTS.md`](../AGENTS.md).
 
-React + TypeScript + Vite SPA for the Kiro Crew dashboard. Built assets go to
-`dist/` and are staged into `../src/kiro_crew/static/dist/` so the gateway serves
-them.
-
 ## Read before you touch
 
 | If you are touching… | Read first |
@@ -28,9 +24,7 @@ them.
 
 ## Build and test
 
-`npm run test` runs the website vitest suite AND the Electron node:test suite, and
-a `pretest` jscpd duplication check runs first, so `npm test` can fail on
-copy-paste before a single test executes. Commands and layers:
+Commands and layers:
 [testing](docs/testing.md).
 
 ## This is a public OSS fork: don't reintroduce internal couplings
@@ -78,7 +72,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   the passive notice's `id`, so the hand-off is a real menu focus stop rather than
   a nested button. When the agent the hand-off would open cannot run (its own
   credential or backend is what failed), pass `noHandoffReason="…"` instead: a
-  reason for the reviewer, never rendered, and a type error next to `askAgent`.
+  reason for the reviewer, never rendered.
   `AUTOSDE.yaml` (`errors-use-error-notice`) checks the rest.
 - **Security: every `dangerouslySetInnerHTML` goes through DOMPurify** via
   `md()` / `sanitize()` / `esc()` in `src/api/helpers.ts`. A bypass is an XSS bug,
@@ -86,8 +80,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 - **Never format a date, number, or sort order without naming a locale.** Route
   through the `src/i18n/format.ts` seam; naming a locale explicitly IS the opt-out.
   CI-gated, and the failure (a Chinese UI rendering `7/30/2026`) ships silently.
-- **Never hardcode a user-facing English string.** The dashboard ships in
-  several languages; add a catalog key. CI-gated.
+- **Never hardcode a user-facing English string.** Add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
   existing query-key convention. `src/test/effectFetchRatchet.test.ts` fails a
   new effect that fetches into a setter.

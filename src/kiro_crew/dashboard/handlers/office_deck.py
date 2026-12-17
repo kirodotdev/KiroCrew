@@ -21,6 +21,15 @@ string atom of its record stream (``kiro_crew.ppt_text``). Text over
 wall clock, or anything unreadable answers 422 ``unreadable_deck``, and the
 panel falls back to the LibreOffice path, which screens what it renders.
 
+The panel draws ``.xlsx`` / ``.xlsm`` / ``.docx`` the same way (``DOC_EXTS``,
+``website/src/components/officeDocRender.ts``), and the same package screen
+covers them: every XML member's text, each spreadsheet string and cell and
+each word paragraph joined as drawn, and the packages embedded one level
+deep. A workbook or document has no slides, so it skips the slide walk. On a
+refusal the panel shows its own preview instead: the ``/api/file-sheet``
+grid, which redacts each cell, or the ``/api/file-office-preview`` text,
+which redacts the text.
+
 Members that are not drawn as text (pictures, embedded fonts, printer
 settings, media, OLE storage) are not screened, so the bytes are not clean in
 every member. The route is therefore in the relay's ``_DENY_LISTED`` beside
@@ -50,6 +59,12 @@ from kiro_crew.ppt_text import PptTextError, ppt_text
 from kiro_crew.pptx_text import PptxTextError, pptx_text
 
 _TOOL_NAME = "file_office_deck"
+#: Workbooks and documents the panel also draws with ``@silurus/ooxml``
+#: (``website/src/components/officeDocRender.ts``). They take the same
+#: package screen as a ``.pptx``, without the slide walk, which only decks
+#: have; their fallback is the panel's own grid or text preview.
+DOC_EXTS = frozenset({".xlsx", ".xlsm", ".docx"})
+_DRAWN_EXTS = _slides.SLIDE_EXTS | DOC_EXTS
 
 
 class _Unreadable(Exception):
@@ -66,6 +81,11 @@ def _deck_text(path: str, ext: str, data: bytes) -> str:
         try:
             return ppt_text(data, cap)
         except PptTextError as exc:
+            raise _Unreadable(str(exc)) from exc
+    if ext in DOC_EXTS:
+        try:
+            return pptx_text(data, cap)
+        except PptxTextError as exc:
             raise _Unreadable(str(exc)) from exc
     try:
         # Strict slide walk first: a deck whose slides do not resolve is not drawn.
@@ -93,7 +113,7 @@ def _load(raw_path: str) -> tuple[str, bytes]:
         raise _slides._refuse_open(checked, raw_path)
     with checked.file as fobj:
         ext = os.path.splitext(checked.path)[1].lower()
-        if ext not in _slides.SLIDE_EXTS:
+        if ext not in _DRAWN_EXTS:
             raise _slides._unsupported(checked.path)
         # One byte past the cap says the file grew after the fstat.
         data = bounded_read(fobj, _slides.MAX_DECK_BYTES + 1)
@@ -105,7 +125,7 @@ def _load(raw_path: str) -> tuple[str, bytes]:
 
 
 async def api_file_office_deck(request: web.Request) -> web.StreamResponse:
-    """GET /api/file-office-deck?path=... -- the screened bytes of a .pptx / .ppt."""
+    """GET /api/file-office-deck?path=... -- the screened bytes of a deck, workbook or document."""
     owner_denied = await require_owner_dashboard_request(request, _TOOL_NAME)
     if owner_denied is not None:
         return owner_denied

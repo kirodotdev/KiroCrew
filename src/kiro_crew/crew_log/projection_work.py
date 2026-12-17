@@ -24,6 +24,7 @@ from kiro_crew.work_vocab import (
     WorkBoardItem,
     WorkBoardView,
     coerce_ask,
+    coerce_deliverables,
     coerce_discussion,
     coerce_retired_bindings,
     verdict_after_report,
@@ -131,6 +132,7 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "pr",
     "ask",
     "discussion",
+    "deliverables",
 )
 
 
@@ -400,7 +402,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_BASELINE_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
-        for held in ("ask", "discussion", "pending_wake_at"):
+        for held in ("ask", "discussion", "pending_wake_at", "deliverables"):
             if item.get(held) is None:
                 # Held only while set, as the store's record holds it.
                 item.pop(held, None)
@@ -598,6 +600,12 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
                 item[held] = value
             else:
                 item.pop(held, None)
+        # The entry carries the item's WHOLE list, and a report without one keeps it:
+        # a report adds deliverables, it never clears them.
+        if "deliverables" in data:
+            rows = _work_field("deliverables", data["deliverables"])
+            if rows:
+                item["deliverables"] = rows
         item["last_report_at"] = _work_stamp(data.get("last_report_at"), stamp_ms)
         # The hub's clock at filing, carried only by a report ingested from a peer;
         # every report replaces it, and it is held only while set.
@@ -751,6 +759,8 @@ def _work_field(name: str, value: Any) -> Any:
         return coerce_ask(value)
     if name == "discussion":
         return coerce_discussion(value)
+    if name == "deliverables":
+        return coerce_deliverables(value) or None
     if name == "reason":
         return _work_reason(value)
     if name in ("wake_at", "pending_wake_at"):

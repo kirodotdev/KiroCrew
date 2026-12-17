@@ -56,10 +56,16 @@ nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.
 
+For an AWS project (a profile you made with `aws login`), that step is
+`aws login` again. The agent is told to hand you the command to run yourself,
+with `--remote` on a computer that has no browser, and never to ask for the
+sign-in code in a chat: you type the code into your own terminal. See
+[AWS project login](configuration.md#an-aws-profile-per-project).
+
 On a host with an enterprise governance policy, or where such a policy raises
 the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
-administrator set up.
+administrator set up. You get no AWS confirm card for it.
 
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
 on its first turn and again after a compaction. A Bot's own chat is told that
@@ -84,6 +90,7 @@ pins it.
 | Class | Examples | Why |
 |---|---|---|
 | Credential files | `~/.aws`, `~/.ssh`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.azure`, `~/.docker/config.json`, `~/.kube/config` | The bytes are a bearer credential. An agent that can read them can act as you anywhere they are accepted. |
+| Desktop app session | the desktop app's cookie jar, `Network` under its app-data folder | It holds the dashboard session cookie. The app's `logs` folder beside it stays readable. |
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |

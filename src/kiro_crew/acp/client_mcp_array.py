@@ -15,7 +15,8 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 ``_mcp_report_frame_floor``, ``_mcp_stub_lost``, ``_mcp_withheld``,
 ``_member_dispatch_mounted``,
 ``_member_stub_allowlist``,
-``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_worker_stub_names``,
+``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``,
 ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_mcp_cache``, ``_session_mcp_excludes_local``,
 ``_session_mcp_inline_settings``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
 ``_spec_denied_tools``, ``_spec_shell_allowlist``, ``_spec_write_allowlist``,
@@ -94,6 +95,7 @@ from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
     injection_server_names,
     pooled_session_servers,
+    whole_server_stubs,
 )
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -435,6 +437,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # Every stub kept, without the per-tool grant (``whole_server_stubs``): a mirror
+    # mounts a server ``tools`` names whole, so its stub lists what a declared one does.
+    stubs = whole_server_stubs(stubs)
     # Kept beside the array they are placed in, for a caller that asks which of
     # its elements are shared.
     record_placed_stubs(self, stubs)
@@ -713,6 +718,7 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
         # A member's stubs are cleared to granting nothing, so a read that fails
         # leaves them withheld; a non-member's to no filter, its stubs unchanged.
         self._session_agent_spec = None
+        self._pi_switched_off_tools = frozenset()
         self._member_stub_allowlist = _GRANTS_NOTHING if held_to_spec else None
     # Decided before the worker's spec is read, so the conducting kit the projection
     # layers on follows the mount this composition makes.
@@ -752,9 +758,19 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
         if records_zero_tools:
             # The allowlist stays as cleared above: a member's grants nothing.
             self._spec_zero_tools = False
+            # The pooled stubs still mount, so their switch-offs are read on their
+            # own: the global settings file's at least (never raises).
+            from kiro_crew.acp.session_mcp import session_mcp_disabled_tools
+
+            self._pi_switched_off_tools = session_mcp_disabled_tools(
+                self._agent, work_dir=self._work_dir
+            )
         return []
     if records_zero_tools:
         self._spec_zero_tools = projection.zero_tools
+        # Every tool switched off for this session, from the same parse: the pi
+        # handoff hides each one on the server it hands over, a pooled stub included.
+        self._pi_switched_off_tools = projection.disabled_tools
         self._session_agent_spec = projection.agent_spec
         if held_to_spec:
             # A missing spec references nothing either (stricter than a mirror's

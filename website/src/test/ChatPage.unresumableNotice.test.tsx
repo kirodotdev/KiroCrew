@@ -4,9 +4,8 @@
  * `api_chat_slot_resume` succeeds whether or not the resumed session's surface
  * is one the chat page can display, so `ok` alone cannot tell a usable resume
  * from one that will bounce (#3624). PR #3640 taught ONE call site -- the
- * sidebar's history row -- to read the returned `surface`; the four siblings
- * (this page's "Continue a previous chat" list, the notification panel's Resume
- * button, and the `recents` / `sessions` command-palette providers) stayed
+ * sidebar's history row -- to read the returned `surface`; the siblings
+ * (the notification panel's Resume button and the `recents` / `sessions` command-palette providers) stayed
  * blind, and two of them are plain modules with no component to render into.
  *
  * The check now lives in `resumeFromHistory`'s own cases and the notice renders

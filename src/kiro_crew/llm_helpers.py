@@ -108,6 +108,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.background_turns import (  # noqa: F401
         BackgroundAdmissionRefused,
+        _background_backend_override,
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
@@ -227,6 +228,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _attempt_usage,
         _billing_stat_holders,
         _billing_stats,
+        _interaction_request_fields,
         _provider_label,
         _sum_usage,
         provider_last_turn_usage,
@@ -263,9 +265,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LLMProvider,
         TurnUsage,
         advertised_model_ids,
+        merge_request_ids,
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_SUBAGENT_ACTIVITY,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
@@ -301,6 +305,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _EDIT_TOOL_KIND,
         _normalize_tool_name,
+        approver_present,
         effective_denied_regexes_from_config,
         fire_tool_hooks,
         get_global_hook_store,

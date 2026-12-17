@@ -10,16 +10,16 @@ the dashboard does, as its owner:
    over the peer-verified transport) and exchange it for the session cookie;
 2. open one chat slot -- in conductor mode on the agent ``crew_mode.crew_mode_agent``
    resolves, so slot create stamps it the way a Crew Mode chat is stamped;
-3. with ``--approval-mode trust``, set Trust on THAT slot only (``POST
-   /api/chat/mode``, which the gateway audits as a mode change); workers it creates
-   inherit it at ``session_create``;
+3. with ``--approval-mode trust``, open THAT slot on Trust (the create's ``start_mode``,
+   seeded and audited as the owner's start mode is, so a declared YOLO grant stays
+   on); workers it creates inherit it at ``session_create``;
 4. send the seed, then poll until the run is done, asks a person, or hits
    ``--timeout`` / ``--budget``. With ``--detach`` the CLI waits only until the
    seed's turn has started, prints the chat and exits: the run is then the
    gateway's, as a chat opened from the dashboard is, and nothing here stops it.
 
-Design: docs/request-for-change/rfc-builtin-eval.md §12. Nothing on the gateway
-side changes: every request is one the dashboard owner can already make.
+Design: docs/request-for-change/rfc-builtin-eval.md §12. Every request is one the
+dashboard owner can already make, the create's ``start_mode`` aside.
 """
 
 from __future__ import annotations
@@ -878,6 +878,10 @@ def run(
         # The run sets the project itself right after the create (`--cwd`), so the
         # owner's `session_folder_root` must not mint a folder it would abandon.
         create["no_session_folder"] = True
+    if opts.approval_mode == "trust":
+        # Seeded at create: `POST /api/chat/mode` is a person's pick, which ends a
+        # declared YOLO grant on every chat.
+        create["start_mode"] = "trust"
     slot = client.call("POST", "/api/chat/slots", create)
     res.slot = str(slot.get("key") or "")
     if not res.slot:
@@ -1008,12 +1012,18 @@ def _seed_and_poll(
             }
     elif created_agent:
         res.agent["name"] = created_agent
+    if opts.approval_mode == "trust" and slot.get("trust") is not True:
+        why = (
+            "the approval_modes policy does not allow it"
+            if slot.get("default_mode_refused") == "policy"
+            else "the gateway did not apply it"
+        )
+        res.error = f"slot {res.slot} did not open in Trust: {why}"
+        return _stop(client, run_slots, res, "error")
     if opts.cwd:
         # The chat's own project, not a folder: a folder per run would outlive it
         # and fill the owner's folder cap.
         client.call("POST", f"/api/chat/slots/{res.slot}/project", {"project": opts.cwd})
-    if opts.approval_mode == "trust":
-        client.call("POST", "/api/chat/mode", {"slot": res.slot, "mode": "trust"})
     if opts.model:
         client.call("POST", f"/api/chat/slots/{res.slot}/model", {"model": opts.model})
     client.call(

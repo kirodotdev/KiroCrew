@@ -254,7 +254,8 @@ async def api_remote_artifacts_clone(request: web.Request) -> web.Response:
     )
     return _json_response(
         _redact_remote_response(
-            _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+            await asyncio.to_thread(_serialize, art, include_content=True),
+            already_redacted=_SERIALIZE_REDACTED_KEYS,
         ),
         status=201,
     )
@@ -313,7 +314,8 @@ async def api_remote_artifacts_fork(request: web.Request) -> web.Response:
     )
     return _json_response(
         _redact_remote_response(
-            _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+            await asyncio.to_thread(_serialize, art, include_content=True),
+            already_redacted=_SERIALIZE_REDACTED_KEYS,
         ),
         status=201,
     )

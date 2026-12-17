@@ -12,6 +12,13 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -256,6 +263,56 @@ class CreateCommentRequest(BaseModel):
     text: Annotated[str, Field(max_length=10000)]
 
 
+class CreateEntryGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    bots: list[str] | None = None
+    """
+    Bots of this Kiro Crew the app may use. Left out, none.
+    """
+    chat_titles: bool | None = None
+    """
+    Whether a grant that holds the chat list scope lists titles. Left out, it does.
+    """
+    client_name: Annotated[str, Field(max_length=80, min_length=1)]
+    """
+    The app's name as the owner wants to read it in the grant list.
+    """
+    expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
+    """
+    Left out, 90 (proposal).
+    """
+    kind: Literal["entry"]
+    scopes: Annotated[list[str], Field(min_length=1)]
+    """
+    Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing.
+    """
+
+
+class CreateFileRequest(BaseModel):
+    file: bytes
+    """
+    One file, at most 20 MB.
+    """
+    purpose: Literal["user_data"]
+
+
+class CreateNotificationRequest(BaseModel):
+    """
+    Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
+    """
+
+    body: Annotated[str | None, Field(max_length=20000)] = None
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    group_key: str | None = None
+    priority: Literal["default", "passive"] | None = None
+    """
+    Third parties cannot send critical.
+    """
+    title: Annotated[str, Field(max_length=500)]
+
+
 class Reasoning(BaseModel):
     """
     Reasoning summary (phase 2), off by default: without this field no reasoning item is returned. Summaries only, never the raw reasoning. A level that is not in the agent's `reasoning_summary` is 422 capability_unavailable.
@@ -291,10 +348,43 @@ class Text(BaseModel):
     format: Format | Format1 | None = None
 
 
+class CreateWorkflowRunRequest(BaseModel):
+    """
+    Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+    """
+
+    args: dict[str, Any] | None = None
+    budget_total: int | None = None
+    """
+    Not served yet: a request that sends it is 400 invalid_request.
+    """
+    input: str | None = None
+    workflow: str
+
+
 class Deleted(BaseModel):
     deleted: Literal[True]
     id: str
     object: str | None = None
+
+
+class EntryToken(BaseModel):
+    access_token: str
+    crew_endpoint: str | None = None
+    expires_in: int
+    grant_id: Annotated[str, Field(pattern="^grt_")]
+    scope: str
+    token_type: Literal["Bearer"]
+
+
+class EntryTokenRequest(BaseModel):
+    """
+    Other form fields are ignored, as an OAuth token endpoint ignores unrecognized request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+    """
+
+    client_id: Annotated[str, Field(pattern="^ent_")]
+    client_secret: Annotated[str, Field(pattern="^ecs_")]
+    grant_type: Literal["client_credentials"]
 
 
 class FunctionCallItem(BaseModel):
@@ -488,6 +578,28 @@ class InstanceInfo(BaseModel):
     timezone: str | None = None
 
 
+class Result(BaseModel):
+    score: float | None = None
+    snippet: str | None = None
+    source_id: str | None = None
+    title: str | None = None
+
+
+class KnowledgeResult(BaseModel):
+    results: list[Result]
+
+
+class KnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
 class ListEnvelope(BaseModel):
     """
     Paged list. Page by id cursor: the next page passes `after=last_id`.
@@ -531,7 +643,7 @@ class McpApprovalResponseInput(BaseModel):
 
 class McpCallItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
     """
 
     arguments: str | None = None
@@ -612,6 +724,70 @@ class Arguments(BaseModel):
     """
 
 
+class BackgroundRequest(BaseModel):
+    """
+    Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
+    """
+
+    aws_first_use: str | None = None
+    """
+    Set when the call is a first use of an AWS account and role, which a person must approve.
+    """
+    deny_override_command: str | None = None
+    """
+    The refused command, redacted.
+    """
+    deny_override_detail: str | None = None
+    """
+    More detail on the rule, redacted.
+    """
+    deny_override_family: str | None = None
+    """
+    The rule's family, which names what it protects.
+    """
+    deny_override_reason: str | None = None
+    """
+    The rule's reason.
+    """
+    deny_override_rule: str | None = None
+    """
+    Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    id: str
+    """
+    The id the job gave the request. It can recur; instance names this request.
+    """
+    instance: str
+    requester: str | None = None
+    """
+    Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.
+    """
+    run_task_id: str | None = None
+    """
+    The task run a task gate belongs to.
+    """
+    soft_confirm: str | None = None
+    """
+    Names the high-risk row the call matched, set when a person must confirm it.
+    """
+    soft_confirm_why: str | None = None
+    """
+    That row's reason.
+    """
+    source: str
+    """
+    Which kind of job raised it. Open set.
+    """
+    task_index: int | None = None
+    """
+    The task in that run.
+    """
+    ts: float
+    """
+    When the request was raised, in Unix seconds.
+    """
+
+
 class DecidedBy2(BaseModel):
     """
     Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart.
@@ -633,6 +809,138 @@ class OwnerApprovalDecision(BaseModel):
         extra="forbid",
     )
     decision: Literal["allow", "deny"]
+
+
+class Comment1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    anchor: dict[str, Any] | None = None
+    """
+    The text the comment is attached to, when it has one.
+    """
+    author: str | None = None
+    body: str
+    from_app: bool
+    """
+    True for a comment an app wrote through the Crew API.
+    """
+    id: str
+    parent_id: str | None = None
+    status: str
+    thread_id: str | None = None
+
+
+class OwnerArtifactComments(BaseModel):
+    """
+    An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+    """
+
+    comments: list[Comment1]
+    remote_sync_error: str | None
+    """
+    Why the provider's comments could not be fetched, or null.
+    """
+
+
+class Artifact1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    kind: str
+    name: str | None = None
+    session_title: str | None = None
+    """
+    The title of the chat that made it, when that chat still has one.
+    """
+    slug: str
+
+
+class OwnerArtifactList(BaseModel):
+    """
+    The artifact library as the dashboard reads it (GET /api/artifacts).
+    """
+
+    artifacts: list[Artifact1]
+    """
+    One record per artifact, with the fields the store keeps for it.
+    """
+    output_cap: int
+    """
+    How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+    """
+
+
+class OwnerArtifactVersions(BaseModel):
+    """
+    The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+    """
+
+    slug: str
+    versions: list[int]
+
+
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
 
 
 class SummaryItem(BaseModel):
@@ -742,6 +1050,42 @@ class WakeLimits(BaseModel):
 
     per_bot_per_hour: Annotated[int | None, Field(ge=0)] = 20
     per_grant_per_hour: Annotated[int | None, Field(ge=0)] = 120
+
+
+class WorkflowRun(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    error: str | None = None
+    finished_at: int | None = None
+    id: Annotated[str, Field(pattern="^wfr_")]
+    object: Literal["workflow.run"]
+    result: Any | None = None
+    """
+    The workflow's return value; its shape is defined by the workflow.
+    """
+    status: str
+    """
+    Known values: queued, running, finished, failed, cancelled. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+    workflow: str | None = None
+    """
+    Slug of a saved workflow.
+    """
+
+
+class WorkflowRunList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[WorkflowRun]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class Approval(BaseModel):
@@ -936,7 +1280,7 @@ class ChatSummary(BaseModel):
     """
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat, and no route outside the chat list accepts it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
     """
     instance: str
     """
@@ -1049,6 +1393,7 @@ class Error1(BaseModel):
                 "token_revoked",
                 "stale_session_reauth",
                 "third_party_disabled",
+                "app_disabled",
                 "entitlement_required",
                 "insufficient_scope",
                 "owner_only",
@@ -1060,6 +1405,7 @@ class Error1(BaseModel):
                 "model_not_found",
                 "method_not_supported",
                 "response_in_progress",
+                "chat_busy",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
@@ -1157,7 +1503,7 @@ class Error(BaseModel):
 
 class Event(BaseModel):
     """
-    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor.
+    In-instance event. Types and fields are only ever added; clients skip unknown types but still advance their cursor. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned.
     """
 
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
@@ -1177,7 +1523,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
     """
 
 
@@ -1186,6 +1532,23 @@ class EventPage(BaseModel):
     has_more: bool
     latest_seq: int
     oldest_seq: int | None = None
+
+
+class File(BaseModel):
+    bytes: int
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    filename: str
+    id: Annotated[str, Field(pattern="^file_")]
+    mime_type: str | None = None
+    object: Literal["file"]
+    purpose: Literal["user_data"]
 
 
 class Pause(BaseModel):
@@ -1279,7 +1642,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
     """
     status: str
     """
@@ -1384,10 +1747,23 @@ class ModelList(BaseModel):
     object: Literal["list"]
 
 
+class Notification(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^ntf_")]
+    object: Literal["notification"]
+
+
 class OwnerApproval(BaseModel):
     arguments: Arguments | None = None
     """
     input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
+    background_request: BackgroundRequest | None = None
+    """
+    Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
     """
     client_id: str | None = None
     """
@@ -1598,6 +1974,18 @@ class Capabilities(BaseModel):
     """
 
 
+class ChatItemList(BaseModel):
+    """
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+    """
+
+    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
 class ChatList(BaseModel):
     """
     The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -1661,7 +2049,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. Known values: remote, local, installed. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -1728,7 +2116,7 @@ class GrantSelf(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Known values: remote, local, installed. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
     """
     memory_global: bool | None = None
     object: Literal["grant"]
@@ -1813,3 +2201,12 @@ class CreateResponseRequest(BaseModel):
     """
     Accepted and ignored.
     """
+
+
+class EntryGrantCreated(BaseModel):
+    client_id: Annotated[str, Field(pattern="^ent_")]
+    client_secret: Annotated[str, Field(pattern="^ecs_")]
+    """
+    Shown in this answer alone.
+    """
+    grant: Grant

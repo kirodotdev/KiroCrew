@@ -96,6 +96,10 @@ _S_IFREG = 0o100000
 #: ``tempfile``'s name alphabet, so no stand-in's random suffix starts with this text.
 _STAGE_MARK = "stage-"
 
+#: The environment name that carries the number of a descriptor the spawner reads: the
+#: child writes one byte to it when the launcher stops before the command runs.
+LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
+
 
 def _load_libc():
     """The libc ALREADY loaded into this interpreter, with the calls this launcher makes.
@@ -175,6 +179,8 @@ class Launch:
         self.bus_sockets = plan.get("bus_sockets", [])
         #: Whether this spawn keeps the caller's bus address (the gateway's pod CLI).
         self.keep_session_bus = bool(plan.get("keep_session_bus", 0))
+        #: The tmux socket directory to hand the agent, or "" for none.
+        self.tmux_tmpdir = plan.get("tmux_tmpdir", "")
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
         #: The directory to enter after the seals and before exec, or "" for none.
@@ -215,6 +221,9 @@ class Launch:
         self.ssh_known_hosts = plan["ssh_known_hosts"]
         self.hide_ssh = bool(plan["hide_ssh"])
         self.sandbox_level = plan["sandbox_level"]
+        #: The ``config.json`` a refusal tells the operator to edit. The plan carries it
+        #: only for a data home other than the default one.
+        self.config_file_display = plan.get("config_file_display", "~/.kiro/crew/config.json")
         self.unreadable_masks = plan["unreadable_masks"]
         self.strict_host_key_opt = plan["strict_host_key_opt"]
         self.stand_in_roots = plan["stand_in_roots"]
@@ -787,7 +796,9 @@ def main(plan, libc=None, argv=None):
     """Fork; the parent maps the child's ids and waits, the child builds the sandbox and execs.
 
     *plan* is this launch's data, *libc* the C library to mount through (the process's
-    own when omitted) and *argv* the agent command (``sys.argv[1:]`` when omitted).
+    own when omitted) and *argv* the agent command (``sys.argv[1:]`` when omitted). When
+    the environment names a descriptor under :data:`LAUNCH_REFUSED_FD_ENV`, the name is
+    taken out of it and the child writes one byte there if it stops before the exec.
     """
     launch = Launch(plan, _load_libc() if libc is None else libc)
     argv = sys.argv[1:] if argv is None else argv
@@ -806,10 +817,14 @@ def main(plan, libc=None, argv=None):
     # Two pipes for parent<->child synchronization.
     c2p_r, c2p_w = os.pipe()  # child signals "unshare done"
     p2c_r, p2c_w = os.pipe()  # parent signals "maps written"
+    refused = launch.environ.pop(LAUNCH_REFUSED_FD_ENV, None)
+    refused_fd = None if refused is None else int(refused)
 
     pid = os.fork()
 
     if pid > 0:
+        if refused_fd is not None:
+            os.close(refused_fd)
         # Parent: write the identity uid/gid map.
         os.close(c2p_w)
         os.close(p2c_r)
@@ -829,8 +844,19 @@ def main(plan, libc=None, argv=None):
     # Child: unshare, wait for the maps, mount, exec.
     os.close(c2p_r)
     os.close(p2c_w)
-    enter_namespaces(launch, c2p_w, p2c_r)
-    run_child(launch, argv)
+    if refused_fd is not None:
+        os.set_inheritable(refused_fd, False)  # the exec closes it
+    try:
+        enter_namespaces(launch, c2p_w, p2c_r)
+        run_child(launch, argv)
+    except SystemExit:
+        # Every stop before the exec is a sys.exit; a successful exec never returns.
+        if refused_fd is not None:
+            try:
+                os.write(refused_fd, b"x")
+            except OSError:
+                pass
+        raise
 
 
 _PLAN = None  # the renderer substitutes the plan here

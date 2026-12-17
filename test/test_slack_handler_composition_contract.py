@@ -182,8 +182,11 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         StatusReactionController phase_emojis refresh_phase_emojis
         """.split()),
     "stream": tuple("""
+        _safe_final_update _safe_update
+        """.split()),
+    "stream_holds": tuple("""
         _at_tag_line_start _comment_hold_is_protocol _filter_options_brackets
-        _resolve_comment_hold _safe_final_update _safe_update
+        _resolve_comment_hold
         """.split()),
     "turn": tuple("""
 
@@ -256,8 +259,10 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: keyword-only ``reason_sent`` on ``_steer_host_deny`` (its notice says the tool
 #: result carries Crew's own reason when the reject that follows sends one), and
 #: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
-#: (a held irreversible cloud command's card shows its high-risk line).
-_BASE_SHAPE_DIGEST = "a0a0547ad523ceb8744ac6e054deea8c30074dd48a59a394446ad128a42bba1a"
+#: (a held irreversible cloud command's card shows its high-risk line), and
+#: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
+#: stores with the sender's id on the row).
+_BASE_SHAPE_DIGEST = "5400a1131acaf41a13bc1d420c46e91ed39b099c854835a01be3223113b3a1d3"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

@@ -4,7 +4,7 @@ import type { ChatFolder } from '../types'
 import FolderGlyph from './FolderGlyph'
 import { orderFoldersWithPaths, type FolderSortMode } from '../utils/folderTree'
 import { offlineMenuRow, offlineProps } from '../utils/offline'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import OfflineMenuReason, { OfflineReasonRow, REASON_ROW_WIDTH } from './OfflineMenuReason'
 import { i18nT } from '../i18n/t'
 import {
@@ -105,18 +105,19 @@ export function FolderPickerItems({ folders, onPick, currentFolderId, rootLabel 
   readonly Separator?: React.ComponentType
 }) {
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const verb = offlineVerb ?? i18nT('utils.offline.move_folders')
   const atRoot = currentFolderId == null || currentFolderId === ''
   const ordered = orderFoldersWithPaths(folders, sortMode)
   return (
     <>
-      <Item title={rootLabel} {...offlineMenuRow(connected, verb, rootLabel, () => onPick(null))}>
+      <Item title={rootLabel} {...offlineMenuRow(connected, verb, rootLabel, () => onPick(null), connecting)}>
         <Folder size={13} className="text-muted shrink-0" />
         <span className="truncate">{rootLabel}</span>
         {atRoot && <Check size={13} className="ml-auto text-accent shrink-0" />}
       </Item>
       {ordered.map(({ folder: f, depth, path }) => (
-        <Item key={f.id} title={path} style={depth > 0 ? { paddingLeft: `${12 + depth * 16}px` } : undefined} {...offlineMenuRow(connected, verb, path, () => onPick(f.id))}>
+        <Item key={f.id} title={path} style={depth > 0 ? { paddingLeft: `${12 + depth * 16}px` } : undefined} {...offlineMenuRow(connected, verb, path, () => onPick(f.id), connecting)}>
           {/* The folder's own mark, as the sidebar row draws it: its emoji icon
               when it has one, else the lucide folder tinted by its palette
               color. A plain accent glyph here made every destination look the
@@ -136,7 +137,7 @@ export function FolderPickerItems({ folders, onPick, currentFolderId, rootLabel 
         </Item>
       ))}
       {/* The New folder entry carries its own standing reason below it. */}
-      {!connected && !onNewFolder && <OfflineReasonRow testId="folder-move-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={i18nT('utils.offline.gateway_offline_reconnect', { action: verb })} />}
+      {!connected && !onNewFolder && <OfflineReasonRow testId="folder-move-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: verb })} />}
       {onNewFolder && <NewFolderEntry Item={Item} Separator={Separator} onNewFolder={onNewFolder} label={newFolderLabel ?? ''} />}
     </>
   )
@@ -165,14 +166,15 @@ function NewFolderEntry({ Item, Separator, onNewFolder, label }: {
   readonly label: string
 }) {
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   return (
     <>
       {Separator && <Separator />}
-      <Item title={label} {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), label, onNewFolder)}>
+      <Item title={label} {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), label, onNewFolder, connecting)}>
         <FolderPlus size={13} className="text-accent shrink-0" />
         <span className="truncate font-medium">{label}</span>
       </Item>
-      <OfflineMenuReason testId="folder-move-new-folder-offline" />
+      <OfflineMenuReason testId="folder-move-new-folder-offline" connecting={connecting} />
     </>
   )
 }
@@ -190,6 +192,7 @@ export default function FolderMoveSubmenu({
   newFolderLabel,
 }: FolderMoveSubmenuProps) {
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const gated = !connected
   // Pick the primitive family for this surface. Both families share the same
   // props shape, so the body below is identical regardless of variant.
@@ -204,7 +207,7 @@ export default function FolderMoveSubmenu({
     <Sub>
       <SubTrigger
         className={gated ? 'text-muted opacity-40' : undefined}
-        {...offlineProps(connected, verb, label)}
+        {...offlineProps(connected, verb, label, connecting)}
       >
         <Folder size={13} className="shrink-0 text-muted" />
         <span className="flex-1">{label}</span>

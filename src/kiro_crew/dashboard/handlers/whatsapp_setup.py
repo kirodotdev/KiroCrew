@@ -9,7 +9,13 @@ from typing import Any, Dict
 
 from aiohttp import web
 
-from kiro_crew.config.loader import KiroCrewConfig, PendingEditBlocksSave, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    ConfigWriteRefused,
+    KiroCrewConfig,
+    PendingEditBlocksSave,
+    update_config_locked,
+)
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -108,6 +114,12 @@ def _clean_wa_ids(raw: list) -> list[str]:
 
 async def whatsapp_config_save(request: web.Request) -> web.Response:
     """PUT /api/whatsapp/config: persist policy fields (config-lock serialized)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {
@@ -203,12 +215,23 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
             # config.json has a change pending owner review: the dashboard chain
             # answers 409 with the code the UI links to the pending card.
             raise
-        except Exception:
+        except ConfigReadError:
             # `on_corrupt="fail"` by default, so a corrupt file raises here rather
             # than being silently reset over the operator's other settings.
-            logger.warning("whatsapp: config write failed", exc_info=True)
+            logger.warning("whatsapp: config.json is unreadable", exc_info=True)
             return web.json_response(
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
+            )
+        except ConfigWriteRefused as exc:
+            # The publish floor refused the document and nothing reached disk. The
+            # message names env-var keys only, never a value: it is the instruction.
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        except OSError:
+            # A valid file that could not be written (a read-only folder, a full disk).
+            logger.warning("whatsapp: config write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
             )
         _folder_name = stored_folder_name(stored.get("session_folder"))
         if _folder_name:
@@ -240,6 +263,12 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
 
 async def whatsapp_qr_start(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/qr/start (pairing runs on the live client)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)
@@ -336,6 +365,12 @@ def _render_qr(code: str) -> "str | None":
 
 async def whatsapp_unlink(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/unlink: logout, then delete the session DB."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.unlink")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)

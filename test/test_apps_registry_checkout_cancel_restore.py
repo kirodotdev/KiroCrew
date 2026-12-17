@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 import kiro_crew.apps.registry as registry
 from kiro_crew.apps.registry_pipeline import checkout, recovery
@@ -109,7 +110,7 @@ def recorder(monkeypatch):
         rec.release.set()
 
 
-class _Proc:
+class _Proc(CommunicatedProc):
     def __init__(self, returncode: int, output: bytes = b"") -> None:
         self.returncode = returncode
         self.pid = UNALLOCATABLE_PID

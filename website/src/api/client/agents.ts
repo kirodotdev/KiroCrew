@@ -12,6 +12,7 @@ import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
 import { isOwnerOnlyRefusal } from '../crewApiError'
+import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
 /** The profile card's Export toggles (rfc-crewmate-share.md §5.3). */
@@ -65,6 +66,39 @@ export interface MemberHeldLimit {
  *  spread verbatim from the backend dataclass; only the fields the page reads
  *  are typed here, and extras pass through untyped by design so a new backend
  *  field is not a frontend break. */
+/** One of a Bot's channel connections (`GET /api/members/{slug}/channels`). */
+export interface BotChannelConnection {
+  server: string
+  channel_type: string
+  /** Written by the Bots page; a hand-written entry is shown read-only. */
+  managed: boolean
+  /** The channel host accepts the entry as written. */
+  valid: boolean
+  allow_senders: string[]
+  /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
+  denied?: boolean
+  /** The host has not started this entry as it is now. */
+  restart_needed: boolean
+  has_bot_token?: boolean
+  has_app_token?: boolean
+}
+
+export interface BotChannelsRead {
+  preview: boolean
+  channel_types: string[]
+  connections: BotChannelConnection[]
+  /** The Bot's chat trusts all tools, so the channel host holds its messages. */
+  trust_holds_messages?: boolean
+}
+
+/** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
+export interface BotChannelSave {
+  member: string
+  create: boolean
+  tokens: Record<string, string>
+  allow_senders: string[]
+}
+
 export interface MemberRosterRow {
   /** Crew name — the display identity and the agent the DM thread pins to. */
   name: string
@@ -324,6 +358,9 @@ export interface MemberGoals {
   removed_goal: { id: string; text: string; at: number } | null
   /** The goal a write added or changed (write answers only). */
   goal_id?: string
+  /** Each control character, joiner or bidi control a goal or milestone save took out
+   *  of the text as typed, by code point (`U+200D`; write answers only, absent when none). */
+  dropped_characters?: string[]
   /** The credits the Bot's work used (GET only; a write answer omits it). `null`
    *  when the gateway could not read it, `pending` while it is read the first time. */
   spend?: GoalSpend | null
@@ -693,26 +730,50 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
     saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
       put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
+    // A Bot's channel connections (Profile card > Channels, behind the
+    // channel_servers preview). Owner only; writes from the gateway's own machine
+    // only. A read never carries a token, only whether one is stored.
+    botChannels: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/channels?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<BotChannelsRead>,
+    saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
+    removeBotChannel: (slug: string, kind: string, member: string) =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
+    // With the Crew API data preview on, the record and its goal and key-result writes
+    // go to the Crew API Owner routes, which serve the same handlers under
+    // `/v1/crew/owner/bots/{slug}/goals`, so the bodies are the same. A Shared Crew
+    // teammate is not the owner, so an Owner route refuses them `owner_only` (before
+    // anything is written) and the call goes to the `/api` route. Off: `/api` only.
     memberGoals: (() => {
       const base = (slug: string) => '/api/members/' + encodeURIComponent(slug) + '/goals'
+      const owner = (slug: string) => '/v1/crew/owner/bots/' + encodeURIComponent(slug) + '/goals'
       const q = (member: string) => '?member=' + encodeURIComponent(member)
+      /** `call` on the Owner route while the preview is on, else (or on `owner_only`) on `/api`. */
+      const via = (slug: string, call: (root: string) => Promise<Response>) => {
+        if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return call(base(slug)).then(j) as Promise<MemberGoals>
+        return call(owner(slug))
+          .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? call(base(slug)) : r))
+          .then(j) as Promise<MemberGoals>
+      }
       return {
-        get: (slug: string, member: string) => fetch(base(slug) + q(member)).then(j) as Promise<MemberGoals>,
+        get: (slug: string, member: string) => via(slug, (root) => fetch(root + q(member))),
         /** Add a goal (no goal_id) or replace goal `goalId`'s text, `expected` being the text it replaces. */
         setGoal: (slug: string, member: string, text: string, goalId?: string, expected?: string) =>
-          put(base(slug) + '/long-term', goalId ? { member, long_term: text, goal_id: goalId, expected } : { member, long_term: text }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => put(root + '/long-term', goalId ? { member, long_term: text, goal_id: goalId, expected } : { member, long_term: text })),
         removeGoal: (slug: string, member: string, id: string) =>
-          del(base(slug) + '/items/' + encodeURIComponent(id) + q(member)).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => del(root + '/items/' + encodeURIComponent(id) + q(member))),
         restoreGoal: (slug: string, member: string, id: string) =>
-          post(base(slug) + '/items/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => post(root + '/items/' + encodeURIComponent(id) + '/restore', { member })),
         setKeyResults: (slug: string, member: string, items: { id?: string; text: string; target: string; current?: string; goal_ids?: string[] }[], expected?: { text: string; target: string }[]) =>
-          put(base(slug) + '/key-results', { member, items, expected }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => put(root + '/key-results', { member, items, expected })),
         removeKeyResult: (slug: string, member: string, id: string) =>
-          del(base(slug) + '/key-results/' + encodeURIComponent(id) + q(member)).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => del(root + '/key-results/' + encodeURIComponent(id) + q(member))),
         restoreKeyResult: (slug: string, member: string, id: string) =>
-          post(base(slug) + '/key-results/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
+          via(slug, (root) => post(root + '/key-results/' + encodeURIComponent(id) + '/restore', { member })),
         setSchedules: (slug: string, member: string, changes: Partial<GoalSchedules>) =>
           put(base(slug) + '/schedules', { member, ...changes }).then(j) as Promise<MemberGoals>,
         /** The Usage section's period sums (a read beside the goals GET, not under it). */

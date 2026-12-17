@@ -923,8 +923,21 @@ def _dequeue_next_system_message(slot, *, system_only: bool = False) -> tuple:
     person asked to drop. The successor's own admission consume does not allow
     discards, so nothing downstream would catch it.
 
-    An entry restored from disk that the user did not choose never drains here:
-    this path runs no containment sweep, and such a card waits for the user.
+    An entry restored from disk that the user did not choose never drains here
+    (:func:`released_by_hold`).
+    """
+    for i, item in enumerate(slot._queue):
+        if released_by_hold(item, system_only=system_only):
+            popped = slot.queue_pop(i)
+            return popped["content"], [popped]
+    return None, []
+
+
+def released_by_hold(item: dict, *, system_only: bool = False) -> bool:
+    """Whether the user hold in force lets *item* drain.
+
+    A restored card the user did not choose waits for the user: the hold's
+    dequeue runs no containment sweep.
     """
     # Local import: slot_queue_repository reaches this module at call time.
     from kiro_crew.dashboard.queue_edit_hold import edit_held
@@ -933,15 +946,11 @@ def _dequeue_next_system_message(slot, *, system_only: bool = False) -> tuple:
         RESTORED_SEND_CHOSEN_KEY,
     )
 
+    if item.get(RESTORED_QUEUE_KEY) and not item.get(RESTORED_SEND_CHOSEN_KEY):
+        return False
+    # A steer that fell back to the queue passes the user hold, but not
+    # while the person has its card's editor open.
+    if edit_held(item):
+        return False
     release = is_system_injection_item if system_only else releases_past_subagent_hold
-    for i, item in enumerate(slot._queue):
-        if item.get(RESTORED_QUEUE_KEY) and not item.get(RESTORED_SEND_CHOSEN_KEY):
-            continue
-        # A steer that fell back to the queue passes the user hold, but not
-        # while the person has its card's editor open.
-        if edit_held(item):
-            continue
-        if release(item):
-            popped = slot.queue_pop(i)
-            return popped["content"], [popped]
-    return None, []
+    return release(item)

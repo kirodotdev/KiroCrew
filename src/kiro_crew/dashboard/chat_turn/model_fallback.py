@@ -100,30 +100,57 @@ def _slot_backend_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
 
 
 def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
-    """Whether *slot* was created on a harness and its live session runs another.
+    """Whether *slot*'s live session runs another harness than the chat's own.
 
-    A live session that runs another harness than the pick takes the slot
-    reset onto the pick: an idle one before the claim, a busy one at its next
-    idle point. Compared with what the selection gate resolves the pick to, so
-    a pick governance has since degraded does not reset on every turn. A live
-    provider naming no backend is left alone.
+    Two chats name one: a slot created on a harness (its pick), and a Bot's own
+    chat, which runs where a new session for it starts now: the selection gate
+    over the config the provider factory was built from, so the Bot's pin, else
+    the harness Settings gives Bots. Not ``_cfg``: a change outside the factory's
+    paths adopts that alone while the claim starts through the factory, so a
+    comparison with it could reset the chat on every turn. A harness change
+    rebuilds the factory but leaves live sessions alone, so a live session on
+    another harness takes the slot reset: an idle one before the claim, a busy one
+    at its next idle point. Compared with what the selection gate resolves, so a
+    pick governance has since degraded does not reset on every turn. A live
+    provider naming no backend is left alone, and so is a Bot pin this gateway
+    cannot start: its live session keeps running, and only a new session is
+    refused with the pin's reason.
     """
+    # ``members`` stays local: it is a module, and ``chat_turn.compose`` binds no
+    # module onto the chat_runner globals this function runs on.
+    from kiro_crew import members
     from kiro_crew.agent_sdk.backends import resolve_selected_backend
     from kiro_crew.agent_sdk.capabilities import SessionCapabilities
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
 
+    # circular import: chat_handlers imports chat_turn; its re-export is the facade's.
+    from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+
+    key = effective_session_key(slot)
     picked = _slot_backend_allocation_kwargs(slot).get("backend_override")
-    if picked is None:
+    cfg = getattr(state.sessions, "_factory_cfg", None)
+    if picked is None and not (
+        members.is_member_session_key(key) and isinstance(cfg, KiroCrewConfig)
+    ):
         return False
-    provider = state.sessions.get_provider(effective_session_key(slot))
+    provider = state.sessions.get_provider(key)
     caps = getattr(provider, "capabilities", None)
     if not isinstance(caps, SessionCapabilities) or caps.backend is None:
         return False
-    if caps.backend == resolve_selected_backend(picked):
+    try:
+        wanted = (
+            resolve_selected_backend(picked)
+            if picked is not None
+            else configured_backend_for_session(key, cfg)
+        )
+    except CrewmateHarnessUnavailable:
+        return False
+    if caps.backend == wanted:
         return False
     logger.info(
-        "Slot %s was created on %r but its live session runs %r; resetting it",
+        "Slot %s runs on %r but its live session runs %r; resetting it",
         slot.key,
-        picked,
+        wanted,
         caps.backend,
     )
     return True

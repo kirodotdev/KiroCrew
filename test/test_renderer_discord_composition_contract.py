@@ -82,6 +82,7 @@ MOVED_MEMBERS = {
     ),
     "renderer_live": (
         "on_text_chunk",
+        "on_refusal_hop",
         "_render_tables_for_delivery",
         "_convert_tables",
         "_take_canonical_options",
@@ -110,6 +111,7 @@ BASE_MEMBERS = {
     "_typing_loop": ("coroutine", "(self) -> 'None'"),
     "_stop_typing": ("function", "(self) -> 'None'"),
     "on_text_chunk": ("coroutine", "(self, text: 'str') -> 'None'"),
+    "on_refusal_hop": ("coroutine", "(self, text: 'str') -> 'bool'"),
     "_render_tables_for_delivery": ("function", "(self, raw: 'str', *, final: 'bool') -> 'str'"),
     "_convert_tables": ("coroutine", "(self, *, final: 'bool') -> 'None'"),
     "_take_canonical_options": ("function", "(self, *, hide_partial: 'bool') -> 'list[str]'"),

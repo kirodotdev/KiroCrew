@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter
 from typing import Any
 
 from aiohttp import web
@@ -34,7 +33,7 @@ from kiro_crew.dashboard.chat_folders_icons import (
     _CHAT_FOLDER_PENDING_ICON_TASKS,
     _prune_icon_tasks_from_other_loops,
 )
-from kiro_crew.dashboard.chat_folders_records import _audit_origin
+from kiro_crew.dashboard.chat_folders_records import _audit_origin, archived_folder_counts
 from kiro_crew.dashboard.mate_folders import is_mate_home
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
@@ -57,21 +56,6 @@ def is_person_browser(principal: str, request: web.Request) -> bool:
 
 class _CronUnreadable(Exception):
     """The cron store was busy or unreadable, so the folder's jobs are unknown."""
-
-
-def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]:
-    """Archived sessions per folder id, and whether the session store was listed in full.
-
-    Both come from one listing, so a zero is judged by the scan that made it: a
-    scan that could not read the store, or a transcript in it, leaves an unknown
-    archive, not an empty one, as for the cron store. Blocking (a scan of the
-    store), so callers run it off the loop.
-    """
-    log = state.conversation_log
-    if not log:
-        return {}, True
-    rows, complete = log.list_sessions_status()
-    return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
 
 
 def _not_empty(reason: str) -> web.Response:

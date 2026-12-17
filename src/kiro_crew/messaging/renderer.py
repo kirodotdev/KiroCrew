@@ -73,6 +73,8 @@ PROMPT_CHOICE = "prompt_choice"
 COMPACTION = "compaction"
 DONE = "done"
 STEER_CONSUMED = "steer_consumed"  # kiro-cli folded a mid-turn steer at a boundary
+REFUSAL_HOP = "refusal_hop"  # a refusal hop cut the refused model's text (``text``)
+REFUSAL_KEPT = "refusal_kept"  # nothing answered the hop: its cut text is the reply's
 
 OUTPUT_KINDS = frozenset(
     {
@@ -85,6 +87,8 @@ OUTPUT_KINDS = frozenset(
         COMPACTION,
         DONE,
         STEER_CONSUMED,
+        REFUSAL_HOP,
+        REFUSAL_KEPT,
     }
 )
 
@@ -897,6 +901,20 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
     return _append_block(body, format_overflow(choices, start=0, capabilities=capabilities))
 
 
+def take_back_buffered(buf: list[str], text: str) -> bool:
+    """Take *text* off the end of a reply held whole until ``on_done``; whether it was there.
+
+    For :meth:`Renderer.on_refusal_hop` on a renderer that sends nothing of the
+    reply before the turn ends. Only an exact tail is cut: a buffer that does not
+    end with *text* (the renderer added its own text inside it) keeps everything.
+    """
+    joined = "".join(buf)
+    if not text or not joined.endswith(text):
+        return False
+    buf[:] = [joined[: len(joined) - len(text)]]
+    return True
+
+
 class Renderer(ABC):
     """Maps abstract ``OutputEvent``s onto a transport's native surface."""
 
@@ -935,6 +953,10 @@ class Renderer(ABC):
     #: turn that produced text, a cancelled turn, and every turn on a renderer
     #: that never received a ``DONE`` (a close after an exception).
     empty_turn_notice: str = ""
+    #: Whether this renderer took back the text of the last refusal hop
+    #: (:meth:`on_refusal_hop`), so a ``REFUSAL_KEPT`` puts it back here and
+    #: nowhere else.
+    refusal_taken: bool = False
 
     def __init__(self, capabilities: TransportCapabilities) -> None:
         self.capabilities = capabilities
@@ -1085,6 +1107,20 @@ class Renderer(ABC):
         """
         return None
 
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Take back *text*, the refused model's text a refusal hop cut; whether it did.
+
+        On a content-filter refusal kiro-cli streams the refused model's text,
+        then a ``model_fallback`` hop, then the fallback's answer. The driver
+        cuts the text since the last tool call from the reply (``RefusalHopText``)
+        and hands it here, already sent as ``TEXT_CHUNK`` events. A renderer
+        takes back only what it still holds unsent or can rewrite, and returns
+        True; the default keeps what it showed and returns False. When nothing
+        answers the hop, ``REFUSAL_KEPT`` puts the text back on a renderer that
+        took it, through :meth:`on_text_chunk`.
+        """
+        return False
+
     @abstractmethod
     async def on_thinking(self, text: str) -> None:
         """Render a reasoning/thinking update."""
@@ -1215,6 +1251,12 @@ class Renderer(ABC):
             await self.on_done(event.stop_reason)
         elif event.kind == STEER_CONSUMED:
             await self.on_steer_consumed(event.text)
+        elif event.kind == REFUSAL_HOP:
+            self.refusal_taken = await self.on_refusal_hop(event.text)
+        elif event.kind == REFUSAL_KEPT:
+            if self.refusal_taken:
+                self.refusal_taken = False
+                await self.on_text_chunk(event.text)
         else:
             raise ValueError(f"unknown output event kind: {event.kind!r}")
 

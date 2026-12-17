@@ -64,10 +64,11 @@ already-running app record -- restart it.
 | `kirocrew bench retrieval` | Measure retrieval recall/nDCG against a corpus (deterministic) |
 | `kirocrew bench kb-retrieval` | Measure Knowledge Library recall/MRR/nDCG against a golden set (deterministic) |
 | `kirocrew bench lesson-recall` | Measure lesson ranking recall/MRR/nDCG against a golden set (deterministic) |
+| `kirocrew bench lesson-budget` | Measure what the session-start lesson budget leaves out (deterministic) |
 | `kirocrew bench session-recall` | Measure session search recall/MRR against a golden set (deterministic) |
 | `kirocrew bench compare A B` | Diff two saved JSON reports; refuses to attribute a delta when the runs disagree on corpus |
 | `kirocrew acceptance-check --json CHECK REF` | Answer a goal acceptance check that an installed edition provides; prints the report as one JSON object (`CHECK` names the edition's check, `REF` the item it is about) |
-| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time; `--by-effort` splits each model's row by reasoning effort |
+| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time; `--by-effort` splits each model's row by reasoning effort, `--by-kind` by the kind of work the spawn named, `--by-tier` by the difficulty tier a routed start was put in |
 
 ## Governance Policy
 
@@ -89,3 +90,6 @@ or write them).
 | `kirocrew policy profile NAME` | Show a profile by name |
 | `kirocrew policy source` | Show whether this host fetches its policy from a central source |
 | `kirocrew policy fetch` | Fetch the central policy now and apply it if usable (`--force` re-downloads, ignoring cached validators) |
+| `kirocrew project-settings status <folder>` | Show which of a folder's own Claude Code settings files wait for the owner's yes |
+| `kirocrew project-settings allow <folder>` | Let a folder's own Claude Code settings files load as they are now; KAS folder agent hooks and opencode / MiMo config stay as they were; owner's terminal only |
+| `kirocrew project-settings hold <folder>` | Hold a folder's own Claude Code settings, folder agent hooks and opencode / MiMo config again |

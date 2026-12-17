@@ -19,7 +19,6 @@ vi.mock('../hooks/useChatPins', () => ({
 }))
 vi.mock('../hooks/usePanelTabs', async (orig) => ({ ...(await orig<typeof import('../hooks/usePanelTabs')>()), openPanelView: vi.fn() }))
 
-import { i18nT } from '../i18n/t'
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { useTranscriptPins } from '../pages/chat/page/transcriptPins'
@@ -99,7 +98,7 @@ describe("the pinned card's jump to a prompt above the loaded rows", () => {
     act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', { origin: 'earlier', landUnderCard: true }) })
     expect(p.scrollToPinnedPrompt).not.toHaveBeenCalled()
     expect(p.markJump).not.toHaveBeenCalled()
-    expect(result.current.pinStatus).toBe(i18nT('pages.chatPage.loading_earlier_messages'))
+    expect(result.current.pinStatus).toBeNull()
   })
 })
 

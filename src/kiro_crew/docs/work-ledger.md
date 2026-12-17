@@ -64,7 +64,10 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A patrol
+person's welcome shows that record, and `decide` or `close` clears it. A
+person's hold ("wait for my next instruction") is not an answer: the conductor
+leaves the ask standing and the item open, records no `decide` and sends the
+worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
 (status columns and derived flags only); `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
@@ -253,9 +256,28 @@ remote-dispatch report does not carry it to the hub's board yet.
 
 **`discussion` is where a discussion the worker hosts stands.** It is an object: `phase` (`talking`, `checking`, `asking` or `done`), `round`, `minutes`, `direction` (up to 200 chars), `agreed` (up to 8 lines), `disputed` (up to 5 `{point, sides}`), `checking` (up to 3 lines), `recent` (up to 6 `{who, text}`), `rounds` (up to 6 `{round, lines}`, `round` 1 to 99, `lines` up to 4 `{who, text}` with `who` up to 20 chars and `text` up to 120: the talk so far, one short line a participant each round) and `thread` (up to 512 chars), an http(s) URL or an `/artifacts`, `/chat`, `/schedule`, `/capabilities` or `/settings` path to the full back-and-forth. The worker sends the whole object every time; each report replaces it, and one without it clears it. A part over its cap, malformed or unknown is refused whole (`field_too_long` or `invalid_value`), and the refusal's `field` names the part, such as `discussion.agreed[3]`: nothing is cut. It rides the `work/recorded` entry and the work fold, so `work_ledger_read` and the goal board read it. The goal board shows an open item that carries one as "Discussing", with its counts on the row and the rest behind a toggle; the conductor mode Board draws `rounds` there as the talk, round by round, and marks the row live while `phase` is `talking` or `checking` and the host's turn runs. A question for the person still goes through `status: question` and the board's needs-you band.
 
+**`deliverables` hands a file over the moment it exists.** It is a list of up
+to 10 absolute paths or http(s) URLs (each up to 1024 chars) of files the person
+asked for: a screenshot, a video, a report. A report that names any wakes the
+conductor whatever its status, `progress` included, and the worker keeps
+working. Such a push always waits the 10-second batch window, so files saved back
+to back cost one wake. The wake names counts and numbers, never the paths:
+`[work-ledger wake] item=it_1a2b3c4d deliverable new=2 seq=4-5 status=progress`.
+The rows are on the item as `deliverables` (`{seq, ref, at}`, newest first, at most
+10) in `work_ledger_read` with `item_id=<id>` (not in `compact`); a row whose `seq`
+is in the wake's range is new, and a lower one was named by an earlier wake. A
+`not_held=<n>` on the line counts new numbers missing from the item's rows: a path
+reported again under a newer `seq`, or rows past the 10-row cap. A
+report adds rows and never clears them; a path reported again moves to the front
+under a new `seq`. More than 10 entries, an empty one, or one that is neither an
+absolute path nor a URL is refused whole (`field_too_long` or `invalid_value`),
+with `field` naming it. A remote-dispatch report does not carry it to the hub's
+board yet.
+
 **A report is the only thing that wakes a conductor.** `blocked`, `question`
 and `done` (and `reply`, while `work_ledger.remote_dispatch` is on) pull its
-`work-ledger` loop forward to within seconds. `progress`
+`work-ledger` loop forward to within seconds, and so does any report with
+`deliverables`. A plain `progress`
 does not, which is what makes a pause cheap: a worker that stops to wait reports
 `progress` and its conductor spends no turn hearing it. A worker turn that ends
 having reported nothing wakes nobody, and neither does a worker's session
@@ -453,7 +475,10 @@ is the failure that avoids.
 
 ## The `kirocrew-worker` agent
 
-A conductor names `kirocrew-worker` for a leaf item. That spec is a **superset**
+A conductor names `kirocrew-worker` for a leaf item, and for a line whose
+independent parts all land in one pull request (the worker runs those parts
+side by side with `spawn_run`). Independent read-only parts are lines of their
+own, one worker each. That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,
 so anything a narrowed spec withheld would be something some item needs.
