@@ -80,9 +80,7 @@ def _names_the_interpreter(fn: _Function, aliases: set[str]) -> bool:
     return False
 
 
-def _reaches_a_child(
-    fn: _Function, functions: dict[str, _Function], aliases: set[str]
-) -> bool:
+def _reaches_a_child(fn: _Function, functions: dict[str, _Function], aliases: set[str]) -> bool:
     """Whether *fn* and the module-level functions it calls start a Python child.
 
     shortcut: the interpreter and the spawn call may sit in different functions of the
@@ -119,11 +117,14 @@ def _interpreter_aliases(tree: ast.Module) -> set[str]:
 
 def _module_is_grouped(tree: ast.Module) -> bool:
     for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else []
-        if isinstance(node, ast.AnnAssign):
-            targets = [node.target]
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
         if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
-            if node.value is not None and _is_group_mark(node.value):
+            if _is_group_mark(value):
                 return True
     return False
 
@@ -149,7 +150,9 @@ def violates(text: str) -> bool:
     tree = ast.parse(text)
     if _module_is_grouped(tree):
         return False
-    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    functions = {
+        n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
     aliases = _interpreter_aliases(tree)
     return any(
         _shared_scope(fn)
@@ -199,8 +202,9 @@ _GROUP = "@pytest.mark.xdist_group(name='g')\n"
     [
         (_CHILD_FIXTURE, True, "a fixture whose helper spawns the argv it builds"),
         (
-            _CHILD_FIXTURE.replace("[sys.executable,", "[PY,")
-            .replace("import pytest\n", "import pytest\nPY = sys.executable\n"),
+            _CHILD_FIXTURE.replace("[sys.executable,", "[PY,").replace(
+                "import pytest\n", "import pytest\nPY = sys.executable\n"
+            ),
             True,
             "the interpreter through a module-level alias",
         ),
