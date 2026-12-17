@@ -173,4 +173,4 @@ class CronTurnHooks:
         lost = self._hooks.spec.lost
         if lost:
             lines.append(spec_keys_notice(self.agent, list(lost)))
-        return "\n\n".join(lines)
+        return "\n\n".join(filter(None, lines))
