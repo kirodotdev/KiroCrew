@@ -5,7 +5,7 @@ author: vedantcj, with Kiro CLI
 created: 2026-12-17
 last-audited: 2026-12-17
 audited-at: 154813024a
-doc-pr:
+doc-pr: 54647
 implementation-prs: []
 tracking-issues: [54536]
 supersedes: []
