@@ -409,9 +409,10 @@ kiro_crew.ledger_wake	_max_rate_bytes	681143e1fe283d28	shaped	L8a	P3: a helper w
 kiro_crew.ledger_wake	_max_tracked_items	a162b1b2a1d00429	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _MAX_TRACKED_ITEMS`: main's constant, main's call, or its input unchanged)			
 kiro_crew.ledger_wake	_read_for_write	63da181904ccb841	shaped	L8a	P3: off it returns _read_rate(conductor_key), main's call at the write site (main ledger_wake.py:718-772)			
 kiro_crew.ledger_wake	_read_rate	587e6759645d0905	ungated	L8a	SAME (unread-rows-1.md row 25)	kiro_crew.ledger_wake:_read_rate	b02662e05d719bea	2009817b2310f051
-kiro_crew.ledger_wake	_read_shared	18c144e8b50959a7	shaped	L8a	P3: off it returns _read_rate(conductor_key), main's call at the two read sites (main ledger_wake.py:682, 706)			
+kiro_crew.ledger_wake	_read_shared	18c144e8b50959a7	shaped	L8a	P3: off it returns _read_rate(conductor_key), main's call at the three read sites (main ledger_wake.py:692, 716, 736)			
 kiro_crew.ledger_wake	_write_rate	f8aee9916d556dd0	main	L8a		kiro_crew.ledger_wake:_write_rate	f8aee9916d556dd0	e3b0c44298fc1c14
 kiro_crew.ledger_wake	already_woke	9035b532c1c53050	ungated	L8a	SAME (unread-rows-1.md row 26)	kiro_crew.ledger_wake:already_woke	7e30d4074e050e28	c84d516e19e57fc4
+kiro_crew.ledger_wake	delivered_seq	3e68fb162f94da6c	ungated	L8a	SAME as already_woke and within_rate_limit: its one changed line is `_read_shared(conductor_key)` where main has `_read_rate(conductor_key)`, and off _read_shared returns _read_rate(conductor_key)	kiro_crew.ledger_wake:delivered_seq	de1b8208ab823851	6e3fbc13991b93f9
 kiro_crew.ledger_wake	note_wake	f3f071356bfd0013	shaped	L8a	P3: `tracked = _max_tracked_items()` is _MAX_TRACKED_ITEMS off (ledger_wake.py:661-665), main's constant at both reads; `current = _read_rate(conductor_key)` is main's line off	kiro_crew.ledger_wake:note_wake	dd8fc3d07458517a	cc37561617775924
 kiro_crew.ledger_wake	repeats_wait	15f6b1dcacd22e26	main	L8a		kiro_crew.ledger_wake:repeats_wait	15f6b1dcacd22e26	e3b0c44298fc1c14
 kiro_crew.ledger_wake	wake_turn_text	0fd4876efc03ac60	main	L8a		kiro_crew.ledger_wake:wake_turn_text	0fd4876efc03ac60	e3b0c44298fc1c14
