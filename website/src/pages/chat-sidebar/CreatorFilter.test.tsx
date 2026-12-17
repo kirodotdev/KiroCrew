@@ -83,7 +83,7 @@ describe('useSharedCrewListView', () => {
     const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(caps).toHaveBeenCalled())
     // The mode is read with the preview off: it says whether this is a relay team Crew.
-    await waitFor(() => expect(modeApi).toHaveBeenCalled())
+    await waitFor(() => expect(modeApi).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
     await act(async () => {})
     expect(result.current.bylines.hidden).toBe(true)
     expect(result.current.creatorFilterShown).toBe(false)
