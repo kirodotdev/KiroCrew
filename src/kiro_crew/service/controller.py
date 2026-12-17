@@ -326,12 +326,21 @@ def _print_install_mode(headless: bool, *, chosen: bool) -> bool:
 
 
 def _unsupported_message() -> None:
-    print(
-        "Error: kirocrew service management is only supported on Linux (systemd)\n"
-        "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
-        "   directly or wrap it in tmux/screen yourself.",
-        file=sys.stderr,
-    )
+    if sys.platform == "win32":
+        text = (
+            "Error: kirocrew service management is not available on Windows.\n"
+            "   The desktop app runs the gateway for you. Without the app, run\n"
+            "   `kirocrew gateway` in a window you keep open, as described in:\n"
+            "   https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md"
+            "#running-the-gateway-without-the-desktop-app"
+        )
+    else:
+        text = (
+            "Error: kirocrew service management is only supported on Linux (systemd)\n"
+            "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
+            "   directly or wrap it in tmux/screen yourself."
+        )
+    print(text, file=sys.stderr)
 
 
 def install_service(headless: "bool | None" = None) -> int:

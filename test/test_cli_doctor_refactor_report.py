@@ -26,6 +26,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew import _llama_lib_path, cli_doctor, loopback_http
 from kiro_crew.agent_sdk import kiro_cli_release
@@ -217,6 +218,7 @@ class _Host:
         mp.setattr(kiro_cli_release, "kas_relay_engine_version", self._relay_engine_version)
         mp.setattr(cli_doctor.urllib.request, "urlopen", self._urlopen)
         mp.setattr(loopback_http, "loopback_urlopen", self._urlopen)
+        mp.setattr(services, "_direct_urlopen", self._urlopen)
         mp.setattr(cli_doctor, "current_context", lambda: self.ctx)
         mp.setattr(cli_doctor, "_agent_spec_model_problems", self._model_pins)
         mp.setattr(cli_doctor, "_doctor_gated_off_mcps", lambda: _GATED_OFF)
@@ -933,6 +935,7 @@ Connectivity
 
 
 @pytest.mark.parametrize("root_name", ["plain", "tmp.d+x(y"])
+@pytest.mark.usefixtures("default_data_home")
 def test_a_broken_host_reports_every_issue_in_order_and_exits_one(
     root_name, tmp_path, monkeypatch, capsys
 ) -> None:
@@ -1312,6 +1315,7 @@ def test_bundle_mode_prints_the_bundle_when_the_companion_does_not_compose(
     assert host.calls == []
 
 
+@pytest.mark.usefixtures("default_data_home")
 def test_bundle_mode_exits_one_when_the_bundle_cannot_be_written(host, capsys, monkeypatch) -> None:
     def refuse(**_):
         raise OSError("disk full")

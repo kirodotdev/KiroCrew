@@ -297,6 +297,24 @@ def test_the_arm_is_cleared_before_the_exec_so_a_restart_onto_the_same_version_c
     assert seen == [False]
 
 
+def test_the_queued_gateway_log_lines_are_written_before_the_exec(calls, monkeypatch) -> None:
+    """The exec runs no ``atexit`` handler, so the apply's output line, still queued
+    for ``gateway.log``, is written first."""
+    update_next_start.arm("2.0.0")
+    calls.installed_after = "2.0.0"
+    order: list[str] = []
+
+    async def _flush_log() -> None:
+        order.append("gateway.log tail")
+
+    monkeypatch.setattr("kiro_crew.cli.flush_log_queue_before_exec", _flush_log)
+    monkeypatch.setattr(update_boot_apply, "_reexec", lambda launcher, exe: order.append("exec"))
+
+    _boot()
+
+    assert order == ["gateway.log tail", "exec"]
+
+
 def test_a_crash_looping_apply_gives_up_after_its_attempts(calls) -> None:
     update_next_start.arm("2.0.0")
     for _ in range(update_next_start.MAX_BOOT_ATTEMPTS):

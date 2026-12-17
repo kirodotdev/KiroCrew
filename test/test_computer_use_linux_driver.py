@@ -38,13 +38,14 @@ from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer,
 
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import backend as backend_mod
-from kiro_crew.computer_use import enable_state, launch_linux
+from kiro_crew.computer_use import effect, enable_state, launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_capture, x11_input, x11_windows
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.linux_session import X11Session
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -75,6 +76,7 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.dbus_client import DBusConnectionLost, DBusError, DBusTimeout
+from kiro_crew.dbus_wire import Variant
 from kiro_crew.testing.clock import ManualClock
 
 START = 1000.0
@@ -100,6 +102,10 @@ CONSOLE = "/org/a11y/atspi/accessible/6"
 SCROLLBAR = "/org/a11y/atspi/accessible/7"
 MODE = "/org/a11y/atspi/accessible/8"
 PASSWORD = "/org/a11y/atspi/accessible/9"
+PAGE = "/org/a11y/atspi/accessible/10"
+PAGE_SLIDER = "/org/a11y/atspi/accessible/11"
+PANE = "/org/a11y/atspi/accessible/12"
+PAGE_BAR = "/org/a11y/atspi/accessible/13"
 
 NO_IMAGE = SnapshotRequest(want_image=False)
 
@@ -363,10 +369,9 @@ def test_the_backend_is_linux_and_has_no_permission_to_grant() -> None:
     assert backend.platform_id == PLATFORM_LINUX
     assert backend.confines_points_natively is False
     probe = backend.probe_permissions()
-    assert (probe.accessibility, probe.screen_recording, probe.responsible_hint) == (
+    assert (probe.accessibility, probe.screen_recording) == (
         PERMISSION_UNSUPPORTED,
         PERMISSION_UNSUPPORTED,
-        "",
     )
 
 
@@ -831,7 +836,13 @@ def test_only_the_newest_walks_are_kept(desk: Desk) -> None:
     for n in range(ld.MAX_WALKS_PER_THREAD + 1):
         desk.backend._remember(
             at.WalkRefs(
-                window_key=f"app#{n}#0", refs=(), roles=(), names=(), toolkit=GTK3, captured_at=0.0
+                window_key=f"app#{n}#0",
+                refs=(),
+                roles=(),
+                names=(),
+                surfaces=(),
+                toolkit=GTK3,
+                captured_at=0.0,
             )
         )
     walks = desk.backend._walks()
@@ -988,6 +999,7 @@ def test_typing_into_a_control_without_text_goes_through_xtest_with_focus(desk: 
     assert at.STATE_FOCUSED in desk.node(CONSOLE).states
     assert desk.display.pointer == pointer
     assert desk.display.held_keys == set()
+    assert result.effect is None
     desk.assert_x_closed()
 
 
@@ -1206,6 +1218,99 @@ def test_perform_action_refuses_what_is_not_offered(desk: Desk) -> None:
     odd = desk.backend.perform_action(desk.app, rec, "dance")
     assert odd.text.startswith("unknown action 'dance'")
     assert desk.bus.members("DoAction") == []
+
+
+# ---------------------------------------------------------------------------
+# What an action read back, for the Effect line
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "verb", "arg"),
+    [
+        ("Display", "set_value", "42"),
+        ("Precision", "set_value", "42"),
+        ("Display", "type_text", "12+3"),
+        ("History", "scroll", SCROLL_DOWN),
+    ],
+)
+def test_a_write_read_back_as_written_is_confirmed(
+    desk: Desk, title: str, verb: str, arg: str
+) -> None:
+    rec = desk.rec(title)
+    if verb == "scroll":
+        result = desk.backend.scroll(desk.app, rec, arg, 2)
+    else:
+        result = getattr(desk.backend, verb)(desk.app, rec, arg)
+    assert result.ok, result.text
+    assert effect.line(result.effect) == "Effect: confirmed (read back from the element)."
+
+
+def test_a_number_that_reads_back_otherwise_is_not_confirmed(desk: Desk) -> None:
+    desk.node(SLIDER).value_writable = False
+    rec = desk.rec("Precision")
+    result = desk.backend.set_value(desk.app, rec, "42")
+    assert result.ok, result.text
+    assert result.text == f"set element {rec.index} to 50"
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_UNREADABLE)
+
+
+def test_a_scroll_bar_that_moved_the_other_way_is_not_confirmed(desk: Desk) -> None:
+    bar = desk.node(SCROLLBAR)
+    bar.value, bar.maximum = 50.0, 30.0
+    bar.overrides["Get:MaximumValue"] = ("v", (Variant("d", 100.0),))
+    rec = desk.rec("History")
+    result = desk.backend.scroll(desk.app, rec, SCROLL_DOWN, 1)
+    assert result.ok, result.text
+    assert bar.value == pytest.approx(30.0)
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_UNREADABLE)
+
+
+def test_a_write_read_back_in_web_content_is_not_confirmed(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    objects = calc_objects()
+    objects[FRAME].children.append(PAGE)
+    objects[PAGE] = FakeAccessible(role=at.ROLE_DOCUMENT_WEB, name="Page", children=[PAGE_SLIDER])
+    objects[PAGE_SLIDER] = FakeAccessible(
+        role=at.ROLE_SLIDER, name="Volume", interfaces=[ACC, COMP, VALUE], value=50.0
+    )
+    desk = make_desk(tmp_path, request, objects=objects)
+    result = desk.backend.set_value(desk.app, desk.rec("Volume"), "42")
+    assert result.ok, result.text
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_WEB_ECHO)
+    native = desk.backend.set_value(desk.app, desk.rec("Precision"), "42")
+    assert effect.resolve(native.effect) == (effect.CONFIRMED, "")
+
+
+def test_a_scroll_through_a_web_bar_below_a_native_pane_is_not_confirmed(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    objects = calc_objects()
+    objects[FRAME].children.append(PANE)
+    objects[PANE] = FakeAccessible(role=at.ROLE_SCROLL_PANE, name="Help", children=[PAGE])
+    objects[PAGE] = FakeAccessible(role=at.ROLE_DOCUMENT_WEB, name="Page", children=[PAGE_BAR])
+    objects[PAGE_BAR] = FakeAccessible(
+        role=at.ROLE_SCROLL_BAR,
+        interfaces=[ACC, COMP, VALUE],
+        states=shown(at.STATE_VERTICAL),
+        value=0.0,
+    )
+    desk = make_desk(tmp_path, request, objects=objects)
+    result = desk.backend.scroll(desk.app, desk.rec("Help"), SCROLL_DOWN, 2)
+    assert result.ok, result.text
+    assert desk.node(PAGE_BAR).value == pytest.approx(20.0)
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_WEB_ECHO)
+    native = desk.backend.scroll(desk.app, desk.rec("History"), SCROLL_DOWN, 2)
+    assert effect.resolve(native.effect) == (effect.CONFIRMED, "")
+
+
+def test_a_posted_click_says_once_that_it_cannot_be_confirmed(desk: Desk) -> None:
+    result = _click(desk, None, method=CLICK_METHOD_APP_POST, point=(150.0, 100.0))
+    detail = ComputerUseService._act(result)
+    assert detail.effect_line == effect.line(None)
+    assert detail.count("confirm") == 1
+    assert "computer_get_state" not in detail
 
 
 # ---------------------------------------------------------------------------

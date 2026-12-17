@@ -38,7 +38,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_timeout_card,
 )
 from kiro_crew.deny_notice import host_reject_kwargs
-from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
@@ -254,10 +254,17 @@ async def _on_permission_prompt(
     # Flag read-only bash commands for context-aware buttons
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
     if cmd:
-        # Same rule as _on_permission_request's trust-reads branch, so
-        # the card never offers a trust-reads grant that would not cover git.
+        # Same rule as _on_permission_request's trust-reads branch, so the
+        # card never offers a trust-reads grant that would not cover git or a
+        # Windows share read.
         perm_meta["is_read_only"] = (
-            "1" if is_read_only_bash(cmd) and not command_invokes_git(cmd) else ""
+            "1"
+            if is_read_only_bash(cmd)
+            and not command_invokes_git(cmd)
+            and not await asyncio.to_thread(
+                reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
+            )
+            else ""
         )
     # Pre-compute consent fields for the TrustDropdown.  The title
     # is presentation text and can be model-authored; shell grant
@@ -455,7 +462,10 @@ async def _on_permission_prompt(
         perm_meta[grant_answers.YOLO_ANSWERS_META_KEY] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
-    if tool_approval_timeout_secs() <= 0:
+    from kiro_crew.computer_use.desktop_agent import approval_declined
+
+    _desktop_declined = approval_declined(session_key)
+    if tool_approval_timeout_secs() <= 0 or _desktop_declined:
         perm_meta["resolved"] = "rejected"
     else:
         # Only a card someone can still answer gets the held notices.
@@ -504,6 +514,23 @@ async def _on_permission_prompt(
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
     slot.register_approval(str(event.request_id), fut, permission_row)
+    if _desktop_declined or approval_declined(session_key):
+        # A desktop agent request whose run is not running or paused is declined as a
+        # stop declines it. Asked again here, with no await since the registration,
+        # because the person's Stop may have rejected the pending approvals while
+        # this request was on its way to the row.
+        perm_meta.setdefault("resolved", "rejected")
+        slot._approval_stopped.add(str(event.request_id))
+        fut.set_result("rejected")
+        from kiro_crew.computer_use.desktop_agent import approval_declined_as_ended
+
+        if approval_declined_as_ended(session_key):
+            # Nobody's act: the request had ended, so the model is told that, never
+            # that the person refused the call. A stop for this chat keeps no cause.
+            from kiro_crew.deny_notice import DENY_CAUSE_DESKTOP_RUN_ENDED
+
+            _host_deny_cause = DENY_CAUSE_DESKTOP_RUN_ENDED
+            _host_deny_reason = "the desktop request had already ended"
     from kiro_crew.tracing import steps as trace_steps
 
     # Answerable from here: its trace span starts now, though it opens below beside
@@ -810,6 +837,13 @@ async def _on_permission_prompt(
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
             )
+            # The chat's own Crew API stream: ``approval.requested`` once the request
+            # has its ``apr_`` id, and ``approval.decided`` once the index stored its
+            # end. Only a prompt that waits is announced: one declined or answered
+            # above is unregistered before its record could be read.
+            from kiro_crew.dashboard import crew_api_chat_events
+
+            crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
             outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
@@ -1129,7 +1163,12 @@ async def _on_permission_prompt(
         # runs, so those calls fire them here.
         pre_hook_results: list[str] = []
         if not turn._pre_tool_hooks_fired:
-            _parsed_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+            _parsed_input = hook_tool_input(
+                event.raw_tool_params,
+                event.tool_input,
+                mcp_server=event.mcp_server_name,
+                tool_identity=event.tool_name,
+            )
             try:
                 pre_hook_results = await _fire(
                     turn,
@@ -1211,9 +1250,7 @@ async def _on_permission_prompt(
                 )
             approval_sent = await client.approve_tool(event.request_id, **_floor_waivers)
             if approval_sent is False:
-                _audit_approve_refused(
-                    client, sel, session_key=session_key, agent=slot.agent, event=event
-                )
+                _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE
             _wt_note_approved(turn, event)
             if _override_offer is not None:
@@ -1271,13 +1308,14 @@ async def _on_permission_prompt(
             tool_kind=event.tool_kind,
             outcome="rejected_once" if outcome == "rejected_once" else "rejected",
             request_id=event.request_id,
-            # An expired prompt is nobody's answer: the row says so, as the
-            # headless funnel's does, instead of reading as the person's no.
+            # A host decline is nobody's answer: the row names the host's cause
+            # (an expired prompt as the headless funnel's does), not the person's
+            # no or the read-only allowlist, which only says why a card was shown.
             metadata={
                 "reason": (
                     "approval_expired"
                     if _host_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
-                    else _safety_reason or "interactive"
+                    else _host_deny_cause or _safety_reason or "interactive"
                 )
             },
         )

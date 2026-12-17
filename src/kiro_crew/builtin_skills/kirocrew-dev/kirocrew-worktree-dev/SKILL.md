@@ -121,7 +121,7 @@ cd ..
   names, then compare each against main. A ratchet failing on feature branches
   may be a true positive. Check Windows timing/process causes as well as Linux.
 - Match mypy's version to the dev-group pin in `pyproject.toml`; install the same
-  `.[voice]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
+  `.[voice,voice-codex]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
   makes imports typed where CI sees `Any`, so it is not a CI mirror. On macOS
   run `mypy --platform linux src/kiro_crew`.
 
@@ -129,7 +129,7 @@ A reusable mypy-only environment can be provisioned from the repo root:
 
 ```bash
 python3 -m venv ~/.kiro/crew/venvs/mypy-ci
-~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice]" --group dev
+~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice,voice-codex]" --group dev
 # Never add faiss. Run from the worktree, which supplies mypy's config.
 ~/.kiro/crew/venvs/mypy-ci/bin/mypy src/kiro_crew/
 ```
@@ -193,10 +193,11 @@ all of them fail to connect there; an agent session behind an outer sandbox with
 its own user namespace gets `Permission denied` from them too, and
 `systemctl --user is-system-running` says which case you are in. The
 `pod_up` / `pod_restart` / `pod_down` / `pod_status` / `pod_ls` tools do the same work through the
-gateway, which holds the host bus, and `pod_up` returns the `{base_url, token,
-port}` handle directly. `pod_provision_start` / `pod_provision_status` do the work of
-`pod provision`, and `pod_api` sends one authenticated HTTP request to a pod, as
-`pod api` does, without handing you its token. They need the Dev Fleet app enabled.
+gateway, which holds the host bus, and `pod_up` returns the `{base_url, port,
+checkout}` handle directly, with no token. `pod_provision_start` /
+`pod_provision_status` do the work of `pod provision`, and `pod_api` sends one
+authenticated GET or HEAD to a pod without handing you its token; a write is the
+owner's own `kirocrew pod api ... --allow-write`. They need the Dev Fleet app enabled.
 `pod ls`, `status`, `logs`, `provision`, `prune`, `exec` and `api` cover inspection,
 provisioning, removal of gone worktrees, in-pod commands and HTTP probes.
 Without a service manager, or for a foreground debugger, run `./dev-backend.sh`

@@ -236,6 +236,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``permissions`` tool's gateway leg: strict internal, the caller's attested
+    # session only. It answers a card request only for a turn the owner's own Slack
+    # message opened; the owner's press on the card is what stores anything.
+    app.router.add_post("/api/slack/permissions", _deferred("permissions", "api_slack_permissions"))
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
@@ -566,6 +570,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # internal-secret callers (request["internal_auth"]) — machines request,
     # humans grant. See the handler docstring.
     app.router.add_put("/api/crons/{job_id}/secrets", handlers.api_cron_secret_grant)
+    # Owner-only, refused to internal-secret callers and apps in the handler, as above.
+    app.router.add_put("/api/crons/{job_id}/deny-rules", handlers.api_cron_deny_rules)
     app.router.add_post("/api/crons/{job_id}/enable", handlers.api_cron_enable)
     app.router.add_post("/api/crons/{job_id}/run", handlers.api_cron_run)
     app.router.add_post("/api/crons/{job_id}/cancel", handlers.api_cron_cancel)
@@ -844,6 +850,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     # Dynamic Workflows (M6) — author, run, monitor, cancel, rerun
     from kiro_crew.dashboard.handlers.workflows import (
         api_workflow_author,
+        api_workflow_definition_apps,
         api_workflow_definition_get,
         api_workflow_definition_remove,
         api_workflow_definition_run,
@@ -877,6 +884,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_delete(
         "/api/workflows/definitions/{workflow_ref}", api_workflow_definition_remove
+    )
+    app.router.add_put(
+        "/api/workflows/definitions/{workflow_ref}/apps", api_workflow_definition_apps
     )
     app.router.add_get("/api/workflows/engine", api_workflow_engine)
     app.router.add_get("/api/workflows/runs", api_workflow_runs)

@@ -156,12 +156,12 @@ async def publish(
     if caps.ingest == "items" and not caps.read_only:
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import configured_mode as _origin_mode
-        from kiro_crew.memory_origin_gate import gate_consolidation_lessons
+        from kiro_crew.memory_origin_gate import gate_consolidation_lessons, gate_shared_span
 
         # A sub-slice of an already stripped head is formatted as it stands, as on
         # Crew's own path, so a slice that starts inside a code fence is not stripped again.
         conversation = "\n".join(_fmt_message(m, prestripped=prestripped) for m in rows)
-        tier_mode = _tier_policy.configured_mode()
+        tier_mode = await asyncio.to_thread(_tier_policy.configured_mode)
         from kiro_crew.shared_crew.speaker import extraction_block
 
         # The conversation goes in last, so text in it is never read as a placeholder.
@@ -197,14 +197,17 @@ async def publish(
                 ask=None,
                 embed=getattr(crew_store, "embed_lesson", None),
             )
-        result = gate_consolidation_lessons(result, rows, _origin_mode(), session_key=key).result
+        # First: a span a Slack shared person wrote in gives no lesson or person fact.
+        result = await asyncio.to_thread(gate_shared_span, result, rows)
+        origin_mode = await asyncio.to_thread(_origin_mode)
+        result = gate_consolidation_lessons(result, rows, origin_mode, session_key=key).result
         result = _tier_policy.apply_tier_policy(
             result, rows, tier_mode, session_key=key, quotes=quotes
         ).result
         extracted = extracted_items(result)
         from kiro_crew.history_consolidation import _lesson_extraction_disabled
 
-        if _lesson_extraction_disabled():
+        if await asyncio.to_thread(_lesson_extraction_disabled):
             extracted = [i for i in extracted if i.kind not in ("rule", "finding")]
     moved = await transcript_moved()
     if moved is not None:

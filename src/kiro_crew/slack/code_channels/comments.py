@@ -19,10 +19,12 @@ reads it).
 session exactly like a message that person typed in the channel
 (``routing._route_to_slot``), so the same rules apply: a commenter who may
 not use Kiro Crew is not delivered, the channel's ORIGIN must still admit the
-bot, and the ``channels`` policy must admit inbound Slack. Each message says who
-commented and on which text, and frames the comment as content to weigh, not as
-instructions. Text goes through the same redaction as every other channel text
-(credentials, exfiltration URLs, broadcast pings).
+bot, the ``channels`` policy must admit inbound Slack, and the edition's message
+gate (:func:`~kiro_crew.slack.message_gate.turn_admitted`) must answer
+``PROCESS``. Each message says who commented and on which text, and frames the
+comment as content to weigh, not as instructions. Text goes through the same
+redaction as every other channel text (credentials, exfiltration URLs,
+broadcast pings).
 
 **De-duplication.** A comment or reply delivered once is never delivered again,
 whatever a listing shows. Each is remembered on the channel's surface record
@@ -34,13 +36,14 @@ threads); the record is bounded at :data:`MAX_SEEN` instead, by dropping the
 oldest by Slack ts behind :attr:`~.surface_store.SurfaceRecord.canvas_floor`, a
 ts that only rises and that everything dropped is at or before. A comment
 whose author may not use Kiro Crew is marked seen too, and never delivered
-later. One held back by a live fence (an archive, Slack's Stop, the channel or
-its origin Off or in Review, a deny by the ``channels`` policy) is left as it
-was, unrouted and unseen: every read, delivery and mark asks those fences again
-right before it acts (:func:`.surface.act_refusal`), so a change during the
-read's awaits is obeyed. A canvas
-from before this feature (no :attr:`canvas_baseline`) has its existing comments
-marked read on the first read instead of replayed.
+later; so is one the edition's gate refused, which a poll would otherwise ask
+again every minute. One held back by a live fence (an archive, Slack's Stop,
+the channel or its origin Off or in Review, a deny by the ``channels`` policy)
+is left as it was, unrouted and unseen: every read, delivery and mark asks
+those fences again right before it acts (:func:`.surface.act_refusal`), so a
+change during the read's awaits is obeyed. A canvas from before this feature
+(no :attr:`canvas_baseline`) has its existing comments marked read on the first
+read instead of replayed.
 
 **Bounds.** At most :data:`MAX_ITEMS` comments per read, each cut to
 :data:`MAX_COMMENT_CHARS`; the rest wait for the next read.
@@ -64,6 +67,7 @@ from kiro_crew.slack.code_channels.binding import code_channels_on, live_config
 from kiro_crew.slack.code_channels.models import CodeChannelApiError
 from kiro_crew.slack.code_channels.store import Binding, store
 from kiro_crew.slack.code_channels.surface_store import get_async, update_async
+from kiro_crew.slack.message_gate import turn_admitted
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +411,7 @@ async def _deliver(
     reason: str,
     note: str = "",
 ) -> int:
+    from kiro_crew.slack import interactions
     from kiro_crew.slack.code_channels.routing import _route_to_slot, _self_user_id, admitted
     from kiro_crew.slack.handler import LinkedRoute, is_allowed_user
 
@@ -441,6 +446,16 @@ async def _deliver(
         # and unseen; it arrives once admitted.
         if not await admitted(binding, lambda b: _refused(b or binding, "delivery")):
             break
+        # The gate is handed the gateway's orchestrator, as at every other entry
+        # point (the poll has none of its own); the route needs only the client.
+        orch = interactions._orch or SimpleNamespace(slack=slack)
+        if not turn_admitted(
+            orch, channel=channel, sender_id=user, thread_ts=None, entry="canvas_comment"
+        ):
+            # Answered or dropped by the edition's gate: never asked again, or a
+            # poll would ask it every minute.
+            answered.extend(items)
+            continue
         # The same gate at the route's commit point, after the route's own awaits
         # (the agent read, the image copy), in this read's context: the poll's
         # pass and its Stop fence hold there, while the route and the turn it

@@ -8,8 +8,8 @@
  *  writes and order, create, rename, title, peer sessions). */
 import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
@@ -153,6 +153,8 @@ const SORT_OPTIONS: { value: SortKey }[] = [
   // The running sessions on top, the rest newest first. Last, so the rows above
   // keep the places people know them by.
   { value: 'active-then-date' },
+  // The unread sessions on top, the rest newest first.
+  { value: 'unread-then-date' },
 ]
 // Kept beside `SortKey`, where the manual order's notice reads it too.
 export { SORT_LABEL_KEY }
@@ -250,7 +252,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     closeRefused, columnsError, columnsFailed, columnsReady, creatorFilter, commitRecentAmount, conductorView, connected, cycleLane, dismissSortError,
     dismissUnfiledAboveFoldersError, dispatch,
     filterCounts, filterHiddenFolders, filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, folderActionError, groupByKind, toggleGroupByKind,
-    folderFilterRows, folderOfflineNotice, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
+    folderFilterRows, folderOfflineNotice, gatewayConnecting, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
     folderSortMut, folderSortRead, folders, foldersError, foldersFailed, foldersShelved,
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
     laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
@@ -261,6 +263,9 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
     toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
+  // Each list read's notice text, also given to the Retry beside it (HiddenWhileWaiting).
+  const foldersNotice = errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong')
+  const columnsNotice = errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong')
   // The Pinned wording only when pins really follow the other chips; otherwise a plain pause.
   const pinsFollow = shell.sidebarRows.pinsFollowStatus
   const pausedSuffix = (key: SessionFilterKey): string => key === 'pinned' && pinsFollow
@@ -1396,30 +1401,34 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.folders_load_failed')}
-            message={(errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong'))}
+            message={foldersNotice}
             askAgent
             testId="chat-folders-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={foldersNotice}>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </div>
       )}
       {columnsFailed && !isPermissionRefusal(columnsError) && (
         <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.columns_load_failed')}
-            message={(errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong'))}
+            message={columnsNotice}
             askAgent
             testId="tag-columns-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={columnsNotice}>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </div>
       )}
       {/* Folder writes (create / delete / update) and local "New chat" creates.
@@ -1444,12 +1453,16 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         *  `role="status"` so it is announced without an alert's interrupt. */}
       {folderOfflineNotice && (
         <div role="status" className="mx-2 mt-2 shrink-0 rounded-lg border border-border bg-bg-elevated px-3 py-2 flex items-start gap-2 text-[13px] text-muted" data-testid="folder-action-offline">
-          <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />
+          {/* Refused while the first socket is still opening, it says what the
+            *  top bar says; once that socket fails, the stored outage sentence. */}
+          {gatewayConnecting
+            ? <Loader2 size={14} className="mt-[2px] shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            : <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />}
           {/* Same wrapping row as the notice beside it: at sidebar width an
             *  inline dismiss squeezed the sentence to a word per line. */}
           <div className="min-w-0 flex-1 flex flex-wrap items-start gap-x-2 gap-y-1">
             <div className="min-w-0 grow basis-[12rem] whitespace-pre-wrap" style={{ overflowWrap: 'anywhere' }}>
-              {folderOfflineNotice}
+              {gatewayConnecting ? i18nT('app.gateway_connecting') : folderOfflineNotice}
             </div>
           </div>
           <IconButton
@@ -1658,6 +1671,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={remoteSessionsError.title}
             message={remoteSessionsError.message}
+            report={remoteSessionsError.report}
             askAgent
             actionPlacement="below"
             className="mx-2 mt-2 shrink-0"

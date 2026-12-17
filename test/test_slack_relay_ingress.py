@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
 from relay_client_helpers import ready_frame, valid_message
+from slack_gateway_helpers import _HungUpTerminal
 
 from kiro_crew.relay_client import services
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings
@@ -363,6 +365,20 @@ async def test_the_door_opens_only_when_it_can_answer(slack, permitted, opened, 
 
 
 @pytest.mark.asyncio
+async def test_a_hung_up_terminal_does_not_stop_the_door_opening(monkeypatch) -> None:
+    """A gateway whose terminal has closed fails every write to stdout; the door's
+    line is best-effort, so the door still opens and takes the relayed events."""
+    orch = _boot_orch(slack=object())
+    monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+    try:
+        opened = connect_relay_door(orch, True)
+    except OSError as exc:
+        pytest.fail(f"the door's line print stopped the door opening: {exc}")
+    assert opened is True
+    assert services.service_handler("slack") is orch._slack_relay_door
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bot_token", ["xoxb-own", ""])
 async def test_relay_start_up_installs_shared_access_like_the_socket(
     monkeypatch, bot_token
@@ -378,7 +394,9 @@ async def test_relay_start_up_installs_shared_access_like_the_socket(
         return True
 
     monkeypatch.setattr(events, "prepare_slack", prepared)
-    monkeypatch.setattr("kiro_crew.slack.web_api.async_web_client", lambda token: ("client", token))
+    monkeypatch.setattr(
+        "kiro_crew.slack.web_api.async_web_client", lambda token, proxy=None: ("client", token)
+    )
     monkeypatch.setattr(events, "_wire_slack_code_capability_probe", lambda o, c: probed.append(c))
     monkeypatch.setattr("kiro_crew.slack.shared_access.install", installed.append)
     monkeypatch.setattr("kiro_crew.messaging.queue_drain.register_drain", lambda *_a: None)

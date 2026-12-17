@@ -34,7 +34,7 @@ import { withDeadline } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
-import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
+import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
@@ -43,6 +43,7 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
+import { sendResendable } from './readResend'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
@@ -73,6 +74,7 @@ import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
+import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -265,7 +267,7 @@ export type {
   ConnectionOAuthClientSave,
   ConnectionTestResult,
 } from './client/connections'
-export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout } from './client/config'
+export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
 export type { MonitorWrite, MonitorResponse } from './client/monitors'
 export type {
   ChannelFolderBackfillMoved,
@@ -1022,16 +1024,10 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     && !authRequired
     && !staleOwnerSession
     && !edgeAuthExpired
-  const report = expectedBenign
-    ? undefined
-    : recordError({
-      source: 'api',
-      message,
-      status: r.status,
-      code,
-      endpoint: requestPath(r.url),
-      detail: errText,
-    })
+  const failure = {
+    source: 'api' as const, message, status: r.status, code, endpoint: requestPath(r.url), detail: errText,
+  }
+  const report = expectedBenign ? buildErrorReport(failure) : recordError(failure)
   // A stale-owner denial is authRequired in the sense call sites care about:
   // no retry can succeed until the user signs in again.
   //
@@ -1039,13 +1035,13 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // resolved by exact message, newest first, so two reads refused with the same
   // server line ("Access denied") would otherwise both resolve to whichever failed
   // LAST and hand the agent the wrong endpoint. `reportForError` reads this first.
-  // A benign denial is not journaled, so it has no report to pin.
+  // A benign denial is not journaled, but its report is still pinned for a notice that shows it.
   const error = new ApiError(
     r.status, message, errText,
     authRequired || staleOwnerSession || edgeAuthExpired,
     edgeAuthExpired,
   )
-  return report ? attachReport(error, report) : error
+  return attachReport(error, report)
 }
 
 /**
@@ -1385,8 +1381,10 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
  * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
  * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
  * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
- * Update or Restart). The hook keeps the `ApiError` and shows the failure in that crew's own
- * group, so journaling them filed a dashboard-wide error report on whatever route was open.
+ * Update or Restart). The sidebar says a folder poll's failure in that crew's group and a
+ * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
+ * pins to the error, so journaling them would only file a dashboard-wide error report on
+ * whatever route was open.
  * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
  * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
  * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
@@ -1563,7 +1561,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
     sent.probe = hold
     sent.at = Date.now()
-    return init === undefined ? send(input) : send(input, init)
+    return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
   // A read takes its turn among the reads that are out, so they cannot hold every
   // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
@@ -1672,73 +1670,20 @@ installApiTransport({
   request: (input, init) => jfetch(input, init),
 })
 
-// The Kiro credit-usage wire payload and the view model normalized from it stay
-// defined here, side by side: `KiroAccountModal` and `api/kiroUsage.ts` read
-// them from this module, and `./client/telemetry` imports them as types.
-export interface KiroBonusCreditGrantPayload {
-  name: string
-  used: number
-  total: number
-  days_left?: number
-}
-
-export interface KiroUsagePayload {
-  available?: boolean
-  /**
-   * Why usage is unavailable when `available` is false (`signin_required`,
-   * `account_unproven` when the account is named but its reading could not be
-   * tied to it, `api_key` when the sessions run on a `KIRO_API_KEY` whose balance
-   * cannot be read, or `plan_without_limit` when the account's plan reports no
-   * credit limit); absent when the gateway simply holds no reading.
-   */
-  reason?: string
-  /** With `reason: signin_required`: the API refused a credential it was shown. */
-  credential_rejected?: boolean
-  credits_used?: number
-  credits_covered?: number
-  credits_overage?: number
-  credits_plan?: number
-  resets?: string
-  plan?: string
-  cost_usd?: number
-  overage_rate?: number | string
-  bonus_credits?: KiroBonusCreditGrantPayload[]
-  stale?: boolean
-  account?: string
-  email?: string
-  account_type?: string
-  start_url?: string
-}
-
-/** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
-export interface KiroUsageRefreshResponse {
-  usage?: KiroUsagePayload
-  skipped?: 'scrape_parked'
-  retry_after?: number
-}
-
-export interface KiroBonusCreditGrant {
-  name: string
-  used: number
-  total: number
-  daysLeft?: number
-}
-
-export interface KiroCreditUsage {
-  used: number
-  limit: number
-  overage: number
-  resets?: string
-  plan?: string
-  costUsd?: number
-  overageRate?: number
-  bonusCredits: KiroBonusCreditGrant[]
-  stale: boolean
-  account?: string
-  email?: string
-  accountType?: string
-  startUrl?: string
-}
+// The Kiro credit-usage wire payload and its view model live in
+// `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
+// `./client/telemetry` read them from this module.
+export type {
+  KiroBonusCreditGrant,
+  KiroBonusCreditGrantPayload,
+  KiroCreditUsage,
+  KiroUsageBar,
+  KiroUsagePackPayload,
+  KiroUsagePayload,
+  KiroUsageRefreshResponse,
+  KiroUsageWindow,
+  KiroUsageWindowPayload,
+} from './kiroUsageTypes'
 
 // Every endpoint owner under `./client/` is built on this one transport: the
 // helper objects just installed as the blessed `apiTransport`, plus the recovery
@@ -1800,6 +1745,7 @@ const monitors = createMonitorsEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
+const backgroundTasks = createBackgroundTasksEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1917,6 +1863,7 @@ export const api = {
   ...sessions.historyDetail,
   ...chat.composerAutocomplete,
   ...subagents.spawned,
+  ...backgroundTasks.backgroundTasks,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,

@@ -36,7 +36,9 @@ const {
   TOKEN_MINT_MAX_RETRIES,
 } = require("./token-acquire");
 const {
+  askGatewayIdle,
   classifyPortOwner,
+  postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
 const {
@@ -168,6 +170,10 @@ function createGatewaySupervisor({
   onStaleBundleRespawn = () => {},
   // Told on every change to the spawned child (the tray quit label).
   onOwnedGatewayChange = () => {},
+  // Told each time the main window connects to the gateway on this app's own
+  // port. A fresh spawn is announced before it listens, so a check that needs
+  // this app's child to hold the port (the desktop agent's shortcut) runs here.
+  onOwnGatewayServing = () => {},
   // The active theme pack's splash art as a file: URL, "" for none
   // (themeSplashUrl in theme-splash.js); every loading.html paint carries it.
   currentThemeSplash = () => "",
@@ -326,6 +332,7 @@ function createGatewaySupervisor({
     lsofHoldsFile,
     psCommand,
     psPpid,
+    psGroup,
     isLaunchdJob,
     snapshotGatewayPortPids,
     mintPortPids,
@@ -527,14 +534,23 @@ function createGatewaySupervisor({
   } = createHolderDecision({
     app, store, dialog, fs, path, processObj, port: PORT, isWindows: IS_WIN, log: glog, setTimeoutFn,
     quitting, mainWindow, sendStatus, checkBackend, waitForPortFree, probeGatewayPortBinding,
-    probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, unverifiedIncumbent, waitForIncumbentExit,
-    sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
+    probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, psGroup, unverifiedIncumbent,
+    waitForIncumbentExit, sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
     resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
+    // It sends only the secret the gateway published for the listener
+    // BACKEND_URL dials, never the home-wide `.local_secret`.
+    askGatewayIdle: (options) => askGatewayIdle({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME,
+      httpMod: http, fsMod: fs, pathMod: path, ...options,
+    }),
     isLaunchdJob: IS_MAC ? isLaunchdJob : null,
     windowsCommand: IS_WIN ? (pid) => windowsProcessCommand(pid, { execFileFn: execFile }) : null,
     windowsStopPid: IS_WIN
       ? (pid, isTrustedCommand) => windowsTaskkill(pid, { execFileFn: execFile, isTrustedCommand })
       : null,
+    requestGatewayShutdown: () => postShutdown({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME, httpMod: http, fsMod: fs, pathMod: path,
+    }),
   });
   const {
     stopGatewayGracefully,
@@ -791,7 +807,7 @@ function createGatewaySupervisor({
         const outcome = await resolveGatewayConflict();
         if (outcome === "reuse") { resolve(true); return; }
         if (outcome && outcome.stopFailed) {
-          failStop("the gateway left running by an app that quit", outcome.stopFailed);
+          failStop("the gateway already running", outcome.stopFailed);
           return;
         }
         if (outcome?.foreignHolder) {
@@ -1273,6 +1289,7 @@ function createGatewaySupervisor({
     livenessMonitor.start();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
+    try { onOwnGatewayServing(); } catch { /* a listener's re-check never breaks the connect */ }
   }
 
   /**
@@ -1390,7 +1407,7 @@ function createGatewaySupervisor({
   async function showLoadingThenConnect(
     window,
     targetBackendUrl = BACKEND_URL,
-    { reconnect = false, initialPath = "" } = {},
+    { reconnect = false, initialPath = "", beforeNavigate } = {},
   ) {
     return require("./runtime/gateway/connect-flow").showLoadingThenConnect({
       get appImageBundledCliPath() { return appImageBundledCliPath; },
@@ -1495,7 +1512,7 @@ function createGatewaySupervisor({
     start: startGateway,
     connect: showLoadingThenConnect,
     mintLocalToken,
-    ownsLocalListener,
+    ownsLocalListener, getGatewayOwnership,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

@@ -987,10 +987,8 @@ class GatewayManager:
         # startup failures and stub rejections without attaching a debugger.
         log_path = self._gatewayd_log_path()
         mkdirs_owner_only(log_path.parent)
-        try:
+        with contextlib.suppress(OSError):
             log_path.parent.chmod(0o700)
-        except OSError:
-            pass
         # Nothing else rotates this file and every spawn appends to it, so bound
         # it here: past the cap it moves to ``.1`` and this spawn starts fresh.
         await asyncio.to_thread(rotate_jsonl_at, log_path, _GATEWAYD_LOG_MAX_BYTES)
@@ -1024,6 +1022,8 @@ class GatewayManager:
                 stderr=log_fh,
                 env=env,
                 start_new_session=True,
+                # Windows ignores start_new_session: a new group keeps console Ctrl+C off gatewayd.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
         finally:
             # Subprocess inherits its own copy of the fd, so closing our

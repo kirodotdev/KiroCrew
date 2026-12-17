@@ -163,7 +163,7 @@ class TestDeferredSubmission:
         handler copies only ``prompt`` and ``agent_or_mode`` (clamped) into the
         step; any other key the caller sent is dropped, not retained and not
         refused -- the advertised schema never promised to refuse it."""
-        from kiro_crew.validation import MAX_MEDIUM_STRING, MAX_SHORT_STRING
+        from kiro_crew.validation import MAX_SHORT_STRING
 
         post = MagicMock(return_value={"id": "a1"})
         monkeypatch.setattr(mcp_core, "_post", post)
@@ -181,7 +181,7 @@ class TestDeferredSubmission:
         assert isinstance(step, _SubAgentsStep)
         post.assert_not_called()
         assert step.agents_input == [
-            {"prompt": "p" * MAX_MEDIUM_STRING, "agent_or_mode": "m" * MAX_SHORT_STRING},
+            {"prompt": "p" * 50_000, "agent_or_mode": "m" * MAX_SHORT_STRING},
             {"prompt": "do work", "agent_or_mode": ""},
         ]
         assert not any("extra" in m or "name" in m for m in step.agents_input)
@@ -567,7 +567,7 @@ class TestSpawnSubAgents:
             assert mock_post.call_count == 3
             assert result.count('"completed"') == 2
 
-    def test_truncates_oversized_prompt(self):
+    def test_posts_a_long_prompt_whole(self):
         with patch("kiro_crew.mcp_core._post") as mock_post, \
              patch("kiro_crew.mcp_core._get") as mock_get, \
              patch("kiro_crew.mcp_core.sel"), \
@@ -584,7 +584,7 @@ class TestSpawnSubAgents:
             # The spawn call is the first _post; mark-collected is the last.
             spawn_call = mock_post.call_args_list[0]
             body = spawn_call[0][1]
-            assert len(body["task"]) <= 5000
+            assert body["task"] == long_prompt
 
     def test_truncates_oversized_agent_or_mode(self):
         with patch("kiro_crew.mcp_core._post") as mock_post, \

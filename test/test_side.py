@@ -435,6 +435,8 @@ async def test_empty_llm_output_produces_visible_fallback(tmp_path, monkeypatch)
     assert "read-only" in last_content
     assert "lookups work here, but changes don't" in last_content
     assert "Use the main chat to take action." in last_content
+    # The reason, so the refusal does not read as a setting left off.
+    assert "because Side Chat has no approval prompt" in last_content
     assert "enable" not in last_content.lower()
     assert "rephrase" not in last_content.lower()
     stored = [m for m in parent._side.messages if m["role"] == "assistant"]

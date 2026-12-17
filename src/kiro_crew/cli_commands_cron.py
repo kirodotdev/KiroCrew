@@ -470,7 +470,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                try:
+                    shown_tz = (
+                        ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                    )
+                except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                    shown_tz = get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
@@ -863,6 +868,25 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
+        if getattr(args, "json", False):
+            # Imported here: a module-level name would be served by the cli_commands facade.
+            from dataclasses import asdict
+
+            # The job store is readable inside an agent's sandbox, where the run
+            # history is not, so this is how a script cron sees each job's last run.
+            rows = [
+                {
+                    "id": j.id,
+                    "name": j.name,
+                    "enabled": j.enabled,
+                    "schedule": asdict(j.schedule),
+                    "last_run_ts": j.last_run_ts,
+                    "last_status": j.last_status,
+                }
+                for j in jobs
+            ]
+            print(json.dumps({"jobs": rows}, indent=2))
+            return
         if not jobs:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
@@ -1295,8 +1319,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
+        McpToolError,
         Report,
         Skip,
+        _keep_returned,
         _redact_deep,
         _scanned_tool_args,
         resolve_script_path,
@@ -1377,16 +1403,21 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self.job = _PreviewJob()
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
+            self._returned: dict[str, str] = {}
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
-            # The argument scan and one server per name kept for the run, stopped by
-            # close() once the script returns (same as production ScriptContext.call_tool)
+            # The argument scan, told what the same server returned earlier in the run, and
+            # one server per name kept for the run, stopped by close() once the script
+            # returns (same as production ScriptContext.call_tool)
             outcome = "ok"
             try:
-                safe_args = _scanned_tool_args(server, tool, args)
+                safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
-            except Exception:
+                _keep_returned(self._returned, server, result)
+            except Exception as exc:
                 outcome = "error"
+                if isinstance(exc, McpToolError) and exc.returned:
+                    _keep_returned(self._returned, server, exc.returned)
                 raise
             finally:
                 sel().log_tool_invocation(

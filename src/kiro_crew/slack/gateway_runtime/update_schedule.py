@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import contextlib
     import sys
 
     from kiro_crew.slack.gateway import (
@@ -487,22 +488,11 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
         except Exception:
             logger.warning("unresumable count: subagent state failed", exc_info=True)
             count += 1
-    # Every cron fire for its whole span (a reminder's send included), and a
-    # message run's task: a restart cancels them and nothing reruns them.
-    fires = {
-        id(task): task
-        for task in (
-            *getattr(self, "_cron_fires_in_flight", ()),
-            *getattr(self, "_cron_runs_holding", ()),
-        )
-    }
-    count += sum(1 for task in list(fires.values()) if not task.done())
-    # Every claimed cron run, from its claim on: one still waiting out its jitter
-    # has not reached the callback, and a restart's cron stop cancels it.
-    claimed = getattr(self.cron_svc, "claimed_run_count", None)
-    if callable(claimed):
-        count += max(0, int(claimed()))
-    return count
+    # Every cron fire and every claimed cron run (restart_admission.cron_claims):
+    # a restart cancels them and nothing reruns them.
+    from kiro_crew.restart_admission import cron_claims
+
+    return count + cron_claims(self)
 
 
 async def _look_again_tonight(
@@ -753,7 +743,8 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         if self.dashboard_state:
             self.dashboard_state.push_refresh("update_available")
     else:
-        print("👻 Already on latest version")
+        with contextlib.suppress(Exception):
+            print("👻 Already on latest version")
 
 
 async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:

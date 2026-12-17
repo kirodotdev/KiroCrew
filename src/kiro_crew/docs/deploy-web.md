@@ -31,8 +31,9 @@ Artifact Deploy shells out to the `aws` CLI **from the gateway process**, so the
 to be configured on the machine running the Kiro Crew gateway, not on your laptop if the gateway
 runs somewhere else. Running `aws configure sso` on a different machine has no effect.
 
-Deploy needs a POSIX shell. On Windows every deploy endpoint returns an error asking you to run
-the gateway under WSL.
+Deploy needs a POSIX shell. On native Windows the deploy page shows a banner asking you to run
+the gateway under WSL, and deploy, verify, pending confirm, the config save and the profile
+routes refuse with HTTP 403 `cloud_deployment_denied` and an error that says the same.
 
 ### 1.2 AWS CLI v2 is required for SSO
 

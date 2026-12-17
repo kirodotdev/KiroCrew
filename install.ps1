@@ -107,12 +107,18 @@ Write-Step 1 4 "Python"
 # existence test here and then be refused by pip at step 4 -- after the AWS CLI
 # and the SSM plugin had already been installed. Resolve the interpreter ONCE
 # and use that same command for every later python call.
+# 64-bit only: pywinpty, required on Windows, has no 32-bit wheel, so pip would
+# try to build it from source. Set when a 3.12+ candidate is skipped as 32-bit.
+$Py32Found = $false
 function Resolve-Python312 {
     $ErrorActionPreference = "Continue"
     foreach ($candidate in @("python3.12", "python", "python3")) {
         if (-not (Have $candidate)) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($LASTEXITCODE -ne 0) { continue }
+        & $candidate -c "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $candidate }
+        $script:Py32Found = $true
     }
     return $null
 }
@@ -121,6 +127,7 @@ $PyExe = Resolve-Python312
 if ($PyExe) {
     Write-Ok ("python found ({0})" -f (& $PyExe --version 2>&1))
 } else {
+    if ($Py32Found) { Write-Warn "32-bit Python found, install 64-bit Python 3.12" }
     if ($pm -eq "winget") {
         Write-Info "Installing Python 3.12 via winget..."
         winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
@@ -225,17 +232,17 @@ $failedInstalls = @()
 if ($awsFailed -and -not (Have "aws")) { $failedInstalls += "AWS CLI" }
 if ($ssmFailed -and -not (Have "session-manager-plugin")) { $failedInstalls += "SSM plugin" }
 if ($failedInstalls.Count -gt 0) {
-    Write-Warn ("The {0} install failed above. Fix that and re-run this script, then run: kirocrew cloud launch" -f ($failedInstalls -join " and "))
+    Write-Warn ("The {0} install failed above. Fix that and re-run this script, then run: $PyExe -m kiro_crew cloud launch" -f ($failedInstalls -join " and "))
     exit 0
 }
 if (-not (Have "aws")) {
-    Write-Warn "Restart your terminal so aws / session-manager-plugin are on PATH, then run: kirocrew cloud launch"
+    Write-Warn "Restart your terminal so aws / session-manager-plugin are on PATH, then run: $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 if (-not (Have "session-manager-plugin")) {
     # Freshly installed above, but not yet on this shell's PATH -- launching now
     # would get through provisioning and then fail at the tunnel step.
-    Write-Warn "session-manager-plugin is not on PATH yet. Restart your terminal, then run: kirocrew cloud launch"
+    Write-Warn "session-manager-plugin is not on PATH yet. Restart your terminal, then run: $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 
@@ -247,13 +254,13 @@ if (-not $identity) {
     Write-Info "Run one of:"
     Write-Info "   aws configure sso        (recommended)"
     Write-Info "   aws configure            (access keys)"
-    Write-Info "Then run:  kirocrew cloud launch"
+    Write-Info "Then run:  $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 Write-Ok "AWS credentials resolve."
 
 if ($NonInteractive) {
-    Write-Info "Prerequisites ready. Launch when you're set:  kirocrew cloud launch"
+    Write-Info "Prerequisites ready. Launch when you're set:  $PyExe -m kiro_crew cloud launch"
     exit 0
 }
 

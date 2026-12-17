@@ -14,10 +14,11 @@ may change between releases without notice.
 
 ## Install
 
-The current release, 1.0.0a0, is a pre-release, so pip needs `--pre`:
+Releases are pre-releases. Pin the version, so pip takes the pre-release of
+this package only:
 
 ```bash
-pip install --pre kirocrew-client
+pip install kirocrew-client==1.0.0a1
 ```
 
 Python 3.10 or newer.

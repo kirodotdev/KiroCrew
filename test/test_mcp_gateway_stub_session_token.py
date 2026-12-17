@@ -67,7 +67,10 @@ from kiro_crew.mcp_gateway.session_servers import (
 )
 from kiro_crew.testing.wait import await_until, finished
 
-pytestmark = pytest.mark.xdist_group("mcp_gateway")
+pytestmark = [
+    pytest.mark.xdist_group("mcp_gateway"),
+    pytest.mark.usefixtures("keep_interpreter_signals"),
+]
 
 # The constants, frame helpers and autouse reset shared with the sibling modules, bound
 # here by name (pytest registers the fixture for this module's tests).

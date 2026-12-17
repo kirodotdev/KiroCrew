@@ -168,6 +168,25 @@ async def test_a_failed_or_expired_mint_carries_its_reason_on_the_row(isolated_s
 
 
 @pytest.mark.asyncio
+async def test_a_busy_callback_port_rides_beside_its_reason(isolated_status):
+    _set_facts(
+        rows={
+            "notion": {
+                "state": "failed",
+                "token": "t",
+                "reason": "crew_oauth_callback_port_busy",
+                "port": 48100,
+            },
+            "linear": {"state": "failed", "token": "t", "reason": "mint_server_failed"},
+        }
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert statuses["notion"]["mintFailure"] == "crew_oauth_callback_port_busy"
+    assert statuses["notion"].get("mintFailurePort") == 48100
+    assert "mintFailurePort" not in statuses["linear"]
+
+
+@pytest.mark.asyncio
 async def test_a_mint_in_flight_is_flagged_whatever_the_status(isolated_status):
     # A Reconnect over grant files on disk reads connected while its mint runs:
     # only ``mintInFlight`` tells a reloaded tab a verdict is still coming.

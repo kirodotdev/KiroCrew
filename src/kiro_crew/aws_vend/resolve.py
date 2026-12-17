@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 #: The one line an owner needs when the host setup has nothing usable.
 OWNER_STEP = (
     "The owner signs in on this host the usual way in a terminal (for example "
-    "with ada or SSO, as the default or under a profile name), and then you ask again."
+    "with ada, SSO or `aws login`, as the default or under a profile name), and then "
+    "you ask again."
 )
 _EXPORT_ARGS = ["configure", "export-credentials", "--format", "process"]
 _EXPORT_TIMEOUT_SECS = 60

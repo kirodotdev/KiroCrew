@@ -18,6 +18,7 @@ launcher prerequisites); #1 needs only the ``aws`` CLI.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -34,6 +36,7 @@ from typing import Callable, Optional
 
 from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
+from kiro_crew.cloud.ssm_forward_stdout import start_stdout_drain
 from kiro_crew.deploy.engine import (
     AwsToolLeftOff,
     aws_spawn_env,
@@ -55,13 +58,6 @@ logger = logging.getLogger(__name__)
 _CMD_TOTAL_WAIT = 180
 _CMD_POLL_INTERVAL = 3
 
-#: Bound on the captured port-forward stdout (see :func:`open_port_forward`).
-#: Only a short close notice is ever read back; the cap keeps a chatty plugin
-#: from growing the buffer without bound over a long-lived tunnel.
-_MAX_FORWARD_STDOUT = 8192
-#: Read chunk for the stdout drain — small enough that a close notice written
-#: just before exit is observed promptly.
-_FORWARD_STDOUT_READ_CHUNK = 4096
 #: How long kill_port_forward waits for the forward's process group to empty
 #: after the SIGTERM it sends to members that outlived the wrapper, and after
 #: the SIGKILL that follows when they do not exit.
@@ -367,7 +363,7 @@ def aws_cli_refusal() -> Optional[PluginRefusal]:
     puts the same refused file back. ``remedy_command`` is always "": the ownership
     command is known to clear a refusal only inside AWS's plugin install tree.
     """
-    return _tool_refusal("aws", lambda _candidate, _reason: "")
+    return _tool_refusal("aws", lambda _candidate, _reason: "", list_components=True)
 
 
 def _tool_refusal(
@@ -450,11 +446,14 @@ def refused_components_to_name(refusal: PluginRefusal) -> tuple[tuple[str, str],
 
 def _refused_list(refusal: PluginRefusal) -> str:
     """One sentence naming every refused component with its path, or ""."""
-    components = refused_components_to_name(refusal)
-    if not components:
-        return ""
-    named = "; ".join(f"{path}: {reason}" for path, reason in components)
-    return f" The ownership check refuses each of these: {named}."
+    named = "; ".join(f"{path}: {reason}" for path, reason in refused_components_to_name(refusal))
+    return f" The ownership check refuses each of these: {named}." if named else ""
+
+
+def refused_components_sentence(candidate: str, reason: str) -> str:
+    """:func:`_refused_list` for a refusal known only by *candidate* and *reason*."""
+    components = _refused_components(candidate, reason)
+    return _refused_list(PluginRefusal(candidate, reason, "", refused_components=components))
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording
@@ -831,15 +830,14 @@ def open_port_forward(
     lifetime rather than returning captured output.
 
     stderr goes to DEVNULL. stdout goes to DEVNULL too UNLESS *capture_stdout*,
-    in which case it is piped AND drained concurrently from spawn by a daemon
-    thread into a bounded buffer on the returned process (``stdout_buf``). The
-    bare PIPE alone would deadlock the tunnel — the plugin logs a line per
-    connection and a pipe nobody reads blocks the writer once the OS buffer fills
-    — so the capture is only safe BECAUSE the drain runs for the child's whole
-    life, exactly as the instances-layer forward does. The notice the plugin
-    prints when a forward is closed goes to stdout, so capturing it lets a caller
-    name the cause instead of reporting a bare exit code. Tunnel liveness is
-    still verified via :func:`wait_for_local_port`, never by parsing output.
+    in which case it is piped AND drained from spawn for the child's whole life
+    (:mod:`~kiro_crew.cloud.ssm_forward_stdout`): the plugin logs a line per
+    connection, and a pipe nobody reads blocks the writer once the OS buffer
+    fills. The drain keeps the notice the plugin prints when a forward is closed,
+    so a caller can name the cause instead of a bare exit code, and records when
+    the plugin reports that it opened *local_port* (``port_opened``): the plugin
+    binds only after its session handshake, so until then a listener on the port
+    may be another process's.
 
     The child gets :func:`~kiro_crew.deploy.engine.aws_spawn_env` rather than a
     bare inherited env: the ``aws`` head is resolved absolutely, but the CLI then
@@ -875,7 +873,7 @@ def open_port_forward(
         proc.ssm_start_time = _spawned_start_time(proc)  # type: ignore[attr-defined]
         proc.ssm_local_port = local_port  # type: ignore[attr-defined]
     if capture_stdout:
-        _start_stdout_drain(proc)
+        start_stdout_drain(proc, local_port)
     return proc
 
 
@@ -906,47 +904,6 @@ def _spawned_start_time(proc: subprocess.Popen) -> Optional[str]:
     if os.name != "nt" or type(pid) is not int or pid <= 1:
         return None
     return platform_compat.process_start_time(pid)
-
-
-def _start_stdout_drain(proc: subprocess.Popen) -> None:
-    """Drain *proc*'s piped stdout for its whole life into a bounded buffer.
-
-    Attaches a ``stdout_buf`` attribute (``list[str]`` holding at most one entry,
-    the most recent ``_MAX_FORWARD_STDOUT`` characters) that a close-reason reader
-    can inspect after the child exits, and a ``stdout_drain`` attribute holding
-    the daemon thread so a reader can join it once the child has exited (the pipe
-    reaches EOF and the drain returns) rather than guess at a wait. A daemon
-    thread reads so the OS pipe buffer never fills — the deadlock the DEVNULL
-    default avoids — and because it is a daemon it never keeps the interpreter
-    alive. Decoding is lossy-by-design (``"replace"``): a split multi-byte
-    sequence must not raise in a thread whose failure nobody observes.
-    """
-    stdout = proc.stdout
-    if stdout is None:  # pragma: no cover - PIPE was requested
-        return
-    buf: list[str] = [""]
-    # Expose the shared buffer on the process so a later reader (see
-    # cloud.connect._port_forward_error) can pull the captured notice out.
-    proc.stdout_buf = buf  # type: ignore[attr-defined]
-
-    def _drain() -> None:
-        try:
-            while True:
-                chunk = stdout.read(_FORWARD_STDOUT_READ_CHUNK)
-                if not chunk:
-                    return
-                buf[0] = (buf[0] + chunk.decode("utf-8", "replace"))[-_MAX_FORWARD_STDOUT:]
-        except Exception:  # noqa: BLE001 - a background drain must never raise
-            return
-        finally:
-            with contextlib.suppress(Exception):
-                stdout.close()
-
-    thread = threading.Thread(target=_drain, name="ssm-forward-stdout-drain", daemon=True)
-    # Expose the thread so a reader can join it once the child has exited (EOF on
-    # the pipe ends the drain), rather than guessing at how long it needs.
-    proc.stdout_drain = thread  # type: ignore[attr-defined]
-    thread.start()
 
 
 def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
@@ -1163,13 +1120,66 @@ def port_is_free(port: int, host: str = "127.0.0.1") -> bool:
     the SSM child will fail to bind, but a probe against the port would still
     succeed against that foreign listener — so we must refuse before minting a
     token or spawning, rather than send the dashboard JWT to a stranger.
-    """
-    import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    The socket family follows *host* (``AF_INET6`` for an address with a
+    ``:``), so ``host="::1"`` probes the IPv6 loopback. A host with no IPv6
+    stack has nothing listening there, so it reads as free.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as exc:
+        if family == socket.AF_INET6 and exc.errno in _NO_IPV6_ERRNOS:
+            return True
+        raise
+    with sock:
         sock.settimeout(1.0)
         # connect_ex == 0 means something already accepted -> port is occupied.
         return sock.connect_ex((host, port)) != 0
+
+
+#: Errnos that mean this host has no usable IPv6 loopback, so nothing can
+#: listen on ``[::1]`` and there is nothing to guard there.
+#: Windows reports the WSA spellings of the same errors.
+_NO_IPV6_ERRNOS = frozenset(
+    code
+    for name in ("EAFNOSUPPORT", "EPROTONOSUPPORT", "EADDRNOTAVAIL")
+    for code in (getattr(errno, name, None), getattr(errno, "WSA" + name, None))
+    if code is not None
+)
+
+
+def hold_loopback_port(port: int, host: str = "::1") -> socket.socket | None:
+    """Bind *host*:*port* WITHOUT listening, so no other process can bind it.
+
+    The sign-in callback URL says ``localhost``, which a client may try on
+    ``[::1]`` before ``127.0.0.1``, while the SSM tunnel binds IPv4 only. This
+    hold keeps a stranger off ``[::1]`` at that port. It never listens, so a
+    client that tries ``[::1]`` first is refused and falls back to IPv4.
+
+    Returns the bound socket (the caller closes it), or ``None`` when the host
+    has no IPv6 loopback. Raises ``OSError`` (``EADDRINUSE``) when another
+    process already holds the address.
+    """
+    try:
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as exc:
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    try:
+        # No SO_REUSEADDR: without it on both sockets, nobody can bind beside us.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:  # Windows: stop a SO_REUSEADDR bind taking it
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((host, port))
+    except OSError as exc:
+        sock.close()
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    return sock
 
 
 def wait_for_local_port(
@@ -1177,23 +1187,29 @@ def wait_for_local_port(
     host: str = "127.0.0.1",
     timeout: float = 30.0,
     proc: Optional[subprocess.Popen] = None,
+    *,
+    opened: Optional[threading.Event] = None,
 ) -> bool:
     """Poll until ``host:port`` accepts a TCP connection (tunnel is up).
 
     When ``proc`` is given, stop early if the child has exited: a listener that
     only appears after the SSM port-forward died is not our tunnel, and
     returning true for it would expose the dashboard token to that process.
-    """
-    import socket
 
+    When ``opened`` is given, the port is probed only once it is set. A forward's
+    plugin binds its port after its session handshake, so until it reports the
+    port open (:func:`~kiro_crew.cloud.ssm_forward_stdout.port_opened`), a
+    listener answering there may be another process's, even while the child runs.
+    """
     deadline_iters = int(timeout / 0.5)
     for _ in range(max(1, deadline_iters)):
         if proc is not None and proc.poll() is not None:
             return False  # the SSM child exited — any listener here is not ours
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(1.0)
-            if sock.connect_ex((host, port)) == 0:
-                return True
+        if opened is None or opened.is_set():
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(1.0)
+                if sock.connect_ex((host, port)) == 0:
+                    return True
         _sleep(0.5)
     return False
 

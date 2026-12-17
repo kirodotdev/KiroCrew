@@ -180,6 +180,8 @@ class TestEnsureSslCerts:
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.delenv("SSL_CERT_FILE", raising=False)
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         mock_paths = type("P", (), {"cafile": None, "capath": None})()
 
@@ -202,6 +204,29 @@ class TestEnsureSslCerts:
         assert os.environ.get("SSL_CERT_FILE") is None
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
 
+    def test_win32_injects_system_trust_for_this_process(self, monkeypatch):
+        """In-process clients on win32 verify through the Windows certificate store.
+
+        ``requests`` and botocore load certifi's bundle, so without the injection
+        a root only the Windows ROOT store holds (a TLS-inspecting proxy's) fails
+        in them while CPython's default context in the same process trusts it.
+        The injection is process-local: children still see no export.
+        """
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
+
+        _ensure_ssl_certs()
+
+        import os
+
+        inject.assert_called_once_with()
+        assert _ssl_compat._TRUSTSTORE_INJECTED is True
+        assert os.environ.get("SSL_CERT_FILE") is None
+        assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+
     def test_win32_still_honours_an_explicit_ssl_cert_file(self, monkeypatch):
         """An operator's own bundle outranks the win32 guard and survives it.
 
@@ -214,6 +239,8 @@ class TestEnsureSslCerts:
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SSL_CERT_FILE", r"C:\corp\ca-bundle.pem")
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         _ensure_ssl_certs()
 
@@ -221,6 +248,7 @@ class TestEnsureSslCerts:
 
         assert os.environ["SSL_CERT_FILE"] == r"C:\corp\ca-bundle.pem"
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+        inject.assert_not_called()
 
     def test_cafile_missing_on_disk_falls_through(self, monkeypatch, tmp_path):
         """If cafile is set but the file doesn't exist, should fall through to candidates."""
@@ -922,6 +950,8 @@ class TestInheritedInstallPinnedBundle:
         monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
         monkeypatch.setenv(_SSL_MARKER, str(bundle))
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         _ensure_ssl_certs()
 
@@ -930,3 +960,4 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(bundle)
         assert os.environ[_SSL_MARKER] == str(bundle)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+        inject.assert_not_called()

@@ -64,6 +64,7 @@ from kiro_crew import (
     sandbox,
     sandbox_aliases,
     sandbox_argv,
+    sandbox_artifact_sweep,
     sandbox_cgroup,
     sandbox_delegation,
     sandbox_launcher,
@@ -106,6 +107,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_staging,
         sandbox_workspace,
         sandbox_argv,
+        sandbox_artifact_sweep,
         sandbox_delegation,
         sandbox_probe,
         sandbox_unavailable,
@@ -263,9 +265,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
-        _sandbox_env_scrub_keys _sandbox_env_unset_args cleanup_stale_sandbox_profiles
+        _sandbox_env_scrub_keys _sandbox_env_unset_args
         _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes
         """.split()),
+    "kiro_crew.sandbox_artifact_sweep": ("cleanup_stale_sandbox_profiles",),
     "kiro_crew.sandbox_delegation": tuple("""
         _KIRO_INTERNAL_SETTINGS_PATH _KIRO_INTERNAL_SANDBOX_KEY _kiro_delegation_warned
         kiro_internal_sandbox_enabled kiro_internal_sandbox_switch SANDBOX_LAYER_CREW
@@ -274,6 +277,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
         _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
+        _PROC_SELF_STATUS _SANDBOX_OFF_REMEDY _inherited_seccomp_mode
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -309,6 +313,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
         _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
+        _CHANGED_OCCUPANT_HEAD _CHANGED_OCCUPANT_TAIL published_config_files refused_by_config_save
+        launch_refused_pipe
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure
@@ -381,7 +387,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
-        _retry_interpreter_enoent popen_limited
+        _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
         _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
@@ -430,13 +436,15 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
-            "kiro_crew.sandbox_mount_sweep",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",
             "kiro_crew.sandbox_staging",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_workspace",
         }
+    ),
+    "kiro_crew.sandbox_artifact_sweep": frozenset(
+        {"kiro_crew.sandbox_argv", "kiro_crew.sandbox_mount_sweep"}
     ),
     "kiro_crew.sandbox_delegation": frozenset(
         {
@@ -1290,6 +1298,7 @@ def test_the_star_import_binds_the_public_names(tmp_path: Path) -> None:
                 "sandbox_mount_sweep",
                 "sandbox_plan",
                 "sandbox_seatbelt",
+                "supervised_tree",
             }
         ),
     )
@@ -1634,8 +1643,8 @@ def test_a_patched_tmpfs_root_list_reaches_the_legacy_sweep(
 def test_the_facade_s_cleanup_pass_reaches_a_patched_sweep_seam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``cleanup_stale_sandbox_profiles`` (in ``sandbox_argv``) runs the moved keyed sweep,
-    which reads the patched root list from its own module."""
+    """``cleanup_stale_sandbox_profiles`` (in ``sandbox_artifact_sweep``) runs the moved
+    keyed sweep, which reads the patched root list from its own module."""
     monkeypatch.setattr(sandbox, "_mount_source_candidate_roots", _raiser("keyed"))
     with pytest.raises(_Reached, match="keyed"):
         sandbox.cleanup_stale_sandbox_profiles(data_home=tmp_path, legacy_dir=str(tmp_path))

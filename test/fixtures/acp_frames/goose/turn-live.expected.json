@@ -149,7 +149,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1171,
+      1162,
       128000
     ],
     "usage_cost": null
@@ -244,7 +244,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1243,
+      1234,
       128000
     ],
     "usage_cost": null
@@ -255,7 +255,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1243,
+      1234,
       128000
     ],
     "usage_cost": null
@@ -264,7 +264,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1242,
+      1233,
       1,
       0,
       0

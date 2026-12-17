@@ -799,27 +799,41 @@ async def test_claim_applies_on_matching_token(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     ("frame_token", "recorded_token"),
     [
-        (None, None),  # neither side knows — Windows both ends / legacy frame
-        (None, "111"),  # legacy claim frame without the field
-        ("111", None),  # register-time token unreadable (Windows, /proc denied)
+        (None, None),  # neither side could read a token, e.g. a platform with no reader
+        (None, "111"),  # claim frame without the field
         ("111", "111"),  # both known and equal
     ],
 )
 @pytest.mark.asyncio
-async def test_claim_unknown_token_is_match(
+async def test_claim_without_a_start_token_is_match(
     monkeypatch: pytest.MonkeyPatch,
     frame_token: Optional[str],
     recorded_token: Optional[str],
 ) -> None:
-    """``None`` on either side means "identity unknown" and MUST be treated
-    as a match — otherwise Windows (where get_process_start_id is always
-    None) and legacy claim frames would reject every claim."""
+    """A claim that carries no start token checks the PID alone, so a platform
+    with no start-token reader and a frame without the field still land."""
     _fake_sel(monkeypatch)
     conn = _indexed_conn(_PID, recorded_token)
     ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-TOK-1", frame_token))
     assert ack["updated"] == 1 and ack["skipped"] == 0
     assert conn.caller is not None
     assert conn.caller.session_key == "dashboard:chat-TOK-1"
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_a_connection_whose_start_token_was_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A register-time token that could not be read cannot show the PID still
+    names the process the claim carries a token for, so the claim skips it."""
+    sel = _fake_sel(monkeypatch)
+    conn = _indexed_conn(_PID, None, "dashboard:original-owner")
+    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:new-owner", "111"))
+    assert ack == {"type": "claimed", "updated": 0, "connections": 1, "skipped": 1}
+    assert conn.caller is not None
+    assert conn.caller.session_key == "dashboard:original-owner"
+    denied = [e for e in _claim_events(sel) if e["outcome"] == "denied"]
+    assert len(denied) == 1 and "unreadable" in denied[0]["error"]
 
 
 @pytest.mark.asyncio
@@ -861,13 +875,13 @@ async def test_stubconn_legacy_constructor_defaults_to_empty_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The pre-guard constructor shape (no ``pid_start_ids``) keeps working:
-    the mapping defaults to empty, every lookup is "unknown", and claims
-    still apply."""
+    the mapping defaults to empty, every lookup is "unknown", and a claim
+    without a start token still applies."""
     _fake_sel(monkeypatch)
     conn = gw._StubConn("legacy-stub", [_PID], "legacy-pool", None)
     assert conn.pid_start_ids == {}
     gw._conn_index_add(conn)
-    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-L-1", "999"))
+    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-L-1", None))
     assert ack["updated"] == 1 and ack["skipped"] == 0
     assert conn.caller is not None and conn.caller.session_key == "dashboard:chat-L-1"
 

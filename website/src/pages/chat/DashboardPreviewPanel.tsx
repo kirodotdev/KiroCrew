@@ -8,6 +8,7 @@ import DashboardPreviewLabel from './DashboardPreviewLabel'
 import DashboardPreviewActions, { DashboardPreviewOutcomeNote, usePreviewHandover } from './DashboardPreviewActions'
 import { MEMBER_DASHBOARD_QUERY_PREFIX, SESSION_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { membersRosterQuery } from '../../api/membersQuery'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 import { dashboardPreviewRef, onDashboardPreviewOpened, type DashboardPreviewTarget } from '../../utils/dashboardPreview'
 
 // A chunk that fails to load shows its notice where the page would be, with
@@ -48,7 +49,11 @@ export default function DashboardPreviewPanel({ target }: { target: DashboardPre
   // slug, and neither is resolved by guessing, so the frame is withheld when no
   // single row matches. A session's page is keyed by its slot alone, so it needs
   // no roster.
-  const { data: rows, isLoading, isError } = useQuery({ ...membersRosterQuery, enabled: target.kind !== 'session' })
+  const rosterRead = useQuery({ ...membersRosterQuery, enabled: target.kind !== 'session' })
+  const { data: rows, isLoading } = rosterRead
+  // queryReadFailed, not `isError`: the 30s re-read of a roster that never loaded
+  // clears `error` while it runs, so the notice would blink out for each re-read.
+  const rosterFailed = queryReadFailed(rosterRead)
   const matches = (rows ?? []).filter(r => (
     target.kind === 'member' ? r.slug === target.slug : target.kind === 'member-name' ? r.name === target.member : false
   ))
@@ -80,7 +85,7 @@ export default function DashboardPreviewPanel({ target }: { target: DashboardPre
       <div className="flex-1 min-h-0 overflow-auto">
         {target.kind === 'session' ? (
           <CrewDynamicDashboard key={`${target.slot}:${showPreview ? 'preview' : 'live'}`} target={target} displayName={t('commandCenter.title')} {...frameProps} />
-        ) : isError ? (
+        ) : rosterFailed ? (
           // A failed roster read is not "no such crewmate", and a failed refresh is
           // reported even over a cached name. No agent hand-off: it navigates, and the
           // side panel's other tabs can hold unsaved file edits.

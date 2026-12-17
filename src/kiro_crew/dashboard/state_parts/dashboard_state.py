@@ -1004,8 +1004,10 @@ class DashboardState:
         self._prevent_sleep_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Drops the inhibitor's pre-exec stop; run by the cleanup hook.
         self._prevent_sleep_unregister: Callable[[], None] | None = None
-        # Drops the Browser Harness supervisor's pre-exec stop; run by its cleanup hook.
+        # Drop the Browser Harness supervisor's and install job's pre-exec stops;
+        # run by their cleanup hook.
         self._browser_harness_unregister: Callable[[], None] | None = None
+        self._browser_harness_install_unregister: Callable[[], None] | None = None
 
         # Knowledge Library
         self._knowledge_store: "KnowledgeStore | None" = None  # Lazy-initialized on first access
@@ -1140,6 +1142,9 @@ class DashboardState:
             from kiro_crew.dashboard.chat_runner import read_tab_notices
 
             self.context_builder.tab_notices_for_session = lambda key: read_tab_notices(self, key)
+            # A Bot's `[DASHBOARD]` block reads its page's session folds from the unit
+            # this state's live session serves, the one its Dashboard tab draws.
+            self.context_builder.dashboard_state = self
 
     def note_crew_log_class(self, slot: Any) -> None:
         """Record *slot*'s current class in its crew log, if it has moved.
@@ -1528,6 +1533,8 @@ class DashboardState:
     broadcast_context_usage = _slots_push.broadcast_context_usage
     deliver_ws_owners = _slots_push.deliver_ws_owners
     deliver_ws_owners_bytes = _slots_push.deliver_ws_owners_bytes
+    deliver_ws_host_owners = _slots_push.deliver_ws_host_owners
+    deliver_ws_host_owners_bytes = _slots_push.deliver_ws_host_owners_bytes
     broadcast_ws_owners = _slots_push.broadcast_ws_owners
     hold_turn_heartbeat = _slots_push.hold_turn_heartbeat
     release_turn_heartbeat = _slots_push.release_turn_heartbeat

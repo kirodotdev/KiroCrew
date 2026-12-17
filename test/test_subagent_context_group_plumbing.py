@@ -227,6 +227,24 @@ class TestContinuationInheritsScope:
         assert captured["include_lessons"] is True
         assert captured["include_project"] is True
 
+    @pytest.mark.parametrize(
+        "model", [None, "caller-model"], ids=["inherited-model", "named-model"]
+    )
+    def test_continue_conversation_keeps_the_live_task_kind(self, monkeypatch, model):
+        """The kind still resolves its effort when a caller names a model."""
+        mgr = _mgr()
+        mgr._agents["conv-kind"] = SubagentInfo(id="conv-kind", task="t", task_kind="coding")
+        monkeypatch.setattr(mgr, "_conversation_busy", lambda _k: None)
+        monkeypatch.setattr(mgr._sessions, "resumable_sid", lambda _k: "sid-1")
+        monkeypatch.setattr(mgr, "_promote_conversation", lambda *_a: None)
+        captured: dict[str, object] = {}
+        monkeypatch.setattr(mgr, "spawn", lambda *_a, **kw: captured.update(kw))
+
+        mgr.continue_conversation("conv-kind", "follow up", model=model)
+
+        assert captured["task_kind"] == "coding"
+        assert captured["model"] == model
+
     def test_continue_conversation_runs_where_the_run_ran(self, monkeypatch, tmp_path):
         """A continuation must carry the caller's cwd into spawn(), verbatim.
 

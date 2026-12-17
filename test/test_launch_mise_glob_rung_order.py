@@ -63,6 +63,7 @@ def _resolve() -> list[str]:
         bin_name=_BIN,
         override_env=_OVERRIDE_ENV,
         vendored_entry=lambda: None,
+        package_entry=Path("@agentclientprotocol", _BIN, "dist", "index.js"),
     )
     assert argv, "the mise-installs rung found nothing"
     return argv

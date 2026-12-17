@@ -763,8 +763,9 @@ async def _await_owner_port(
 def _backend_work_dir() -> Optional[str]:
     """The directory every resolved backend runs in, or ``None`` when it cannot be named.
 
-    It is the gateway's own default work dir, ``workspace_root()/_default``: the
-    one ``--work-dir`` the rewriter writes into every stub it generates. The
+    It is the gateway's own default work dir (``workspace_root()/_default``, or
+    ``<data home>/run/mcp-work`` on Windows): the one ``--work-dir`` the rewriter
+    writes into every stub it generates. The
     daemon names it itself rather than reading it from the PoolKey, because
     ``PoolKey.work_dir`` comes from a stub's register frame, and any same-user
     process on the socket can send a frame. The launch approval covers command,

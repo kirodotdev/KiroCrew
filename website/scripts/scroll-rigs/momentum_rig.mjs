@@ -35,6 +35,16 @@ const context = await browser.newContext({
 const page = await context.newPage()
 await page.goto(url, { waitUntil: 'domcontentloaded' })
 await page.waitForTimeout(9000) // app boot + transcript load
+// A fixed banner over the top of the chat (the "Wrapped" promo, `.kw-banner`)
+// takes every touch that starts on it, so the drag scrolls the chat 0 px.
+// Close it the way a reader would; the origin check below catches any other
+// overlay.
+const bannerClosed = await page.evaluate(() => {
+  const x = document.querySelector('.kw-banner-x')
+  if (x instanceof HTMLElement) { x.click(); return true }
+  return false
+})
+if (bannerClosed) await page.waitForTimeout(800)
 
 // rAF-resolution anchor watcher, installed once; reports deviations where the
 // content under the viewport center moves DIFFERENTLY from the scroll delta.
@@ -97,15 +107,26 @@ await page.evaluate(() => {
 const cdp = await context.newCDPSession(page)
 
 // Drag origin: the scroller's horizontal centre, high enough that a 600 px
-// drag stays inside it.
+// drag stays inside it. Both ends of the drag must hit the scroller itself,
+// not an overlay above it (a banner, the pinned prompt): a touch that lands on
+// an overlay moves nothing, and the run would measure a still page.
 const origin = await page.evaluate(() => {
   const el = document.querySelector('.chat-container')
   if (!el) return null
   const r = el.getBoundingClientRect()
-  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.max(20, (r.height - 600) / 2)) }
+  const x = Math.round(r.left + r.width / 2)
+  const inside = (y) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit) }
+  let y = Math.round(r.top + Math.max(20, (r.height - 600) / 2))
+  if (!(inside(y) && inside(y + 600))) {
+    y = null
+    for (let yy = Math.round(r.top + 10); yy + 600 < r.bottom - 10; yy += 10) {
+      if (inside(yy) && inside(yy + 600)) { y = yy; break }
+    }
+  }
+  return y == null ? { x, y: null } : { x, y }
 })
-if (!origin) {
-  console.error('momentum_rig: no .chat-container on the page')
+if (!origin || origin.y == null) {
+  console.error(origin ? 'momentum_rig: no drag origin inside .chat-container (an overlay covers it)' : 'momentum_rig: no .chat-container on the page')
   await browser.close()
   process.exit(1)
 }
@@ -171,6 +192,7 @@ const report = await page.evaluate(() => {
     error: rig.error,
   }
 })
+report.bannerClosed = bannerClosed
 report.valid = !report.error && report.scrolledPx >= MIN_SCROLLED_PX
 console.log(JSON.stringify(report, null, 1))
 await browser.close()

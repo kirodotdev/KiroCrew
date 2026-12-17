@@ -65,7 +65,7 @@ _MIMOCODE_ENV_NAMES = (
 )
 _READBACK_UNREADABLE = "Kiro Crew could not read MiMo Code's settings"
 _READBACK_UNPARSED = "Kiro Crew could not parse the settings MiMo Code printed"
-_VERSION_UNREADABLE = "MiMo Code did not report a readable version"
+_VERSION_UNCHECKED = "Kiro Crew could not finish checking MiMo Code's version"
 # Fake AWS secret-key shape (40 base64 chars).
 _SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 _GITHUB_TOKEN_SHAPE = github_classic(seed=50)
@@ -434,16 +434,15 @@ def _raise(exc: BaseException):
     ],
     ids=["non-zero-exit", "oserror", "timeout"],
 )
-def test_a_probe_that_fails_reports_no_version(monkeypatch, tmp_path, run) -> None:
-    """Every failure is ``None``, which refuses, even in-range stdout with a non-zero exit."""
+def test_a_probe_that_does_not_finish_refuses_as_a_check(monkeypatch, tmp_path, run) -> None:
+    """Every failure refuses, even in-range stdout with a non-zero exit, as a check to retry."""
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_MIMOCODE)
     monkeypatch.setattr(mimocode_mod.subprocess_mod, "run", run)
-    assert mimocode_mod._mimocode_reported_version(client, ["/opt/bin/mimo", "--version"]) is None
+    with pytest.raises((OSError, mimocode_mod.subprocess_mod.SubprocessError)):
+        mimocode_mod._mimocode_reported_version(client, ["/opt/bin/mimo", "--version"])
     (issue, remedy), calls, unlinked = _version_refusal(monkeypatch, tmp_path, run)
-    assert issue == (
-        f"{_VERSION_UNREADABLE}, so Kiro Crew cannot confirm it is the tested 0.1 release"
-    )
-    assert "@mimo-ai/cli@0.1" in remedy and "MIMO_BIN" in remedy
+    assert issue == f"{_VERSION_UNCHECKED}, so it cannot confirm it is the tested 0.1 release"
+    assert "Send the message again to retry" in remedy and "@mimo-ai/cli@0.1" in remedy
     assert [call["argv"] for call in calls] == [[*_SANDBOX, "/opt/bin/mimo", "--version"]]
     assert unlinked == [_VERSION_CLEANUP], "the probe's launcher leaked on refusal"
 
