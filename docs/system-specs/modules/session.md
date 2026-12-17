@@ -1170,9 +1170,7 @@ those below, the knowledge pool's KAS path (`knowledge/llm_pool._session_path_se
 which reuses the shared runtime when it runs KAS), the cold model probe (it probes
 only the backend the shared runtime runs), the user rate-limit pause and the tier
 (`_configured_bg_tier`).
-`agent_sdk.backends.kiro_cli_kas_started()` is the read-only fact such a policy may
-decide on: the one v3 start the KAS floor recorded, read apart from
-`KIRO_SELECTION_BACKEND`. The shared `_bg` runtime, the pre-spawn spec read and the
+The shared `_bg` runtime, the pre-spawn spec read and the
 stale-backend retire read the background backend through
 `_configured_bg_backend_raw()`; a factory-built background session (`_consolidate`,
 a member consolidation key, the provider-backed `_bg` entry) gets it as

@@ -36,8 +36,7 @@
 #                                        of the managed default (sticky: later
 #                                        runs and updates keep the choice)
 #                                        (env KIROCREW_MANAGED_PYTHON=0)
-#   --no-kas                             use Kiro CLI only: saves agent.kas_bundle
-#                                        off and skips downloading the KAS engine
+#   --no-kas                             skip downloading the KAS engine
 #                                        this release pins now; the gateway installs
 #                                        it when it starts
 #                                        (env KIROCREW_INSTALL_KAS=0)
@@ -47,8 +46,7 @@
 # data home (`engines/kas/`) and verifies it against the pin. A failed download
 # only warns and prints the command to retry; the install still succeeds. A
 # first install on a host that cannot run the engine at all keeps the install
-# and exits 3. The switch (agent.kas_bundle) is never turned on here; --no-kas
-# saves it off.
+# and exits 3. Nothing is saved: --no-kas only skips the download.
 # ──────────────────────────────────────────────────────────────────────
 set -eu
 
@@ -145,8 +143,7 @@ Options / env:
                                        instead of the managed default (sticky:
                                        later runs and updates keep the choice)
                                        (env KIROCREW_MANAGED_PYTHON=0)
-  --no-kas                             use Kiro CLI only: saves agent.kas_bundle
-                                       off and skips downloading the KAS engine
+  --no-kas                             skip downloading the KAS engine
                                        this release pins now; by default the
                                        installer runs `kirocrew kas install`
                                        once the wheel is in, and with this flag
@@ -1685,8 +1682,8 @@ _path_hint
 # install then ends with the same 3, so a provisioning script sees it. A re-run
 # over an existing install keeps 0: every released `kirocrew update` re-runs
 # this live script on a pipx install and reads any non-zero as a failed update.
-# --no-kas skips this download and saves the Kiro CLI choice (below); the
-# gateway then installs the engine when it starts.
+# --no-kas skips this download; the gateway then installs the engine when it
+# starts.
 _KAS_RETRY="$BIN/kirocrew kas install"
 _KC_EXIT=0
 _kas_rc=0
@@ -1724,17 +1721,6 @@ elif [ "$INSTALL_KAS" = "1" ]; then
     [ "$_KC_REPLACED_INSTALL" = 1 ] || [ "$CHANNEL" = lts ] || _KC_EXIT=1
   fi
 fi
-# --no-kas means "Kiro CLI only", never "on with no engine": the choice is saved
-# off (agent.kas_bundle false), so a packaged build's preference for the built-in
-# engine does not apply. A saved value is the user's own, so a re-run without the
-# flag leaves it; Settings > Agent Harness changes it.
-if [ "$INSTALL_KAS" = "0" ] && [ -x "$BIN/kirocrew" ]; then
-  if "$BIN/kirocrew" config set agent.kas_bundle false >/dev/null 2>&1; then
-    echo "KAS will use Kiro CLI (--no-kas). Change it in Settings > Agent Harness."
-  else
-    echo "WARNING: could not save the Kiro CLI choice. Run: $BIN/kirocrew config set agent.kas_bundle false" >&2
-  fi
-fi
 # Ubuntu 23.10+ ships kernel.apparmor_restrict_unprivileged_userns=1, and there
 # the agent sandbox cannot start, so every agent is refused (fail closed), until
 # the kirocrew-userns AppArmor profile is installed. Writing it needs root, which
@@ -1754,18 +1740,6 @@ _userns_profile_notice() {
   echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
-# The Linux Kiro CLI installer refuses a host without unzip. Kiro Crew does not
-# need it, so this only warns, and only where kiro-cli is not installed yet. The
-# OS name is an argument so a test can pass its own.
-_unzip_notice() {
-  [ "$1" = Linux ] || return 0
-  command -v kiro-cli >/dev/null 2>&1 && return 0
-  command -v unzip >/dev/null 2>&1 && return 0
-  echo "" >&2
-  echo "NOTE: unzip is not installed, and the Kiro CLI installer (https://kiro.dev/cli/) needs it." >&2
-  echo "To use Kiro CLI, install the unzip package first (Debian/Ubuntu: 'sudo apt-get install -y unzip'; Fedora/RHEL/Amazon Linux: 'sudo dnf install -y unzip')." >&2
-}
-_unzip_notice "$(uname -s 2>/dev/null || true)"
 # KIROCREW_HOME may be set for this command only, and a shell without it uses
 # ~/.kiro/crew, so both endings name the data home (as an absolute path: a
 # relative one would depend on the directory a later command runs from) and
@@ -1780,8 +1754,8 @@ _data_home_note() {
 if [ "$_kas_rc" -eq 3 ]; then
   echo "" >&2
   echo "Kiro Crew is installed, but this host cannot run the built-in KAS engine (the reason is above)." >&2
-  echo "Without a signed-in kiro-cli, the default agent runs on that engine, so a chat cannot start here." >&2
-  echo "An agent that does not use the engine is not affected; pass --no-kas to skip this step next time." >&2
+  echo "The Kiro agent runs on that engine, so this host has no Kiro agent." >&2
+  echo "Pick another agent harness in Settings > Agent Harness. Pass --no-kas to skip this step next time." >&2
   _data_home_note >&2
   [ "$_KC_REPLACED_INSTALL" = 1 ] || _KC_EXIT=3
 else

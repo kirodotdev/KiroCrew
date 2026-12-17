@@ -70,6 +70,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # The one-time Kiro CLI removal notice is the host owner's own read; a
+        # relayed pane never shows it, so it never dismisses it.
+        ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
     }
 )
 

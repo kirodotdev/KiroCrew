@@ -66,6 +66,10 @@
 > sign-in prompt and the Bots alert do not ask for a sign-in, and `GET /api/kas-bundle` carries
 > `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
 > only, never the key), which Settings > Kiro account and the Agent Harness line print.
+> First-run setup reads `api_key_in_use` too: it offers Continue with Kiro, which saves the
+> built-in harness and offers no sign-in, because a sign-in stored then would win over the key
+> at the next spawn. The Docker entrypoint likewise prints no `kirocrew kas login` step while the
+> key is in use. Neither changes which credential the engine prefers.
 > Every reader that asks what signs the engine in, or whose model list this is, asks one function,
 > `agent_sdk.engine_sign_in.engine_sign_in`: it answers machine mode, the workload identity, a
 > stored sign-in, the key or nothing, in the spawn's order, with the account key the model catalog
@@ -158,13 +162,12 @@
 > hides the key choice and form and the whole key-control row (Replace key, Use this
 > key, Use my sign-in instead, Remove key, and Stop using key). Key status stays visible.
 >
-> **Choosing KAS means Kiro Crew's own sign-in** (decision
-> [2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).
-> Where the relay cannot run -- no kiro-cli, or a kiro-cli whose own sign-in is
-> proven absent and through which the vault cannot reach the engine (a `kiro-cli`
-> below 3.0.0 with no `kiro-cli-chat` entry) -- a KAS spawn takes the bundle route automatically
-> (`acp/kas_route.py`), and the gateway installs the pinned engine when it is missing.
-> So the vault sign-in always takes effect on the next spawn. The signed-out
+> **Choosing KAS means Kiro Crew's own engine and sign-in** (decision
+> [2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md), which
+> supersedes the 2026-10-30 entry). Every KAS spawn takes the bundle route
+> (`acp/kas_route.py`), never kiro-cli's relay, and the gateway installs the pinned
+> engine when it is missing. So the vault sign-in always takes effect on the next
+> spawn, and a host signed in only to kiro-cli signs in to Kiro Crew once. The signed-out
 > sign-in prompts (the chat's sign-in rows and strip) name no route (decision
 > [2026-11-18](../../decisions/2026-11-18-signed-out-sign-in-prompts-do-not-name-the-engine-route.md), which replaces the
 > 2026-10-30 prompt clause): on kiro-cli's relay they show kiro-cli's commands and,
@@ -970,7 +973,7 @@ nothing to act on there. The verbs deliberately speak kiro-cli's vocabulary:
 | `kas login [--provider builder_id\|idc\|google\|github] [--start-url] [--region]` | device-code sign-in (the one transport that needs no callback to reach the host), polls until approved, saves to the vault | prints `Open <verification URL>` and `code: XXXX-XXXX`, then once stored `Signed in to Kiro Crew with <method>.`, the method in plain words (`AWS Builder ID`, `IAM Identity Center (<start URL>)`, `Google`, `GitHub`; a provider class with no name there is printed as is), and exits 0; on a vault that already holds a usable identity prints `already signed in` and exits 0 (switching is `logout` then `login`). `--start-url` is only consumed by `idc` and `--region` only by the AWS providers (`builder_id`, `idc`); passed beside a provider that would ignore it, each is reported ignored on stderr and the sign-in proceeds with the chosen provider, rather than silently dropping the flag |
 | `kas whoami [--format json]` | who the vault is signed in as: `KasToken.is_usable` (the predicate the spawn reads) AND no refresh-rejected marker on the slot, so a sign-in doctor and the card call "expired -- sign in again" reads as signed out here too and `kas login` replaces it | exit 0 + text `Signed in to Kiro Crew: <accountType> (...)`, `  start URL: <url>` when recorded, `  profile:   <ARN>` when the vault holds a profile ARN (a Builder ID sign-in stores none); `--format json` prints the `kiro-cli whoami --format json` keys (`auth/whoami.whoami_document`: `accountType`, and `startUrl` when recorded -- no profile key, never a token or e-mail); exit 1 when signed out |
 | `kas logout` | removes every stored identity (`KasLoginService.logout`) and bumps the store's **sign-out generation** (below) | a running gateway retires its agent processes on the next turn: the vault is in its identity fingerprint and the pre-turn identity-change check runs the same sweep the dashboard's sign-out runs; a dashboard login pending at that moment is refused when its code is approved; when the built-in engine still signs in with `KIRO_API_KEY` after it (`agent_sdk/engine_sign_in.py` `engine_sign_in()` answers kind `API_KEY`, as the CLI's own environment and the data home's `.env` show it), a second line says so and names `kirocrew config set agent.kas_api_key_sign_in false` |
-| `kas route` | which program owns the Kiro sign-in on this host | `kas-bundle` when `agent.acp_backend == "kas"` AND Crew owns the credential: the vault holds an identity (every KAS spawn then draws on it, so a sign-in never flips the answer back to kiro-cli), or the bundle route (`agent.kas_bundle` on, or chosen automatically because kiro-cli's relay cannot run here, `acp/kas_route.py`); `kiro-cli` otherwise; a config that cannot be read -- a load that raised, OR one the loader returned as defaults with `_base_unreadable` / `_overlay_unreadable` set (`auth/whoami.load_sign_in_owner_config`) -- is a plain-language error naming the path and the fault, exit 1: the owner is then UNKNOWN, never kiro-cli, so a remote script neither runs a kiro-cli branch on a bundle-route box nor signs the wrong store out. The predicate itself is `auth/whoami.agent_owns_sign_in(agent)`, the one in-process spelling |
+| `kas route` | which program owns the Kiro sign-in on this host | `kas-bundle` for any config it can read, whatever `agent.acp_backend` names: every KAS spawn runs Crew's own engine on Crew's own sign-in (`acp/kas_route.py`) and no harness runs kiro-cli, so Crew owns the Kiro sign-in on every host (`agent_owns_sign_in` answers True; machine mode answers `kas-bundle` too); a config that cannot be read -- a load that raised, OR one the loader returned as defaults with `_base_unreadable` / `_overlay_unreadable` set (`auth/whoami.load_sign_in_owner_config`) -- is a plain-language error naming the path and the fault, exit 1: the owner is then UNKNOWN, never kiro-cli, so a remote script neither runs a kiro-cli branch on a bundle-route box nor signs the wrong store out. The predicate itself is `auth/whoami.agent_owns_sign_in(agent)`, the one in-process spelling |
 
 `accountType` is spelled as kiro-cli spells it (`BuilderId`, `IamIdentityCenter`,
 `ExternalIdP`, `Social<Provider>`), so `cloud/login_target.parse_whoami_output` and
@@ -1548,8 +1551,8 @@ started in a new process, runs on whatever account the vault holds then.
   [2026-11-13](../../decisions/2026-11-13-first-run-offers-the-kiro-sign-in-with-a-skip.md).
 - **With the built-in engine on, first run asks for a harness first.** When that
   same read says the built-in engine is on (`engine_choice: "engine"` on
-  `GET /api/kas-bundle`: the saved `agent.kas_bundle`, else the build's
-  preference) and the caller may do setup (`setup_allowed`), the hold shows
+  `GET /api/kas-bundle`, always so, since every KAS spawn runs Crew's own
+  engine) and the caller may do setup (`setup_allowed`), the hold shows
   `FirstRunHarnessSetup` instead of `KasLoginGate` (a Shared Crew teammate, who
   passes `setup_allowed`, is never held there either). Its first screen carries the
   shared `KiroSignInFlow` choices inline; a sign-in that lands there saves the
@@ -1567,8 +1570,8 @@ started in a new process, runs on whatever account the vault holds then.
   run here (`host_unsupported`, whose text replaces that line) or KAS is denied
   (then Kiro CLI is saved as itself), the step opens on the list with no Back.
   The pick is saved with the keys
-  Settings writes (`agent.acp_backend`, `agent.kas_bundle`); no chat exists yet,
-  so there is no restart prompt, and each spawn reads `agent.kas_bundle` afresh.
+  Settings writes (`agent.acp_backend`, and `agent.kas_bundle`, which the gateway
+  ignores); no chat exists yet, so there is no restart prompt.
   As in Settings, a 503 `setup_marker_write_failed` on a harness saved as itself
   (saved, first-run setup not recorded) shows the server's message on the list,
   not "Couldn't save"; a two-key save it stops keeps "Couldn't save", since its

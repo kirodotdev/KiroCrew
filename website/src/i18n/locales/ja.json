@@ -4388,6 +4388,7 @@
       "other_agents_list_label": "コーディングエージェント",
       "agent_installed": "インストール済み",
       "agent_not_installed": "未インストール",
+      "agent_policy_denied": "ポリシーによりブロック",
       "agent_restart_needed": "インストール済み、まだ有効ではありません",
       "agent_unverified": "確認に失敗",
       "agent_wrong_version": "バージョンが違います",
@@ -4872,8 +4873,6 @@
         "skill_set_aside_body": "組み込みスキル「{{name}}」と一致しなかったため、その名前は組み込み版が使うことになりました。あなたのコピーは {{path}} に移動され、読み込まれなくなりました。もう一度使うには、そのフォルダーの名前を、どの組み込みスキルも使っていない名前に変更し、先頭のドットを外してください。",
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
         "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
-        "kiro_cli_on_kas_title": "Kiro CLI は Kiro Agent で動くようになりました",
-        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。",
         "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
         "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。",
         "terminal_exited_title": "ターミナルが異常終了しました",
@@ -7805,6 +7804,16 @@
       "retry": "再試行",
       "retry_failed": "再試行を開始できませんでした（{{reason}}）。"
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} は Kiro CLI を使用しなくなりました",
+      "engine": "{{productName}} には独自の Kiro Agent エンジンが含まれるようになったため、Kiro CLI は不要になり、使用されなくなりました。",
+      "setup": "このバージョンでセットアップが変わります。保存済みの Kiro CLI の選択は、Kiro Agent で実行されるようになりました。",
+      "windows": "Windows では、保存済みの Kiro CLI の選択は、他の Kiro Agent チャットと同じく OS サンドボックスなしで実行されます。",
+      "open_settings": "Agent Harness を開く",
+      "got_it": "OK",
+      "dismiss_failed": "このお知らせを読んだことを保存できませんでした。{{productName}} が実行中か確認してから、もう一度お試しください。",
+      "retry": "再試行"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "サインインが失効しました。",
       "expired_detail": "セッションとエージェントの作業を再開するには、再度サインインしてください。",
@@ -8322,13 +8331,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "エージェントを設定",
       "aside_body": "Kiro にサインインするか、自分のハーネスを使います。あとで設定で変更できます。",
-      "signed_in": "サインイン済み",
-      "not_signed_in": "未サインイン",
       "set_up_later": "あとで設定",
       "continue": "続ける",
       "back": "戻る",
-      "kiro_cli_sign_in_title": "Kiro CLI にサインイン",
-      "kiro_cli_sign_in_body": "ターミナルでこれらのコマンドのどれかを実行してから、「サインインを再確認」を押してください。",
       "ready_title": "準備完了",
       "one_more_step": "あと 1 ステップ",
       "ready_body": "新しいチャットは {{name}} を使います。",
@@ -8342,8 +8347,8 @@
       "bring_your_harness": "自分のハーネスを使う",
       "without_sign_in": "Kiro にサインインしないと、内蔵ハーネスと Kiro モデルは使えません。",
       "sign_in_save_failed": "セットアップを完了できませんでした。「{{button}}」を押してもう一度お試しください。",
-      "continue_with_kiro": "Kiro で続ける",
-      "continue_with_kiro_cli": "Kiro CLI で続ける"
+      "signs_in_with_api_key": "チャットはこのゲートウェイに設定された KIRO_API_KEY でサインインします。",
+      "continue_with_kiro": "Kiro で続ける"
     },
     "guideLinkNotice": {
       "unknown": "このバージョンにはこの場所がありません。",
@@ -12649,9 +12654,7 @@
         "claude_code_description": "Claude Code はこのコンピューターで動きます。Kiro アカウントではなく、Claude のサインインを使います。",
         "kiro_account_not_signed_in": "サインインしていません",
         "kiro_account_signed_in_as": "{{name}} としてサインイン中",
-        "kiro_runs_on_kas": "Kiro CLI は現在 Kiro Agent を実行しているため、新しいセッションはすでに Kiro Agent を使っています。設定を合わせるには Kiro Agent を保存してください。",
-        "kiro_runs_on_kas_save": "Kiro Agent を自分の設定として保存",
-        "kiro_runs_on_kas_saved": "保存しました：Kiro Agent。",
+        "kiro_runs_on_kas": "Kiro CLI は現在 Kiro Agent を実行しているため、新しいセッションはすでに Kiro Agent を使っています。",
         "kiro_runs_on_kas_states": "あなたの設定：{{saved}} · 新しいセッションの使用先：{{running}}",
         "loading_configuration": "設定を読み込んでいます…",
         "mcp_concern_auto_approve": "エージェント設定ファイルが定める自動承認ルール — {{name}} はそれを適用しません",
@@ -13064,7 +13067,7 @@
         "stop_confirm_body": "エージェントはキーの使用をやめます。「Kiro API キーを使う」から再び有効にできます。",
         "sign_in_kept": "Kiro のサインインは残りますが、使われません。",
         "saved_not_used": "このマシンに API キーが保存されていますが、使われていません。",
-      "sign_in_expired_body": "チャットは引き続き API キーを使います。Kiro アカウントを使うには、もう一度サインインしてください。",
+        "sign_in_expired_body": "チャットは引き続き API キーを使います。Kiro アカウントを使うには、もう一度サインインしてください。",
         "use_sign_in_instead": "代わりに自分のサインインを使う",
         "could_not_change": "キーを変更できませんでした"
       },

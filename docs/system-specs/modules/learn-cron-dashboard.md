@@ -3450,17 +3450,50 @@ specified compatibility change.
   and `update-cli` runs the CLI's in-place self-update (`kiro-cli update`).
   Where nothing runs kiro-cli (KAS on Crew's own engine,
   `crewmate_harness.kiro_cli_outside_installation`; [acp-client.md](acp-client.md)
-  § KAS bundle route) an established install (first-run setup complete) treats
-  an installed kiro-cli as absent: the probe spawns nothing and answers what a
-  host without kiro-cli answers. First run keeps the probe, because the harness
-  chooser offers Kiro CLI. `update-cli` refuses with
-  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it.
+  § KAS bundle route) the probe treats an installed kiro-cli as absent, first
+  run included (no selectable harness runs kiro-cli): it spawns nothing and
+  answers what a host without kiro-cli answers. `update-cli` refuses with
+  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it. In any edition that
+  snapshot carries `kiro_cli_unused: true` and `kas_bundle_route`, the
+  non-owner payload included, and the gate then skips the Update Kiro CLI card
+  (with its probing poll), the kiro-cli probe-error screen and the Get Kiro CLI
+  card: KAS shows the Kiro Agent card below, another harness its own reason.
+  **A policy that denies every harness never reads as finished setup.** Such a
+  policy keeps KAS selectable only as a placeholder whose spawn refuses
+  (`backends.policy_denied_placeholder`, apart from selectability). The
+  prerequisite snapshot (owner, non-owner and the probe-failure fallback) then
+  carries `policy_denies_every_harness: true` with the refusal sentence
+  (`policy_refusal`), the `/api/acp-backends` KAS row
+  carries `policy_denied` and the refusal (`policy_refusal`, verbatim
+  `FLOOR_DENIED_REFUSAL`), and `GET /api/kas-bundle` carries both too. No setup
+  marker is written (`record_independent_backend_setup`), the workload-host ready
+  shortcut does not apply, and first-run setup, the setup gate, Settings > Agent
+  Harness and the onboarding tour's last card show the refusal instead of
+  success. The gate reads it from the status alone, before every other first-run
+  branch (owner or not, harness rows read or not); an established install keeps
+  its dashboard.
+  **An install that used Kiro CLI is told once that Kiro Crew no longer uses it.**
+  The owner's `GET /api/kas-bundle` carries `kiro_cli_removed_notice: true` while
+  `kiro_cli_removed_notice.should_show()` holds: the saved `agent.acp_backend` or
+  `agent.member_acp_backend` is `"kiro"` (read from the documents, before the load
+  maps it to KAS) or a Bot's saved pin is `"kiro"`, so a fresh install never
+  matches, and the data home has no
+  `announced-kiro-cli-removed` marker. A teammate's reply always carries `false`.
+  The dashboard (`KiroCliRemovedNotice`, mounted beside the first-run chapters)
+  shows one dialog, focused on "Got it", once `onboarded` is set with no first-run chapter open; any
+  close calls the machine-owner-only `POST /api/kas-bundle/kiro-cli-notice/dismiss`, which
+  creates the marker with `O_EXCL`; the dialog closes only once that succeeds, and a
+  failed call keeps it open with the error (an `ErrorNotice`) and a retry. It shows only
+  once both first-run flags (`onboarded`, `import_onboarded`) are set and no first-run
+  chapter is open, so a first run, an onboarding replay and the importer opened from
+  Settings keep it hidden until they close; nothing dismisses it for the owner. Nothing here writes a user file other than the marker
+  (`2026-12-18-the-kiro-cli-removal-is-announced-once-per-install.md`).
   **An LTS build never asks for kiro-cli** (RFC crew-lts-edition D4).
   Its snapshot carries `kiro_cli_offered: false` and `kas_bundle_route` (KAS
   configured AND on Crew's own engine, `agent_sdk.kas_bundle.kas_bundle_route`),
   the non-owner payload and the handler's probe-failure fallback included (the
   fallback adds `status_check_failed: true`, because its sandbox and spec facts
-  are unknown); an `oss` snapshot has none of these keys. With
+  are unknown); an `oss` snapshot never carries `kiro_cli_offered`. With
   `kiro_cli_offered: false` the gate (`KiroPrerequisiteGate.tsx`) offers no Kiro
   CLI install or sign-in: the edition-neutral status-error screen (remembered
   for a later load whose status read fails), a non-owner screen
@@ -3615,16 +3648,8 @@ specified compatibility change.
   configuration: the session resolves to KAS through
   `select_provider_backend` (a member thread runs on
   `agent.member_acp_backend`, so the default backend alone does not decide)
-  and the KAS harness would take the bundle route (`agent.kas_bundle` on, or
-  `kas_bundle.kas_route()` switching to the bundle because kiro-cli's relay
-  cannot run here, `kas_bundle.kas_spawn_takes_bundle`) with an engine
-  installed, or the relay `resolve_kas_route` marks `crew_auth` (the vault
-  holds an identity and the spawn enters through `kiro-cli-chat`, skipping the
-  launcher's own sign-in check; never for `KIROCREW_KIRO_BIN` or a Kiro CLI
-  pin). The automatic switch is judged on the session's own crewmate pin
-  (`crewmate_harness.route_pin`, passed through `kas_bundle.kas_route(pin)` to
-  `resolve_kas_route(pin=...)`), as `KasHarness.resolve_spawn` judges
-  `kas_route` rule 2. Either way `KasAuthProvider.current()` must yield a credential
+  and an engine is installed: every KAS spawn runs Kiro Crew's own engine
+  (`acp/kas_route.py`). Then `KasAuthProvider.current()` must yield a credential
   from Crew's sign-in (resolved and, when needed, refreshed; no identity or a
   refused refresh is not ready), unless the engine signs in with `KIRO_API_KEY`
   itself, which is ready: on a cold start when `agent.kas_api_key_sign_in` applies

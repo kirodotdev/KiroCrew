@@ -208,8 +208,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # The session the rerun's turn will run on names its harness; the slot
         # is looked up again after the await, so this read only feeds the gate.
         harness_turn, turn_session = turn_gate_target(state, name)
+        # The previous reply stays until a replacement succeeds, so this rerun cuts
+        # no history: a missing engine is installed by its spawn, not refused here.
         blocked = await reject_if_kiro_unverified(
-            request, harness_turn=harness_turn, session_key=turn_session
+            request,
+            harness_turn=harness_turn,
+            session_key=turn_session,
+            rewrites_history=False,
         )
         if blocked is not None:
             return blocked

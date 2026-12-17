@@ -937,6 +937,15 @@ def harness_workspace_root(home: Path) -> Path:
     return home.with_name(f"{home.name}-workspace")
 
 
+def harness_fake_kas_engine_dir(home: Path) -> Path:
+    """Where a harness gateway's fake KAS engine root lives: beside its home.
+
+    Not inside it: ``kirocrew gateway --seed`` refuses a home that is not empty.
+    Removed with the home.
+    """
+    return home.with_name(home.name + "-kas-engine")
+
+
 def harness_environment(
     home: Path, src: Path, *, skip_model_download: bool = True
 ) -> dict[str, str]:
@@ -1021,6 +1030,7 @@ def spawn_feature_gateway(
     kiro_bin: Optional[str | Path] = None,
     before_spawn: Optional[Callable[[dict[str, str], Path], None]] = None,
     skip_model_download: bool = True,
+    fake_kas_engine: bool = True,
 ) -> Iterator[GatewayHandle]:
     """Spin up an isolated gateway from the current workspace checkout.
 
@@ -1060,6 +1070,11 @@ def spawn_feature_gateway(
             ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` so no harness gateway fetches
             the 610MB embedding model. ``False`` arms the download for THIS
             gateway only; see :func:`harness_environment`.
+        fake_kas_engine: ``True`` (default) points the gateway at a fake KAS
+            engine root that runs the packaged fake ACP backend
+            (``testing.fake_kas_engine``), so no KAS chat downloads or runs the
+            real engine. A real-service run passes ``False`` and gets the
+            gateway's own engine resolution.
 
     Yields:
         ``GatewayHandle`` once the gateway has bound its dashboard port
@@ -1085,6 +1100,13 @@ def spawn_feature_gateway(
             timeout = float(env_timeout) if env_timeout else DEFAULT_READY_TIMEOUT
 
         env = harness_environment(home, src, skip_model_download=skip_model_download)
+        # Every KAS chat runs Kiro Crew's own engine; this one is the packaged fake
+        # ACP backend behind the engine's install record, so no chat downloads or
+        # runs the real engine (``testing.fake_kas_engine``).
+        if fake_kas_engine:
+            from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
+
+            env.update(fake_kas_engine_env(harness_fake_kas_engine_dir(home)))
         if kiro_bin is not None:
             env["KIROCREW_KIRO_BIN"] = str(kiro_bin)
             from kiro_crew.agent import _resolve_kirocrew_bin
@@ -1283,6 +1305,7 @@ def spawn_feature_gateway(
         if exited:
             shutil.rmtree(home, ignore_errors=True)
             shutil.rmtree(harness_workspace_root(home), ignore_errors=True)
+            shutil.rmtree(harness_fake_kas_engine_dir(home), ignore_errors=True)
         else:
             _LOGGER.error(
                 "gateway pid %d did not exit within %ss of teardown; leaving its "

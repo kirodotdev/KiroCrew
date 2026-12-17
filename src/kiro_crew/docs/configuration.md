@@ -222,8 +222,8 @@ provider.
 | Value | Harness | Notes |
 |-------|---------|-------|
 | absent or `""` | Kiro Agent (KAS) | No choice: the default. Falls back to kiro-cli when KAS is unavailable. |
-| `kas` | Kiro Agent (KAS) | Served through kiro-cli's `acp --agent-engine v3` relay. |
-| `kiro` | kiro-cli | The Kiro CLI choice. kiro-cli now serves its sessions on its v3 (KAS) engine, so once Kiro Crew confirms your kiro-cli offers v3 this choice runs through KAS, and the dashboard offers one click to save `kas`. On a kiro-cli too old for v3 it keeps the older engine, and `kirocrew doctor` names `kiro-cli update`. |
+| `kas` | Kiro Agent (KAS) | Runs Kiro Crew's own bundled engine with Kiro Crew's own sign-in; a saved `kiro` runs on it too. |
+| `kiro` | kiro-cli | The removed Kiro CLI choice. A saved `kiro` runs on KAS, Kiro Crew's own engine, and needs no kiro-cli. The value is kept as written, and the Agent Harness panel says which harness new sessions use. |
 | `strands` | Strands | Runs the Strands CLI (`strands --agent <project> --acp-server`) on Kiro Crew's bundled Python project, or on yours from `agent.strands_project`; Kiro Crew adds a gate that asks before every tool call. The project runs with the Python environment `<crew home>/pi-gate/strands/.venv`: in Settings > Agent Harness, the Strands row's details hold a **Python environment** card whose **Set up Python environment** button creates it with the gateway's own Python and installs the pinned Strands packages, from PyPI or from one optional `https` package index (a mirror), and whose **Upgrade Python environment** button moves it to newer pins. The button shows only while the environment is missing, too old or behind the pins, or the last run failed; the card is hidden from a Shared Crew teammate. The Strands CLI itself is installed with the `npm i -g` command the Strands card prints. Provider keys come from `agent.strands_env`. |
 | `claude` | Claude Code | Uses the public `claude-agent-acp` adapter. |
 | `codex` | Codex | Uses the Codex ACP adapter. |

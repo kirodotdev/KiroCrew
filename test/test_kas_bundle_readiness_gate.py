@@ -114,15 +114,210 @@ class TestBundleTurn:
         ):
             assert kiro_readiness._kas_bundle_turn_sync(None) is True
 
-    def test_a_session_created_on_kiro_cli_is_not_the_bundle_turn(self):
+    @pytest.mark.parametrize(
+        ("install_ok", "installable", "expected"),
+        [(False, True, False), (True, True, True), (True, False, False)],
+        ids=["rewrites-history", "cuts-no-history", "not-installable"],
+    )
+    def test_a_missing_engine_is_the_bundle_turn_only_where_the_spawn_may_install_it(
+        self, install_ok, installable, expected
+    ):
+        # A turn that cuts no history reaches the spawn, which installs the engine;
+        # a rerun that rewrites history first still needs an installed engine.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=None),
+            patch(
+                "kiro_crew.agent_sdk.backend_install._engine_installable_here",
+                return_value=installable,
+            ),
+        ):
+            got = kiro_readiness._kas_bundle_turn_sync(None, install_ok=install_ok)
+        assert got is expected
+
+    @pytest.mark.asyncio
+    async def test_a_machine_credential_cannot_admit_a_cold_turn_no_engine_can_serve(self):
+        # The machine verdict checks only the cell and token; with no engine
+        # installed or installable here the rerun would cut history for nothing.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=None),
+            patch(
+                "kiro_crew.agent_sdk.backend_install._engine_installable_here",
+                return_value=False,
+            ),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=True),
+            patch.object(
+                kiro_readiness,
+                "_machine_turn_verdict_sync",
+                return_value=(kiro_readiness.KAS_TURN_READY, ""),
+            ),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(None)
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        assert "cannot install its KAS engine" in text
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_off_a_live_claude_process_checks_the_kas_engine_it_spawns(self):
+        # The live process is Claude (live_route False), the rerun may replace it,
+        # and the replacement takes the configured KAS: its engine is checked first.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=None),
+            patch("kiro_crew.agent_sdk.kas_bundle.pinned_version", return_value="9.9.9"),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=True),
+            patch.object(
+                kiro_readiness,
+                "_machine_turn_verdict_sync",
+                return_value=(kiro_readiness.KAS_TURN_READY, ""),
+            ),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(
+                None, False, live_backend="claude", may_replace=True
+            )
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        assert text.startswith("KAS 9.9.9 is selected but not installed")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("vault_ready", [True, False], ids=["signed-in", "signed-out"])
+    async def test_a_rewind_off_a_live_claude_process_judges_the_replacements_sign_in(
+        self, vault_ready
+    ):
+        # The live Claude process answers False without reading the vault; the
+        # replacement is a cold KAS spawn, so a working sign-in does not refuse it.
+        async def signin_ready(_key, live_route=None, **_kwargs):
+            return vault_ready and live_route is None
+
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=object()),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "kas_crew_signin_ready", side_effect=signin_ready),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(
+                None, False, live_backend="claude", may_replace=True
+            )
+        if vault_ready:
+            # Neither the kept Claude process nor the KAS replacement reads a
+            # kiro-cli sign-in, so the kiro-cli gate is not asked.
+            assert verdict == kiro_readiness.KAS_TURN_READY
+            assert text == ""
+        else:
+            assert verdict == kiro_readiness.KAS_TURN_REFUSED
+            assert text.startswith("Not signed in to Kiro")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("live_backend", ["", None], ids=["kiro-cli", "unreadable"])
+    async def test_a_rewind_that_may_keep_a_kiro_cli_process_keeps_its_gate(self, live_backend):
+        # The kept process signs in through kiro-cli (or cannot be read), so the
+        # kiro-cli gate still decides after the replacement's sign-in passes.
+        async def signin_ready(_key, live_route=None, **_kwargs):
+            return live_route is None
+
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=object()),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "kas_crew_signin_ready", side_effect=signin_ready),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(
+                None, False, live_backend=live_backend, may_replace=True
+            )
+        assert (verdict, text) == (kiro_readiness.KAS_TURN_NOT_KAS_ROUTE, "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fresh", [True, False], ids=["rerun", "no-history-cut"])
+    async def test_a_kas_turn_crew_cannot_serve_is_refused_with_its_own_cause(self, fresh):
+        # Never handed to the kiro-cli gate: a rerun with no engine yet names the
+        # install; a turn that cuts no history (its spawn would install) names the
+        # sign-in.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=None),
+            patch(
+                "kiro_crew.agent_sdk.backend_install._engine_installable_here",
+                return_value=True,
+            ),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "kas_crew_signin_ready", AsyncMock(return_value=False)),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(None, fresh=fresh)
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        if fresh:
+            assert text == kiro_readiness.KAS_ENGINE_NOT_INSTALLED_RERUN
+        else:
+            assert text.startswith("Not signed in to Kiro")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fresh", [True, False], ids=["rerun", "no-history-cut"])
+    async def test_an_uninstalled_version_override_names_the_override_not_the_host(self, fresh):
+        # The spawn would refuse with the override's remedy; the gate says the same.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_INSTALLED, return_value=None),
+            patch("kiro_crew.agent_sdk.kas_bundle.pinned_version", return_value="9.9.9"),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "kas_crew_signin_ready", AsyncMock(return_value=False)),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(None, fresh=fresh)
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        assert text.startswith("KAS 9.9.9 is selected but not installed")
+        assert "--version 9.9.9 --unpinned" in text
+
+    @pytest.mark.asyncio
+    async def test_a_bot_pin_that_cannot_start_refuses_the_rerun_before_the_cut(self):
+        # A migrated "kiro" pin on a denied KAS raises at the gate; a rerun must be
+        # refused with the pin's own text, not admitted on kiro-cli's sign-in.
+        from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+
+        refused = CrewmateHarnessUnavailable("ann", "kiro")
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch(_PIN, side_effect=refused),
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+        ):
+            verdict, text = await kiro_readiness.kas_turn_verdict(_MEMBER_KEY)
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        assert text == str(refused)
+
+    @pytest.mark.asyncio
+    async def test_a_policy_that_denies_every_harness_refuses_the_turn_before_any_rerun(
+        self, monkeypatch
+    ):
+        # The verdict answers before a rewind or regenerate cuts history.
+        from kiro_crew.agent_sdk import backends
+
+        monkeypatch.setattr(backends, "_floor_denied_by_policy", True)
+        with patch(_LOAD, return_value=_config()):
+            verdict, text = await kiro_readiness.kas_turn_verdict(None)
+        assert verdict == kiro_readiness.KAS_TURN_REFUSED
+        assert text == backends.FLOOR_DENIED_REFUSAL
+
+    def test_a_session_created_on_another_harness_is_not_the_bundle_turn(self):
         # The session's own pick outranks the KAS default, as allocation does.
         with (
             patch(_LOAD, return_value=_config()),
-            patch("kiro_crew.members.session_backend_pick", return_value=""),
+            patch("kiro_crew.members.session_backend_pick", return_value="claude"),
             patch(_INSTALLED, return_value=object()) as inst,
         ):
             assert kiro_readiness._kas_bundle_turn_sync(_MEMBER_KEY) is False
         inst.assert_not_called()
+
+    def test_a_session_created_on_kiro_cli_is_the_bundle_turn(self):
+        # A stored Kiro CLI pick runs on Crew's own engine.
+        with (
+            patch(_LOAD, return_value=_config()),
+            patch("kiro_crew.members.session_backend_pick", return_value=""),
+            patch(_INSTALLED, return_value=object()),
+        ):
+            assert kiro_readiness._kas_bundle_turn_sync(_MEMBER_KEY) is True
 
     def test_the_applied_config_selects_the_backend(self):
         with (
@@ -132,27 +327,15 @@ class TestBundleTurn:
             applied = _config("claude", default="claude")
             assert kiro_readiness._kas_bundle_turn_sync(None, applied) is False
 
-    def test_the_route_flag_is_read_from_disk_as_the_harness_reads_it(self):
-        # Applied config still says bundle; config.json already turned it off,
-        # and the relay can run, so the spawn takes the relay.
+    @pytest.mark.parametrize("bundle", [True, False], ids=["saved-on", "saved-off"])
+    def test_a_saved_kas_bundle_changes_nothing(self, bundle):
+        # Every KAS spawn runs Crew's own engine, so ``agent.kas_bundle`` on disk
+        # or in the applied config does not move the turn off it.
         with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)),
+            patch(_LOAD, return_value=_config(bundle=bundle)),
             patch(_INSTALLED, return_value=object()),
         ):
-            assert kiro_readiness._kas_bundle_turn_sync(None, _config()) is False
-
-    def test_the_route_pin_is_read_from_the_applied_config(self):
-        # The provider factory hands the spawn the applied config's Bot pin.
-        applied = _config(bundle=False)
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch("kiro_crew.crewmate_harness.route_pin", return_value="") as pin,
-            patch(_KAS_ROUTE, return_value=SimpleNamespace(bundle=True)),
-            patch(_INSTALLED, return_value=object()),
-        ):
-            assert kiro_readiness._kas_bundle_turn_sync(None, applied) is True
-        assert pin.call_args.args[0] is applied
+            assert kiro_readiness._kas_bundle_turn_sync(None, _config(bundle=bundle)) is True
 
     def test_member_session_on_kas_is_the_bundle_turn(self):
         with (
@@ -197,26 +380,6 @@ class TestBundleTurn:
         ):
             assert kiro_readiness._kas_bundle_turn_sync(None) is False
 
-    def test_off_the_bundle_route_the_engine_is_not_read(self):
-        # The relay route spawns kiro-cli: the kiro-cli gate decides.
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)),
-            patch(_INSTALLED) as inst,
-        ):
-            assert kiro_readiness._kas_bundle_turn_sync(None) is False
-        inst.assert_not_called()
-
-    def test_the_automatic_bundle_switch_is_the_bundle_turn(self):
-        # With the flag off, the harness still takes the bundle when kiro-cli's
-        # relay cannot run here, so the gate follows the same route rule.
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=SimpleNamespace(bundle=True)),
-            patch(_INSTALLED, return_value=object()),
-        ):
-            assert kiro_readiness._kas_bundle_turn_sync(None) is True
-
     def test_off_kas_the_route_is_not_resolved(self):
         with (
             patch(_LOAD, return_value=_config("claude", default="claude", bundle=False)),
@@ -251,19 +414,6 @@ class TestBundleTurn:
             patch(_PIN, return_value=pin),
         ):
             assert kiro_readiness._kas_bundle_turn_sync(_MEMBER_KEY) is True
-
-    def test_the_route_is_judged_on_the_sessions_own_pin(self):
-        # The spawn judges rule 2 on the session's own Bot pin, so the route
-        # probe is asked about that pin, not the installation's pick.
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)) as route,
-            patch("kiro_crew.crewmate_harness.route_pin", return_value="kiro"),
-            patch(_INSTALLED) as inst,
-        ):
-            assert kiro_readiness._kas_bundle_turn_sync(_MEMBER_KEY) is False
-        route.assert_called_once_with("kiro")
-        inst.assert_not_called()
 
     def test_a_pin_that_cannot_start_keeps_the_kiro_cli_gate(self):
         from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
@@ -311,7 +461,6 @@ class TestCrewSigninReady:
         current = AsyncMock(side_effect=NotAuthenticated("none"))
         with (
             patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
-            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch("kiro_crew.auth.bridge.api_key_sign_in_applies", return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -464,7 +613,6 @@ class TestLiveKeySignIn:
         current = AsyncMock(side_effect=NotAuthenticated("none"))
         with (
             patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
-            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch(_APPLIES, return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -502,7 +650,7 @@ class TestLiveKeySignIn:
             current.assert_not_called()
         else:
             assert resp is not None and resp.status == 503
-            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+            assert json.loads(resp.body)["code"] == "kas_turn_refused"
             current.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -539,7 +687,7 @@ class TestLiveKeySignIn:
             assert resp is None
         else:
             assert resp is not None and resp.status == 503
-            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+            assert json.loads(resp.body)["code"] == "kas_turn_refused"
         assert applies.called is not passes
         if alive:
             under.assert_called_once_with(sessions.get_provider(_MEMBER_KEY), "fp")
@@ -574,7 +722,6 @@ class TestLiveKeySignIn:
             patch.object(kiro_readiness, "live_kiro_identity", AsyncMock(return_value=live)),
             patch.object(kiro_readiness, "identity_component_dropped", return_value=dropped),
             patch.object(kiro_readiness, "spawned_under", return_value=spared),
-            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch(_APPLIES, return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -587,7 +734,7 @@ class TestLiveKeySignIn:
             current.assert_not_called()
         else:
             assert resp is not None and resp.status == 503
-            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+            assert json.loads(resp.body)["code"] == "kas_turn_refused"
             current.assert_awaited_once()
 
 
@@ -631,7 +778,12 @@ class TestDiscardingRerun:
 
     @pytest.mark.asyncio
     async def test_a_rerun_that_may_keep_a_live_kiro_cli_process_is_refused(self):
-        """A rewind may swap the conversation on the live kiro-cli process, so its sign-out counts."""
+        """A rewind may swap the conversation on the live kiro-cli process, so its sign-out counts.
+
+        The replacement's own Crew sign-in is asked once (the rerun may replace the
+        process with a cold KAS spawn); it is usable, so the refusal is kiro-cli's
+        gate answering for the process the rerun may keep.
+        """
         request = _request(_signed_out_service())
         request.app["state"].sessions = _live_sessions("", engine_bundle=False)
         current = AsyncMock(return_value=object())
@@ -649,7 +801,8 @@ class TestDiscardingRerun:
                 may_keep_live_process=True,
             )
         assert resp is not None and resp.status == 503
-        current.assert_not_called()
+        assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+        current.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_rerun_that_may_keep_a_live_bundle_process_still_needs_the_bundle_default(self):
@@ -720,13 +873,13 @@ class TestGate:
         )
 
     @pytest.mark.asyncio
-    async def test_harness_turn_without_crew_signin_falls_back_to_kiro_cli(self):
+    async def test_harness_turn_without_crew_signin_is_refused_on_kas_not_by_kiro_cli(self):
         with patch.object(kiro_readiness, "kas_crew_signin_ready", AsyncMock(return_value=False)):
             resp = await kiro_readiness.reject_if_kiro_unverified(
                 _request(_signed_out_service()), harness_turn=True
             )
         assert resp is not None and resp.status == 503
-        assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+        assert json.loads(resp.body)["code"] == "kas_turn_refused"
 
     @pytest.mark.asyncio
     async def test_default_caller_never_consults_the_crew_signin(self):
@@ -770,6 +923,50 @@ async def test_destructive_reruns_gate_on_the_slots_own_session(module, handler)
     # process instead, so it alone is also judged on that process.
     keeps = gate.await_args.kwargs.get("may_keep_live_process", False)
     assert keeps is (handler is chat_rewind.api_chat_slot_rewind)
+    # Regenerate keeps the previous reply until a replacement succeeds
+    # (``chat_turn.regenerate_swap``), so it cuts no history and its spawn may
+    # install a missing engine; edit-resend and rewind cut first and keep the
+    # refusal.
+    rewrites = gate.await_args.kwargs.get("rewrites_history", True)
+    assert rewrites is (handler is not chat_regenerate.api_chat_slot_regenerate)
+
+
+@pytest.mark.asyncio
+async def test_a_regenerate_with_no_engine_yet_reaches_the_spawn_that_installs_it():
+    """A usable credential, no engine installed, a supported host: the regenerate
+    gate admits the turn (its spawn installs the pinned engine) instead of a 503.
+    A rerun that cuts history first still refuses with the install's own cause."""
+    slot = _member_slot()
+    with (
+        patch(_LOAD, return_value=_config()),
+        patch(_INSTALLED, return_value=None),
+        patch(
+            "kiro_crew.agent_sdk.backend_install._engine_installable_here",
+            return_value=True,
+        ),
+        patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+        patch.object(kiro_readiness, "_machine_configured", return_value=True),
+        patch.object(
+            kiro_readiness,
+            "_machine_turn_verdict_sync",
+            return_value=(kiro_readiness.KAS_TURN_READY, ""),
+        ),
+    ):
+        blocked = await chat_regenerate.reject_if_kiro_unverified(
+            _request(_signed_out_service(), {"member-ann": slot}),
+            harness_turn=True,
+            session_key="member-ann",
+            rewrites_history=False,
+        )
+        cut_first = await chat_regenerate.reject_if_kiro_unverified(
+            _request(_signed_out_service(), {"member-ann": slot}),
+            harness_turn=True,
+            session_key="member-ann",
+            turn_reuses_session=False,
+        )
+    assert blocked is None
+    assert cut_first is not None and cut_first.status == 503
+    assert kiro_readiness.KAS_ENGINE_NOT_INSTALLED_RERUN in cut_first.text
 
 
 @pytest.mark.asyncio
@@ -873,106 +1070,6 @@ async def test_api_models_off_the_bundle_route_never_consults_the_crew_signin():
     resolve.assert_not_called()
 
 
-# ── the default relay route, entered through kiro-cli-chat on Crew's vault ─────
-
-
-def _relay(*, crew_auth: bool):
-    from kiro_crew.acp.kas_route import KasRoute
-
-    return KasRoute(bundle=False, crew_auth=crew_auth)
-
-
-class TestCrewOwnedRelayTurn:
-    """``_kas_bundle_turn_sync`` passes a cold relay only when ``kas_route`` marks it ``crew_auth``."""
-
-    def test_a_cold_crew_auth_relay_passes(self):
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=_relay(crew_auth=True)),
-            patch(_INSTALLED) as inst,
-        ):
-            assert kiro_readiness._kas_bundle_turn_sync(None) is True
-        # The relay installs nothing, so the engine record is not read.
-        inst.assert_not_called()
-
-
-class TestRelayRouteFollowsTheSpawnRule:
-    """The gate reads the real ``resolve_kas_route`` on a signed-out kiro-cli host.
-
-    A rerun cuts history only when the turn after it is served by Crew's own
-    credential; any spawn that goes through kiro-cli's launcher or needs an
-    engine install is refused first.
-    """
-
-    @pytest.fixture
-    def host(self, monkeypatch):
-        from kiro_crew.acp import kas_route
-
-        state = {"bin": "/opt/kiro/kiro-cli", "vault": True, "sibling": True, "version": (2, 35, 2)}
-        monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-        monkeypatch.setattr(kas_route.sys, "platform", "linux")
-        monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin", lambda **k: state["bin"])
-        monkeypatch.setattr(
-            "kiro_crew.auth.bridge.vault_holds_identity", lambda *a, **k: state["vault"]
-        )
-        monkeypatch.setattr(
-            "kiro_crew.kiro_cli.chat_sibling",
-            lambda *a, **k: "/opt/kiro/kiro-cli-chat" if state["sibling"] else None,
-        )
-        monkeypatch.setattr(
-            "kiro_crew.kiro_cli.resolved_kiro_cli_version", lambda b: state["version"]
-        )
-        # kiro-cli's own store is proven empty, as in the reported repro.
-        monkeypatch.setattr(kas_route, "kiro_cli_signed_out", lambda **k: True)
-        monkeypatch.setattr(kas_route, "sharing_preview_selects_bundle", lambda **k: False)
-        monkeypatch.setattr(
-            kas_route,
-            "automatic_switch_allowed",
-            lambda pin="": pin != kas_route.STORED_BACKEND_KIRO,
-        )
-        return state
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("change", "env_override", "pin", "expected"),
-        [
-            ({}, False, "", True),
-            ({"sibling": False}, False, "", False),
-            ({"sibling": False, "version": None}, False, "", False),
-            ({"bin": None}, False, "", False),
-            ({}, True, "", False),
-            ({}, False, "kiro", False),
-            ({"vault": False}, False, "", False),
-        ],
-        ids=[
-            "kiro-cli-chat-on-the-vault",
-            "launcher-below-3.0",
-            "launcher-version-unreadable",
-            "no-kiro-cli-no-engine",
-            "operator-kiro-bin",
-            "pinned-to-kiro-cli",
-            "no-vault-identity",
-        ],
-    )
-    async def test_only_the_crew_owned_relay_passes(
-        self, host, monkeypatch, change, env_override, pin, expected
-    ):
-        host.update(change)
-        if env_override:
-            monkeypatch.setenv("KIROCREW_KIRO_BIN", "/opt/kiro/kiro-cli")
-        current = AsyncMock(return_value=object())
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch("kiro_crew.crewmate_harness.route_pin", return_value=pin),
-            # No engine is installed: a bundle route here would install at spawn.
-            patch(_INSTALLED, return_value=None),
-            patch(_STORE),
-            patch(_PROVIDER, _provider(current)),
-        ):
-            assert await kiro_readiness.kas_crew_signin_ready(None) is expected
-        assert current.await_count == (1 if expected else 0)
-
-
 class TestLiveCrewOwnedRelay:
     """A live KAS relay spawned with ``host_auth`` asks Crew for its credential."""
 
@@ -985,15 +1082,6 @@ class TestLiveCrewOwnedRelay:
 
     def test_host_auth_off_kas_keeps_the_gate(self):
         state = SimpleNamespace(sessions=_live_sessions("", engine_bundle=False, host_auth=True))
-        assert kiro_readiness.live_turn_route(state, _MEMBER_KEY) is False
-
-    def test_a_live_launcher_relay_keeps_the_gate(self):
-        """A spawn through kiro-cli's launcher started on kiro-cli's sign-in, vault or not."""
-        from kiro_crew.acp.kas_route import REASON_KIRO_CLI_LAUNCHER, KasRoute
-
-        launcher = KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER, crew_auth=True)
-        sessions = _live_sessions("kas", engine_bundle=False, host_auth=True, spawn_route=launcher)
-        state = SimpleNamespace(sessions=sessions)
         assert kiro_readiness.live_turn_route(state, _MEMBER_KEY) is False
 
     @pytest.mark.asyncio
@@ -1020,50 +1108,19 @@ class TestLiveCrewOwnedRelay:
         assert (resp.status if resp is not None else None) == expected
 
 
-class TestKeyFirstOnTheRelay:
-    """``agent.kas_api_key_first`` hands the key to a bundle spawn only.
-
-    A Crew-owned relay signs in from the vault whatever the setting says
-    (``acp/harness/kas.py``), so a cold rerun there still needs the stored sign-in
-    to resolve; on the bundle route the key signs the engine in.
-    """
+class TestKeyFirstOnTheEngine:
+    """``agent.kas_api_key_first`` hands the key to every KAS spawn: each runs Crew's
+    own engine, so a cold rerun with the key first needs no stored sign-in."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("bundle_flag", "route", "expected"),
-        [
-            (False, _relay(crew_auth=True), False),
-            (True, _relay(crew_auth=True), True),
-            (False, SimpleNamespace(bundle=True), True),
-        ],
-        ids=["crew-owned-relay", "bundle-flag", "automatic-bundle"],
-    )
-    async def test_a_lapsed_vault_blocks_only_the_relay(self, bundle_flag, route, expected):
+    async def test_a_lapsed_vault_does_not_block_a_key_first_turn(self):
         current = AsyncMock(side_effect=RefreshRejected("lapsed"))
         with (
-            patch(_LOAD, return_value=_config(bundle=bundle_flag)),
-            patch(_KAS_ROUTE, return_value=route),
-            patch(_INSTALLED, return_value=object()),
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
             # Key-first on: the setting applies whatever the vault holds.
             patch(_APPLIES, return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
         ):
-            assert await kiro_readiness.kas_crew_signin_ready(None) is expected
-        assert current.await_count == (0 if expected else 1)
-
-    def test_an_unreadable_route_needs_the_vault(self):
-        with patch(_LOAD, side_effect=OSError("unreadable")):
-            assert kiro_readiness._kas_cold_turn_takes_bundle_sync(None) is False
-
-    def test_the_route_pin_is_the_sessions_own(self):
-        applied = _config(bundle=False)
-        with (
-            patch(_LOAD, return_value=_config(bundle=False)),
-            patch("kiro_crew.crewmate_harness.route_pin", return_value="kiro") as pin,
-            patch(_KAS_ROUTE, return_value=_relay(crew_auth=True)) as route,
-        ):
-            assert kiro_readiness._kas_cold_turn_takes_bundle_sync(_MEMBER_KEY, applied) is False
-        assert pin.call_args.args[0] is applied
-        assert pin.call_args.args[1] == _MEMBER_KEY
-        route.assert_called_once_with("kiro")
+            assert await kiro_readiness.kas_crew_signin_ready(None) is True
+        assert current.await_count == 0

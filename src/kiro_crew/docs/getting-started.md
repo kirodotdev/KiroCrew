@@ -98,18 +98,17 @@ The dashboard has to be built before the backend install, because the built
 `website/dist` is staged into the package and served by the gateway. `make
 build` does both steps plus a `.venv`.
 
-### Agent backend: `kiro-cli`
+### Agent backend: KAS
 
-The default harness is KAS (`agent.acp_backend: kas`), reached through
-kiro-cli's ACP relay; `kiro` selects kiro-cli's own engine. Install kiro-cli
-per its own docs, make sure the binary resolves on your `PATH`, and log in:
+The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
+own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On the first dashboard launch, the Set up Kiro page walks through installing the
-CLI and completing sign-in.
+On the first dashboard launch, the Set up Kiro page walks through the sign-in.
 
 To run without kiro-cli, `kirocrew kas install` downloads Kiro Crew's own
 pinned engine and Node runtime, and `agent.kas_bundle: true` makes the `kas`
@@ -158,9 +157,7 @@ do before you confirm. What happens next:
   the next account check that sweeps after that cancels the rest. Then nothing
   more runs on the Kiro Agent until you sign in again, except: Kiro Crew's own helper prompts
   (such as chat titles) can still use a helper process from before the sign-out
-  until it is retired; when the Kiro Agent goes through kiro-cli (`kirocrew kas
-  route` now prints `kiro-cli`), new work runs on kiro-cli's own sign-in if it
-  has one; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
+  until it is retired; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
   on and `KIRO_API_KEY` set, new work runs on the key's account; and an agent in
   a container that runs Kiro Crew's own engine and borrows its host's Kiro
   sign-in uses the host's.

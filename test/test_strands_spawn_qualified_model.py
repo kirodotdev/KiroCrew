@@ -115,7 +115,7 @@ class TestStrandsSpawnModel:
         assert mgr.spawn.call_args.kwargs["model"] == name
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("backend", ["kiro", "kas"])
+    @pytest.mark.parametrize("backend", ["kas"])
     async def test_a_harness_with_no_list_refuses_a_qualified_id(self, backend):
         _advertise("strands", [STRANDS_MODEL])
         resp, mgr = await self._spawn(backend=backend, model=STRANDS_MODEL)

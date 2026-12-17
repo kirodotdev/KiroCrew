@@ -141,9 +141,8 @@ def acp_backend_stored_runs_kas() -> bool:
 
     Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
     Absent and ``""`` are no choice and take the product default; a stored JSON
-    ``null`` or any other value is not KAS. Read by ``ensure_kiro_cli_kas_verdict``,
-    so a process outside the gateway reads the data home's record of a kiro-cli
-    that refused its v3 engine before a config load that would run KAS.
+    ``null`` or any other value is not KAS. Nothing in
+    the selection reads it any more; kept for its callers.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, DEFAULT_ACP_BACKEND
 
@@ -153,34 +152,10 @@ def acp_backend_stored_runs_kas() -> bool:
     return value == ACP_BACKEND_KAS
 
 
-def acp_backend_bundle_route() -> bool:
-    """Whether a SAVED ``agent.kas_bundle`` is ``true`` (the bundled KAS engine route).
-
-    Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
-    On the bundle route a Kiro CLI pick stays on kiro-cli: KAS there spawns Crew's
-    own bundled engine, which kiro-cli's own v3 support says nothing about, so the
-    gateway floor and the per-process probe both decline to promote the pick.
-    An absent key is ``False``, as the loader reads it: the build only
-    PREFERS the engine for an unset key (``acp.kas_build_default``), which leaves
-    a Kiro CLI pick where it was. A stored value that is not a bool reads ``False``
-    too, as the loader's ``_safe_bool`` does, so the two readers agree.
-    """
-    stored = _stored_agent_value("kas_bundle")
-    return stored if isinstance(stored, bool) else False
-
-
-def kas_bundle_declared() -> bool:
-    """Whether ``config.json`` or the overlay names ``agent.kas_bundle`` at all.
-
-    A saved value always wins over the build's preference
-    (``acp.kas_build_default``), so the route asks this before applying it.
-    """
-    return _agent_key_declared("kas_bundle")
-
-
-#: The ``agent`` keys whose absent value is resolved from the host or the build,
-#: not from the field default, so ``save()`` must leave them off disk while the
-#: operator has not declared them (see :func:`strip_undeclared_resolved_defaults`).
+#: The ``agent`` keys ``save()`` must leave off disk while the operator has not
+#: declared them (see :func:`strip_undeclared_resolved_defaults`):
+#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, and the ignored
+#: ``agent.kas_bundle`` is never written by Kiro Crew.
 _RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
 
 
@@ -259,6 +234,22 @@ def _stored_agent_value(key: str, section: str = "agent") -> object:
         if node is not None and key in node:
             return node[key]
     return _ABSENT_AGENT_KEY
+
+
+def merged_raw_agent_section() -> dict:
+    """The raw ``agent`` section as the load merges it, before any field is canonicalized.
+
+    ``config.json``'s section with the ``config.local.json`` overlay deep-merged over it
+    by the load pipeline's own merge (``resolution._deep_merge``), so a partial overlay
+    keeps the base's nested keys exactly as the loaded config does. Values are as
+    written: a stored ``"kiro"`` is not yet mapped to KAS. An unreadable document
+    contributes nothing.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    base = _raw_agent_section(config_path()) or {}
+    overlay = _raw_agent_section(config_local_path()) or {}
+    return _deep_merge(base, overlay)
 
 
 def _agent_key_declared(key: str) -> bool:

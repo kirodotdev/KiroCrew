@@ -4398,48 +4398,58 @@ at each reader.
 {"agent_backend": {"mode": "allow", "allow": ["claude"]}}
 ```
 
-means **also allow claude**, not **only claude**: `kiro` stays selectable because
-`acp_backends.GOVERNANCE_FLOOR_BACKEND` is never submitted to the scope at all,
-so no rule can remove it. The exclusive reading was rejected because it can empty
-the selectable set, and an install with **no startable harness cannot be repaired
-from the dashboard** — the trust-root `security_policy.json` is the one file the
-dashboard may not write (see
-[Self-protection](#self-protection-the-keystone)). The guarantee does not rest on
-the governance caller being careful either: `apply_selectable_denials` force-keeps
-the floor even when a caller names it in `denied`. The runtime half (re-narrowing the
-selectable backends when a policy is pushed while the gateway runs) is open in
+means **also allow claude**, not **only claude**: `kas`, the floor
+(`acp_backends.GOVERNANCE_FLOOR_BACKEND`), stays selectable, because an allow
+list that omits it does not remove it. The exclusive reading was rejected because
+it can empty the selectable set, and an install with **no startable harness cannot
+be repaired from the dashboard**: the trust-root `security_policy.json` is the one
+file the dashboard may not write (see
+[Self-protection](#self-protection-the-keystone)). The runtime half (re-narrowing
+the selectable backends when a policy is pushed while the gateway runs) is open in
 #19178; only the semantics is settled here.
 
-kiro-cli is the floor rather than KAS deliberately. KAS is not an independent
-harness — it is served by kiro-cli's own ACP relay
-(`acp/kas_transport.build_kas_argv`) — so a KAS floor would rest on the same
-binary while adding a second thing that can be absent. The floor has to be the
-member with the fewest preconditions of its own; revisit if KAS ever ships a
-binary of its own.
+KAS is the floor in every build, because the Kiro CLI harness is removed
+([decision 2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md)).
+A rule that names `kiro` names KAS, for allow and deny alike, per the maintainer
+ruling at
+https://github.com/kirodotdev/KiroCrew/issues/21843#issuecomment-7812521302. The
+one place it can change an answer is the floor's deny check:
+`agent_backend_governance._floor_explicitly_denied` asks the scope about both `kas`
+and `kiro` through the scope's own matcher, so a rule denies `kiro` in every
+spelling and pattern it already matched, logs a warning when `kiro` is the id it
+denied, and no policy document is rewritten. An allow of `kiro` changes nothing,
+since an allow list that omits the floor keeps it.
+Outside an LTS build (`acp_backends.floor_is_deniable`) an EXPLICIT deny of the
+floor removes it (`agent_backend_governance._floor_explicitly_denied`, which reads
+`Decision.explicit_deny`), so a policy that denied KAS by name before keeps
+denying it; an evaluation error keeps the floor. A floor kept although the scope
+did not permit it (an allow list that omits it, an evaluation error) is audited
+as `allowed` under its own rule `floor-kept` and layer `floor`, with a reason that
+says why it was kept, never with the refusing decision's fields; and `apply_selectable_denials`
+keeps it in the set whenever nothing else would be left, so every reader still
+gets a backend id. A floor kept that way although the policy denied it does not
+run: `agent_sdk.backends.floor_denied_by_policy()` is true and the KAS harness
+refuses every spawn with `FLOOR_DENIED_REFUSAL`. A choice that lands on a denied floor
+takes the first selectable harness in sorted order (`agent_sdk.backends._fallback_backend`).
+On a host the engine cannot run on (no build for its platform, a glibc below the
+floor) the gateway still starts and KAS stays selectable: a KAS session there is
+refused with the cause and the advice to pick another harness
+(`acp.kas_engine_install.host_unsupported_message`).
 
-That reasoning holds in an `oss` build. In an LTS build the floor is KAS
-(`acp_backends.governance_floor_backend()`, the LTS edition RFC
-[rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
-D6), and the baseline minimal set is `kas`, so the Kiro CLI harness needs a
-remote rule there. KAS has a route of its own, Crew's engine bundle
-(`acp/kas_bundle.py`), which is the "binary of its own" the paragraph above
-waits for. A KAS proven unable to start on the route it would take refuses the
-gateway start when the main backend runs KAS, and otherwise refuses each
-gateway session whose resolved backend is KAS (`lts_boot.require_kas_harness`,
-`lts_boot.refuse_unstartable_kas`); no session the provider factory builds
-falls back to the Kiro CLI harness. An LTS build has no automatic
-fallback to the Kiro CLI harness anywhere: the Kiro CLI harness runs only as an
-explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. One
-runtime outside the provider factory falls back to it in `oss` when its backend
-cannot serve it: the knowledge model pool, which never spawns KAS
-(`knowledge/llm_pool.py`). In an LTS build it refuses instead, before any process
-exists (`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend` cannot be read takes
-the build's floor, and refuses that KAS the same way.
+In an LTS build ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
+D6) no rule can remove the floor, and the baseline minimal set is `kas`. A KAS
+proven unable to start refuses the gateway start when the main backend runs KAS,
+and otherwise refuses each gateway session whose resolved backend is KAS
+(`lts_boot.require_kas_harness`, `lts_boot.refuse_unstartable_kas`). The
+knowledge model pool refuses there before any process exists
+(`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend`
+cannot be read takes the build's floor, and refuses that KAS the same way.
 
 **Enforced by RECOMPUTING the registry, not by a per-decision read.** This is the
 one scope here whose answer is materialised instead of resolved at each decision.
 `agent_backend_governance.narrow_selectable_backends()` iterates the BASELINE
-(`registered_backends()`), asks the scope about every non-floor member, and
+(`registered_backends()`), asks the scope about every non-floor member (and,
+outside LTS, whether the floor is explicitly denied), and
 assigns `baseline - denied` whole via `apply_selectable_denials`. One call site,
 **outside** `KiroCrewConfig.load()`:
 

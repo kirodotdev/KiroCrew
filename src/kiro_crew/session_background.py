@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
-from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.background_backend import background_backend_for
@@ -476,9 +475,6 @@ class BackgroundSessionRuntime:
         # Create outside lock
         if not self._owner._provider_factory:
             return
-        # Before the permit: a defaulted KAS waits (bounded) for the kiro-cli
-        # floor, so this session starts on the backend the verdict chose.
-        await await_kas_floor_verdict()
         # Warm the agent-spec snapshot off the loop: the factory reads the model
         # pin from it synchronously, and at gateway start it is still cold (first
         # ``mc-discovery`` refresh in flight), which would put this persistent
@@ -584,16 +580,12 @@ class BackgroundSessionRuntime:
     def _unreadable_backend(self) -> str:
         """The backend a background runtime takes when ``agent.acp_backend`` is unreadable.
 
-        ``acp_backend_kiro`` in an ``oss`` build, as before. In an LTS build the
-        build's floor, KAS (RFC D6), because Kiro CLI there needs a remote rule.
+        Where every unusable choice lands (``fallback_backend``): the floor, KAS,
+        unless a deployment policy denied it.
         """
-        from kiro_crew import edition
+        from kiro_crew.agent_sdk.backends import fallback_backend
 
-        if edition.is_lts():
-            from kiro_crew.agent_sdk.backends import governance_floor_backend
-
-            return governance_floor_backend()
-        return self._deps.acp_backend_kiro
+        return fallback_backend()
 
     def _configured_bg_backend_raw(self) -> str | None:
         """Return the background backend, or ``None`` if ``agent.acp_backend`` is unreadable.
@@ -990,7 +982,6 @@ class BackgroundSessionRuntime:
                 "session manager is closing; no background session"
             )
 
-        await await_kas_floor_verdict()
         if not self._owner._bg_backend_supports_runtime():
             # A cached runtime spawned under a previous runtime-capable backend
             # is unreachable from the branch below, so finish any deferred

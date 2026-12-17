@@ -4558,6 +4558,7 @@
       "other_agents_list_label": "Agenti di programmazione",
       "agent_installed": "Installato",
       "agent_not_installed": "Non installato",
+      "agent_policy_denied": "Bloccato da criteri",
       "agent_restart_needed": "Installato, non ancora attivo",
       "agent_unverified": "Controllo non riuscito",
       "agent_wrong_version": "Versione errata",
@@ -5048,8 +5049,6 @@
         "skill_set_aside_body": "Non corrispondeva alla skill integrata \"{{name}}\", quindi la versione integrata ha preso quel nome. La tua copia è stata spostata in {{path}} e non viene più caricata. Per usarla di nuovo, rinomina quella cartella con un nome che nessuna skill integrata usa, senza il punto iniziale.",
         "kas_telemetry_unconfirmed_title": "{{productName}} ha chiesto a KAS di disattivare la telemetria",
         "kas_telemetry_unconfirmed_body": "La tua telemetria di kiro-cli è disattivata, quindi {{productName}} ha chiesto al motore KAS di disattivare anche la propria telemetria. KAS non lo conferma, quindi {{productName}} non può verificare che abbia avuto effetto.",
-        "kiro_cli_on_kas_title": "Kiro CLI ora funziona su Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI ora funziona su Kiro Agent, quindi le nuove sessioni usano già Kiro Agent. Apri Harness dell’agente per salvare Kiro Agent come tua impostazione.",
         "bots_follow_settings_harness_title": "I Bot ora usano {{harness}}",
         "bots_follow_settings_harness_body": "I Bot ora usano l’agente scelto in Impostazioni → Harness dell’agente ({{harness}}), non Kiro Agent, a meno che un bot non abbia un proprio agente. Il prossimo messaggio di un bot avvia una nuova conversazione. Per tenere un bot su Kiro Agent, imposta Harness dell’agente nel suo Profilo → Impostazioni nella pagina Bot.",
         "terminal_exited_title": "Il terminale si è chiuso in modo anomalo",
@@ -8097,6 +8096,16 @@
       "retry": "Riprova",
       "retry_failed": "Il nuovo tentativo non è partito ({{reason}})."
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} non usa più Kiro CLI",
+      "engine": "{{productName}} ora include il proprio motore Kiro Agent, quindi non ha più bisogno di Kiro CLI e non lo usa.",
+      "setup": "In questa versione la tua configurazione cambia: una scelta di Kiro CLI salvata ora viene eseguita su Kiro Agent.",
+      "windows": "Su Windows, una scelta Kiro CLI salvata ora viene eseguita senza sandbox del sistema operativo, come ogni chat Kiro Agent.",
+      "open_settings": "Apri Agent Harness",
+      "got_it": "Ho capito",
+      "dismiss_failed": "Impossibile salvare che hai letto questo avviso. Verifica che {{productName}} sia in esecuzione, poi riprova.",
+      "retry": "Riprova"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "Accesso scaduto.",
       "expired_detail": "Accedi di nuovo per riprendere le sessioni e il lavoro degli agenti.",
@@ -8644,13 +8653,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "Configura il tuo agente",
       "aside_body": "Accedi a Kiro o usa il tuo harness. Puoi cambiarlo nelle Impostazioni.",
-      "signed_in": "Accesso eseguito",
-      "not_signed_in": "Accesso non eseguito",
       "set_up_later": "Configura più tardi",
       "continue": "Continua",
       "back": "Indietro",
-      "kiro_cli_sign_in_title": "Accedi a Kiro CLI",
-      "kiro_cli_sign_in_body": "Esegui uno di questi comandi in un terminale, poi premi «Controlla di nuovo l'accesso».",
       "ready_title": "Tutto pronto",
       "one_more_step": "Ancora un passaggio",
       "ready_body": "Le nuove chat usano {{name}}.",
@@ -8664,8 +8669,8 @@
       "bring_your_harness": "Usa il tuo harness",
       "without_sign_in": "Senza accedere a Kiro non avrai l’harness integrato né i modelli Kiro.",
       "sign_in_save_failed": "Impossibile completare la configurazione. Premi «{{button}}» per riprovare.",
-      "continue_with_kiro": "Continua con Kiro",
-      "continue_with_kiro_cli": "Continua con Kiro CLI"
+      "signs_in_with_api_key": "Le chat accedono con la KIRO_API_KEY impostata su questo gateway.",
+      "continue_with_kiro": "Continua con Kiro"
     },
     "guideLinkNotice": {
       "unknown": "Questo posto non c’è in questa versione.",
@@ -13313,9 +13318,7 @@
         "claude_code_description": "Claude Code gira su questo computer. Usa il tuo accesso Claude, non il tuo account Kiro.",
         "kiro_account_not_signed_in": "Accesso non effettuato",
         "kiro_account_signed_in_as": "Accesso effettuato come {{name}}",
-        "kiro_runs_on_kas": "Il tuo Kiro CLI ora esegue Kiro Agent, quindi le nuove sessioni lo usano già. Salva Kiro Agent per allineare.",
-        "kiro_runs_on_kas_save": "Salva Kiro Agent come mia impostazione",
-        "kiro_runs_on_kas_saved": "Salvato: Kiro Agent.",
+        "kiro_runs_on_kas": "Il tuo Kiro CLI ora esegue Kiro Agent, quindi le nuove sessioni lo usano già.",
         "kiro_runs_on_kas_states": "La tua impostazione: {{saved}} · Le nuove sessioni usano: {{running}}",
         "loading_configuration": "Caricamento della configurazione…",
         "mcp_concern_auto_approve": "Le regole di approvazione automatica che il tuo file di configurazione dell'agente imposta — {{name}} non le applica",
@@ -13730,7 +13733,7 @@
         "stop_confirm_body": "Gli agenti smettono di usare la chiave. Riattivala da «Usa una chiave API di Kiro».",
         "sign_in_kept": "Il tuo accesso a Kiro resta, ma non viene usato.",
         "saved_not_used": "Su questa macchina è salvata una chiave API, ma non viene usata.",
-      "sign_in_expired_body": "Le chat continuano a usare la tua chiave API. Accedi di nuovo per usare il tuo account Kiro.",
+        "sign_in_expired_body": "Le chat continuano a usare la tua chiave API. Accedi di nuovo per usare il tuo account Kiro.",
         "use_sign_in_instead": "Usa invece il mio accesso",
         "could_not_change": "Impossibile modificare la chiave"
       },

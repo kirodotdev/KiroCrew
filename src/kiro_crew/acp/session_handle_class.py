@@ -976,20 +976,14 @@ class AcpSessionHandle:
         # (``KasHarness.agent_prompt_applied``); False without that evidence.
         self.kas_agent_prompt_applied: bool = False
         # The engine version when Crew knows it, i.e. its own bundle's
-        # (``KasHarness.bundle_engine_version``); "" on the relay.
+        # (``KasHarness.bundle_engine_version``); "" when unread.
         self.kas_bundle_engine_version: str = ""
-        # The engine version a relay KAS runs, read from kiro-cli's unpacked
-        # engine (``KasHarness.relay_engine_version``); "" when unread.
-        self.kas_relay_engine_version: str = ""
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
         # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
         # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
         self.kas_client_origin_notice: str = ""
-        # The notice that this chat runs on kiro-cli because the build default's
-        # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
-        self.kas_engine_fallback_notice: str = ""
         # The notice naming the MCP servers this session's projection sent without
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
