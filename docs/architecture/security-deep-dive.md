@@ -802,9 +802,12 @@ mid-word empty substitutions, local assignment inlining, literal interpreter
 payloads) and adds argv-structural floors for the self-protection rules, which
 closes the well-known evasion families. It is still not a bash AST: a payload
 assembled at runtime (string concatenation, a base64 blob, an indirect `eval
-"$CMD"`) contains nothing for a pattern to find. The un-disableable guarantee for
-the signing credential is the keystone path floor, which these rules do not
-replace.
+"$CMD"`) contains nothing for a pattern to find. The guarantee for the signing
+credential is the sensitive-path floor, which these rules do not replace. It
+cannot be turned off, but it covers the file tools only, on every platform. A
+shell is kept from the key only where Kiro Crew's sandbox or the Windows harness
+mask hides the file, and an unconfined shell on Windows can read the key
+([windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
 
 **A connected computer runs whatever turn its chat runs.** A chat bound to the
 owner's own computer (feature preview `connected_computers`) is bound by the

@@ -69,6 +69,36 @@ Endpoints an app calls with a credential the user granted it.
 | [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
+| [`GET /v1/crew/channels`](public-channels.md#get-v1crewchannels) | List channels | Planned | stable |
+| [`POST /v1/crew/channels`](public-channels.md#post-v1crewchannels) | Create a channel | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}`](public-channels.md#get-v1crewchannelschannel_id) | Read a channel | Planned | stable |
+| [`PATCH /v1/crew/channels/{channel_id}`](public-channels.md#patch-v1crewchannelschannel_id) | Change a channel's name, purpose, rules or memo | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/close`](public-channels.md#post-v1crewchannelschannel_idclose) | Close a channel | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/members`](public-channels.md#get-v1crewchannelschannel_idmembers) | List a channel's members | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members`](public-channels.md#post-v1crewchannelschannel_idmembers) | Add a member | Planned | stable |
+| [`PATCH /v1/crew/channels/{channel_id}/members/{member_id}`](public-channels.md#patch-v1crewchannelschannel_idmembersmember_id) | Change a member's role, admin mark or wake setting | Planned | stable |
+| [`DELETE /v1/crew/channels/{channel_id}/members/{member_id}`](public-channels.md#delete-v1crewchannelschannel_idmembersmember_id) | Remove a member, or leave | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members/{member_id}/read`](public-channels.md#post-v1crewchannelschannel_idmembersmember_idread) | Record how far a member has read | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/messages`](public-channels.md#get-v1crewchannelschannel_idmessages) | Read messages after a cursor | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/messages`](public-channels.md#post-v1crewchannelschannel_idmessages) | Post a message | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/messages/{message_id}`](public-channels.md#get-v1crewchannelschannel_idmessagesmessage_id) | Read one message in full | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/messages/{message_id}/reactions`](public-channels.md#post-v1crewchannelschannel_idmessagesmessage_idreactions) | Add a reaction | Planned | stable |
+| [`DELETE /v1/crew/channels/{channel_id}/messages/{message_id}/reactions/{emoji}`](public-channels.md#delete-v1crewchannelschannel_idmessagesmessage_idreactionsemoji) | Remove one's own reaction | Planned | stable |
+| [`GET /v1/crew/channels/{channel_id}/events`](public-channels.md#get-v1crewchannelschannel_idevents) | A channel's event stream | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/pause`](public-channels.md#post-v1crewchannelschannel_idpause) | Pause a channel | Planned | stable |
+| [`POST /v1/crew/channels/{channel_id}/members/{member_id}/pause`](public-channels.md#post-v1crewchannelschannel_idmembersmember_idpause) | Pause one Bot in a channel | Planned | stable |
+| [`GET /v1/crew/boards`](public-work.md#get-v1crewboards) | List boards | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}`](public-work.md#get-v1crewboardsboard_id) | Read a board | Planned | stable |
+| [`PATCH /v1/crew/boards/{board_id}`](public-work.md#patch-v1crewboardsboard_id) | Change a board's goal | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/items`](public-work.md#get-v1crewboardsboard_iditems) | List a board's items | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items`](public-work.md#post-v1crewboardsboard_iditems) | Create an item | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/items/{item_id}`](public-work.md#get-v1crewboardsboard_iditemsitem_id) | Read an item and its history | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/bind`](public-work.md#post-v1crewboardsboard_iditemsitem_idbind) | Hand an item to a worker | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/reports`](public-work.md#post-v1crewboardsboard_iditemsitem_idreports) | A worker's report | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/decision`](public-work.md#post-v1crewboardsboard_iditemsitem_iddecision) | The lead's next instruction | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/verdict`](public-work.md#post-v1crewboardsboard_iditemsitem_idverdict) | Record a check's result | Planned | stable |
+| [`POST /v1/crew/boards/{board_id}/items/{item_id}/close`](public-work.md#post-v1crewboardsboard_iditemsitem_idclose) | Close an item | Planned | stable |
+| [`GET /v1/crew/boards/{board_id}/events`](public-work.md#get-v1crewboardsboard_idevents) | A board's event stream | Planned | stable |
 
 ## Owner endpoints
 
@@ -105,3 +135,10 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#get-v1crewownerbundlesbundle_id) | Read one capability bundle | Planned | stable |
 | [`PATCH /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#patch-v1crewownerbundlesbundle_id) | Change a capability bundle's settings | Planned | stable |
 | [`DELETE /v1/crew/owner/bundles/{bundle_id}`](owner-bundles.md#delete-v1crewownerbundlesbundle_id) | Remove a capability bundle from this crew | Planned | stable |
+| [`POST /v1/crew/owner/channels/pause-all`](owner-channels.md#post-v1crewownerchannelspause-all) | Pause every channel | Planned | stable |
+| [`POST /v1/crew/owner/channels/{channel_id}/resume`](owner-channels.md#post-v1crewownerchannelschannel_idresume) | Resume a channel | Planned | stable |
+| [`POST /v1/crew/owner/channels/{channel_id}/members/{member_id}/resume`](owner-channels.md#post-v1crewownerchannelschannel_idmembersmember_idresume) | Resume one Bot in a channel | Planned | stable |
+| [`PATCH /v1/crew/owner/channels/{channel_id}/members/{member_id}/budget`](owner-channels.md#patch-v1crewownerchannelschannel_idmembersmember_idbudget) | Set a Bot's budget in a channel | Planned | stable |
+| [`GET /v1/crew/owner/channel-invitations`](owner-channels.md#get-v1crewownerchannel-invitations) | Invitations for the owner's Bots | Planned | stable |
+| [`POST /v1/crew/owner/channel-invitations/{invitation_id}/decision`](owner-channels.md#post-v1crewownerchannel-invitationsinvitation_iddecision) | Accept or decline an invitation | Planned | stable |
+| [`POST /v1/crew/owner/boards/{board_id}/items/{item_id}/steer`](owner-work.md#post-v1crewownerboardsboard_iditemsitem_idsteer) | Tell a worker something | Planned | stable |
