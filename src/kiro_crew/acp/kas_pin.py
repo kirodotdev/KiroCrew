@@ -74,7 +74,7 @@ __all__ = [
 #: own servers come back as loopback web entries (``kas_registry_loopback``);
 #: the operator's stdio servers and shell commands stay refused until the
 #: engine's sandbox can start.
-KAS_PIN_VERSION = "0.66.177-node22.23.4"
+KAS_PIN_VERSION = "0.66.178-node22.23.4"
 
 #: The engine release both pins run: :data:`KAS_PIN_VERSION` without its
 #: ``-node<N>`` suffix. This is the version the engine reports about itself, so
@@ -82,7 +82,7 @@ KAS_PIN_VERSION = "0.66.177-node22.23.4"
 KAS_PIN_ENGINE_RELEASE = KAS_PIN_VERSION.split("-node", 1)[0]
 
 #: sha256 of ``<base>/kas/<KAS_PIN_VERSION>/manifest.json`` as published.
-KAS_PIN_MANIFEST_SHA256 = "66bddc4b21afa493f0e5df6e5829888ce294f2f3f9c560250c1c9f6c318866a4"
+KAS_PIN_MANIFEST_SHA256 = "73bc9b30ca117c2bcd00fb96058e0bb5943a25aa065f42671751cbcc25d42cc7"
 
 #: The pin a Linux host below the nodejs.org glibc floor (2.28; Amazon Linux 2
 #: ships 2.26) runs instead, on each architecture it records a lower floor for in
@@ -96,7 +96,7 @@ KAS_PIN_MANIFEST_SHA256 = "66bddc4b21afa493f0e5df6e5829888ce294f2f3f9c560250c1c9
 KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2"
 
 #: sha256 of ``<base>/kas/<KAS_PIN_AL2_VERSION>/manifest.json`` as published.
-KAS_PIN_AL2_MANIFEST_SHA256 = "84c2fc0313417e3b3c150e7af87078ed05f9f543d5789b5d38269121bd8a8d1c"
+KAS_PIN_AL2_MANIFEST_SHA256 = "027493b45fb1765af2d540c6afcc3c25709d07625ae5b761d928fd7f715f4f1b"
 
 #: The engine and Node build keys the pinned manifest publishes, the matrix
 #: ``scripts/kas_bundle_publish.py`` builds. Read without the network, so a host
