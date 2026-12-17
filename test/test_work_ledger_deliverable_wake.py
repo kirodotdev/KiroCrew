@@ -1,6 +1,6 @@
 """A worker's report that names a deliverable wakes its conductor, whatever its status.
 
-docs/decisions/2026-12-17-a-reported-deliverable-wakes-the-conductor.md. These drive
+The reported-deliverable entry under ``docs/decisions/``. These drive
 the real store and the real ``WorkLedgerProbe``; the push half is the rendered-board
 reading ``conductor_wake`` gates on.
 """
@@ -103,6 +103,25 @@ def test_two_deliverable_reports_before_a_tick_fold_into_one_wake(clock):
     assert _briefs(item_id) == [
         f"[work-ledger wake] item={item_id} deliverable new=1 seq=4 status=progress"
     ], "a file saved again is a new version"
+
+
+def test_later_wakes_on_the_item_never_re_announce_old_deliverables(clock, monkeypatch):
+    """The delivered ``seq`` outlives the 12-token seen set that busy items turn over."""
+    from kiro_crew import ledger_wake
+
+    # Fifteen wakes inside the test's real hour; the budget is not what is under test.
+    monkeypatch.setattr(ledger_wake, "MAX_WAKES_PER_ITEM_PER_HOUR", 100)
+    item_id = _bound_item()
+    _report(item_id, clock, summary="shots", deliverables=["/tmp/shots/a.png"])
+    assert len(_briefs(item_id)) == 1
+    for n in range(15):
+        _report(item_id, clock, status="question", summary=f"which branch, take {n}?")
+        briefs = _briefs(item_id)
+        assert briefs == [f"[work-ledger wake] item={item_id} status=question"], n
+    _report(item_id, clock, summary="one more", deliverables=["/tmp/shots/b.png"])
+    assert _briefs(item_id) == [
+        f"[work-ledger wake] item={item_id} deliverable new=1 seq=2 status=progress"
+    ]
 
 
 def test_a_plain_progress_report_does_not_wake(clock):

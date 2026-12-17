@@ -81,8 +81,8 @@ _MAX_TRACKED_ITEMS = 4 * _MAX_ITEMS_PER_CONDUCTOR
 #: Tokens remembered per item. They are the item's SEEN set: :func:`already_woke`
 #: answers from them, and the probe never re-reports a token found there. Derived, not
 #: guessed: every token the probe can still re-read must fit, and that is one per
-#: report in its eight-event tail plus the newest silence, the newest deliverable and
-#: the last delivered wait's cause (``note_wake``'s *replaces* and *cause* drop the older ones). The hourly budget dominates both that and
+#: report in its eight-event tail plus the newest silence and the last delivered
+#: wait's cause (``note_wake``'s *replaces* and *cause* drop the older ones). The hourly budget dominates both that and
 #: everything one window can charge. A smaller bound evicts a token the tail still
 #: holds, and the probe then wakes its conductor again for a report it already
 #: delivered.
@@ -716,19 +716,24 @@ def already_woke(conductor_key: str, item_id: str, token: str, *, watcher: str =
     return token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher)
 
 
-def last_seen_number(conductor_key: str, item_id: str, prefix: str, *, watcher: str = "") -> int:
-    """The number after *prefix* in *watcher*'s seen token for *item_id*, or ``0``.
+def _delivered(entry: Any, watcher: str) -> int:
+    """*watcher*'s delivered-deliverable ``seq`` in one item's rate entry, or ``0``."""
+    held = entry.get("delivered") if isinstance(entry, dict) else None
+    value = held.get(watcher) if isinstance(held, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
 
-    For a token family the probe writes with ``replaces=prefix``, so at most one is
-    held. A missing, damaged or non-numeric token reads as ``0``, which costs at most
-    one repeated wake rather than a lost one.
+
+def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int:
+    """The newest deliverable ``seq`` *watcher* already woke its conductor for, or ``0``.
+
+    Kept in the item's own ``delivered`` field, outside the seen set: that set is cut
+    at :data:`_MAX_REMEMBERED_TOKENS`, and later wakes on a busy item would push a
+    deliverable token out of it and re-announce files already handed over. A missing
+    or damaged value reads as ``0``.
     """
-    best = 0
-    for token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher):
-        tail = token[len(prefix) :] if token.startswith(prefix) else ""
-        if tail.isdigit():
-            best = max(best, int(tail))
-    return best
+    return _delivered(_read_rate(conductor_key).get(item_id), watcher)
 
 
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
@@ -766,9 +771,13 @@ def note_wake(
     replaces: str = "",
     watcher: str = "",
     cause: str = "",
+    delivered: int = 0,
     now: float | None = None,
 ) -> bool:
     """Spend one wake from *item_id*'s budget; whether the write landed.
+
+    *delivered*, when set, is the newest deliverable ``seq`` this wake names; it
+    becomes *watcher*'s :func:`delivered_seq` for the item (never lowered).
 
     The budget is shared by every watch on the ledger, because the item it would
     wake is the same item. *token* joins *watcher*'s seen set only. *cause*
@@ -826,6 +835,18 @@ def note_wake(
                 # Re-inserted last, so dict order is write order and the oldest set goes first.
                 seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
                 entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
+            if delivered > 0:
+                stored_marks = entry.get("delivered")
+                marks = {
+                    str(key): value
+                    for key, value in (
+                        stored_marks.items() if isinstance(stored_marks, dict) else ()
+                    )
+                    if key != watcher and isinstance(value, int)
+                }
+                # Re-inserted last, so the oldest-written watcher goes first.
+                marks[watcher] = max(delivered, _delivered(entry, watcher))
+                entry["delivered"] = dict(list(marks.items())[-_MAX_WATCHERS_PER_ITEM:])
             current[item_id] = entry
             if len(current) > _MAX_TRACKED_ITEMS:
                 ordered = sorted(

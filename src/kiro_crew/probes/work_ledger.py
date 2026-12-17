@@ -641,13 +641,13 @@ class WorkLedgerProbe(irq.Probe):
             return []
         newest = rows[0]["seq"]
         prefix = f"{_DELIVERABLE_KEY}:"
-        last = ledger_wake.last_seen_number(
-            conductor_key, item.item_id, prefix, watcher=self._watcher
-        )
+        last = ledger_wake.delivered_seq(conductor_key, item.item_id, watcher=self._watcher)
         if newest <= last:
             return []
         fresh = [row["seq"] for row in rows if row["seq"] > last]
-        if not self._spend(conductor_key, item.item_id, f"{prefix}{newest}", replaces=prefix):
+        if not self._spend(
+            conductor_key, item.item_id, f"{prefix}{newest}", replaces=prefix, delivered=newest
+        ):
             return []
         return [
             irq.Observation(
@@ -690,6 +690,7 @@ class WorkLedgerProbe(irq.Probe):
         *,
         replaces: str = "",
         cause: str = "",
+        delivered: int = 0,
     ) -> bool:
         """Whether this item may wake now, charging the budget if it does.
 
@@ -725,6 +726,7 @@ class WorkLedgerProbe(irq.Probe):
             replaces=replaces,
             watcher=self._watcher,
             cause=cause,
+            delivered=delivered,
         ):
             logger.warning(
                 "work-ledger probe: item %s's wake could not be charged; folding "
