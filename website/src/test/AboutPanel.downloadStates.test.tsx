@@ -123,6 +123,51 @@ describe('AboutPanel download states', () => {
     expect(screen.queryByTestId('overnight-update-failed')).toBeNull()
   })
 
+  it('keeps the card through the quit-time install and names each stage', async () => {
+    // The card used to vanish on `installing`, leaving a dead dashboard for the
+    // ~40s Squirrel stages the update with nothing saying an install was running.
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'checking', reopens: true })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('update-card')).toBeTruthy()
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+    // One line per step: what happens next is in the info button, not the body.
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_reopens'))
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeTruthy()
+    // No action while it installs: the quit is already under way.
+    // The info button is the only control: nothing to click that installs or restarts.
+    const buttons = within(screen.getByTestId('update-card')).queryAllByRole('button')
+    expect(buttons.every(b => !b.textContent?.trim())).toBe(true)
+    for (const stage of ['stopping', 'preparing', 'closing'] as const) {
+      setState({ state: 'installing', version: '0.1.3', stage, reopens: true })
+      await waitFor(() => expect(screen.getByTestId('update-install-stage').textContent)
+        .toContain(i18nT(`pages.settings.aboutPanel.install_stage_${stage}`)))
+    }
+  })
+
+  it('claims no stage for an install that sends none (the managed lane, an older shell)', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3' })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.installing_version', { version: '0.1.3' }))
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+  })
+
+  it('leaves out the reopen line when the app does not come back by itself', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: false })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeNull()
+  })
+
+  it('says the update did not install when the start-time retry gave up', async () => {
+    mountWithStates({ installRetryFailed: '0.1.3' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('components.updateFoundModal.update_apply_failed', {
+      error: i18nT('pages.settings.aboutPanel.install_retry_failed_reason', { version: '0.1.3' }),
+    }))
+  })
+
   it('renders a determinate progress bar when percent is present', async () => {
     const { setState } = mountWithStates()
     setState({ state: 'downloading', version: '0.1.3', percent: 47, bytesPerSecond: 3.2 * 1024 * 1024 })

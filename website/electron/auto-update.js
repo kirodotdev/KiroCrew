@@ -1153,6 +1153,9 @@ function initAutoUpdate(deps) {
     isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
+    // Feed lane, macOS: see createFeedLane. Optional.
+    onInstallStarting = undefined,
+    showInstallWindow = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1356,6 +1359,8 @@ function initAutoUpdate(deps) {
     launchCheckDelayMs: LAUNCH_CHECK_DELAY_MS,
     checkIntervalMs: CHECK_INTERVAL_MS,
     isPolicyGoverned,
+    ...(onInstallStarting ? { onInstallStarting } : {}),
+    ...(showInstallWindow ? { showInstallWindow } : {}),
   });
 }
 

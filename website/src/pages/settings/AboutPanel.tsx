@@ -25,6 +25,7 @@ import { storeAnsweredUpdateInfo, updateInfoQuery } from '../../api/updateInfoQu
 import { fmtSpeed } from '../../api/helpers'
 import { failedWithNoData } from '../../api/queryState'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { reportForError } from '../../utils/errorReport'
 import { LockedByPolicyBadge } from '../../components/settingRef/LockedByPolicyBadge'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
@@ -76,6 +77,19 @@ const UPDATE_ERROR_KEYS = {
   installUnknown: 'pages.settings.aboutPanel.update_error_install_unknown',
   gatewayStillRunning: 'pages.settings.aboutPanel.update_error_gateway_still_running',
 } as const
+
+/** The line for one stage of a quit-time install (feed-lane.js emitInstalling). */
+function installStageLine(stage: UpdateState['stage'], version: string): string {
+  switch (stage) {
+    case 'stopping': return i18nT('pages.settings.aboutPanel.install_stage_stopping')
+    case 'preparing': return i18nT('pages.settings.aboutPanel.install_stage_preparing')
+    case 'closing': return i18nT('pages.settings.aboutPanel.install_stage_closing')
+    case 'checking': return i18nT('pages.settings.aboutPanel.install_stage_checking', { version })
+    // No stage: the managed lane (its update command runs no freshness check)
+    // and an older shell. The plain line claims no stage.
+    default: return i18nT('pages.settings.aboutPanel.installing_version', { version })
+  }
+}
 
 function updateErrorText(st: UpdateState | null | undefined): string {
   switch (st?.code) {
@@ -217,6 +231,10 @@ export function AboutPanel() {
   // Only while it is still newer than this app: a later update clears it.
   const overnightFailed = isDesktop && info?.overnightFailed && info.version
     && compareVersions(info.overnightFailed, info.version) === 1 ? info.overnightFailed : ''
+  // macOS: an install that did not land and was tried again at start, without
+  // success. The main process names it only while this app still runs the
+  // version it left.
+  const installRetryFailed = isDesktop && info?.installRetryFailed ? info.installRetryFailed : ''
   // A re-read rejected over cached info: the rows shown are the last ones read.
   const infoRefreshFailed = info !== undefined && infoQuery.isError
 
@@ -505,7 +523,10 @@ export function AboutPanel() {
   // An install refused because the gateway kept running: the error text ends
   // by pointing at the command that stops it, rendered right under it.
   const refusedStopCommand = cardInstallFailed ? gatewayStopCommand(updateState) : null
-  const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardFailed)
+  // The quit-time install keeps the card: the person sees each real stage until
+  // the app quits, which takes the card with it.
+  const cardInstalling = cardState === 'installing'
+  const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardInstalling || cardFailed)
   const cardBusy = cardState === 'available' || cardState === 'downloading'
   const cardReady = cardState === 'downloaded'
   const showsWindowsInstaller = updateState?.installHandoff === 'windows-installer'
@@ -542,7 +563,7 @@ export function AboutPanel() {
           </span>
         </div>
         <div className="shrink-0">
-          {ctaOwnedByRequest ? null : cardReady ? (
+          {ctaOwnedByRequest || cardInstalling ? null : cardReady ? (
             // Armed: the click is done and nothing restarts by itself, so the
             // control is the plain Restart now (a quit whose install runs).
             updateArmed ? (
@@ -582,6 +603,15 @@ export function AboutPanel() {
               : `${fmtPercent(cardPercent / 100)}${updateState?.bytesPerSecond ? ` · ${formatRate(updateState.bytesPerSecond)}` : ''}`}
           </span>
         </>
+      )}
+      {cardInstalling && (
+        <span className="text-[12px] text-muted flex items-start gap-1.5" data-testid="update-install-stage">
+          <RefreshCw size={13} className="lucide-inline animate-spin shrink-0 mt-0.5" />
+          <span>{installStageLine(updateState?.stage, updateState?.version || '')}</span>
+          {/* One line per step; what happens next sits in the info button
+              (docs/decisions/2026-11-26-the-update-panel-is-one-line-and-one-button-per-step.md). */}
+          {updateState?.reopens && <InfoTip text={i18nT('pages.settings.aboutPanel.install_reopens')} />}
+        </span>
       )}
       {/* askAgent on: the card is the retry surface (Retry / manual link stay
           siblings), and a download holds no user input to lose. */}
@@ -1478,6 +1508,16 @@ export function AboutPanel() {
               message={i18nT('pages.settings.aboutPanel.overnight_update_did_not_come_in', { version: overnightFailed })}
               askAgent
               testId="overnight-update-failed"
+            />
+          )}
+          {installRetryFailed && (
+            <ErrorNotice
+              variant="inline"
+              message={i18nT('components.updateFoundModal.update_apply_failed', {
+                error: i18nT('pages.settings.aboutPanel.install_retry_failed_reason', { version: installRetryFailed }),
+              })}
+              askAgent
+              testId="update-install-retry-failed"
             />
           )}
           {/* Last of the update switches, in every desktop window: the

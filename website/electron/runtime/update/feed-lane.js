@@ -81,6 +81,12 @@ function createFeedLane({
   // process via update:notify-policy-governed (ipc-registrar.js) when the
   // gateway status reports a policy provider governs a bundled install.
   isPolicyGoverned = () => false,
+  // darwin: told {from, to, file} just before Squirrel is handed the update, so
+  // the next start can tell an install that did not land (install-retry.js).
+  onInstallStarting = () => {},
+  // darwin: show the install window while Squirrel stages the update, for a
+  // person who has no dashboard window in front of them. Optional.
+  showInstallWindow = () => {},
 }) {
   let updateReady = false;
   let downloading = false;
@@ -195,6 +201,18 @@ function createFeedLane({
 
   function pendingVersion() {
     return foundVersion || stagedVersion || app.getVersion();
+  }
+
+  /**
+   * One stage of the quit-time install, in the order it runs: `checking` (the
+   * freshness gate), `stopping` (the gateway), `preparing` (the platform
+   * installer has the update; on macOS Squirrel stages it, about 40s for a real
+   * build), `closing` (the installer is quitting the app). `reopens` is whether
+   * the app comes back by itself: always on macOS (Squirrel relaunches after its
+   * swap), elsewhere only for a Restart now.
+   */
+  function emitInstalling(stage) {
+    emit("installing", { version: stagedVersion, stage, reopens: osPlatform === "darwin" || relaunchAfterInstall });
   }
 
   function configureFeed() {
@@ -549,6 +567,7 @@ function createFeedLane({
         // Release first: the installer's own quit follows this event and must
         // not be held.
         releaseStagingHold();
+        emitInstalling("closing");
         if (osPlatform === "darwin") {
           awaitDarwinHandoff(reason, arm);
           return;
@@ -851,7 +870,7 @@ function createFeedLane({
       // Same signal as the manual path, and FIRST: main.js has already begun
       // stopping the gateway, so for the gate's round trip below the dashboard
       // would otherwise read the stoppage as an outage. A refusal quits anyway.
-      emit("installing", { version: stagedVersion });
+      emitInstalling("checking");
       // FRESHNESS GATE, before anything is torn down. This is the path the
       // stale-install bug actually took: "Later" arms this handler, the feed
       // moves on, and the quit that follows installs the superseded build
@@ -891,6 +910,7 @@ function createFeedLane({
       // is it needed for the failure path's sake: that path quits rather than
       // recovering (see reportUpdaterFailure), so there is no gateway to restore.
       log.info("[update] deferred install on quit");
+      emitInstalling("stopping");
       let stillRunning = null;
       // The stop takes seconds, and a second quit during it would find no
       // listener (this one was registered with app.once) and exit before the
@@ -970,6 +990,15 @@ function createFeedLane({
       }
       installing = true;
       deferredInstalling = true;
+      if (osPlatform === "darwin") {
+        try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile }); } catch (err) {
+          log.error("[update] could not record the install for a retry at start", err);
+        }
+      }
+      emitInstalling("preparing");
+      if (osPlatform === "darwin") {
+        try { showInstallWindow(stagedVersion); } catch (err) { log.error("[update] could not open the install window", err); }
+      }
       quitAndInstall();
       forceExitFailsafe("deferred install on quit");
     })();

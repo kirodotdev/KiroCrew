@@ -16573,7 +16573,13 @@
         "armed_why_host": "Nur jemand auf dem Gateway-Host kann dieses Update freigeben. Nach der Freigabe erscheint der Fortschritt hier.",
         "overnight_update": "Über Nacht aktualisieren",
         "overnight_update_description": "Wenn ein Update bereit ist, startet {{productName}} kurz nach Mitternacht in deiner Zeitzone damit neu. Laufende Chats machen dort weiter, wo sie aufgehört haben, und jeder Chat behält seine Einstellungen. Wenn aus, warten Updates, bis du selbst neu startest.",
-        "overnight_update_did_not_come_in": "Version {{version}} wurde über Nacht nicht installiert. Sie wird in der nächsten Nacht erneut versucht oder installiert, wenn du {{productName}} das nächste Mal beendest."
+        "overnight_update_did_not_come_in": "Version {{version}} wurde über Nacht nicht installiert. Sie wird in der nächsten Nacht erneut versucht oder installiert, wenn du {{productName}} das nächste Mal beendest.",
+        "install_stage_checking": "Prüfe, ob {{version}} noch die neueste Version ist.",
+        "install_stage_stopping": "Gateway wird gestoppt.",
+        "install_stage_preparing": "Update wird vorbereitet.",
+        "install_stage_closing": "Wird zum Installieren beendet.",
+        "install_reopens": "{{productName}} wird beendet, installiert das Update und öffnet sich danach von selbst wieder.",
+        "install_retry_failed_reason": "auch der erneute Versuch beim Start wurde nicht fertig. Installiere {{version}} erneut über die Update-Karte."
       },
       "botChannelPanel": {
         "allowed_user_ids": "Erlaubte Benutzer-IDs",
