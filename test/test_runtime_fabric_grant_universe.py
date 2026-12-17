@@ -7,6 +7,8 @@ and be refused it at ``tools/call``. Off, the universe is main's.
 
 from __future__ import annotations
 
+import pytest
+
 from kiro_crew.apps.manifest import AppManifest, Permissions
 from kiro_crew.apps.permissions import managed_tools_to_exclude
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -43,5 +45,53 @@ def test_on_a_manifest_that_names_the_grant_keeps_it(runtime_fabric_on):
     assert GRANT not in managed_tools_to_exclude(manifest)
 
 
-def test_the_universe_holds_the_grant_only_when_the_fabric_is_on():
-    assert (GRANT in _app_policy().excluded) is runtime_fabric_on()
+def _main_universe(server: str) -> list[str] | None:
+    """Main's answer: each name of the module's ``_tool_definitions()``, in order."""
+    import importlib
+
+    from kiro_crew.mcp_discovery import _MANAGED_SERVER_TOOL_MODULES
+
+    module = importlib.import_module(_MANAGED_SERVER_TOOL_MODULES[server])
+    definitions = getattr(module, "_tool_definitions", None)
+    if not callable(definitions):
+        return None
+    return [t["name"] for t in definitions() if isinstance(t, dict) and t.get("name")]
+
+
+def test_off_the_universe_is_mains_and_reads_no_live_listing(monkeypatch):
+    from kiro_crew import mcp_discovery
+    from kiro_crew import mcp_discovery_managed as managed
+    from kiro_crew.mcp_discovery import _MANAGED_SERVER_TOOL_MODULES
+
+    if runtime_fabric_on():
+        pytest.skip("the whole run is forced on; the off claim is read in the default run")
+    reads: list[str] = []
+
+    def spy(name: str):
+        reads.append(name)
+        return []
+
+    monkeypatch.setattr(mcp_discovery, "_managed_tools_in_process", spy)
+    checked = 0
+    for server in _MANAGED_SERVER_TOOL_MODULES:
+        expected = _main_universe(server)
+        if expected is None:
+            continue
+        assert managed.managed_tool_names_for_policy(server) == expected
+        checked += 1
+    assert checked and reads == []
+    assert GRANT not in _app_policy().excluded
+
+
+def test_on_the_universe_adds_only_the_live_listings_extra_names(runtime_fabric_on):
+    from kiro_crew import mcp_discovery_managed as managed
+
+    names = managed.managed_tool_names_for_policy("kirocrew-dashboard")
+    assert names is not None and names.count(GRANT) == 1
+    assert names[:-1] == _main_universe("kirocrew-dashboard")
+    from kiro_crew.mcp_discovery import _MANAGED_SERVER_TOOL_MODULES
+
+    for server in _MANAGED_SERVER_TOOL_MODULES:
+        expected = _main_universe(server)
+        if expected is not None and server != "kirocrew-dashboard":
+            assert managed.managed_tool_names_for_policy(server) == expected
