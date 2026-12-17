@@ -15,7 +15,7 @@ superseded-by: []
 # RFC: Defer MCP tools on KAS for an agent whose spec grants no Tool Search loader
 
 **Status:** accepted 2026-12-17 by maintainer bolichen97 in
-[the sign-off on #PRNUM](https://github.com/kirodotdev/KiroCrew/pull/PRNUM). Maintainer
+[the sign-off on #54870](https://github.com/kirodotdev/KiroCrew/pull/54870). Maintainer
 buluoray answered the open questions on 2026-12-09 (section 8). Nothing is built, and this document changes no code. It
 answers [#49320](https://github.com/kirodotdev/KiroCrew/issues/49320). Crew claims
 were checked at `origin/main` `41fc0c77648`; citations name a file and a symbol.
