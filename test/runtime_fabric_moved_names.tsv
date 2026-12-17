@@ -1,8 +1,4 @@
 # old_module	name	new_home (module:name, or a module; - for import-dropped)	kind (moved, renamed, import-dropped)
-acp.runtime_session_create	SessionFrameQueue	acp.session_frame_queue:SessionFrameQueue	moved
-acp.runtime_session_create	AgentTurnQueue	acp.session_handle_agent_turns:AgentTurnQueue	moved
-acp.runtime_session_load	SessionFrameQueue	acp.session_frame_queue:SessionFrameQueue	moved
-acp.runtime_session_load	AgentTurnQueue	acp.session_handle_agent_turns:AgentTurnQueue	moved
 acp.session_handle_permissions	kas_requesting_subagent	acp.session_handle_native_children:kas_requesting_subagent	moved
 acp.session_provider	kas_mcp_apps	acp:kas_mcp_apps	moved
 acp.session_provider	AcpModelUnavailable	acp.client:AcpModelUnavailable	moved
