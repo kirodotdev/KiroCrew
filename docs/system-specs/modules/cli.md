@@ -2175,7 +2175,13 @@ start on …` line when the home is not the default `~/.kiro/crew`, sits on a lo
 volume, and its folder is owned by neither this account nor the local
 Administrators group or its owner cannot be read
 (`data_home_owner.foreign_owner_refusal`); a FAT/exFAT volume (owner `Everyone`,
-no DACL) or a network share starts as before.
+no DACL) or a network share starts as before. The files inside are not refused:
+on the same homes the after-ready warning (`warn_if_data_home_not_owned`) logs
+one WARNING per trust-root entry (`data_home_owner.foreign_trust_roots`, the
+entries `repair_trust_root_acls` judges) owned by neither this account nor SYSTEM,
+Administrators or TrustedInstaller, or whose owner cannot be read, with the same
+"move your data" advice, and `kirocrew doctor`'s Windows owner row adds a
+non-fatal `⚠️` line naming each one.
 
 `maybe_reexec` reads the live-target pointer (`config_dir() / "live_target.json"`)
 and, when it names a different checkout, `os.execve`s into that checkout's own

@@ -7494,8 +7494,18 @@ traversable. The policy is every file under the data home `0600` and every direc
   component below the home, so a symlinked directory planted there is left alone instead
   of redirecting a create or a `chmod` elsewhere.
 - **The root.** `ensure_data_home()` makes the data home itself `0700` in every CLI
-  prologue, and `config_dir()` creates it `0700`. For the default home a missing
-  `~/.kiro` is created `0700` as well (`mkdirs_owner_only`), because the agents,
+  prologue, and `config_dir()` creates it `0700`. On Windows the owner-only DACL it
+  applies reaches only what is created inside from then on, so once that write holds
+  it runs `data_home_owner.repair_trust_root_acls`: each regular file named in
+  `sandbox_leaves._CREW_READONLY_LEAVES` that sits directly in the home, plus
+  `profiles\` and the files in it (links left alone, no other folder walked), that
+  this account's SID owns and whose DACL allows anyone but Owner Rights and that SID
+  (inherited or explicit, a NULL DACL, or an entry type it cannot read) gets
+  `restrict_to_owner` (`restrict_dir_to_owner` for the folder). An entry whose only
+  grants are those two, inherited from the locked folder, is not written, so a
+  start with nothing to repair makes no DACL write. An entry another principal
+  owns, or whose descriptor cannot be read, is left as it is. For the default home
+  a missing `~/.kiro` is created `0700` as well (`mkdirs_owner_only`), because the agents,
   settings and steering folders made in it later hold what kiro-cli runs; an existing
   `~/.kiro` keeps its mode, and a `KIROCREW_HOME` override's missing parents keep the
   umask default.

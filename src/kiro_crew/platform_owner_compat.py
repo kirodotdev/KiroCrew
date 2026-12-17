@@ -559,7 +559,8 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     grants *Bypass Traverse Checking* to Everyone by default, so a permissive
     pre-existing file stays reachable through a tightened parent. Repairing an
     existing install needs a per-file pass over the known names; this helper is
-    the guarantee for new files, not a retrofit.
+    the guarantee for new files, not a retrofit. ``ensure_data_home`` runs that
+    pass for the data home's trust-root files (``data_home_owner``).
 
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.
