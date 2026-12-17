@@ -12631,6 +12631,7 @@
       "open_activity_panel": "Etkinlik panelini aç",
       "open_chat_page": "Sohbet sayfasını aç",
       "open_file": "{{path}} dosyasını aç",
+      "play_attachment": "{{name}} oynat",
       "open_folder": "{{path}} klasörünü aç",
       "open_older_sessions": "Eski Oturumları aç",
       "pop_out_session_to_its_own_window": "Oturumu kendi penceresine çıkar",

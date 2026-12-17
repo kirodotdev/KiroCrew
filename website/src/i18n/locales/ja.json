@@ -11561,6 +11561,7 @@
       "no_tools": "ツールなし",
       "open_activity_panel": "アクティビティパネルを開く",
       "open_file": "ファイル {{path}} を開く",
+      "play_attachment": "{{name}} を再生",
       "attached_file_inert": "添付ファイル（ここでは開けません）: {{path}}",
       "open_folder": "フォルダー {{path}} を開く",
       "pop_out_session_to_its_own_window": "セッションを別ウィンドウに切り離す",

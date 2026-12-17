@@ -12087,6 +12087,7 @@
       "no_tools": "Sin herramientas",
       "open_activity_panel": "Abrir el panel de actividad",
       "open_file": "Abrir el archivo {{path}}",
+      "play_attachment": "Reproducir {{name}}",
       "attached_file_inert": "Archivo adjunto (no se puede abrir aquí): {{path}}",
       "open_folder": "Abrir la carpeta {{path}}",
       "pop_out_session_to_its_own_window": "Abrir la sesión en su propia ventana",
