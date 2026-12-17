@@ -129,7 +129,7 @@ def test_unset_environment_removes_the_baked_home(run, monkeypatch, unset) -> No
         monkeypatch,
         {
             "Id": ID,
-            "Environment": _env(f"KIROCREW_HOME={run.caller}", "HOME=/home/unit"),
+            "Environment": _env(f"KIROCREW_HOME={run.caller}", "HOME=/srv/unit"),
             "UnsetEnvironment": [unset.format(home=run.caller)],
         },
     )
