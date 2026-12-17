@@ -1781,6 +1781,10 @@ Two checks on the package text ride the reply whatever the page run did;
 neither refuses the save. `shape_warnings` names arrays, objects and timestamps
 bound to text cells and explains that visible unformatted cells show raw values.
 A script-only field can subscribe without a text binding or hidden sink.
+It also names each hand-written field whose name holds a word a fold records
+(`dashboard_page_checks.fold_shadow_warnings`: `prs`, `workers`, `milestones`,
+`waiting`, ... in `_FOLD_WORDS`) and the fold and path to bind instead, since a
+hand-written field changes only in a turn; a name heuristic, so it only warns.
 
 `theme_warnings` uses CSS-text heuristics to locate possible unpaired colours,
 not to assert a measured contrast failure. The existing checks examine fixed

@@ -154,6 +154,63 @@ def shape_warnings(package: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: One line of a save reply's ``shape_warnings`` for a hand-written field whose name
+#: says it holds a fact a fold already records.
+FOLD_SHADOW_WARNING: Final[str] = (
+    "{field} is written with dashboard_write, so it changes only when you take a turn "
+    "and goes stale between turns. If it shows {what}, bind "
+    '{{"fold": "{fold}", "path": "{path}"}} instead: that field updates by itself. '
+    "Outside data such as CI or tickets belongs in custom.latest.<type>, written by "
+    "a script cron bound to you."
+)
+
+#: A word in a field name -> (what it likely shows, fold, path) a fold already records.
+#: shortcut: a name heuristic; it can miss a field or name one that is a real
+#: verdict, which is why it only warns. Upgrade to a source hint in the model if a
+#: page needs to silence it.
+_FOLD_WORDS: Final[dict[str, tuple[str, str, str]]] = {
+    "worker": ("worker sessions", "workers", "items"),
+    "workers": ("worker sessions", "workers", "items"),
+    "work": ("work items", "work", "items"),
+    "items": ("work items", "work", "items"),
+    "tasks": ("work items", "work", "items"),
+    "pr": ("work items and their pull requests", "work", "items"),
+    "prs": ("work items and their pull requests", "work", "items"),
+    "reports": ("work items and their reports", "work", "items"),
+    "workstreams": ("workstreams", "workstreams", "items"),
+    "goals": ("goals", "goal", "goals"),
+    "milestones": ("milestones", "goal", "milestones"),
+    "krs": ("key results", "goal", "milestones"),
+    "waiting": ("things waiting on the person", "waiting", "items"),
+    "approvals": ("approvals waiting", "approvals", "pending_requests"),
+}
+
+_FIELD_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+
+
+def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
+    """One line per hand-written field whose name matches a fact a fold records.
+
+    A page whose PR or work-item list is a ``dashboard_write`` field is current only
+    right after a turn; the same fact bound to its fold updates with no turn. The name
+    is split into words (``open_prs``, ``openPrs``) and the first word in
+    :data:`_FOLD_WORDS` names the fold.
+    """
+    types = ((package.get("model") or {}).get("types")) or {}
+    out: list[str] = []
+    for name in sorted(types):
+        spec = types[name]
+        source = spec.get("source") if isinstance(spec, Mapping) else None
+        if isinstance(source, Mapping) and source.get("fold") and not source.get("agentic"):
+            continue
+        words = [w.lower() for w in _FIELD_NAME_WORDS.findall(str(name))]
+        hit = next((_FOLD_WORDS[w] for w in words if w in _FOLD_WORDS), None)
+        if hit is not None:
+            what, fold, path = hit
+            out.append(FOLD_SHADOW_WARNING.format(field=name, what=what, fold=fold, path=path))
+    return out
+
+
 #: A colour written as a value rather than read from a variable.
 _FIXED_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(")
 _COLOUR_DECL = re.compile(r"(?<![-\w])(color|background(?:-color)?)\s*:\s*([^;}]+)")

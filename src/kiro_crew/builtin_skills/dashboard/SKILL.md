@@ -226,7 +226,12 @@ and approval surfaces; a drawn control carries no approval authority.
 ## 4. Choose evidence before drawing it
 
 The page presents recorded facts rather than becoming a second status store.
-Fold-backed fields update by themselves. Choose evidence that explains this
+Fold-backed fields update by themselves; a `dashboard_write` field changes only
+when you take a turn, so it goes stale between turns. Bind work items, their
+PRs and reports, workers, goals, milestones and waiting items to their folds,
+never to a field you write; the save's `shape_warnings` names a hand-written
+field whose name says it holds one of them. Outside data (CI, tickets) comes
+from a script cron bound to you (`custom`, below). Choose evidence that explains this
 project, including relevant goals and milestones when they reveal progress;
 repeating the Profile form is different from drawing a useful project view.
 
