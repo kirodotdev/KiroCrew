@@ -114,15 +114,17 @@ async function nodeToBlob(node: HTMLElement): Promise<Blob> {
 /** One mount point for the whole Wrapped flow: the story overlay and the share
  *  sheet, opened from anywhere through `openWrapped()`. */
 export default function WrappedHost() {
-  const totalsQuery = useQuery(wrappedQuery)
+  const [storyOn, setStoryOn] = useState(false)
+  const [sheet, setSheet] = useState<SheetState | null>(null)
+  // The year's totals are read only while Wrapped is open: the host is mounted
+  // on every page, and a closed overlay needs nothing.
+  const totalsQuery = useQuery({ ...wrappedQuery, enabled: storyOn || sheet != null })
   const data = totalsQuery.data
   // A failed refresh keeps the cached totals; the overlays say so instead of
   // showing and exporting them as current.
   const totals: ReadState = { error: totalsQuery.isError ? totalsQuery.error : null, retry: () => { void totalsQuery.refetch() } }
   const { state: shareState, error: shareError } = useSharePolicy()
   const shareEnabled = shareState === 'allowed'
-  const [storyOn, setStoryOn] = useState(false)
-  const [sheet, setSheet] = useState<SheetState | null>(null)
   const billing = useCreditsFlag(storyOn || sheet != null)
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -473,8 +475,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
 /** The one-time banner. It shows until the person opens or closes it. */
 export function WrappedBanner() {
   const { t } = useTranslation()
-  const { data } = useQuery(wrappedQuery)
   const [hidden, setHidden] = useState(bannerSeen())
+  // A banner already seen asks for no totals.
+  const { data } = useQuery({ ...wrappedQuery, enabled: !hidden })
   useEffect(() => {
     const hide = () => setHidden(true)
     window.addEventListener(OPEN_EVENT, hide)
