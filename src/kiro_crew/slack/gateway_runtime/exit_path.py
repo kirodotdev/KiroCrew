@@ -590,17 +590,15 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             cleanup_orphaned_sessions(narrow_with_leaders=False)
         except Exception:
             pass  # force exit must never be blocked by bookkeeping
-        # os._exit skips atexit, so the member event log's own drain hook never
-        # runs. Bounded inside the module: a wedged disk delays this exit,
-        # never holds it.
-        try:
-            from kiro_crew import eventlog_hooks
+        # os._exit skips atexit, so the writes still queued in memory -- the
+        # session's log, trace spans, the member event log -- would die with the
+        # process: drained as the graceful exit drains them, each bounded so a
+        # wedged disk delays this exit, never holds it. Never raises.
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
 
-            eventlog_hooks.drain_for_shutdown()
-        except Exception:
-            pass  # force exit must never be blocked by bookkeeping
-        # Again, for whatever the gateway audited while the sweep and the
-        # event-log drain ran (the graceful teardown is still going on the
+        drain_queued_writes_blocking()
+        # Again, for whatever the gateway audited while the sweep and those
+        # drains ran (the graceful teardown is still going on the
         # loop). A no-op when nothing is queued. SEL BEFORE the gateway.log
         # tail, the order the graceful exit uses: draining gateway.log stops
         # its listener, and a SEL write failure would then log its "dropped N
@@ -1001,9 +999,10 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # The second-signal force exit's backstop: the process ends this long after the
 # second signal whatever the ``kc-force-exit`` thread is doing. Past the sum of
 # that thread's own bounds -- two SEL flushes (``_HARD_EXIT_FLUSH_TIMEOUT_SECS``,
-# 3 s each), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``, 5 s) and the
-# gateway.log drain (2 s) -- with room for the orphan sweep, which has no bound
-# of its own, so it only ever cuts a step that has overrun.
-_FORCE_EXIT_DEADLINE_SECS = 20.0
+# 3 s each), the session log's drain (about 7 s), the trace span flush
+# (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
+# 5 s) and the gateway.log drain (2 s) -- with room for the orphan sweep, which has
+# no bound of its own, so it only ever cuts a step that has overrun.
+_FORCE_EXIT_DEADLINE_SECS = 30.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.
 _CTRL_C_MARK_WAIT_SECS = 5.0

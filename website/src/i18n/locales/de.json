@@ -8324,6 +8324,7 @@
       "default_colour": "Standardfarbe",
       "delete": "Löschen",
       "delete_connector": "Verbindung löschen",
+      "delete_stroke": "Strich löschen",
       "dismiss": "Schließen",
       "edge_white": "Weiß (Standard)",
       "shadow": "Schatten",
@@ -8433,6 +8434,7 @@
       "tool_diamond": "Raute",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Hand",
+      "tool_pen": "Stift",
       "tool_rect": "Rechteck",
       "tool_section": "Abschnitt",
       "tool_select": "Auswählen",
@@ -11941,7 +11943,11 @@
       "fork_point_forked_into": "Verzweigt nach",
       "fork_point_continued_in": "Spätere Nachrichten verzweigt nach",
       "fork_point_show_all": "Alle anzeigen",
-      "fork_point_open": "{{name}} öffnen"
+      "fork_point_open": "{{name}} öffnen",
+      "external_prefill_body": "Dieser Prompt wurde über einen externen Link vorausgefüllt. Bitte bestätige, dass du den Inhalt geprüft hast, bevor du ihn absendest.",
+      "external_prefill_close": "Schließen",
+      "external_prefill_submit": "Absenden",
+      "external_prefill_title": "Prompt prüfen"
     },
     "chatSidebar": {
       "sessions_settings": "Sitzungseinstellungen…",

@@ -8485,6 +8485,7 @@
       "default_colour": "Couleur par défaut",
       "delete": "Supprimer",
       "delete_connector": "Supprimer le connecteur",
+      "delete_stroke": "Supprimer le tracé",
       "dismiss": "Ignorer",
       "edge_white": "Blanc (par défaut)",
       "shadow": "Ombre",
@@ -8594,6 +8595,7 @@
       "tool_diamond": "Losange",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Main",
+      "tool_pen": "Stylo",
       "tool_rect": "Rectangle",
       "tool_section": "Section",
       "tool_select": "Sélection",
@@ -12206,7 +12208,11 @@
       "fork_point_forked_into": "Dérivé vers",
       "fork_point_continued_in": "Messages suivants dérivés vers",
       "fork_point_show_all": "Tout afficher",
-      "fork_point_open": "Ouvrir {{name}}"
+      "fork_point_open": "Ouvrir {{name}}",
+      "external_prefill_body": "Ce prompt a été prérempli à partir d'un lien externe. Confirme que tu as vérifié son contenu avant de l'envoyer.",
+      "external_prefill_close": "Fermer",
+      "external_prefill_submit": "Envoyer",
+      "external_prefill_title": "Vérifie ce prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Paramètres de session…",

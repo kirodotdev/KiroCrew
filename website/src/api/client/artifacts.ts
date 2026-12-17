@@ -74,7 +74,15 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
       if (filters?.chatFolder) params.set('chat_folder', filters.chatFolder)
       if (filters?.pinned !== undefined) params.set('pinned', filters.pinned ? '1' : '0')
       const s = params.toString()
-      return get(`/api/artifacts${s ? `?${s}` : ''}`).then(j)
+      // With the Crew API data preview on, read through the Crew API Owner route; it
+      // serves the same handler as `GET /api/artifacts`, with the same query, so the
+      // body is the same. A Shared Crew teammate is refused `owner_only` there and the
+      // read falls back to the `/api` route. Off: `/api` only.
+      const legacy = () => get(`/api/artifacts${s ? `?${s}` : ''}`)
+      if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return legacy().then(j)
+      return fetch(`/v1/crew/owner/artifacts${s ? `?${s}` : ''}`)
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? legacy() : r))
+        .then(j)
     },
     artifact: (slug: string) => get(`/api/artifacts/${encodeURIComponent(slug)}`).then(j),
     artifactVersion: (slug: string, version: number) =>
@@ -267,8 +275,16 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     // Artifact comments (durable, local per-slug store)
     // include_app_comments: this client labels a comment an app wrote (from_app)
     // and never submits it to a chat; without the flag the gateway leaves them out.
-    artifactComments: (slug: string) =>
-      get(`/api/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`).then(j),
+    // With the Crew API data preview on, read through the Crew API Owner route, which
+    // serves the same handler (and the same fetch-on-view) as the `/api` route below,
+    // falling back to it on `owner_only` (a Shared Crew teammate). Off: `/api` only.
+    artifactComments: (slug: string) => {
+      const legacy = () => get(`/api/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`)
+      if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return legacy().then(j)
+      return fetch(`/v1/crew/owner/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`)
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? legacy() : r))
+        .then(j)
+    },
     postArtifactComment: (slug: string, body: { text: string; scope?: string; anchor?: object; is_agent?: boolean; author?: string }) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/comments`, body).then(j),
     replyArtifactComment: (slug: string, commentId: string, body: { text: string; is_agent?: boolean; author?: string }) =>

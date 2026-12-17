@@ -8646,6 +8646,7 @@
       "default_colour": "Цвет по умолчанию",
       "delete": "Удалить",
       "delete_connector": "Удалить соединитель",
+      "delete_stroke": "Удалить штрих",
       "dismiss": "Скрыть",
       "edge_white": "Белый (по умолчанию)",
       "shadow": "Тень",
@@ -8755,6 +8756,7 @@
       "tool_diamond": "Ромб",
       "tool_ellipse": "Эллипс",
       "tool_hand": "Рука",
+      "tool_pen": "Перо",
       "tool_rect": "Прямоугольник",
       "tool_section": "Раздел",
       "tool_select": "Выделение",
@@ -12471,7 +12473,11 @@
       "fork_point_forked_into": "Ответвлено в",
       "fork_point_continued_in": "Дальнейшие сообщения ответвлены в",
       "fork_point_show_all": "Показать все",
-      "fork_point_open": "Открыть {{name}}"
+      "fork_point_open": "Открыть {{name}}",
+      "external_prefill_body": "Этот промпт был подставлен по внешней ссылке. Подтверди, что ты проверил его содержимое, прежде чем отправлять.",
+      "external_prefill_close": "Закрыть",
+      "external_prefill_submit": "Отправить",
+      "external_prefill_title": "Проверь этот промпт"
     },
     "chatSidebar": {
       "sessions_settings": "Настройки сессий…",

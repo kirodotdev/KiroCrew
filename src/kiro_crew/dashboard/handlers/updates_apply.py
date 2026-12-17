@@ -360,6 +360,14 @@ async def _restart_gateway(
         # image itself, and the sessions closed above do not come back. Exit on
         # that rather than fall through to ``return True``, which reports a
         # restart that did not happen from a process that cannot serve.
+        # The gateway.log lines still queued, this restart's own steps among them,
+        # would die with the image too. Written without stopping the log listener,
+        # which a failed exec's exit below still logs through. Looked up, not
+        # imported: the update may have removed the install tree this image
+        # imports from, and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with nothing left between the mark and the exec.
         from kiro_crew.dashboard import crash_dump_store

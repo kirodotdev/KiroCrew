@@ -8485,6 +8485,7 @@
       "default_colour": "Cor padrão",
       "delete": "Excluir",
       "delete_connector": "Excluir conector",
+      "delete_stroke": "Excluir traço",
       "dismiss": "Dispensar",
       "edge_white": "Branco (padrão)",
       "shadow": "Sombra",
@@ -8594,6 +8595,7 @@
       "tool_diamond": "Losango",
       "tool_ellipse": "Elipse",
       "tool_hand": "Mão",
+      "tool_pen": "Caneta",
       "tool_rect": "Retângulo",
       "tool_section": "Seção",
       "tool_select": "Selecionar",
@@ -12206,7 +12208,11 @@
       "fork_point_forked_into": "Bifurcado em",
       "fork_point_continued_in": "Mensagens posteriores bifurcadas em",
       "fork_point_show_all": "Mostrar tudo",
-      "fork_point_open": "Abrir {{name}}"
+      "fork_point_open": "Abrir {{name}}",
+      "external_prefill_body": "Este prompt foi preenchido a partir de um link externo. Confirme que você revisou o conteúdo antes de enviar.",
+      "external_prefill_close": "Fechar",
+      "external_prefill_submit": "Enviar",
+      "external_prefill_title": "Revise este prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Configurações da sessão…",

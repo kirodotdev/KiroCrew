@@ -1085,6 +1085,24 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 
 Type: `pending`, `allowed`, `denied`, `expired`.
 
+## OwnerArtifactComments
+
+An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `comments` | array of object | yes |  |
+| `remote_sync_error` | string or null | yes | Why the provider's comments could not be fetched, or null. |
+
+## OwnerArtifactList
+
+The artifact library as the dashboard reads it (GET /api/artifacts).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `artifacts` | array of object | yes | One record per artifact, with the fields the store keeps for it. |
+| `output_cap` | integer | yes | How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted. |
+
 ## OwnerArtifactVersions
 
 The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
