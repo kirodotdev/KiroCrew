@@ -50,6 +50,7 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
     ("entry", "says"),
     [
         ({"type": "c i", "every_min": 10, "script": SCRIPT}, "custom record type"),
+        ({"type": "app__ci", "every_min": 10, "script": SCRIPT}, "reserved for app records"),
         ({"type": "ci", "every_min": 1, "script": SCRIPT}, "every_min"),
         ({"type": "ci", "every_min": True, "script": SCRIPT}, "every_min"),
         ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),

@@ -93,6 +93,9 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
                 "ctx.crew_log_append(type, ...) takes",
             )
         assert isinstance(type_name, str)  # custom_type_name_ok holds only for a str
+        if "__" in type_name:
+            # The record door refuses it too: '__' spells an installed app's key.
+            raise _refuse(f"{path}.type", "must not contain '__', reserved for app records")
         # Compared without case: the script files are named by type, and a
         # case-insensitive disk would give two such types one file.
         if type_name.lower() in {name.lower() for name in out}:
