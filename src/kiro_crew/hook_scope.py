@@ -18,7 +18,9 @@ script, the agent's words or a tool call's arguments. Every event path asks
   project of the chat it was started from.
 
 Fail direction: when the caller cannot be named, a scoped hook does NOT fire; the
-miss is logged once.
+miss is logged once. Withholding auto-approval goes the other way: a lookup that
+fails counts every scoped hook (:func:`gating_scope_of`), so a call a scoped
+PreToolUse hook might cover asks instead of skipping that hook.
 
 shortcut: a folder hook does not fire when a chat whose project is elsewhere
 touches files in that folder. To guard a folder from every chat, scope the hook to
@@ -129,8 +131,9 @@ def _inside(project: str, folder: str) -> bool:
     return project == root or project.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _member_id_for(session_key: str) -> str:
-    """The ``member_id`` of the bot *session_key* belongs to, or ``""``."""
+def _member_id_for(session_key: str) -> str | None:
+    """The ``member_id`` of the bot *session_key* belongs to, ``""``, or ``None`` when
+    the lookup failed."""
     if not session_key:
         return ""
     try:
@@ -148,7 +151,7 @@ def _member_id_for(session_key: str) -> str:
         return member_id or _execution_member_id(cfg, session_key)
     except Exception:  # noqa: BLE001 - an unnamed caller is a miss, never a fire
         logger.debug("hook scope: bot lookup for %s failed", session_key, exc_info=True)
-        return ""
+        return None
 
 
 def _execution_member_id(cfg: Any, session_key: str) -> str:
@@ -172,7 +175,8 @@ def _execution_member_id(cfg: Any, session_key: str) -> str:
     return str(member_id)
 
 
-def _project_for(session_key: str) -> str:
+def _project_for(session_key: str) -> str | None:
+    """The project of *session_key*, ``""``, or ``None`` when the lookup failed."""
     resolver = _project_resolver
     if resolver is None or not session_key:
         return ""
@@ -180,7 +184,7 @@ def _project_for(session_key: str) -> str:
         return str(resolver(session_key) or "")
     except Exception:  # noqa: BLE001 - no project is a miss, never a fire
         logger.debug("hook scope: project lookup for %s failed", session_key, exc_info=True)
-        return ""
+        return None
 
 
 def start_folder(session_key: str) -> str | None:
@@ -226,29 +230,55 @@ def scope_key(
     return str(parent_session_key or "")
 
 
+def _scope_lookup(session_key: str) -> tuple[str, str, bool]:
+    """``(member_id, project, known)``; *known* is False when a lookup failed."""
+    if not session_key:
+        return "", "", True
+    found = _project_for(session_key)
+    known = found is not None
+    try:
+        project = normalize_folder(found or "")
+    except (OSError, ValueError):
+        project = ""
+    member = _member_id_for(session_key)
+    if member is None:
+        known, member = False, ""
+    if not member:
+        # A task step or a sub-agent with no bot record of its own is its chat's.
+        root = _root_for(session_key)
+        if root is None:
+            known = False
+        elif root != session_key:
+            root_member = _member_id_for(root)
+            if root_member is None:
+                known = False
+            member = root_member or ""
+    return member, project, known
+
+
 def scope_of(session_key: str) -> tuple[str, str]:
     """``(member_id, project)`` for *session_key*: the one fact a scoped hook reads.
 
     Reads the config and the file system (the project comes back resolved), so an
     async caller runs it off the event loop; :func:`in_scope` then reads neither.
+    A failed lookup reads as no bot or no project, so the hook misses.
     """
-    if not session_key:
-        return "", ""
-    project = _project_for(session_key)
-    try:
-        project = normalize_folder(project)
-    except (OSError, ValueError):
-        project = ""
-    member = _member_id_for(session_key)
-    if not member:
-        # A task step or a sub-agent with no bot record of its own is its chat's.
-        root = _root_for(session_key)
-        if root and root != session_key:
-            member = _member_id_for(root)
+    member, project, _known = _scope_lookup(session_key)
     return member, project
 
 
-def _root_for(session_key: str) -> str:
+def gating_scope_of(session_key: str) -> tuple[str, str] | None:
+    """:func:`scope_of` for withholding auto-approval: ``None`` when a lookup failed.
+
+    The caller then counts every scoped hook, as with no session key: a call such a
+    hook might cover asks once rather than being auto-approved past it.
+    """
+    member, project, known = _scope_lookup(session_key)
+    return (member, project) if known else None
+
+
+def _root_for(session_key: str) -> str | None:
+    """The chat *session_key* was started from, ``""``, or ``None`` when the lookup failed."""
     resolver = _root_resolver
     if resolver is None:
         return ""
@@ -256,7 +286,7 @@ def _root_for(session_key: str) -> str:
         return str(resolver(session_key) or "")
     except Exception:  # noqa: BLE001 - no chat found is a miss, never a fire
         logger.debug("hook scope: chat lookup for %s failed", session_key, exc_info=True)
-        return ""
+        return None
 
 
 def in_scope(hook: Any, scope: tuple[str, str], session_key: str = "") -> bool:

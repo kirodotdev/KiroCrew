@@ -309,6 +309,15 @@ export function shortcutsHelpText(): string {
   return shortcutsHelpChords().map(caps => caps.join(sep)).join(` ${i18nT('components.shortcutsModal.or')} `)
 }
 
+/** The chord the shortcuts reference leads with for `id`, as one display
+ *  string, or `''` when the id is unbound. In a browser host a browser-reserved
+ *  chord yields its alias, which is the one that works there. */
+export function primaryChordText(id: string): string {
+  const def = resolveShortcutDef(id)
+  if (!def) return ''
+  return displayChords(def).primary.join(IS_MAC ? '' : ' + ')
+}
+
 /**
  * Catalog KEY for each panel-toggle's display label. Kept beside the shortcut
  * display surfaces (not in the pure `panelToggleShortcuts` lib, which carries no

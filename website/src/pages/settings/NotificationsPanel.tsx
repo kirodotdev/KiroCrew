@@ -21,6 +21,7 @@ import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
+import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
 import { saveQuietWorkerChats, useQuietWorkerChats } from '../../hooks/quietWorkerChats'
 import { loadBannerEnabled, saveBannerEnabled } from '../../hooks/notificationBanner'
@@ -228,6 +229,9 @@ const CHANNEL_LABELS: Record<string, () => string> = {
   // The bare id is "relay", which names the transport; this channel carries only
   // the note that a team Crew can now be opened, so it is named for that list.
   'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
+  // The bare id is "crew_api", the API's name; this channel carries the notes apps
+  // connected through it send, so it is named for those apps.
+  'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
 }
 
 /** Catalog KEY for each system channel's "when does this fire?" tip, one entry
@@ -255,6 +259,7 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.turn': 'pages.settings.notificationsPanel.channel_tip_turn',
   'system.memory': 'pages.settings.notificationsPanel.channel_tip_memory',
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
+  'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
 }
 
 /** Human label for a channel within its group (drop the source prefix apps
@@ -396,15 +401,18 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
                     </div>
                   </>
                 )}
-                <DeliverToControl
-                  channel={c.channel}
-                  name={channelLabel(c)}
-                  deliverTo={c.settings.deliver_to}
-                  floor={c.settings.deliver_min_priority}
-                  deliverable={bridgeTransports}
-                  saving={routeSaving.has(c.channel)}
-                  patch={patch}
-                />
+                {/* Bell only (backend BELL_ONLY_CHANNELS): the bridge posts none of its notes. */}
+                {c.channel !== CREW_API_CHANNEL && (
+                  <DeliverToControl
+                    channel={c.channel}
+                    name={channelLabel(c)}
+                    deliverTo={c.settings.deliver_to}
+                    floor={c.settings.deliver_min_priority}
+                    deliverable={bridgeTransports}
+                    saving={routeSaving.has(c.channel)}
+                    patch={patch}
+                  />
+                )}
               </div>
             )
           })}

@@ -118,6 +118,21 @@ describe('ChatInput lifts above the on-screen keyboard', () => {
     await waitFor(() => expect(lift()).toBe(''))
   })
 
+  it('removes the extra padding when the layout shrinks after the visual viewport, without losing focus', async () => {
+    renderWithProviders(<Host />)
+    layOut(659)
+    focusComposer()
+    const field = document.activeElement
+    openKeyboard(394, 0)
+    await waitFor(() => expect(lift()).toBe('calc(0.25rem + 265px)'))
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    layOut(394)
+    act(() => window.dispatchEvent(new Event('resize')))
+    await waitFor(() => expect(lift()).toBe(''))
+    expect(composer().style.getPropertyValue('--glass-shelf-lift')).toBe('')
+    expect(document.activeElement).toBe(field)
+  })
+
   it('lifts only past a docked terminal below it, and holds the lift on re-measure', async () => {
     renderWithProviders(<Host />)
     layOut(LAYOUT_HEIGHT - 300)

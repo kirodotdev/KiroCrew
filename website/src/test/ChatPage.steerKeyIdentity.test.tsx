@@ -90,6 +90,14 @@ vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAg
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
 vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: false, transcribing: false, toggle: vi.fn() }), voiceInputSupported: false }))
 
+// The app document is stashed to a /sandbox-doc/ URL before its frame mounts;
+// here the URL lands at once (McpAppFrame.sandboxDoc.test.tsx covers the mint).
+vi.mock('../hooks/useSandboxDoc', () => ({
+  useSandboxDoc: (srcdoc: string | null) => ({
+    url: srcdoc ? '/sandbox-doc/d1/t1' : null, failed: false, pending: false, stalled: false, retry: () => {},
+  }),
+}))
+
 const apiMocks: Record<string, ReturnType<typeof vi.fn>> = {}
 vi.mock('../api/client', () => ({
   api: new Proxy({}, {

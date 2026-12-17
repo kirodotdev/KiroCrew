@@ -70,9 +70,11 @@ _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
     # WORKERS_TEXT_LIMIT -- serializes to 2,034 bytes; a one-unit fixture can only
     # drive the crewmate's own creates, so the figure is set from that widest row
     "workers": 2_100,
-    # one worker's row: the same widest row ``workers`` is measured from, and the
-    # parent slot it was opened under at TEXT_LIMIT
-    "worker": 2_400,
+    # one worker's row with every text cell at its clamp in 4-byte characters -- slot
+    # and stop reason at TEXT_LIMIT, task, agent, last line, the unfinished line a later
+    # part of its reply joins, report and close reason at WORKERS_TEXT_LIMIT -- is
+    # 7,657 bytes; the cell's header row covers the parent slot it was opened under
+    "worker": 7_700,
 }
 
 #: Default ceiling on the bytes EVERY warm slot cell may hold together, across every

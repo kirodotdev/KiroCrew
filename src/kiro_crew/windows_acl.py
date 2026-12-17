@@ -100,11 +100,13 @@ __all__ = [
     "Writer",
     "apply_carried_dacl",
     "apply_owner_only",
+    "dacl_grants_only",
     "owner_only_dacl_matches",
     "owner_only_dacl_matches_parsed",
     "describe",
     "owner_is_trusted_allocator",
     "read_carried_dacl",
+    "read_owner_and_dacl",
     "volume_is_local",
     "volume_is_remote",
 ]
@@ -784,30 +786,92 @@ def _owner_only_dacl_matches(
             descriptor, C.byref(control), C.byref(revision)
         ):
             return False
-        parsed: list[tuple[int, int, int, str]] = []
-        for index in range(int(dacl.contents.AceCount)):
-            ace_pointer = C.c_void_p()
-            if not advapi32.GetAce(dacl, index, C.byref(ace_pointer)):
-                return False
-            ace = C.cast(ace_pointer, C.POINTER(_ACCESS_ACE)).contents
-            base = ace_pointer.value
-            if base is None:  # pragma: no cover - GetAce contract
-                return False
-            sid_pointer = C.c_void_p(base + _ACCESS_ACE.SidStart.offset)
-            parsed.append(
-                (
-                    int(ace.Header.AceType),
-                    int(ace.Header.AceFlags),
-                    int(ace.Mask),
-                    _sid_to_string(advapi32, kernel32, sid_pointer),
-                )
-            )
+        parsed = _dacl_entries(advapi32, kernel32, dacl)
+        if parsed is None:
+            return False
         return owner_only_dacl_matches_parsed(
             control=int(control.value), aces=parsed, inherit=inherit, sids=sids
         )
     finally:
         if descriptor:
             kernel32.LocalFree(descriptor)
+
+
+def _dacl_entries(
+    advapi32: _DLL, kernel32: _DLL, dacl: Any
+) -> list[tuple[int, int, int, str]] | None:
+    """Each ACE of a non-NULL *dacl* as ``(ace_type, ace_flags, mask, sid)``, in ACL order.
+
+    The SID is read only for the allow and deny types, whose layout this module
+    knows; any other type carries ``""``. ``None`` when an ACE cannot be fetched.
+    """
+    parsed: list[tuple[int, int, int, str]] = []
+    for index in range(int(dacl.contents.AceCount)):
+        ace_pointer = C.c_void_p()
+        if not advapi32.GetAce(dacl, index, C.byref(ace_pointer)):
+            return None
+        ace = C.cast(ace_pointer, C.POINTER(_ACCESS_ACE)).contents
+        base = ace_pointer.value
+        if base is None:  # pragma: no cover - GetAce contract
+            return None
+        ace_type = int(ace.Header.AceType)
+        sid = ""
+        if ace_type in (ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE):
+            sid_pointer = C.c_void_p(base + _ACCESS_ACE.SidStart.offset)
+            sid = _sid_to_string(advapi32, kernel32, sid_pointer)
+        parsed.append((ace_type, int(ace.Header.AceFlags), int(ace.Mask), sid))
+    return parsed
+
+
+def dacl_grants_only(aces: Sequence[tuple[int, int, int, str]], sids: tuple[str, ...]) -> bool:
+    """Whether *aces* allow no one outside *sids*. Platform-independent.
+
+    *aces* is :func:`read_owner_and_dacl`'s shape. Inherited, explicit and
+    inherit-only entries count alike: an inherit-only grant on a directory is
+    handed to what is created in it. A deny entry only narrows and is skipped. An
+    entry of any other type answers False, since its grant is not read.
+    """
+    return all(
+        ace_type == ACCESS_DENIED_ACE_TYPE or (ace_type == ACCESS_ALLOWED_ACE_TYPE and sid in sids)
+        for ace_type, _flags, _mask, sid in aces
+    )
+
+
+def read_owner_and_dacl(
+    path: str | os.PathLike,
+) -> tuple[str, list[tuple[int, int, int, str]] | None]:
+    """*path*'s owner SID and its DACL entries (:func:`_dacl_entries`); ``None`` for a NULL DACL.
+
+    Unlike :func:`describe` it looks up no account name, which can cost a
+    round trip to a domain controller, so it is cheap enough for every start.
+    Raises :class:`AclUnavailable` when the descriptor cannot be read.
+    """
+    advapi32, kernel32 = _load()
+    owner = C.c_void_p()
+    dacl = C.POINTER(_ACL)()
+    descriptor = C.c_void_p()
+    rc = advapi32.GetNamedSecurityInfoW(
+        os.fspath(path),
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        C.byref(owner),
+        None,
+        C.byref(dacl),
+        None,
+        C.byref(descriptor),
+    )
+    if rc != 0:
+        raise AclUnavailable(f"cannot read the security descriptor (error {rc})")
+    try:
+        owner_sid = _sid_to_string(advapi32, kernel32, owner)
+        if not dacl:
+            return owner_sid, None
+        aces = _dacl_entries(advapi32, kernel32, dacl)
+        if aces is None:
+            raise AclUnavailable("cannot read an entry of the access list")
+        return owner_sid, aces
+    finally:
+        kernel32.LocalFree(descriptor)
 
 
 def apply_owner_only(

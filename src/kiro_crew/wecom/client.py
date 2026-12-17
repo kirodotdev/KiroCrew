@@ -240,7 +240,8 @@ class WeComClient:
         # reconnect loop on state TRANSITIONS only (deduped via _last_status):
         # True once a connection is up + subscribed, False with a reason when a
         # connect attempt fails, the server closes immediately (bad creds /
-        # anti-kick), or the server kicks the bot.
+        # anti-kick), the server kicks the bot, or a healthy connection closes
+        # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
         self._last_status: bool | None = None
 
@@ -737,12 +738,10 @@ class WeComClient:
         channel is unavailable/expired. The response_code embedded in the URL
         is the only credential required (single-use, 1h TTL).
 
-        Returns whether the platform ACCEPTED it. The status and errcode were
-        always inspected here and then thrown away, which left every caller
-        guessing: the renderer had to treat "a response_url exists" as proof of
-        delivery, so a failed POST looked identical to a delivered one and a
-        headless answer tail went out behind it. Reporting the verdict makes that
-        a decision instead of an assumption.
+        Returns whether the platform ACCEPTED it (HTTP 200 and an errcode of 0
+        or none), so a caller can tell a failed POST from a delivered one: the
+        renderer withholds an answer's tail when the head's POST was refused,
+        rather than sending a headless fragment.
         """
         if not response_url:
             logger.warning("WeCom: no response_url on inbound, cannot reply")
@@ -782,7 +781,7 @@ class WeComClient:
             logger.warning("WeCom reply POST error: %s", type(exc).__name__)
             return False
         finally:
-            if owns_session and session is not None:
+            if owns_session:
                 await session.close()
 
     # -- Internal --
@@ -823,6 +822,12 @@ class WeComClient:
                 # off, otherwise it hot-loops with zero delay.
                 if time.monotonic() - started >= _MIN_HEALTHY_CONN_SECS:
                     attempt = 0
+                    # Report the drop even here, or an observer never sees this
+                    # connection go away. The dedupe state is then cleared, so
+                    # the next report goes through as it would after a healthy
+                    # run: the healthy reconnect, or a failed one's real error.
+                    self._notify_status(False, "server closed the connection; reconnecting")
+                    self._last_status = None
                     continue
                 reason = "server closed connection immediately (check bot ID / secret)"
 

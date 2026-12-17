@@ -15,7 +15,7 @@ import type { GraphBbox } from '../api/client/memory'
 import { discShifts, touching } from '../pages/overview/memoryGraph/discPack'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import {
-  NotDrawable, PICTURE_VERSION, applyDetails, buildPlace, drawable, discBoxes, dotsInBox, dotsInDiscBoxes, drawnTouching, pictureOverview, reach, pictureRows, picturedMatches, readDetails, readDrawnDetails, readPicture, withoutDot,
+  NotDrawable, PICTURE_VERSION, applyDetails, buildPlace, checkReply, drawable, discBoxes, dotsInBox, dotsInDiscBoxes, drawnTouching, pictureOverview, reach, pictureRows, picturedMatches, readDetails, readDrawnDetails, readPicture, withoutDot,
   type Picture,
 } from '../pages/overview/memoryGraph/graphPicture'
 
@@ -121,7 +121,7 @@ describe('a picture of discs that grew', () => {
     const calls = vi.mocked(api.memoryGraphNodes).mock.calls
     expect(calls.map(c => c[1])).toEqual(discBoxes(p, box).map(b => b.slice(1)))
     // Each read kept its own disc's row: no row twice, none from the other disc's box.
-    expect(rows.map(r => r.id).sort()).toEqual([gid(1), gid(10)])
+    expect(rows!.map(r => r.id).sort()).toEqual([gid(1), gid(10)])
   })
 
   it('a read works out the shifts from the radii it read, and keeps them with the picture', async () => {
@@ -234,12 +234,14 @@ describe('reading the titles of a view', () => {
   })
 
   it.each([
-    ['a first page read across a change, then one of the picture\'s build', ['changed', 'B1.0']],
-    ['pages of two builds', ['B1.0', 'B2.0']],
-  ] as const)('reads %s as one unit: stale, nothing marked read', async (_what, layouts) => {
+    ['a first page read across a change, then one of the picture\'s build', ['changed', 'B1.0'], undefined],
+    // The rebuild lands in the middle of the read: the next build is named, so Refresh is marked due.
+    ['pages of two builds', ['B1.0', 'B2.0'], 'B2.0'],
+  ] as const)('reads %s as one unit: no rows, nothing marked read', async (_what, layouts, other) => {
     vi.mocked(api.memoryGraphNodes).mockImplementation((async (_s: string, _b: number[], o: { cursor?: string | null }) =>
       ({ ...page(o.cursor ? layouts[1] : layouts[0]), cursor: o.cursor ? null : 'next' })) as never)
-    expect((await readDrawnDetails('s', row6(), [-100, -100, 400, 100])).stale).toBe(true)
+    const read = await readDrawnDetails('s', row6(), [-100, -100, 400, 100])
+    expect([read.rows, read.other]).toEqual([null, other])
   })
 
   it('reads pages of two placements of the build as one read of it, its rows used', async () => {
@@ -249,16 +251,16 @@ describe('reading the titles of a view', () => {
       return o.cursor ? page('B1.1', [row(10 + k)]) : { ...page('B1.0', [row(k)]), cursor: 'next' }
     }) as never)
     const read = await readDrawnDetails('s', row6(), [-100, -100, 400, 100])
-    expect(read.stale).toBe(false)
     expect(read.other).toBeUndefined()
     expect(read.rows).toHaveLength(12)
-    expect((await readDetails('s', [0, 0, 1, 1])).layout).toBe('B1.1')
+    expect((await readDetails('s', [0, 0, 1, 1])).layouts).toEqual(['B1.0', 'B1.1'])
   })
 
-  it('a page of another build in a one-dot read names no layout for sure', async () => {
+  it('a one-dot read whose pages are of two builds yields no row, and names the next build', async () => {
     vi.mocked(api.memoryGraphNodes).mockImplementation((async (_s: string, _b: number[], o: { cursor?: string | null }) =>
-      ({ ...page(o.cursor ? 'B2.0' : 'B1.0'), cursor: o.cursor ? null : 'next' })) as never)
-    expect((await readDetails('s', [0, 0, 1, 1])).layout).toBe('changed')
+      ({ ...page(o.cursor ? 'B2.0' : 'B1.0', [{ id: gid(1), kind: 'fact', x: 0, y: 0, cluster: 0, weight: 1 }]), cursor: o.cursor ? null : 'next' })) as never)
+    const read = await readDetails('s', [0, 0, 1, 1])
+    expect(checkReply('B1.0', read.layouts, read.rows)).toEqual({ rows: null, other: 'B2.0', placed: false })
   })
 
   it.each(['titles', 'picture'] as const)('a failed %s read ends every lane before it fails, and starts no more reads', async what => {
@@ -284,9 +286,9 @@ describe('reading the titles of a view', () => {
 
   it('says a reply of another build is stale, so nothing is marked read', async () => {
     vi.mocked(api.memoryGraphNodes).mockResolvedValue(page('B2.0') as never)
-    expect((await readDrawnDetails('s', row6(), [-100, -100, 400, 100])).stale).toBe(true)
+    expect((await readDrawnDetails('s', row6(), [-100, -100, 400, 100])).rows).toBeNull()
     vi.mocked(api.memoryGraphNodes).mockResolvedValue(page('B1.3') as never)
-    expect((await readDrawnDetails('s', row6(), [-100, -100, 400, 100])).stale).toBe(false)
+    expect((await readDrawnDetails('s', row6(), [-100, -100, 400, 100])).rows).toEqual([])
   })
 })
 

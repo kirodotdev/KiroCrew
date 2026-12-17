@@ -7,6 +7,8 @@
  *   memory stays its click); a plain click on empty canvas clears the selection;
  * - on a touch screen, one finger pans and two fingers pinch to zoom (and pan
  *   with their midpoint); a tap still clicks;
+ * - a hand's move ends when the last finger lifts, a pan drag lifts, or no wheel
+ *   event (a zoom or a pan) came for WHEEL_RELEASE_MS (a wheel has no lift): `release` says so;
  * - while `selectBox` says so (the select switch, on a mouse and a touch screen
  *   alike), a press and drag, or one finger, draws the selection box instead, over
  *   a memory too; on a touch screen a second finger drops it and pinches.
@@ -15,6 +17,8 @@
  * non-passive listener that calls preventDefault, so the page never scrolls under
  * the graph.
  */
+import { WHEEL_RELEASE_MS } from './memoryGraph/zoomFloor'
+
 export type Point = { x: number; y: number }
 /** What the gestures move: the view, by screen pixels. */
 export type GestureTarget = {
@@ -24,6 +28,8 @@ export type GestureTarget = {
   zoomAt(at: Point, factor: number): void
   /** A hand holds the view (a pan drag or a finger is down) or lets it go. */
   hold?(down: boolean): void
+  /** A hand's move ended: the last finger or a pan drag lifted, or the wheel went quiet. */
+  release?(): void
 }
 export type Box = { x: number; y: number; width: number; height: number }
 
@@ -56,6 +62,7 @@ export type GestureHandlers = {
 export function attachGraphGestures(container: HTMLElement, target: GestureTarget, handlers: GestureHandlers): { detach: () => void; cancel: () => void } {
   let drag: { mode: 'pan' | 'box'; start: Point; last: Point; moved: boolean; pointerId: number } | null = null
   const touches = new Map<number, Point>()
+  let quiet: ReturnType<typeof setTimeout> | null = null
   // Inside the container's border: the content box is where the canvas draws.
   const local = (event: MouseEvent): Point => { const r = container.getBoundingClientRect(); return { x: event.clientX - r.left - container.clientLeft, y: event.clientY - r.top - container.clientTop } }
   const cursor = () => { container.style.cursor = drag?.mode === 'pan' && drag.moved ? 'grabbing' : '' }
@@ -66,6 +73,8 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     // A mouse wheel notch (100+) zooms 1.5x at most; a pinch's small steps are unchanged.
     if (event.ctrlKey || event.metaKey) target.zoomAt(local(event), Math.exp(Math.max(-MAX_WHEEL_STEP, Math.min(MAX_WHEEL_STEP, delta.y)) * ZOOM_SPEED))
     else target.panBy(delta)
+    if (quiet) clearTimeout(quiet)
+    quiet = setTimeout(() => { quiet = null; target.release?.() }, WHEEL_RELEASE_MS)
   }
   const down = (event: PointerEvent) => {
     if (event.pointerType === 'touch') {
@@ -126,7 +135,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
   const up = (event: PointerEvent) => {
     if (event.pointerType === 'touch') {
       if (!touches.delete(event.pointerId)) return
-      if (drag?.mode !== 'box' || drag.pointerId !== event.pointerId) { if (!touches.size) target.hold?.(false); return }
+      if (drag?.mode !== 'box' || drag.pointerId !== event.pointerId) { if (!touches.size) { target.hold?.(false); target.release?.() } return }
       // A finger that only tapped selects nothing, and one the browser took away drops its box.
       const done = drag
       drag = null
@@ -140,7 +149,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     container.releasePointerCapture?.(event.pointerId)
     cursor()
     if (done.mode !== 'box') {
-      target.hold?.(false)
+      target.hold?.(false); target.release?.()
       // A plain click on empty canvas clears the selection.
       if (!done.moved && event.button === 0 && event.type === 'pointerup') handlers.onClear()
       return
@@ -172,6 +181,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
   window.addEventListener('pointerup', up)
   window.addEventListener('pointercancel', up)
   const detach = () => {
+    if (quiet) clearTimeout(quiet)
     container.removeEventListener('wheel', wheel)
     container.removeEventListener('pointerdown', down, { capture: true })
     container.removeEventListener('mousedown', middle)

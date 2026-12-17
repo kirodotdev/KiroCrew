@@ -580,7 +580,7 @@ class TestCronPoolQueueWait:
     async def test_the_reaper_still_kills_a_job_past_the_widened_deadline(self, tmp_path):
         """The defence-in-depth sweep must keep its teeth.
 
-        The point of the reaper is to catch a run whose ``wait_for`` never fired.
+        The point of the reaper is to catch a run whose ``_wait_awake`` never fired.
         Accounting for queue wait must move that threshold, not remove it.
         """
         from kiro_crew.cron import CronService
@@ -630,11 +630,40 @@ class TestCronPoolQueueWait:
         try:
             gw = _make_gw()
             captured_cb = None
+            # The gate runs for real; only its verdict is observed. The 2s budget
+            # is the gate's, so the steps AFTER it (admission, tab pre-create) are
+            # passed straight through: their host-paced latency is not under test
+            # and on a loaded shard alone outran the 2s.
+            verdicts: list = []
+            real_gate = ex.run_in_cron_gate_pool
+
+            async def _observed_gate(func, *args, timeout):
+                try:
+                    verdict = await real_gate(func, *args, timeout=timeout)
+                except BaseException as exc:
+                    verdicts.append(exc)
+                    raise
+                verdicts.append(verdict)
+                return verdict
+
+            async def _admitted(_job, dispatch):
+                return await dispatch
+
+            # Reaching the session is the dispatch this test is about; the LLM
+            # turn after it is not, so the run ends there instead of racing the
+            # 2s budget through context assembly and streaming.
+            class _DispatchReached(Exception):
+                pass
+
+            gw.sessions.get_or_create.side_effect = _DispatchReached("dispatch reached")
 
             with (
                 patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
                 patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=None),
                 patch("kiro_crew.slack.gateway.sel"),
+                patch("kiro_crew.slack.gateway.run_in_cron_gate_pool", _observed_gate),
+                patch("kiro_crew.slack.gateway._pre_create_cron_slot", AsyncMock()),
+                patch("kiro_crew.shared_crew.admission_entry.admitted_cron_dispatch", _admitted),
             ):
 
                 def capture_cron(on_job=None, **kw):
@@ -666,6 +695,11 @@ class TestCronPoolQueueWait:
                 svc = CronService(base_dir=tmp_path, on_job=captured_cb)
                 await svc._execute_with_timeout(job)
 
+            assert len(verdicts) == 1, verdicts
+            assert not isinstance(
+                verdicts[0], BaseException
+            ), f"the fire-time gate was starved behind the cron pool: {verdicts[0]!r}"
+            assert not (job.last_error or "").startswith("fire-time gate"), job.last_error
             assert gw.sessions.get_or_create.called, (
                 "the fire-time gate wait consumed the message job's whole execution "
                 "budget: it was killed before its own dispatch was reached"
@@ -815,29 +849,29 @@ class TestCronPoolQueueWait:
         """The gate's bound is a third term the run deadline has to carry.
 
         A thread cannot be interrupted, so a short deadline clears the overlap guards
-        while the subprocess runs on. Captures the ``timeout`` handed to ``wait_for``:
+        while the subprocess runs on. Captures the ``timeout`` handed to the deadline wait:
         checking the allowance helper would pass with the term missing.
         """
         import math
 
-        import kiro_crew.cron as cron_mod
         from kiro_crew.cron import (
             CronService,
             _pool_queue_allowance,
             _vet_allowance,
             effective_wake_budget,
         )
+        from kiro_crew.cron_service.service import run_execution
 
-        real_wait_for = asyncio.wait_for
+        real_wait = run_execution._wait_awake
 
-        async def _capture(aw, timeout=None):
+        async def _capture(aw, timeout):
             captured.setdefault("timeout", timeout)
-            return await real_wait_for(aw, timeout=timeout)
+            return await real_wait(aw, timeout=timeout)
 
         for job in (_make_command_job(timeout_secs=1800), _make_command_job(timeout_secs=8)):
             captured: dict[str, object] = {}
             svc = CronService(base_dir=tmp_path, on_job=AsyncMock(return_value=None))
-            with patch.object(cron_mod.asyncio, "wait_for", _capture):
+            with patch.object(run_execution, "_wait_awake", _capture):
                 await svc._execute_with_timeout(job)
             wake = effective_wake_budget(job)
             gate = ex.cron_gate_budget(wake)
@@ -856,7 +890,7 @@ class TestCronPoolQueueWait:
         captured = {}
         msg = CronJob(id="m", name="n", message="hi", timeout_secs=8)
         svc = CronService(base_dir=tmp_path, on_job=AsyncMock(return_value=None))
-        with patch.object(cron_mod.asyncio, "wait_for", _capture):
+        with patch.object(run_execution, "_wait_awake", _capture):
             await svc._execute_with_timeout(msg)
         assert captured["timeout"] == 8, "a message job's wake budget was widened"
         assert ex.cron_gate_budget(8) < 8

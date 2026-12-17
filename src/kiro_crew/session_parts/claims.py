@@ -11,7 +11,8 @@ on an instance reaches every caller.
 
 Instance fields written: ``_allocation``.
 
-Instance fields read: ``_compaction``, ``identity_check_before_acquire``, ``parent_turns``.
+Instance fields read: ``_compaction``, ``_session_map``, ``identity_check_before_acquire``,
+``parent_turns``.
 """
 
 from __future__ import annotations
@@ -147,6 +148,26 @@ def _has_allocation_reservation(self: SessionManager, key: str) -> bool:
     return self._allocation_boundary().has_allocation_reservation(key)
 
 
+def restoring_start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a start in flight on *key* may register its saved conversation.
+
+    An allocation holds the key, no session is registered under it yet, and
+    either a resume prefetch is announced for it or the map still holds its
+    ``sid``. The announcement covers a prefetch of a rewind's fork, whose start
+    drops the map's pointer before it loads. A new chat's eager start has
+    neither, so it does not count. Synchronous and in-memory: read inside the
+    registry lock (``discard_conversation``'s ``refuse_if``).
+    """
+    folded = self._fold_key(key)
+    if self.has_session(folded) or not self._has_allocation_reservation(folded):
+        return False
+    # (event, priority, is a resume prefetch, token, task): ``SpeculativeStart``.
+    announced = self._allocation_boundary().state.speculative_starts.get(folded)
+    if announced is not None and announced[2]:
+        return True
+    return self._session_map.has_sid(folded)
+
+
 def _spawn_in_flight(self: SessionManager, key: str) -> str | None:
     """Why a cold start under *key* is a process an ending caller must name, or None.
 
@@ -261,8 +282,28 @@ def active_providers(self: SessionManager) -> list[LLMProvider]:
 
 
 def any_active_turn(self: SessionManager) -> bool:
-    """Return whether any provider reports an active turn."""
-    return self._allocation_boundary().any_active_turn()
+    """Return whether any provider reports an active turn.
+
+    That is each registered session's provider and each running sub-agent that
+    shares its parent's runtime: such a run keeps its provider on its run record,
+    outside the registry, and its turn goes on after its parent's has ended. The
+    allocation service's own ``any_active_turn`` asks the registry only. The
+    prevent-sleep poll is the reader.
+    """
+    if self._allocation_boundary().any_active_turn():
+        return True
+    runs = self._lifecycle_boundary()._child_teardown
+    if runs is None:
+        return False
+    from kiro_crew.session_parts.provider_probes import _provider_has_active_turn
+
+    try:
+        shared = runs.running_shared_providers()
+    except Exception:
+        # Debug, as the poll's other failures are: it asks every 15 s.
+        logger.debug("listing the shared sub-agent providers failed", exc_info=True)
+        return False
+    return any(_provider_has_active_turn(provider) for provider in shared)
 
 
 def get_pid(self: SessionManager, key: str) -> int | None:

@@ -76,13 +76,15 @@ def test_neighbours_are_not_over_blocked(home: Path) -> None:
 
 
 def _state_files() -> list[Path]:
-    from kiro_crew import mate_approval_revocations, mate_config, mate_tool_access
+    import kiro_crew.config.paths as paths_mod
+    from kiro_crew import mate_approval_revocations, mate_config
     from kiro_crew.mate_config_migration import _ledger_path
 
     return [
         mate_config._owners_path(),
         mate_approval_revocations._path(),
-        mate_tool_access._path(),
+        # No writer now; an older build's store can still sit on disk.
+        paths_mod.mate_agents_dir().parent / "tool-access.json",
         _ledger_path(),
     ]
 

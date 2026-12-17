@@ -4,13 +4,15 @@ Builder Toolbox and other install managers keep each version in its own folder
 and delete the old one after an update, while a gateway started from it keeps
 running. Every agent start runs that gateway's own interpreter first, so each
 start then fails with ``[Errno 2] No such file or directory`` naming it. After
-the spawn's one retry, both start paths raise ``AcpInstallRemoved``, and the chat
-card names the missing interpreter and the restart that starts the new version.
-Every other spawn error is unchanged.
+the spawn's one retry, both start paths raise ``AcpInstallRemoved``. Its one
+sentence says to restart Kiro Crew when a restart from this gateway can run
+(the restart's own target resolution), and to quit and open it again when none
+can. Every other spawn error is unchanged.
 """
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import sys
 from unittest.mock import AsyncMock, patch
@@ -23,6 +25,7 @@ from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE
 from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+from kiro_crew.testing.wait import await_until
 
 _AGENT = "/opt/agent/bin/agent"
 
@@ -91,20 +94,76 @@ def no_backoff(monkeypatch):
     monkeypatch.setattr(runtime_mod, "_ACP_RUNTIME_RESPAWN_BACKOFF_S", 0)
 
 
+def _restart(can_run: bool):
+    """Answer the restart's own resolution, as ``POST /api/restart`` would."""
+    return patch(
+        "kiro_crew.dashboard.handlers.updates_apply.restart_can_run",
+        AsyncMock(return_value=can_run),
+    )
+
+
+_REMOVED = "The files Kiro Crew is running from were removed."
+_RESTART_SENTENCE = f"{_REMOVED} Restart Kiro Crew, then send your message again."
+_QUIT_SENTENCE = f"{_REMOVED} Quit Kiro Crew and open it again, then send your message again."
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("can_run, sentence", [(True, _RESTART_SENTENCE), (False, _QUIT_SENTENCE)])
 async def test_the_runtime_start_names_the_removed_interpreter_after_the_retry(
-    no_backoff, removed_interpreter
+    no_backoff, removed_interpreter, can_run, sentence
 ):
     missing = _enoent(removed_interpreter)
     factory, calls = _factory(missing, missing)
-    with pytest.raises(AcpInstallRemoved) as raised:
+    with _restart(can_run), pytest.raises(AcpInstallRemoved) as raised:
         await runtime_mod._retrying_spawn_factory(factory)
     assert len(calls) == 2  # the runtime's one retry still runs first
     assert raised.value.executable == removed_interpreter
     assert raised.value.transient is False
     assert raised.value.__cause__ is missing
-    assert removed_interpreter in str(raised.value)
-    assert "kirocrew restart" in str(raised.value)
+    assert raised.value.restart_available is can_run
+    # One sentence that says what to do: no path, no cause, no command.
+    assert str(raised.value) == sentence
+
+
+@pytest.mark.asyncio
+async def test_a_restart_target_that_cannot_be_resolved_reads_as_none(
+    no_backoff, removed_interpreter
+):
+    missing = _enoent(removed_interpreter)
+    factory, _calls = _factory(missing, missing)
+    broken = patch(
+        "kiro_crew.dashboard.handlers.updates_apply.restart_can_run",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    with broken, pytest.raises(AcpInstallRemoved) as raised:
+        await runtime_mod._retrying_spawn_factory(factory)
+    assert raised.value.restart_available is False
+    assert str(raised.value) == _QUIT_SENTENCE
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_hangs_does_not_hold_the_refusal(
+    no_backoff, removed_interpreter, monkeypatch
+):
+    """A stalled mount must not keep the chat from its card: the probe is bounded."""
+    import kiro_crew.acp.install_removed as ir
+
+    # A zero bound expires on the probe's first await, so the hang never
+    # races a wall-clock timer.
+    monkeypatch.setattr(ir, "_RESTART_PROBE_TIMEOUT_S", 0)
+    never = asyncio.Event()
+
+    async def hang():
+        await never.wait()
+        return True
+
+    missing = _enoent(removed_interpreter)
+    factory, _calls = _factory(missing, missing)
+    hung = patch("kiro_crew.dashboard.handlers.updates_apply.restart_can_run", hang)
+    with hung, pytest.raises(AcpInstallRemoved) as raised:
+        start = asyncio.ensure_future(runtime_mod._retrying_spawn_factory(factory))
+        await await_until(start, what="the start refusing on a hung probe")
+    assert raised.value.restart_available is False
 
 
 @pytest.mark.asyncio
@@ -119,9 +178,12 @@ async def test_a_missing_agent_binary_keeps_the_runtime_error_unchanged(
     assert raised.value is missing
 
 
-def test_the_card_carries_the_token_and_the_path(removed_interpreter):
-    meta = _terminal_error_meta(AcpInstallRemoved(removed_interpreter))
-    assert meta == {"notice": "install_removed", "notice_args": {"path": removed_interpreter}}
+@pytest.mark.parametrize("can_run, flag", [(True, 1), (False, 0)])
+def test_the_card_carries_the_token_and_whether_a_restart_can_run(
+    removed_interpreter, can_run, flag
+):
+    meta = _terminal_error_meta(AcpInstallRemoved(removed_interpreter, can_restart=can_run))
+    assert meta == {"notice": "install_removed", "notice_args": {"restart": flag}}
 
 
 class _Adapter:
@@ -160,14 +222,48 @@ async def _start_direct(backend: str, tmp_path, error: OSError) -> tuple[BaseExc
 async def test_the_direct_client_start_names_the_removed_interpreter(
     backend, tmp_path, removed_interpreter
 ):
-    error, spawns = await _start_direct(backend, tmp_path, _enoent(removed_interpreter))
+    with _restart(True):
+        error, spawns = await _start_direct(backend, tmp_path, _enoent(removed_interpreter))
     assert spawns == 2  # the client's one retry still runs first
     assert isinstance(error, AcpInstallRemoved)
     assert error.executable == removed_interpreter
     assert _terminal_error_meta(error) == {
         "notice": "install_removed",
-        "notice_args": {"path": removed_interpreter},
+        "notice_args": {"restart": 1},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "launcher, respawn_present, expected",
+    [
+        ("/opt/shim/kirocrew", False, True),  # an edition launcher runs the installed version
+        (None, True, True),  # the interpreter a restart would exec is on disk
+        (None, False, False),  # nothing to exec: only quit and open again is left
+    ],
+    ids=["launcher", "interpreter-present", "nothing"],
+)
+async def test_restart_can_run_asks_the_restarts_own_resolution(
+    tmp_path, launcher, respawn_present, expected
+):
+    from kiro_crew.dashboard.handlers import updates_apply
+
+    respawn = tmp_path / "python3.12"
+    if respawn_present:
+        respawn.write_text("")
+        respawn.chmod(0o755)
+    cleared = []
+    with (
+        patch.object(updates_apply, "resolve_restart_launcher", return_value=launcher),
+        patch("kiro_crew.platform.wheel_engine.respawn_executable", return_value=str(respawn)),
+        patch.object(
+            updates_apply.update_ownership,
+            "clear_restart_deferral",
+            side_effect=lambda: cleared.append(True),
+        ),
+    ):
+        assert await updates_apply.restart_can_run() is expected
+    assert cleared == [], "a probe leaves a deferred restart in place"
 
 
 @pytest.mark.asyncio

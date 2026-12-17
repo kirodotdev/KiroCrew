@@ -16,6 +16,7 @@
  * the build's frame (`discBoxes`); a tap and the read of one dot use its own place.
  */
 import { api } from '../../../api/client'
+import { i18nT } from '../../../i18n/t'
 import type { GraphBbox, GraphCatchUp, GraphCluster, GraphDiscBox, GraphDotRow, GraphKind, GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import { PAGE_ROWS, gridStep, layoutBuild, sameBuild, tilesFor } from './nodeCache'
 import { discShifts, touching } from './discPack'
@@ -234,8 +235,8 @@ export function pictureOverview(p: Picture, names: ReadonlyMap<number, string> |
 
 /** The topics' names of an overview, when it is of the picture's build. */
 export function namesFor(p: Picture, o: GraphOverview | null | undefined): Map<number, string> | null {
-  if (!o || o.status !== 'ready' || layoutBuild(o.layout) !== layoutBuild(p.layout)) return null
-  return new Map((o.clusters ?? []).flatMap(c => (c.label ? [[c.id, c.label] as const] : [])))
+  const clusters = o?.status === 'ready' ? checkReply(p.layout, [o.layout], o.clusters ?? []).rows : null
+  return clusters && new Map(clusters.flatMap(c => (c.label ? [[c.id, c.label] as const] : [])))
 }
 
 const rowsOf = new WeakMap<Picture, GraphNodeRow[]>()
@@ -481,6 +482,9 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
     if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     o = await poll(() => api.memoryGraphOverview(store), opts, wait)
   }
+  // The build failed and no new one runs: say so, rather than wait for it. Retry
+  // (a forced read) starts the next build at once.
+  if (o.status === 'failed') throw new Error(i18nT('pages.overview.memoryGraphTab.build_failed'))
   // A forced read (Refresh) takes the layout once the server's
   // pass that covers it has ended (`pass_done` >= `pass_asked`), whatever else
   // the store or other readers do, at most REFRESH_WAIT_MS; so the picture is
@@ -590,53 +594,52 @@ async function inLanes<T>(items: readonly T[], lanes: number, work: (item: T) =>
   if (failure) throw (failure as { error: unknown }).error
 }
 
+/** A reply of the graph's routes, checked against the layout of the picture it
+ *  is used for (`pictured`), from the layout each page of one read named. The one
+ *  check every reply the tab uses passes through (`readPicture` checks its own
+ *  pages as it reads them, to start again). `rows`:
+ *  what the read brought, only when every page is of the pictured build (another
+ *  placement of it is fine: placing a row moves only that row); null when one is
+ *  not (another build, or read across a change), as it says nothing about the
+ *  picture's dots. `other`: a layout of another build a page named (never
+ *  LAYOUT_CHANGED, which names none for sure), for `noteLayout`, the one place
+ *  that marks Refresh due. `placed`: every page named `pictured` itself. */
+export function checkReply<T>(pictured: string | undefined, layouts: readonly (string | undefined)[], rows: T): { rows: T | null; other?: string; placed: boolean } {
+  const build = layoutBuild(pictured)
+  const other = layouts.find(l => l !== undefined && l !== LAYOUT_CHANGED && layoutBuild(l) !== build)
+  return { rows: layouts.every(l => layoutBuild(l) === build) ? rows : null, other, placed: layouts.every(l => l === pictured) }
+}
+
 /** The full rows (title, links, record) of every memory in `box`, all of one
  *  layout: pages of two placements (the layout placed anew between them) can
  *  miss a memory moved across them, so the box is read again from its first
- *  page, at most twice. The last read is given as it is: `layout` is the layout
- *  its last page names, or LAYOUT_CHANGED when its pages still name two builds
- *  (rows read across a rebuild). */
-export async function readDetails(store: string, box: GraphBbox, kinds?: string[]): Promise<{ rows: GraphNodeRow[]; layout?: string }> {
+ *  page, at most twice. The last read is given as it is, with the layout each
+ *  of its pages named, for `checkReply`. */
+export async function readDetails(store: string, box: GraphBbox, kinds?: string[]): Promise<{ rows: GraphNodeRow[]; layouts: (string | undefined)[] }> {
   for (let attempt = 0; ; attempt++) {
-    const rows: GraphNodeRow[] = []
+    const rows: GraphNodeRow[] = [], layouts: (string | undefined)[] = []
     let cursor: string | null = null
-    let layout: string | undefined, mixed = false
-    let first = true
     do {
       const page = await api.memoryGraphNodes(store, box, { kinds, cursor })
-      if (first) layout = page.layout
-      else if (page.layout !== layout) {
-        mixed = true
-        layout = layout === LAYOUT_CHANGED || layoutBuild(page.layout) !== layoutBuild(layout) ? LAYOUT_CHANGED : page.layout
-      }
-      first = false
+      layouts.push(page.layout)
       rows.push(...page.nodes)
       cursor = page.cursor
     } while (cursor)
-    if (!mixed || attempt >= 2) return { rows, layout }
+    if (layouts.every(l => l === layouts[0]) || attempt >= 2) return { rows, layouts }
   }
 }
 
-/** Whether a reply's `layout` names a build other than the picture's: not when
- *  it names none, nor LAYOUT_CHANGED, which names none for sure. */
-export const namesOtherBuild = (p: Picture, layout: string | undefined) =>
-  layout !== undefined && layout !== LAYOUT_CHANGED && layoutBuild(layout) !== layoutBuild(p.layout)
-
 /** The full rows of the memories of `p` drawn in `box`: one read per disc it meets
  *  (`discBoxes`), LANES at a time, rows of a disc's box that are of another disc
- *  left out; one unit (`inLanes`). `stale`: a page was not of the picture's build
- *  (another build, or read across a change), so its rows say nothing about the
- *  picture's dots; `other` is a layout of another build a page named. */
-export async function readDrawnDetails(store: string, p: Picture, box: GraphBbox, kinds?: string[]): Promise<{ rows: GraphNodeRow[]; stale: boolean; other?: string }> {
-  const rows: GraphNodeRow[] = []
-  let stale = false, other: string | undefined
+ *  left out; one unit (`inLanes`), checked as one reply (`checkReply`). */
+export async function readDrawnDetails(store: string, p: Picture, box: GraphBbox, kinds?: string[]): Promise<{ rows: GraphNodeRow[] | null; other?: string }> {
+  const rows: GraphNodeRow[] = [], layouts: (string | undefined)[] = []
   await inLanes(discBoxes(p, box), LANES, async ([cluster, ...b]) => {
     const read = await readDetails(store, b as GraphBbox, kinds)
-    if (read.layout === LAYOUT_CHANGED || layoutBuild(read.layout) !== layoutBuild(p.layout)) stale = true
-    if (namesOtherBuild(p, read.layout)) other = read.layout
+    layouts.push(...read.layouts)
     rows.push(...read.rows.filter(r => r.cluster === cluster))
   })
-  return { rows, stale, other }
+  return checkReply(p.layout, layouts, rows)
 }
 
 /** One share of the bar for a read's progress: with a build in this wait the

@@ -531,6 +531,7 @@ def back_up_all_stores(
     now: datetime | None = None,
     should_stop: Callable[[], bool] | None = None,
     force: bool = False,
+    only: Path | None = None,
 ) -> dict[str, int]:
     """Back up and prune every active store: the default, named V1 and active V2.
 
@@ -547,18 +548,22 @@ def back_up_all_stores(
     :data:`MIN_BACKUP_INTERVAL_HOURS`. The interval exists to stop a restart loop
     collapsing the retention window on a TIMER; a caller about to rewrite the install
     needs a copy of the store as it is now, not one from up to a day ago.
+
+    ``only`` is one store's file, resolved by the caller, and the pass covers that store
+    alone, so its counts answer for that store and no other.
     """
     from kiro_crew.memory_startup import require_memory_prepared, require_memory_ready
 
     require_memory_prepared()
     result = {"backed_up": 0, "skipped": 0, "pruned": 0, "failed": 0}
     stamp = now or datetime.now(timezone.utc)
-    stores = _stores_to_back_up()
+    stores = _stores_to_back_up() if only is None else [only]
     # An active name the resolve-then-confirm could not turn into a path is a store this
     # pass did NOT copy, and the loop below never sees it. Counted here so ONE number
     # answers "did every active store get a copy": a caller that needs all-or-nothing
     # otherwise has to infer the omission from the backup directory.
-    result["failed"] = max(0, len(active_store_names()) - len(stores))
+    if only is None:
+        result["failed"] = max(0, len(active_store_names()) - len(stores))
     for path in stores:
         if should_stop is not None and should_stop():
             break

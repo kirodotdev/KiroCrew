@@ -22,7 +22,18 @@ function clearParentStopped(state: ChatState, slot: string) {
   }
 }
 
+/** *list* without *key*, or *list* itself when it does not hold *key*.
+ *
+ *  Components select these lists by reference, so a filter that removes
+ *  nothing must not hand them a new array: a slot closing elsewhere would then
+ *  re-render every reader of the navigation MRU for no change. */
+export function withoutKey<T extends string>(list: T[], key: string): T[] {
+  return list.includes(key as T) ? list.filter(k => k !== key) : list
+}
+
 export function pushHistory(history: string[], key: string): string[] {
+  // Already the newest entry and listed once: the MRU is unchanged.
+  if (history[history.length - 1] === key && history.indexOf(key) === history.length - 1) return history
   const deduped = history.filter(k => k !== key)
   deduped.push(key)
   return deduped.length > 50 ? deduped.slice(-50) : deduped

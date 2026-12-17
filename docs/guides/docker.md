@@ -99,7 +99,7 @@ compose `.env` and restarting updates the stored copy.
 Four channels are unavailable in the stock image. **Microsoft Teams** needs
 `PyJWT[crypto]==2.15.0` (the `teams` extra), **Feishu** needs
 `lark-oapi>=1.4,<2` (the `feishu` extra), and **WhatsApp** needs
-`neonize==0.4.3.post0` (the `whatsapp` extra). The Dockerfile installs the bare
+`neonize==0.12.4` (the `whatsapp` extra). The Dockerfile installs the bare
 wheel, so use a custom image that installs the required distribution before
 enabling one of those transports. See the setup guidance in their packaged
 integration docs, including
@@ -267,6 +267,18 @@ that. Check `docker exec kirocrew kiro-cli whoami`, and that the container
 reaches the provider's MCP server (for GitHub, `https://api.githubcopilot.com/mcp/`).
 When you report it, include the `kiro_crew.connections.mint` lines from
 `docker logs kirocrew`.
+
+If the card instead reports that authorization setup failed and
+`docker logs kirocrew` says kiro-cli turned MCP off for this session, kiro-cli
+started no MCP server at all: it could not read the MCP governance setting of
+the account it is signed in to, or MCP is off for that account. First check
+which account that is. **Settings → Kiro Account** says when kiro-cli is
+signed in to another account than Kiro Agent; signing kiro-cli in to the
+account Kiro Agent uses (`docker exec -it kirocrew kiro-cli logout`, then
+`docker exec -it kirocrew kiro-cli login`) is the first thing to try. Also
+check that the container reaches Kiro's management endpoint
+(`https://management.us-east-1.kiro.dev/` for an AWS Builder ID or a us-east-1
+account), then connect again.
 
 ## Sandbox troubleshooting
 

@@ -15,6 +15,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import { server } from '../../integration/mocks/server'
 import SessionControlHost from '../components/SessionControlHost'
 import type { SessionControlContext } from '../components/SessionControlHost'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
@@ -277,6 +279,51 @@ describe('SessionControlHost', () => {
         /Cannot find module .*dist\/session-control\.mjs/,
       ),
     )
+  })
+
+  it('names the startup commands when a changed startup approval refuses the bundle', async () => {
+    // The gateway refuses a ui/ file its startup approval no longer covers with
+    // a 409 whose remedy names both commands; the import itself only says it failed.
+    server.use(
+      http.get('*/apps/test-app/ui/dist/session-control.mjs', () =>
+        HttpResponse.json(
+          {
+            code: 'app_startup_approval_required',
+            error: 'ui changed since the startup approval',
+            reason: 'The ui/ file changed since approval or its approval cannot be verified.',
+            remedy:
+              'Run kirocrew app startup test-app to approve the current code, ' +
+              'or kirocrew app startup test-app --revoke.',
+          },
+          { status: 409 },
+        ),
+      ),
+    )
+    renderHost()
+    // Behind React.lazy -> the failed bundle import -> the refusal request.
+    await waitFor(
+      () => expect(screen.getByRole('dialog').textContent).toMatch(/kirocrew app startup test-app --revoke/),
+      { timeout: 5000 },
+    )
+    const text = screen.getByRole('dialog').textContent ?? ''
+    expect(text).toMatch(/Could not load Scope/)
+    expect(text).toMatch(/Run kirocrew app startup test-app to approve/)
+    expect(text).not.toMatch(/Cannot find module/)
+  })
+
+  it('keeps the import error for a 409 that is not a startup-approval refusal', async () => {
+    server.use(
+      http.get('*/apps/test-app/ui/dist/session-control.mjs', () =>
+        HttpResponse.json({ error: 'conflict', remedy: 'something else' }, { status: 409 }),
+      ),
+    )
+    renderHost()
+    // Behind React.lazy -> the failed bundle import -> the refusal request.
+    await waitFor(
+      () => expect(screen.getByRole('dialog').textContent).toMatch(/Cannot find module/),
+      { timeout: 5000 },
+    )
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/something else/)
   })
 
   it('re-imports when the session changes, so state cannot cross chats', async () => {

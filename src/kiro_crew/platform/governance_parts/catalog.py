@@ -232,7 +232,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # that is available unless a policy explicitly sets
     # ``{"capabilities": {"browse": {"enabled": false}}}``. One deny turns the whole
     # browser off: the gateway asks this row again at every browser route and in the
-    # engine itself (``browser_harness/governance.py``), and
+    # engine itself (``browser_harness/governance.py``; an agent's own ``task``
+    # profile only at an op's start, ending that op), and
     # ``GET /api/dashboard/config`` reports it as ``browse_enabled``.
     "capabilities.browse": ScopeSpec(CAPABILITY, capability_default=True),
     # Inner ``events`` ruleset (``identifier`` matcher): which hook trigger events
@@ -249,7 +250,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.script_hooks": ScopeSpec(
         CAPABILITY,
         capability_default=False,
-        scope_matchers={"events": "identifier", "hooks": "identifier"},
+        # ``commands`` names a hook by its whole command string, compared exactly.
+        scope_matchers={"events": "identifier", "hooks": "identifier", "commands": "exact"},
     ),
     "capabilities.cron": ScopeSpec(CAPABILITY, capability_default=False),
     "capabilities.messaging": ScopeSpec(CAPABILITY, capability_default=False),
@@ -405,6 +407,13 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # a policy-layer ``enabled: false`` keeps the feature off. Default True so
     # naming the row without ``enabled`` keeps today's behaviour.
     "capabilities.computer_use": ScopeSpec(CAPABILITY, capability_default=True),
+    # Keeping the screen awake while Computer Use runs. ANDed with the owner's
+    # ``keep_screen_awake`` in ``computer_use.json`` (``enable_state``): the hold
+    # also keeps the screen saver and its lock from starting, including a lock a
+    # device-management profile sets, so a policy-layer ``enabled: false`` forbids
+    # it on its own while Computer Use itself stays allowed. Default True so naming
+    # the row without ``enabled`` keeps the owner's setting in charge.
+    "capabilities.keep_screen_awake": ScopeSpec(CAPABILITY, capability_default=True),
     # "Connect your phone": minting a live mobile session credential (tailnet QR
     # or one-time login link) is an auth-surface widening an enterprise POLICY
     # must be able to close wholesale or narrow per method. The ``methods``
@@ -436,10 +445,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # mobile_connect listing). Data row only — CONTRACT_VERSION and the
     # evaluator are untouched.
     #
-    # Inner ``sites`` ruleset (``identifier`` matcher): which share sites the
-    # dialog may offer, by id -- ``x``, ``linkedin`` (``social_share.SHARE_SITES``).
+    # Inner ``sites`` ruleset (``identifier`` matcher): which share destinations
+    # the dashboard may offer, by id -- ``x``, ``linkedin``, ``instagram`` (the
+    # Instagram link the Wrapped menu opens) and ``native`` (the device share
+    # panel, which can reach any app) (``social_share.SHARE_SITES``).
     # ``GET /api/dashboard/config`` reports the permitted ids as
-    # ``social_share_sites`` and the dialog draws only those buttons.
+    # ``social_share_sites`` and the dashboard offers only those destinations.
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),
@@ -458,10 +469,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # unnamed row is ungoverned and permitted regardless of this default — see the
     # CAPABILITY-DEFAULT CONTRACT above.) An enterprise that wants no vendor fetch
     # says so, and unlike the config switches this row is read from the trust-root
-    # ``security_policy.json``, which the agent cannot REWRITE from any surface:
-    # its file tools refuse the path (``security._SENSITIVE_HOME_DIRS``, the
-    # read+write fence, so those tools cannot read it either) and the OS sandbox
-    # mounts the keystone read-only in every mode. A shell READ of it is permitted
+    # ``security_policy.json``, which the agent cannot REWRITE through its file
+    # tools (``security._SENSITIVE_HOME_DIRS``, the read+write fence, so those
+    # tools cannot read it either) or from a shell the OS sandbox confines, which
+    # mounts the keystone read-only. A shell READ of it is permitted
     # by design (see ``security/paths.py``) — the ceiling is not a secret, it is a
     # bound — and ``kirocrew policy show`` prints the same posture summary.
     # Consulted at THREE chokepoints, because any one alone is a half-control:

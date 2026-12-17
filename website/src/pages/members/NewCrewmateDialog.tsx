@@ -80,6 +80,7 @@ import { parseErrorCode } from '../../utils/errorReport'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { useGuideRequestHeaders, useGuideSaveLifecycle } from '../../guide/GuideContext'
 import { GUIDE_ANCHORS } from '../../guide/guideActions'
+import { guideAnchor, maybe } from '../../uiLocations/targetRegistry'
 import {
   Field,
   INHERIT_MODEL,
@@ -1091,7 +1092,7 @@ export default function NewCrewmateDialog({
             focus is in the nested dialog, so nothing here is focused. An
             empty name holds it the same way: pressing it still says why
             (`create_name_required`) instead of doing nothing. */}
-        <Btn primary type="submit" disabled={wsModalOpen} aria-disabled={busy || !name.trim() || undefined} aria-busy={busy || undefined} className="min-h-11 w-full justify-center sm:min-h-9 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none aria-disabled:active:scale-100" data-testid="crewmate-create-submit" data-guide-anchor={guided ? GUIDE_ANCHORS.crewmateCreate : undefined}>
+        <Btn primary type="submit" disabled={wsModalOpen} aria-disabled={busy || !name.trim() || undefined} aria-busy={busy || undefined} className="min-h-11 w-full justify-center sm:min-h-9 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none aria-disabled:active:scale-100" data-testid="crewmate-create-submit" {...maybe(guided && GUIDE_ANCHORS.crewmateCreate, guideAnchor)}>
           {busy ? t('pages.membersPage.create_submitting') : t('pages.membersPage.create_submit')}
         </Btn>
       </div>

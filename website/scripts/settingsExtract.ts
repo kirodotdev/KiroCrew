@@ -139,8 +139,14 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
   'TouchLayoutSetting.tsx': 'general',
+  // The Agent data and Back up & restore configuration sections below GeneralSettings.
+  // Buttons only; mapped so their manual entries (`general.import-from-another-agent`,
+  // `general.back-up-restore-configuration`) stay anchored to their source.
+  'ImportPanel.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
+  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -151,16 +157,21 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Browser tab's managed-browser and existing-browser sections, mounted by
   // BrowserPanel. Mapped with it so a control either one gains stays indexed.
   'ComputerUsePanel.tsx': 'computer-use',
+  // The setup card ComputerUsePanel mounts. Its Private desktop switch is drawn only on
+  // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
+  'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',
   'SecurityPanelApprovals.tsx': 'security',
   'SecurityPanelDeniedCommands.tsx': 'security',
+  'SecurityPanelSoftConfirm.tsx': 'security',
   'SecurityPanelTailnet.tsx': 'security',
   'SecurityPanelTrust.tsx': 'security',
   'SecurityPanelRedaction.tsx': 'security',
   'SecurityPanelSafetySwitches.tsx': 'security',
+  'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
@@ -399,7 +410,7 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
   // Prompt-instructions editor: the same composite contract, a text box with
-  // Save and Reset to default.
+  // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
 }
 

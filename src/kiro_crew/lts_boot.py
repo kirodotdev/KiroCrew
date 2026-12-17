@@ -4,7 +4,8 @@ Design: ``docs/request-for-change/rfc-crew-lts-edition.md``, section
 "LTS gate" and D4. In an LTS build (``edition.is_lts()``) the
 gateway checks both before its HTTP server binds, and exits non-zero with a message
 naming what failed and how to fix it. It never serves a locked gateway for a failed
-boot. The one exception is a ``gateway`` start with nobody signed in: it first
+boot. The one exception is a ``gateway`` start with nobody signed in, or with a
+sign-in that has lapsed: it first
 serves a sign-in-only app (``kiro_crew.lts_signin_gateway``), then boots
 again and exits here on any failure. An ``oss`` build does nothing here.
 
@@ -73,16 +74,25 @@ _FIX_UNKNOWN = (
 )
 
 
-def refuse_boot(failed: str, fix: str) -> NoReturn:
+class SignInRefused(SystemExit):
+    """The exit of a start :func:`require_kiro_login` refused for its sign-in.
+
+    Still ``SystemExit(EXIT_CODE)`` to every caller. ``kirocrew gateway`` catches
+    it once the gateway has unwound and opens the sign-in screen when nobody is
+    signed in or the sign-in has lapsed (``cli._serve_sign_in_first``).
+    """
+
+
+def refuse_boot(failed: str, fix: str, *, exit_class: type[SystemExit] = SystemExit) -> NoReturn:
     """Log *failed* and *fix*, print them to stderr, and exit :data:`EXIT_CODE`.
 
     The desktop app writes the gateway's stderr to its launch log and shows the
     tail of that log in its start-failure window, so the same two lines reach a
-    desktop user.
+    desktop user. *exit_class* is the ``SystemExit`` raised.
     """
     logger.critical("LTS boot refused: %s. %s", failed, fix)
     print(f"Error: Kiro Crew cannot start: {failed}.\n   {fix}", file=sys.stderr, flush=True)
-    raise SystemExit(EXIT_CODE)
+    raise exit_class(EXIT_CODE)
 
 
 def fix_for(cause: str) -> str:
@@ -310,7 +320,7 @@ async def require_kiro_login(*, assume_ready: bool = False) -> KiroPrerequisiteS
     except asyncio.CancelledError:
         raise
     except sign_in.SignInError as exc:
-        refuse_boot(str(exc), fix_for(exc.cause))
+        refuse_boot(str(exc), fix_for(exc.cause), exit_class=SignInRefused)
     except Exception as exc:
         logger.warning("LTS boot sign-in check raised", exc_info=True)
         refuse_boot(

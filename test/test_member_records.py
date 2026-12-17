@@ -31,6 +31,7 @@ from kiro_crew.dashboard import (
     crew_api_approval_records,
     crew_api_conversations,
     crew_api_event_records,
+    crew_api_file_records,
     crew_api_idempotency,
     crew_api_response_records,
     local_authorization,
@@ -141,6 +142,8 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_idempotency.IDEMPOTENCY_KIND,
         app_slack_posts.KIND,
         members.SOUL_DIR_NAME,
+        protected_app_state.APP_TOKEN_FLOORS_KIND,
+        crew_api_file_records.FILES_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

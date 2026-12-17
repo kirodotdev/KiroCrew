@@ -15,10 +15,12 @@ What it holds, and nothing else:
    the gateway ran in place: it keeps only what was composed after the compaction
    (see :func:`_compaction`).
 2. ``engine`` -- the newest ``context/measured`` breakdown and time to first output,
-   replaced whole each time (last-wins), with the turn it belongs to.
+   replaced whole each time (last-wins), with the turn it belongs to; a
+   ``compaction/applied`` withdraws the breakdown of the turn closed before it.
 3. ``used`` / ``used_window`` -- the newest occupancy reading ``turn/completed``
    carried, last-wins, which sizes the agent loop's part when the engine measured
-   nothing (an estimate, see :data:`CHARS_PER_TOKEN`).
+   nothing (an estimate, see :data:`CHARS_PER_TOKEN`). A ``compaction/applied``
+   replaces it with the compaction's after-reading (see :func:`_compaction`).
 4. ``trend`` -- a fixed ring of the newest :data:`TREND_TURNS` per-turn rows. Each
    row is the whole turn, so the panel can show any of them as it shows the newest:
    :data:`ROW_FIELDS` integers (the five sums at that turn, the agent loop's part,
@@ -609,8 +611,9 @@ def _completed(ctx: dict[str, Any], entry: Entry) -> dict[str, Any]:
     return out
 
 
-def _compaction(ctx: dict[str, Any]) -> dict[str, Any]:
-    """An in-place compaction the gateway ran: the sums keep only what came after it.
+def _compaction(ctx: dict[str, Any], entry: Entry) -> dict[str, Any]:
+    """An in-place compaction the gateway ran: the sums keep only what came after it,
+    and the occupancy reading becomes the compaction's own after-reading.
 
     The gateway compacts between turns, after a turn whose occupancy reading crossed
     its threshold, and writes ``compaction/applied`` once the effect is confirmed. That
@@ -621,7 +624,33 @@ def _compaction(ctx: dict[str, Any]) -> dict[str, Any]:
     compacted context still holds as Crew's.
     """
     kept = [max(0, int(a) - int(b)) for a, b in zip(ctx["ours"], ctx["ours_read"])]
-    return {**ctx, "ours": kept, "ours_read": list(_ZERO5), "rerun": False}
+    out = {**ctx, "ours": kept, "ours_read": list(_ZERO5), "rerun": False}
+    # The held reading measured the context before the compaction. ``pct_after`` is
+    # the provider's own reading after it, a percentage of the same window; with no
+    # window it gives no token count, so the size is unknown until a turn reports one.
+    after = entry.data.get("pct_after")
+    window = int(ctx["used_window"])
+    if int(ctx["used"]) >= 0:
+        if (
+            window > 0
+            and isinstance(after, (int, float))
+            and not isinstance(after, bool)
+            and 0 <= after <= 100
+        ):
+            out["used"] = round(window * after / 100)
+        else:
+            out["used"], out["used_window"] = -1, 0
+    # The engine's breakdown of the turn closed before the compaction measured that
+    # same context. Only the breakdown is withdrawn: its time to first output stays.
+    engine = list(ctx["engine"])
+    flags = int(engine[_INDEX["flags"]] or 0)
+    if flags & FLAG_BREAKDOWN and (ctx["engine_unit"], ctx["engine_no"]) == (
+        ctx["closed_unit"],
+        ctx["closed_no"],
+    ):
+        engine[_INDEX["flags"]] = flags & ~FLAG_BREAKDOWN
+        out["engine"] = engine
+    return out
 
 
 def _refused(ctx: dict[str, Any], entry: Entry) -> dict[str, Any]:
@@ -646,7 +675,7 @@ def context_apply(ctx: dict[str, Any], entry: Entry) -> dict[str, Any]:
     if entry.type == "turn/completed":
         return _completed(ctx, entry)
     if entry.type == "compaction/applied":
-        return _compaction(ctx)
+        return _compaction(ctx, entry)
     if entry.type == "turn/refused":
         return _refused(ctx, entry)
     if entry.type == "request/configured":

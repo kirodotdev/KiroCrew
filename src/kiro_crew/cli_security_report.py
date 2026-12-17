@@ -101,7 +101,7 @@ def _denied_rules() -> dict[str, Any]:
     return {
         "builtin_total": sum(1 for r in rules if r["source"] == "builtin"),
         "edition_total": sum(1 for r in rules if r["source"] != "builtin"),
-        "enabled": sum(1 for r in rules if r["enabled"]) - len(profile_only),
+        "enabled": sum(1 for r in rules if r["enabled"]),
         "profile_pinned": len(profile_only),
         "locked_by_floor": sum(1 for r in rules if r["lock_reason"] == "floor"),
         "locked_by_policy": sum(1 for r in rules if r["lock_reason"] == "policy"),

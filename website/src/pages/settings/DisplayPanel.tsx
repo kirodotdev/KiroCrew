@@ -43,6 +43,7 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
+import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -550,7 +551,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     setNativePickBusy(true)
     setInstallError(null)
     try {
-      const result = await pickFolderNatively()
+      // Start in the folder already typed in the field, if it is one.
+      const result = await pickFolderNatively(installValue)
       if (result.status === 'picked') setInstallValue(result.path)
       else if (result.status === 'failed') setInstallError(i18nT('pages.settings.displayPanel.browse_theme_folder_failed'))
     } finally {
@@ -1035,6 +1037,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
+          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>

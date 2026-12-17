@@ -19,9 +19,7 @@ from kiro_crew import platform_compat
 from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
-#: The real spawn path. While Dev Fleet's copy ships, the test floor points the module's
-#: ``run_tool`` at Dev Fleet's seam (``_cutover_spawns_through_dev_fleet_seam``), so these
-#: tests call the function the module defines.
+#: The real spawn path, the function the module defines.
 RUN_TOOL = host_tools.run_tool
 
 
@@ -157,3 +155,22 @@ async def test_a_cancelled_caller_kills_and_reaps_the_child(spawned, monkeypatch
 def test_the_module_logs_under_the_cutovers_name() -> None:
     assert host_tools.logger.name == "kiro_crew.gateway_cutover"
     assert os.path.basename(host_tools.__file__) == "host_tools.py"
+
+
+@pytest.mark.asyncio
+async def test_only_a_call_that_asks_keeps_the_user_service_manager(monkeypatch) -> None:
+    """The gateway's own unit calls name ``keep_session_services``; every other call
+    prepares exactly as before, without the keyword."""
+    seen: list[dict] = []
+
+    async def _prepare(argv, mode, *, env, executor, **kwargs):
+        seen.append(kwargs)
+        raise RuntimeError("stop before the spawn")
+
+    monkeypatch.setattr(host_tools, "sandboxed_spawn_argv_async", _prepare)
+    monkeypatch.setattr(
+        platform_compat, "trusted_system_bin_quiet", lambda name: f"/usr/bin/{name}"
+    )
+    await RUN_TOOL(["git", "status"])
+    await RUN_TOOL(["systemctl", "--user", "is-active", "x.service"], keep_session_services=True)
+    assert seen == [{}, {"keep_session_services": True}]

@@ -53,8 +53,8 @@ from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
 logger = logging.getLogger(__name__)
 
 #: Aggregate bound on the ENTIRE claim round-trip (connect + write + read-ack)
-#: so a wedged gatewayd can never stall a claim task past this budget (the
-#: task is fire-and-forget, but leaked tasks pile up).
+#: so a wedged gatewayd can never stall a claim task past this budget (leaked
+#: claim tasks nobody awaits would otherwise pile up).
 _CLAIM_TIMEOUT_SECS = 5.0
 
 #: Env variable carrying a stub's per-session token. Read by
@@ -117,8 +117,8 @@ def build_claim_frame(
     (``platform_compat.get_process_start_id``) — gatewayd compares it against
     the token it recorded at register time so a claim can never land on a
     connection whose PID was recycled to a different process. ``None`` means
-    "identity unknown" (Windows, unreadable /proc) and is treated by gatewayd
-    as a match, preserving legacy behavior.
+    the token could not be read (the process record was unreadable, or the
+    platform has no reader); gatewayd then checks the PID alone.
 
     ``stub_session_token`` names ONE of the ACP sessions the runtime hosts
     (:func:`mint_stub_session_token`), so gatewayd re-targets only that
@@ -285,10 +285,13 @@ async def send_claim(
     gatewayd that accepts connections but stalls on responding can never hold
     a claim task past the budget.
 
-    Best-effort by design: a missing socket, dead gatewayd, or timeout logs
-    at warning and returns False — the stub-side recaller poll remains as the
-    fallback repair path, and a claim retry happens naturally on the next
-    rekey.
+    Best-effort by design: a missing socket, dead gatewayd, timeout, or a
+    claim pool that cannot run the build (the host refused it a thread,
+    ``RuntimeError`` or ``MemoryError``, or it refuses new work after shutdown
+    at exit) logs at warning and returns False rather than raising into the
+    session start that awaits the claim — the stub-side recaller poll remains
+    as the fallback repair path, and a claim retry happens naturally on the
+    next rekey.
     """
     try:
         return await asyncio.wait_for(
@@ -304,7 +307,7 @@ async def send_claim(
             ),
             timeout=_CLAIM_TIMEOUT_SECS,
         )
-    except (OSError, asyncio.TimeoutError, ValueError) as exc:
+    except (OSError, asyncio.TimeoutError, ValueError, RuntimeError, MemoryError) as exc:
         logger.warning(
             "claim-push failed (recaller fallback still applies): pid=%d " "session_key=%s: %s",
             pid,
@@ -323,12 +326,16 @@ def schedule_claim(
     work_dir: str = "",
     acp_backend: str = "",
     sandbox_mode: str = "",
-) -> None:
-    """Fire-and-forget claim push. Safe to call from sync code (``rekey()``).
+) -> Optional["asyncio.Task[bool]"]:
+    """Start a claim push and return its task. Safe to call from sync code (``rekey()``).
 
-    No-ops quietly when preconditions are missing (no gateway socket
-    configured, unknown pid, empty session key, or no running event loop) —
-    every one of those cases is a legitimate non-gateway or test context
+    The caller need not await the task: it is kept alive here until it ends. A
+    rekey's async caller awaits it through :func:`await_rekey_handoff` before the
+    claiming session's first request.
+
+    Returns None, sending nothing, when preconditions are missing (no gateway
+    socket configured, unknown pid, empty session key, or no running event
+    loop) — every one of those cases is a legitimate non-gateway or test context
     where claim-push simply does not apply.
     """
     if (
@@ -339,11 +346,11 @@ def schedule_claim(
         or pid <= 1
         or not session_key
     ):
-        return
+        return None
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
+        return None
     task = loop.create_task(
         _claim_and_rebind(
             socket_path,
@@ -359,9 +366,41 @@ def schedule_claim(
     # Retain a reference so the task is never GC'd mid-flight; discard on done.
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
+    return task
 
 
 _PENDING: set["asyncio.Task[bool]"] = set()
+
+#: What ``rekey()`` returns: its claim task and its signed-mapping publication,
+#: each None when that step did not start.
+RekeyHandoff = tuple[Optional["asyncio.Task[bool]"], Optional["asyncio.Future[None]"]]
+
+
+async def await_rekey_handoff(pending: object) -> None:
+    """Wait until a rekey's identity hand-off has landed, or its budget is spent.
+
+    *pending* is what ``rekey()`` returns: the claim task and the signed-mapping
+    publication it started, either of which may be None. Until the claim lands,
+    gatewayd stamps the session the runtime served before on every frame of the
+    token's stubs, and that stamp outranks every other identity source, so a
+    write the claiming session made in between would be recorded against the
+    previous session. ``session/new`` awaits its own claim for the same reason.
+
+    Bounded: the claim and the binding re-send that follows it each run under
+    :data:`_CLAIM_TIMEOUT_SECS`, and this wait stops at their sum, so a claim that
+    never lands delays the session start by that budget and does not hang it.
+    Never raises a step's failure: each step logs its own, and its exception is
+    read here so it is not reported again as never retrieved.
+    """
+    if not isinstance(pending, tuple):
+        return
+    steps = [step for step in pending if isinstance(step, asyncio.Future)]
+    if not steps:
+        return
+    done, _still_running = await asyncio.wait(steps, timeout=2 * _CLAIM_TIMEOUT_SECS)
+    for step in done:
+        if not step.cancelled():
+            step.exception()
 
 
 async def _claim_and_rebind(
@@ -665,9 +704,21 @@ async def send_agent_binding(
 
         backend = acp_backend if isinstance(acp_backend, str) else ""
         # Off the loop: the tier read can touch the governance profile.
-        if await asyncio.get_running_loop().run_in_executor(
-            await warm_claim_pool(), runtime_confined, backend, sandbox_mode
-        ):
+        try:
+            confined_now = await asyncio.get_running_loop().run_in_executor(
+                await warm_claim_pool(), runtime_confined, backend, sandbox_mode
+            )
+        except (RuntimeError, MemoryError) as exc:
+            # The claim pool could not run the read (the host refused it a thread, or
+            # it refuses new work after shutdown at exit). Read it on the loop's default
+            # executor instead; a tier neither can read counts as confined, as
+            # runtime_confined answers for an unreadable one.
+            logger.warning("agent binding: claim pool cannot read the tier: pid=%d: %s", pid, exc)
+            try:
+                confined_now = await asyncio.to_thread(runtime_confined, backend, sandbox_mode)
+            except (RuntimeError, MemoryError):
+                confined_now = True
+        if confined_now:
             _CONFINED_BINDINGS.add(stub_session_token)
         else:
             # Confinement belongs to a process: a token kept across a respawn into
@@ -712,13 +763,31 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     declared env. Re-sending every live binding at once closes that window
     without waiting for the next turn's ``reclaim``. The runtime pids are the
     stubs' own, unchanged by a gatewayd restart. Returns how many were sent.
+
+    A binding cached with no process start token names no agents here: gatewayd
+    takes a missing token as a match, so it would hand the agents' declared env to
+    whatever process holds the pid number now. Only its confinement is sent again,
+    which can fence a recycled pid but never serve it. It stays cached, so the
+    session's next turn, which runs in that runtime, binds its agents again.
     """
     if not socket_path:
         return 0
     sent = 0
     for token, (pid, start_id, agents) in list(_BOUND_AGENTS.items()):
-        if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
-            sent += 1
+        if start_id is not None:
+            if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
+                sent += 1
+            continue
+        if token not in _CONFINED_BINDINGS:
+            continue
+        try:
+            if await asyncio.wait_for(
+                _send_agent_binding_inner(socket_path, pid, token, frozenset(), None, True),
+                timeout=_CLAIM_TIMEOUT_SECS,
+            ):
+                sent += 1
+        except (OSError, asyncio.TimeoutError, ValueError) as exc:
+            logger.warning("agent binding replay failed: pid=%d: %s", pid, exc)
     return sent
 
 
@@ -735,7 +804,9 @@ async def replay_claims(socket_path: Optional[str]) -> int:
     Each frame is read and written under :data:`_CLAIM_ORDER`, so a rekey of the
     same token cannot be answered between the two and then be overwritten by the
     older frame. A session whose runtime process is gone is dropped, not named:
-    its pid may belong to another process by now. A daemon that does not answer
+    its pid may belong to another process by now. So is a frame built with no
+    process start token: gatewayd cannot tell a recycled pid from that runtime
+    without one, and would name the session to whatever holds the pid. A daemon that does not answer
     within the claim budget ends the replay, so the agent bindings are not kept
     waiting behind one timeout per session.
     """
@@ -748,6 +819,12 @@ async def replay_claims(socket_path: Optional[str]) -> int:
             if frame is None:
                 continue
             if not platform_compat.pid_exists(frame["pid"]):
+                _SENT_CLAIMS.pop(token, None)
+                continue
+            if frame.get("pid_start_id") is None:
+                # Built when the runtime's start token could not be read, so nothing
+                # ties the pid to the runtime that was claimed, and gatewayd takes a
+                # missing token as a match. Its session claims again on its next turn.
                 _SENT_CLAIMS.pop(token, None)
                 continue
             try:

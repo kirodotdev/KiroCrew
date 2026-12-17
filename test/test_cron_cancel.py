@@ -940,6 +940,8 @@ def _make_state(job: CronJob | None, cancel_result: bool = True) -> MagicMock:
     state = MagicMock()
     state.crons = MagicMock()
     state.crons.list_jobs.return_value = [job] if job else []
+    state.crons.list_jobs_async = AsyncMock(return_value=[job] if job else [])
+    state.crons.raise_if_store_unreadable = MagicMock()
     state.crons.cancel = AsyncMock(return_value=cancel_result)
     state.push_refresh = MagicMock()
     return state

@@ -144,8 +144,14 @@ class _FakeOwner:
     async def _send_abort_for_session(self, key: str, session) -> None:
         self.abort_calls.append(key)
 
-    async def reset(self, key: str, *, stop_shared_children: bool = False) -> None:
+    async def reset(
+        self, key: str, *, expect_session: object = None, stop_shared_children: bool = False
+    ) -> bool:
         self.reset_calls.append((key, stop_shared_children))
+        if expect_session is not None and self._sessions.get(key) is not expect_session:
+            return False
+        self._sessions.pop(key, None)
+        return True
 
 
 async def _stop(owner: _FakeOwner) -> str:

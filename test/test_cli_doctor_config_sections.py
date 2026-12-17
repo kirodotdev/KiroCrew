@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -593,12 +594,18 @@ class TestWhatsAppSection:
         monkeypatch.setattr("kiro_crew.whatsapp.client.neonize_available", lambda: present)
 
     @staticmethod
-    def _pair(home: Path) -> Path:
+    def _pair(home: Path, *, device: bool = True) -> Path:
+        """A session store as the gateway leaves it: the schema from its first
+        start, and a device row once a pairing succeeded."""
         from kiro_crew.whatsapp.client import default_db_path
 
         store = default_db_path(home)
         store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_bytes(b"sqlite")
+        with sqlite3.connect(store) as conn:
+            conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY)")
+            if device:
+                conn.execute("INSERT INTO whatsmeow_device VALUES ('1.0:1@s.whatsapp.net')")
+        conn.close()
         return store
 
     def test_a_disabled_channel_names_the_two_ways_to_enable_it(
@@ -667,6 +674,39 @@ class TestWhatsAppSection:
         assert "not paired yet" in out
         assert "Settings → Messaging Channels" in out
         assert issues == [], "an unpaired channel must not fail the preflight"
+
+    def test_a_store_with_no_paired_device_is_not_reported_as_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        """The gateway creates the store on its first start, before any pairing."""
+        self._extra(monkeypatch, True)
+        self._pair(home, device=False)
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "paired session store" not in out
+        assert "not paired yet" in out
+        assert issues == []
+
+    def test_a_store_sqlite_cannot_read_is_named_not_called_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        from kiro_crew.whatsapp.client import default_db_path
+
+        self._extra(monkeypatch, True)
+        store = default_db_path(home)
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"not a database")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "could not read the session store" in out
+        assert "paired session store" not in out
+        assert issues == []
 
     def test_the_reported_store_is_the_path_the_gateway_opens(
         self, home: Path, monkeypatch, capsys
@@ -1049,6 +1089,45 @@ class TestNameGrantPlatformScopeRow:
         assert "approval card" in out
         # Not the profile remedy -- there is no profile in this state.
         assert "rename the profile" not in out
+
+    @staticmethod
+    def _only_exported_function(monkeypatch, key: str) -> str:
+        from kiro_crew import name_grant
+
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(name_grant, "_path_is_ambiguous", lambda: False)
+        for name in list(os.environ):
+            if name.startswith("BASH_FUNC_") or name in name_grant._ENV_PRELOAD_VARS:
+                monkeypatch.delenv(name)
+        monkeypatch.setenv(key, "() {  echo planted\n}")
+        return name_grant.environment_refusal().detail
+
+    # Windows folds environment keys to upper case, and bash exports functions on POSIX.
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_the_stock_which_export_is_named_with_its_source(self, monkeypatch, capsys):
+        # Rocky Linux 9 and Amazon Linux 2023 export `which` from /etc/profile.d/which2.sh
+        # into every login shell. The check still refuses it and its detail still names
+        # only the family; the row names the function and where it comes from.
+        detail = self._only_exported_function(monkeypatch, "BASH_FUNC_which%%")
+        assert detail.startswith("BASH_FUNC_* is set")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        prose = " ".join(out.split())
+        assert "Exported shell functions: which." in prose
+        assert "/etc/profile.d/which2.sh" in prose
+        assert any("`unset -f which`" in line for line in out.splitlines())
+        assert "hook auto-approve:  ✅" not in out
+
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_an_exported_function_name_that_is_not_an_identifier_is_not_printed(
+        self, monkeypatch, capsys
+    ):
+        self._only_exported_function(monkeypatch, "BASH_FUNC_ls\x1b]0;title\x07%%")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        assert "\x1b" not in out
+        assert "Exported shell functions" not in out
+        assert "clear the environment state named above" in " ".join(out.split())
 
     def test_a_relative_search_path_entry_is_reported_rather_than_claimed_satisfiable(
         self, monkeypatch, capsys

@@ -350,7 +350,14 @@ class WaveDigestCoordinator(ManagerComponent):
                 continue  # live members will re-evaluate the wave on completion
             if any(p.get("batch_id") == batch_id for p in self._unstarted_entries()):
                 continue  # queued members still pending — not stuck
-            out.append((batch_id, members[0].parent_session_key if members else ""))
+            if members:
+                parent = members[0].parent_session_key
+            else:
+                # Every counted member was refused at spawn, or its finished card
+                # was dismissed or evicted: the gate recorded the wave's parent.
+                owner = self._manager._batch_owner.get(batch_id)
+                parent = owner[1] if owner else ""
+            out.append((batch_id, parent))
         return out
 
     def _reconcile_stuck_wave(self, batch_id: str, parent: str, now: float) -> None:
@@ -558,6 +565,9 @@ class WaveDigestCoordinator(ManagerComponent):
         """
         if not batch_id or self._manager._on_done is None:
             return
+        # The flush hands back its held members' reports, so its report turn is
+        # judged as the agent a held member recorded, as theirs would be.
+        held = [*self._manager._dismissed_held_infos.values(), *self._manager._agents.values()]
         info = SubagentInfo(
             id=self._manager._mint_agent_id(),
             task=f"(wave digest flush — results held {int(held_secs)}s)",
@@ -565,6 +575,14 @@ class WaveDigestCoordinator(ManagerComponent):
             done=True,
             batch_id=batch_id,
             batch_total=max(0, int(batch_total)),
+            parent_agent=next(
+                (
+                    m.parent_agent
+                    for m in held
+                    if m.batch_id == batch_id and m._digest_held_at > 0.0 and m.parent_agent
+                ),
+                "",
+            ),
         )
         info._digest_flush_only = True
         try:

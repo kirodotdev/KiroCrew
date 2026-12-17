@@ -5,6 +5,9 @@
  * no quick-ask marker, yet its digits would be in the pixels. The gateway refuses
  * a screenshot while `secretValues()` is not 0. A password input renders as dots
  * and `type=hidden` never renders, so neither counts.
+ *
+ * `activeField().secretish` applies the same rule to the focused field, filled or
+ * not: what the agent types there is kept out of the turn replay.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -119,5 +122,24 @@ describe('secretValues', () => {
     setHtml(root, '<input id="c" name="cvv">')
     fill('c', '999', root)
     expect(walker().secretValues()).toBe(1)
+  })
+})
+
+describe('activeField names a secret field before it holds a value', () => {
+  const active = () =>
+    (
+      new Function(`return (${walkerSource()})`)() as {
+        activeField: () => { secret: boolean; secretish: boolean }
+      }
+    ).activeField()
+
+  it.each([
+    ['<input id="f" autocomplete="one-time-code">', true],
+    ['<input id="f" name="api_token">', true],
+    ['<input id="f" name="email">', false],
+  ])('%s is secretish: %s', (html, named) => {
+    setHtml(document.body, html)
+    document.getElementById('f')!.focus()
+    expect(active()).toMatchObject({ secretish: named, secret: false })
   })
 })

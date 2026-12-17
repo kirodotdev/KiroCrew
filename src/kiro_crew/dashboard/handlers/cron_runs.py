@@ -17,6 +17,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.cron import CronPauseNotSaved, CronStoreBusy, CronStoreUnreadable
+from kiro_crew.cron_history import history_job_name
 from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
 from kiro_crew.dashboard.cron_inject import (
     apply_cron_source_links_off,
@@ -181,9 +182,25 @@ async def api_cron_run(request: web.Request) -> web.Response:
     # not blocked.
     job = await state.crons.get_job_async(job_id)
     if not job:
+        # The lookup above refreshed the unreadable-store latch: an unreadable store loads
+        # as an empty list, so a missing job there is not a job that never existed.
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return await _run_target_missing(state, job_id)
     # trigger_run is await-free, so although the lookup above awaits and two
     # concurrent requests can both reach it, only one passes its guard.
+    if getattr(state.crons, "claims_held", lambda: False)() is True:
+        # A restart's committed hold stands (restart_gate._arm_commit_hold): a
+        # run started now would be cut by the stop that follows, so none starts.
+        return web.json_response(
+            {
+                "error": "the gateway is restarting; connect again once it is back",
+                "code": "restarting",
+            },
+            status=409,
+        )
     if not state.crons.trigger_run(job_id):
         return web.json_response({"error": "job is already running"}, status=409)
     state.push_refresh("crons")
@@ -207,6 +224,16 @@ async def api_cron_cancel(request: web.Request) -> web.Response:
     jobs = state.crons.list_jobs(include_disabled=True)
     job = next((j for j in jobs if j.id == job_id), None)
     if not job:
+        # A job another process just added is not in the cache until the next timer
+        # refresh: read the store before answering that it is missing. The same read
+        # refreshes the unreadable-store latch, which an empty list cannot tell apart.
+        jobs = await state.crons.list_jobs_async(include_disabled=True)
+        job = next((j for j in jobs if j.id == job_id), None)
+    if not job:
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return web.json_response({"error": "job not found"}, status=404)
     try:
         cancelled = await state.crons.cancel(job_id)
@@ -335,11 +362,12 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                             apply_cron_turn_timeout(slot, _meta)
                             apply_cron_source_links_off(slot, _meta)
         else:
-            # No session log — fall back to notification body.
-            notif = next(
-                (n for n in state._notification_log if n.get("job_id") == job_id),
-                None,
-            )
+            # No session log — fall back to the job's bell notes. The log is held
+            # oldest first, so the last result is the newest note carrying one
+            # (``result_ts``), as ``job.last_result`` is for a live job, else the
+            # newest note naming the job.
+            notes = [n for n in reversed(state._notification_log) if n.get("job_id") == job_id]
+            notif = next((n for n in notes if n.get("result_ts")), notes[0] if notes else None)
             if not notif:
                 return web.json_response({"error": "job not found"}, status=404)
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
@@ -484,7 +512,7 @@ async def api_cron_history(request: web.Request) -> web.Response:
     else:
         runs, total = await history.get_job_history(job_id, limit=limit, offset=offset)
     for run in runs:
-        for key in ("summary", "error"):
+        for key in ("job_name", "summary", "error"):
             if run.get(key):
                 run[key] = redact_credentials(redact_exfiltration_urls(run[key])[0])[0]
     return web.json_response({"runs": runs, "total": total, "idle_hidden": idle_hidden})
@@ -505,7 +533,7 @@ async def api_cron_history_detail(request: web.Request) -> web.Response:
     detail = await state.crons.get_history().get_run_detail(job_id, run_id)
     if not detail:
         return web.json_response({"error": "run not found"}, status=404)
-    for key in ("summary", "trace", "error"):
+    for key in ("job_name", "summary", "trace", "error"):
         if detail.get(key):
             detail[key] = redact_credentials(redact_exfiltration_urls(detail[key])[0])[0]
     return web.json_response(detail)
@@ -545,11 +573,9 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
             job_ids=[job_id] if job_id else None, limit=limit, offset=offset
         )
     # Enrich with job_name
-    jobs_by_id = {j.id: j for j in state.crons.list_jobs(include_disabled=True)}
+    names = {j.id: j.name for j in state.crons.list_jobs(include_disabled=True)}
     for run in runs:
-        jid = run.get("job_id", "")
-        job = jobs_by_id.get(jid)
-        run["job_name"] = job.name if job else jid
+        run["job_name"] = history_job_name(run, names)
         for key in ("job_name", "summary", "trace", "error"):
             if run.get(key):
                 run[key] = redact_credentials(redact_exfiltration_urls(run[key])[0])[0]

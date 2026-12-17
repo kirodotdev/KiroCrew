@@ -95,7 +95,7 @@ class FrameRegistry:
         #: another OOPIF, at any depth.
         self._nested: dict[str, tuple[str, str]] = {}
         #: Same-process cross-origin frames directly under the tab, read through
-        #: the stream's own session (:meth:`FrameOps.adopt`).
+        #: the stream's own session (:meth:`FrameOps.adopt`, :meth:`FrameOps.coverage`).
         self.local: set[str] = set()
         self._tags: dict[str, int] = {}
         self._by_tag: dict[int, str] = {}
@@ -588,33 +588,120 @@ class FrameOps:
         frame from a site the gate refuses is never covered, so its pixels stay
         out of a screenshot, as its outline stays out of a snapshot.
 
-        A same-process cross-origin frame (``registry.local``) has no session of
-        its own and is not covered here, so its presence fails closed. One that
-        has left the tab is forgotten first, as :meth:`where` forgets it.
+        A same-process frame directly under the tab whose document the top walk
+        cannot read (a same-site frame, which never gets a session of its own) is
+        read through the tab's session instead, in its own isolated world
+        (:meth:`where`), under the same URL rule; it joins ``registry.local`` once
+        its URL passes. It counts as one frame the top walk cannot read, and the
+        frames its own walk read inside it count too: the browser's frame-owner
+        count the top walk is matched with holds that frame's whole document,
+        while an out-of-process frame inside it attaches to the tab's session and
+        counts there. Any frame inside it that neither its walk nor a session
+        reads leaves the sum short. One that has left the tab is forgotten.
         """
-        if self.registry.local:
-            try:
-                present = await self._children()
-            except Exception:  # noqa: BLE001 - unknown tree: keep every entry
-                present = None
-            if present is not None:
-                self.registry.local &= set(present)
-        if self.registry.local:
-            return "a same-site frame under the tab has no frame session"
+        kids = await self._same_process_frames()
+        if kids is None:
+            if self.registry.local:
+                return "a same-site frame under the tab could not be read"
+            kids = {}
+        self.registry.local &= set(kids)
+        local = await self._unread_by_top(kids)
         sessions = self.registry.all_sessions()
-        if len(sessions) > FRAME_COVERAGE_CAP:
+        if len(sessions) + len(local) > FRAME_COVERAGE_CAP:
             return f"the page holds more than {FRAME_COVERAGE_CAP} cross-origin frames"
         direct = self.registry.child_count(self.top)
-        if top_unchecked != direct:
+        read = 0
+        for frame_id in sorted(local):
+            why, inside = await self._local_coverage(frame_id, local[frame_id], url_allowed)
+            if why:
+                return why
+            read += 1 + inside
+        if top_unchecked != direct + read:
             return (
                 f"the page holds {top_unchecked} frame(s) the walk cannot read, "
-                f"{direct} with a frame session"
+                f"{direct} with a frame session, {read} read through the tab"
             )
         for _frame_id, sid, _parent in sessions:
             why = await self._frame_coverage(sid, url_allowed)
             if why:
                 return why
         return ""
+
+    async def _same_process_frames(self) -> dict[str, str] | None:
+        """``{frame id: url}`` of the frames directly under the tab's top frame
+        that no child session holds; ``None`` when the tree cannot be read."""
+        try:
+            kids = await self._children()
+        except Exception:  # noqa: BLE001 - unknown tree: the caller fails closed
+            return None
+        return {f: url for f, url in kids.items() if not self.registry.session_of(f)}
+
+    async def _unread_by_top(self, kids: dict[str, str]) -> dict[str, str]:
+        """The frames of *kids* whose document the top page's walker world cannot
+        read, by the walk's own ``contentDocument`` test, so the top count holds
+        each one. The frame tree's origin is not asked: an ``about:blank`` frame
+        takes its creator's origin, so the top walk reads it whatever the tree
+        reports. A frame this cannot tell about is left out: the proof then falls
+        short, rather than counting a frame the top walk read."""
+        if not kids:
+            return {}
+        try:
+            world = await self._top_world()
+        except Exception:  # noqa: BLE001 - no world: no frame is counted
+            return {}
+        out: dict[str, str] = {}
+        for frame_id, url in kids.items():
+            try:
+                owner = await self._send("DOM.getFrameOwner", {"frameId": frame_id}, self.top)
+                found = await self._send(
+                    "DOM.resolveNode",
+                    {"backendNodeId": owner.get("backendNodeId"), "executionContextId": world},
+                    self.top,
+                )
+                obj = (found.get("object") or {}).get("objectId")
+                if not obj:
+                    continue
+                try:
+                    got = await self._send(
+                        "Runtime.callFunctionOn",
+                        {
+                            "objectId": obj,
+                            "functionDeclaration": "function () { try {"
+                            " return !this.contentDocument; } catch (e) { return true; } }",
+                            "returnByValue": True,
+                        },
+                        self.top,
+                    )
+                finally:
+                    await self._send("Runtime.releaseObject", {"objectId": obj}, self.top)
+            except Exception:  # noqa: BLE001 - it cannot be told: not counted
+                continue
+            if (got.get("result") or {}).get("value") is True:
+                out[frame_id] = url
+        return out
+
+    async def _local_coverage(
+        self, frame_id: str, url: str, url_allowed: Callable[[str], Awaitable[bool]]
+    ) -> tuple[str, int]:
+        """Why the same-process frame *frame_id* is not covered, else ``("", n)``
+        with *n* the frames inside it that its own walk read (:meth:`coverage`)."""
+        host = "a same-site frame"
+        try:
+            host = urlsplit(url).hostname or host
+            if not await url_allowed(url):
+                return f"{host}: a site the browser may not read", 0
+            self.registry.local.add(frame_id)
+            where = await self.where(frame_id)
+            if where is None:
+                return f"{host}: no isolated world", 0
+            unread = await self._walker(where, "unreadableFrames")
+            seen = await self._walker(where, "framesSeen")
+        except Exception:  # noqa: BLE001 - unreadable this time: fail closed
+            return f"{host}: could not be read", 0
+        for v in (unread, seen):
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                return f"{host}: could not be counted", 0
+        return "", seen - unread
 
     async def _pierced_document(self, sid: str) -> dict[str, Any]:
         """The browser's whole DOM of session *sid*, shadow roots included.

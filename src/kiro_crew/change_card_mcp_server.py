@@ -682,7 +682,6 @@ def _build_project_preview(
     if project.get("has_server"):
         raise _fail("already_exists", f"'{name}' is already in {project_file_path(p)}")
     rows = entry_rows(None, _clean_spec(p["entry"]))
-    # Where the press writes: the chat's folder, and the file inside it.
     rows.append({"label": "Folder", "after": p[PARAM_PROJECT_FOLDER]})
     rows.append({"label": "File", "after": p[PARAM_PROJECT_FILE]})
     body = {

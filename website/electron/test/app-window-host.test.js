@@ -223,6 +223,39 @@ test("on macOS an overlay and a panel are non-activating panels, so they show ov
   assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
 });
 
+const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);
+
+test("turning content protection off reaches the open overlay and later ones, not the background page", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const [overlay, panel, background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [true], "hidden from screen capture by default");
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  host.setOverlayContentProtection(false);
+  assert.deepStrictEqual(protectionCalls(overlay), [true, false]);
+  assert.deepStrictEqual(protectionCalls(panel), []);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  fake.ipc[CHANNELS.close](fromWindow(overlay));
+  await host.reconcileOnce();
+  const reopened = fake.created[fake.created.length - 1];
+  assert.notStrictEqual(reopened, overlay);
+  assert.strictEqual(reopened.opts.transparent, true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false]);
+
+  host.setOverlayContentProtection(true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false, true]);
+});
+
+test("an overlay opened while the setting is off is not hidden from screen capture", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { overlayContentProtection: false });
+  t.after(() => host.stop());
+  const [overlay, , background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [false]);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+});
+
 test("off macOS no window gets the macOS-only panel type or level", async (t) => {
   const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform: "linux" });
   t.after(() => host.stop());
@@ -317,6 +350,37 @@ test("a probe that cannot be answered leaves every window and shortcut as it is"
   state.rows = { unexpected: true };
   await host.reconcileOnce();
   assert.ok(!fake.created[0].isDestroyed());
+});
+
+/** The probes of this computer's /api/apps the host's own interval makes over *ticks* 5 s ticks. */
+async function probesOver(t, state, ticks) {
+  const probes = () => state.fetches.filter((f) => f.url.startsWith(`${BACKEND}/api/apps`)).length;
+  const before = probes();
+  for (let i = 0; i < ticks; i += 1) {
+    t.mock.timers.tick(5_000);
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+  }
+  return probes() - before;
+}
+
+test("an idle host probes less and less, and every tick while a shell window is focused", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let focused = false;
+  const { host, state } = await started([{ name: "notes", enabled: true, manifest: { name: "notes" } }], {
+    userActive: () => focused,
+  });
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 2, "a flat 5 s tick probes 12 times a minute");
+  assert.strictEqual(await probesOver(t, state, 24), 2, "then once a minute");
+  focused = true;
+  assert.strictEqual(await probesOver(t, state, 2), 2, "a focused window brings back every tick");
+});
+
+test("a host serving an app's window and shortcut probes every tick", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { host, state } = await started([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 12);
 });
 
 test("a refused credential is re-resolved once, then left as unknown", async (t) => {
@@ -1182,6 +1246,27 @@ async function choseCrew(t, rows, crew, overrides = {}) {
   t.after(() => host.stop());
   return { host, fake: ctx.fake, state: ctx.state, store };
 }
+
+test("a host keeps every tick while the crew chosen for an app cannot tell", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, remote: new Error("link restarting") };
+  const { fake, state } = await choseCrew(t, [offHere()], crew);
+  assert.strictEqual(fake.created.length, 0);
+  assert.strictEqual(await probesOver(t, state, 12), 12);
+});
+
+test("a host keeps every tick while a window it should open does not open", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { electron } = fakeElectron();
+  const failing = class extends electron.BrowserWindow {
+    constructor() {
+      throw new Error("no window");
+    }
+  };
+  const { host, state } = await started([appRow("pets", PANEL_APP)], { electron: { ...electron, BrowserWindow: failing } });
+  t.after(() => host.stop());
+  assert.strictEqual(await probesOver(t, state, 12), 12);
+});
 
 test("off here: the crew chosen for the app serves its windows while the app is on there", async (t) => {
   const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };

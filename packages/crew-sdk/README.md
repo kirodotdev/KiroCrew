@@ -8,10 +8,10 @@ gateway serves today. A planned operation enters the client when the spec marks 
 | Directory | What is in it |
 |---|---|
 | `spec/crew-api.openapi.json` | The available operations as one OpenAPI document. Generated |
-| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview, not published) |
+| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview), released to npm under the `preview` dist-tag |
 | `typescript/src/generated/` | Types and one function per operation. Generated |
 | `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
-| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview, not published) in the `kirocrew-client` package, beside its App Kit client |
+| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview) in the `kirocrew-client` package, released to PyPI as a pre-release, beside its App Kit client |
 | `../kirocrew-client-py/kirocrew_client/_generated/` | Pydantic models and one function per operation, sync and async. Generated |
 | `tools/` | `build_spec.py` (bundles the spec), the pinned generators, `gen_python_ops.py`, `regenerate.sh` |
 
@@ -45,6 +45,16 @@ A generated function returns `{ data, error, response }`. `unwrap` gives the dat
 `CrewApiError` with the status, the Crew API error code, the request id and `Retry-After`.
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
 runs a second turn.
+
+To follow a dashboard chat's running turn, the machine owner uses
+`crew.streamChat(chatId, { responseId, startingAfter })` in TypeScript,
+`stream_chat(crew, chat_id, response_id=response_id, starting_after=cursor)` in Python,
+or `astream_chat` with `AsyncCrew`. Omit the response id and cursor to start from the
+running turn's first event. The helpers yield Responses events as they arrive; an idle
+chat raises `CrewApiError` with status `404` and code `turn_not_running`. A stream that
+ends before `response.completed`, `response.failed` or `response.incomplete` raises
+`StreamClosedError` with the last response id and sequence number seen; resume with
+that `response_id` and `starting_after`.
 
 ## Names
 
@@ -86,5 +96,15 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.0` (TypeScript) and `1.0.0a0` (Python). The first two numbers follow the Crew API
-version; the third is the client's own fixes. Neither package is published.
+`1.0.0-preview.0` (TypeScript) and `1.0.0a1` (Python). The first two numbers follow the Crew API
+version; the third is the client's own fixes.
+
+`@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
+when a maintainer pushes a `kiro-crew-ts-v<version>` tag that matches `package.json`;
+install it with `npm i @aws/kiro-crew@preview`. Until its first release is on npm,
+or to use changes that are not released, build it from `typescript/`.
+
+`kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
+when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
+install it with `pip install kirocrew-client==1.0.0a1`. To use changes that are not
+released, install it from `../kirocrew-client-py/`.

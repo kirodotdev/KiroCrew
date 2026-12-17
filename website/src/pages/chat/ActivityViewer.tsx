@@ -67,6 +67,7 @@ import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { showInvisible } from '../../utils/invisibleText'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 
 const STATUS = {
@@ -520,11 +521,14 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
           )}
           {a.task && <>
             <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.input')}</div>
-            <div className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[120px] overflow-y-auto text-muted/80 leading-relaxed"><MarkdownRenderer content={a.task} softBreaks readOnlyCode /></div>
+            <div className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[120px] overflow-y-auto text-muted/80 leading-relaxed"><MarkdownRenderer content={isPending ? showInvisible(a.task) : a.task} softBreaks readOnlyCode /></div>
           </>}
         </div>
       )}
-      {/* Approval buttons for pending */}
+      {/* Approval buttons for pending, after the gateway's reason the start waits on a person */}
+      {isPending && !a.approving && goneFor !== approvalGoneKey(a.approval_id, a.approval_target) && !storeGone && a.approvalReason && (
+        <div data-testid="subagent-approval-reason" className="px-3 pb-1.5 text-[12px] text-warn break-words">{a.approvalReason}</div>
+      )}
       {isPending && !a.approving && goneFor !== approvalGoneKey(a.approval_id, a.approval_target) && !storeGone && (
         <div className="px-3 pb-2 flex gap-1.5">
           <button className="px-2.5 py-1 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all" onClick={e => onApprove(e, 'approve')}><CheckCircle className="lucide-inline" /> {i18nT('pages.chat.activityViewer.approve')}</button>
@@ -1263,6 +1267,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     dispatchRedux(clearTerminalSubagents({ slot }))
   }, [dispatchRedux, slot, terminalIds, subagents])
 
+  // A cron or channel tab's runs carry its linked session key (`runBelongsToSlot`).
+  const linkedSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key || '')
   // Dynamic Workflow runs (M6) — dedup + caching + self-managed polling.
   // Through the api client, which REJECTS on a non-OK response (its doc comment
   // states the rule: "never as 'no runs'") and carries the backend body as an
@@ -1274,10 +1280,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     enabled: open,
     // Fast only on the Workflows view or while this chat has a running run;
     // a slow heal tick otherwise, and no tick at all on a hidden tab.
-    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot),
+    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot, linkedSessionKey),
     refetchIntervalInBackground: false,
   })
-  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot))
+  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, linkedSessionKey))
   const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length
 
   // Subagent events are subscribed eagerly at WS connect time — no need to toggle here.

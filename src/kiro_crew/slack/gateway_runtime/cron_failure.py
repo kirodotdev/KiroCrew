@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _CRON_STEP_NOT_REPLAYED_TEXT,
         _CRON_STEP_SESSION_IN_USE_TEXT,
         _FAILURE_REMINDER_SECS,
+        _TIMER_POLL_SECS,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         CronJob,
@@ -38,8 +39,12 @@ if TYPE_CHECKING:
         acp_error_is_session_not_found,
         append_fallback_story,
         channel_namespace_of,
+        cron_gate_budget,
+        effective_wake_budget,
         escape_mrkdwn,
         inject_cron_run_ending_to_dashboard,
+        jitter_bound,
+        live,
         logger,
         payload_from_legacy,
         redact,
@@ -79,6 +84,18 @@ def _failure_alert_due(
     return streak >= job.alert_after_limit()
 
 
+def _threshold_reached_note(job: CronJob, streak: int) -> str:
+    """The bell title's note for the alert sent at ``alert_after_failures``.
+
+    The held rows before it read "failure N of M", so the one that reaches M
+    says the alert went out; on the default threshold there is nothing held.
+    """
+    limit = job.alert_after_limit()
+    if limit > 1 and streak == limit:
+        return f" (failure {streak} of {limit}, alert sent)"
+    return ""
+
+
 def _log_held_alert(job: CronJob) -> None:
     """Audit a failure that reached only the bell, like a suppressed duplicate."""
     try:
@@ -106,18 +123,40 @@ def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> N
     state.notification_bus.push(payload)
 
 
-def _failure_alert_is_duplicate(self: GatewayOrchestrator, job: CronJob, failure_hash: str) -> bool:
+def _failure_alert_is_duplicate(
+    self: GatewayOrchestrator, job: CronJob, failure_hash: str, *, slack: float = 0.0
+) -> bool:
     """Whether this failure repeats the last one inside the reminder window.
 
     A job that fails identically every minute alerts once per
     ``_FAILURE_REMINDER_SECS`` rather than once per fire. Both surfaces read
     the SAME ``last_failure_hash`` / ``last_failure_at`` pair; a job is
     exactly one kind, so the two writers never interleave on one job.
+
+    *slack* widens the window by how late a run can reach this check after
+    its slot: a run held for the host sign-in passes
+    :func:`_sign_in_wait_slack`, so an hourly job stays in one wait.
     """
     return (
         failure_hash == job.last_failure_hash
-        and time.time() - job.last_failure_at < _FAILURE_REMINDER_SECS
+        and time.time() - job.last_failure_at < _FAILURE_REMINDER_SECS + slack
     )
+
+
+def _sign_in_wait_slack(job: CronJob) -> float:
+    """How much later than its schedule a held run of *job* can reach the sign-in check.
+
+    A held run's anchor is written at (or after) its own check, and the next
+    slot is due one interval after the previous run's CLAIM (``last_run_ts``).
+    Between that claim and the check the run spends its jitter wait
+    (``jitter_bound``), the fire-time governance gate and the sign-in probe
+    (each bounded by ``cron_gate_budget``), and the timer may wake up to
+    ``_TIMER_POLL_SECS`` after the slot came due. So two held runs of one wait
+    reach the check at most their interval plus this apart. The capture and the
+    paused-Bot read in between are local reads with no bound of their own.
+    """
+    gate = cron_gate_budget(effective_wake_budget(job))
+    return _TIMER_POLL_SECS + jitter_bound(job) + 2 * gate
 
 
 def _scrubbed(text: str, cap: int | None = None) -> str:
@@ -281,8 +320,9 @@ async def _alert_cron_failure(
     Contract, so the two failure surfaces cannot drift:
 
     * ``record_failure()`` is NOT called here. Every call site already
-      counted the run (or deliberately did not, for a policy denial), and
-      the counter has one owner per run — see :func:`_apply_gate_verdict`.
+      counted the run (or deliberately did not, as for a policy denial or a
+      run that never started), and the counter has one owner per
+      run — see :func:`_apply_gate_verdict`.
       Callers therefore alert AFTER counting, so ``consecutive_failures``
       reads true if a future body wants it.
     * Dedup reuses the SAME ``last_failure_hash`` / ``last_failure_at``
@@ -301,24 +341,34 @@ async def _alert_cron_failure(
     *awaiting_sign_in* is a run that was not started because the host's sign-in
     expired (the reason says how to sign in again). Nothing of the job runs
     until the person acts, so this is not run noise: it is sent whatever
-    ``silent`` and the threshold say. A repeat inside the reminder window is the
+    ``silent`` and the threshold say. A repeat less than the reminder window
+    after the last one, plus how late a slot can reach the check
+    (:func:`_sign_in_wait_slack`, so an hourly job stays in one wait), is the
     same wait: it tells nothing, not even a bell row, and moves the window on,
     so a one-shot retried on every timer pass, or a tick every ten minutes, is
-    told once while the sign-in stays expired. A job held again more than
-    ``_FAILURE_REMINDER_SECS`` after it was last held (a nightly job, whose
+    told once while the sign-in stays expired. A job held again later than
+    that after it was last held (a nightly job, whose
     person may have signed in since and seen it expire again) is told again,
     and so is the first wait after a run that succeeded (``record_success``
-    clears the anchor).
+    clears the anchor). With ``cron.sign_in_notice`` off the owner chose to hear
+    none of it: the wait still starts and moves the same way, but nothing is
+    sent, not even the bell row, and the Schedules page shows the held run.
 
     Returns whether the alert went out: False when nothing did, or only a bell
-    row for an alert held below the threshold or a repeat.
+    row for an alert held below the threshold or a repeat. The first run of a
+    sign-in wait with the notice off also answers True: it is the wait's one
+    recorded run, as a told one is.
     """
     try:
+        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
+        if denied:
+            # A fire-time denial stops the run before it starts: logged at
+            # WARNING, the gateway's default level, silent job or not.
+            logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
         if job.silent and not awaiting_sign_in:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
-        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
@@ -336,8 +386,10 @@ async def _alert_cron_failure(
         # as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
         fh = _result_hash(f"{kind}:{reason}")
-        # Every call site counted the run already, so the streak is the counter.
-        streak = job.consecutive_failures
+        # The streak is the counter, floored at 1 as _failure_alert_due floors it:
+        # a run its call site did not count (a policy denial, a run that never
+        # started) is still one failure, never "failure 0 of N".
+        streak = max(job.consecutive_failures, 1)
         if not _failure_alert_due(job, streak, denied=denied or awaiting_sign_in):
             limit = job.alert_after_limit()
             logger.info(
@@ -361,7 +413,8 @@ async def _alert_cron_failure(
                 )
             _log_held_alert(job)
             return False
-        if self._failure_alert_is_duplicate(job, fh):
+        slack = _sign_in_wait_slack(job) if awaiting_sign_in else 0.0
+        if self._failure_alert_is_duplicate(job, fh, slack=slack):
             if awaiting_sign_in:
                 # Still the same wait, and told: the window runs from this run on.
                 job.last_failure_at = time.time()
@@ -390,11 +443,16 @@ async def _alert_cron_failure(
                     exc_info=True,
                 )
             return False
+        if awaiting_sign_in and not (live.snapshot() or self._cfg).cron.sign_in_notice:
+            logger.info("Cron '%s': waiting for the host sign-in; notice turned off", job.name)
+            self._advance_failure_dedup(job, fh, channel_delivered=False, slack_failed=False)
+            _log_held_alert(job)
+            return True
         try:
             if self.dashboard_state:
                 self.dashboard_state.notify(
                     "cron",
-                    f"Cron: {label}",
+                    f"Cron: {label}{_threshold_reached_note(job, streak)}",
                     f"{headline}:\n{text}",
                     meta={"job_id": job.id, "failure_hash": fh},
                 )
@@ -709,6 +767,13 @@ async def _cron_single_failure(
     teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
     if teardown == "cancelled":
         return
+    # A spent usage limit that names its reset holds the job until then, uncharged,
+    # with one bell per window (the usage_limit_pause rule; None with it off).
+    from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+
+    _limit_exc = _rerun_exc if _rerun_exc is not None else exc
+    if not teardown and hold_for_usage_limit(job, _limit_exc, self.dashboard_state) is not None:
+        return
     if self.dashboard_state is not None:
         ending = exc_detail
         if teardown == "reaped":
@@ -813,7 +878,7 @@ async def _cron_single_failure(
     # exception if notification itself fails.
     try:
         if self.dashboard_state and not job.silent:
-            alert_title = f"Cron: {job.name}"
+            alert_title = f"Cron: {job.name}{_threshold_reached_note(job, streak)}"
             alert_title, _ = redact_exfiltration_urls(alert_title)
             alert_title, _ = redact_credentials(alert_title)
             # Carry the reason, as the suppressed-duplicate body above

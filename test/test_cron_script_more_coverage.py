@@ -268,13 +268,15 @@ class TestKillRunningProcess:
             lambda **kw: SimpleNamespace(start=lambda: captured.update(kw)),
         )
         monkeypatch.setattr(cron_script, "_KILL_ESCALATION_GRACE_SECS", 0.0)
-        killed: list[object] = []
-        monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
+        killed: list[tuple[object, object]] = []
+        monkeypatch.setattr(
+            cron_script, "_kill_proc_group", lambda proc, *, pgid=None: killed.append((proc, pgid))
+        )
 
         assert kill_running_process("j3") is True
         captured["target"]()  # run the escalation body inline
 
-        assert killed == [proc]
+        assert killed == [(proc, 777)]
 
     def test_escalation_thread_skips_an_exited_process(self, posix_kill_stubs, monkeypatch):
         proc = _FakeProc(pid=4242, returncode=None)

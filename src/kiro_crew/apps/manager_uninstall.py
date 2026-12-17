@@ -673,6 +673,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             )
         return AppResult(ok=False, name=name, error=f"failed to remove app: {exc}{restore_note}")
 
+    # Committed: its Crew API grant goes now, so a failed uninstall, which keeps the
+    # App, keeps its grant too. A reinstall under this name gets a new one; a revoke
+    # that cannot be written is audited and never fails the uninstall.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_uninstall(name)
+
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
     # under this name, which then starts disabled (fail closed).

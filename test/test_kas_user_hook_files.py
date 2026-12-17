@@ -538,7 +538,7 @@ def test_l_over_cap_single_file_keeps_cap_and_warns_naming_the_cap(tmp_path, mon
     assert len(reasons) == 1  # audited once
     # Honest message: names the cap, no exact dropped count.
     assert f"more than {spec_hooks._MAX_SPEC_HOOKS} hooks" in reasons[0]
-    assert f"only the first {spec_hooks._MAX_SPEC_HOOKS} run" in reasons[0]
+    assert f"only {spec_hooks._MAX_SPEC_HOOKS} run" in reasons[0]
 
 
 # (m) R3: adding a file past the file cap changes the snapshot and audits once more.

@@ -4,6 +4,7 @@ import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import ErrorNotice from '../ErrorNotice'
 import { dispatchLightbox } from './Lightbox'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 type Render = { svg: string | null; failed: boolean }
 
@@ -38,6 +39,7 @@ export function __resetPlantUmlRenders(): void {
   shown.clear()
   queue = Promise.resolve()
 }
+registerModuleStateReset(__resetPlantUmlRenders)
 
 /**
  * A ```plantuml fence drawn by the gateway host's own PlantUML.

@@ -9,8 +9,8 @@ import { reconcileSubagentQueuedFromSlots, refreshSlot, warmSlotCache, wireTurnI
 import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
 import type { StreamBuffers } from './streamBuffers'
-import { clearIdleRowRefreshes, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
-import { clearBehindReads, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
+import { clearIdleRowRefreshes, idleRowReadTaken, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
+import { clearBehindReads, relayLandedRead, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
 import { CHAT_FOLDERS_WRITE_KEY } from '../../api/chatFoldersWrite'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { autoBatched } from '../../lib/streamBatch'
@@ -111,6 +111,20 @@ export function useSlotListSync(
         const failed = warmSlotCache.rejected.match(result)
         if (!identity) { if (failed) recordIdleRowRefresh(slot, null); return }
         if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(warmSlotCache(slot))
+      })
+    }
+    // The same rule for the active slot's completion refresh: a failed read
+    // drops the record, so a `_done` that follows refreshes as before, and a
+    // `_done` that already skipped its refresh for this read gets one again.
+    // A read that lands with no `_done` taken for its turn relays the read
+    // that `_done` would have relayed.
+    const refreshActiveForIdleRow = (slot: string, identity: WireIdentity | null): void => {
+      void dispatch(refreshSlot(slot)).then((result) => {
+        const failed = refreshSlot.rejected.match(result)
+        if (!identity) { if (failed) recordIdleRowRefresh(slot, null); return }
+        const doneRelayed = idleRowReadTaken(slot, identity)
+        if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(refreshSlot(slot))
+        else if (!doneRelayed && refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(slot)
       })
     }
     let stopConfigWait = (): void => {}
@@ -301,7 +315,7 @@ export function useSlotListSync(
           && (beforeSettle.slotState !== 'idle' || beforeSettle.slotRunning || missedWholeTurn)
           && afterSettle.slotState === 'idle' && !afterSettle.slotRunning) {
         recordIdleRowRefresh(activeKey, endedIdentity)
-        dispatch(refreshSlot(activeKey))
+        refreshActiveForIdleRow(activeKey, endedIdentity)
         refreshedActive = true
       }
       // The active pane's held depth moved (an entry's held verdict changed,
@@ -309,7 +323,9 @@ export function useSlotListSync(
       // panes are warmed by the turn-end loop below, once per frame.
       const activeRow = Array.isArray(data) && activeKey ? data.find(s => s.key === activeKey) : undefined
       if (activeRow && !refreshedActive && (activeRow.queue_held_depth ?? 0) !== prevHeldDepth.get(activeKey!)) {
-        dispatch(refreshSlot(activeKey!))
+        void dispatch(refreshSlot(activeKey!)).then((result) => {
+          if (refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(activeKey!)
+        })
       }
       // Seed the ['chat-folders'] query cache from the folder tree carried
       // on this frame so the sidebar groups sessions correctly on the FIRST

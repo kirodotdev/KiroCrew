@@ -384,6 +384,16 @@ TYPES: tuple[EntryType, ...] = (
                     "the item's discussion."
                 ),
             ),
+            Field(
+                "deliverables",
+                JSON_ARRAY,
+                item_type=JSON_OBJECT,
+                note=(
+                    "The item's whole list of reported files and links, newest first, "
+                    "set by report: seq, ref and at, checked for shape by the fold. A "
+                    "report without it keeps the item's list."
+                ),
+            ),
             Field("summary", JSON_STRING, note="The worker's summary, set by report."),
             Field(
                 "artifacts",
@@ -488,8 +498,8 @@ TYPES: tuple[EntryType, ...] = (
                 JSON_BOOL,
                 note=(
                     "True on the worker's own copy of a report whose board copy landed. "
-                    "The work and worktree folds skip it (the board copy is the record); "
-                    "the workers fold reads it as the worker's own report."
+                    "The work, worktree and workstreams folds skip it (the board copy is "
+                    "the record); the workers fold reads it as the worker's own report."
                 ),
             ),
             Field(

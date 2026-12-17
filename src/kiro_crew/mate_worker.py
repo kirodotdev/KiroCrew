@@ -109,6 +109,7 @@ MATE_CONDUCTOR_EXCLUDED_TOOLS = tuple(
         "spawn_steer",
         "spawn_status",
         "spawn_release",
+        "spawn_stop",
         "spawn_list",
         # These start work of their own; on the conductor that work goes to
         # the worker instead.
@@ -738,7 +739,7 @@ def resolve_worker_spec(
     mate_dir = paths_mod.mate_agents_dir()
     try:
         mate_spec = agent_specs.load_agent_spec(mate_dir, name)
-        prompt = mate_spec.get("prompt")
+        prompt = agent_specs.spec_prompt(mate_spec)
         # Resolved only when the file names a prompt: ``resolve_prompt`` answers
         # a prompt-less spec with the KAS fallback text, which is not an addition.
         if isinstance(prompt, str) and prompt.strip():

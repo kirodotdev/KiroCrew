@@ -151,6 +151,9 @@ class WeComDispatcher:
         self.transport: "WeComTransport | None" = None
         self._default_agent = LiveDefaultAgent()
         self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._resolve_agent)
+        # Session keys whose /compact prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
@@ -303,6 +306,7 @@ class WeComDispatcher:
         )
         session_key = self._session_key(userid)
         conversation_id = f"wecom:{userid}"
+        gen = self._conv.current_gen(userid)
         # Resolve the kiro-cli agent: an explicit override wins, else the
         # configured default, else the canonical "kirocrew" agent -- so the
         # session loads kirocrew-core (spawn_run) instead of kiro-cli's bare
@@ -399,7 +403,7 @@ class WeComDispatcher:
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     audit_caller=f"wecom:{userid}",
                     after_persist=_surface_new_session,
                     user_display_name=self._display_name(userid),
@@ -462,8 +466,13 @@ class WeComDispatcher:
         # resend prompt instead.
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's /compact or hard-threshold compaction, or
+        # Crew's automatic one) runs a prompt that answers nothing, so a message
+        # steered into it is never answered: it gets the resend prompt instead.
         steered = bool(
             live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(steer_text)
@@ -602,20 +611,29 @@ class WeComDispatcher:
         except Exception:
             logger.debug("WeCom: notice bubble send failed", exc_info=True)
 
-    async def _maybe_notice(self, inbound: "WeComInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "WeComInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate bubble post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold forces
         a compaction so the window never overflows. The backend autocompactor is
         an additional safety net.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         userid = inbound.userid
+        current = self._conv.current_gen(userid) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, userid, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, userid, session_key, pct
+            ):
                 await self._notice_bubble(inbound, context_recycle_warning_zh())
             return
         if pct >= soft:
@@ -627,7 +645,9 @@ class WeComDispatcher:
                 logger.debug("WeCom: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(userid)
+            if current:
+                self._conv.clear_awaiting(userid)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -636,12 +656,16 @@ class WeComDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._notice_bubble(inbound, "🗜️ 上下文接近上限，已自动压缩。")
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(userid) == gen:
+                        await self._notice_bubble(inbound, "🗜️ 上下文接近上限，已自动压缩。")
                 else:
                     logger.warning("WeCom hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("WeCom hard-threshold compaction failed", exc_info=True)
-        elif pct >= soft and not self._conv.is_awaiting(userid):
+            finally:
+                self._compacting.discard(session_key)
+        elif pct >= soft and current and not self._conv.is_awaiting(userid):
             self._conv.set_awaiting(userid)
             await self._notice_bubble(
                 inbound,
@@ -878,6 +902,7 @@ class WeComDispatcher:
             else:
                 await self.client.say(inbound, "ℹ️ 当前没有可压缩的对话。")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -913,4 +938,5 @@ class WeComDispatcher:
             logger.exception("WeCom /compact failed for %s", session_key)
             await self.client.say(inbound, "⚠️ 压缩失败，请重试。")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

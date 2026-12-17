@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
 import os
 import re
 import stat
 import string
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from aiohttp import web
 
@@ -50,12 +51,14 @@ from kiro_crew.atomic_write import (
     pinned_parent_replace_supported,
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.platform_compat_links import strip_extended_length_prefix
+from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -67,11 +70,14 @@ from ._shared import (
     body_not_object_error,
     string_field_error,
 )
+from .steering_cloud import list_cloud_steering_blocking
 
 logger = logging.getLogger(__name__)
 
 # Hard caps — keep the endpoints bounded regardless of what is on disk.
 STEERING_MAX_FILES = 500
+# Directory entries the listing walk reads per root, documents or not.
+STEERING_MAX_WALK_ENTRIES = 20_000
 STEERING_FILE_MAX_BYTES = 262_144  # 256 KiB per steering document
 
 # ``user`` → ~/.kiro/steering, ``workspace`` → <project>/.kiro/steering
@@ -252,10 +258,24 @@ def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
 
 
 def _first_line(text: str) -> str:
-    """Cheap description: the first markdown heading, else the first prose line."""
-    for line in text.splitlines():
+    """Cheap description: the first markdown heading, else the first prose line, outside code.
+
+    A CommonMark parse finds the fenced and indented code, only once a line that may be code
+    (a fence, or four columns in) comes first.
+    """
+    lines = text.splitlines()
+    code: list[list[int]] | None = None
+    for number, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped == "---":
+            continue
+        lead = line.expandtabs(4)
+        if code is None and (
+            len(lead) - len(lead.lstrip(" ")) >= 4 or stripped.startswith(("```", "~~~"))
+        ):
+            tokens = _code_parser().parse("\n".join(lines))  # one line break per line, as above
+            code = [t.map for t in tokens if t.map and t.type in ("code_block", "fence")]
+        if code and any(start <= number < end for start, end in code):
             continue
         if stripped.startswith("#"):
             return re.sub(r"^#+\s*", "", stripped).strip()[:_STEERING_META_MAX_CHARS]
@@ -301,7 +321,10 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
     # ``cap`` bytes long; only ``cap`` is decoded.
     try:
         raw = safe_read_file_bytes_nolink(
-            str(path), within_root=str(within_root), max_bytes=cap + 1, allow_truncate=True
+            _share_as_drive(str(path)),
+            within_root=str(within_root),
+            max_bytes=cap + 1,
+            allow_truncate=True,
         )
     except (OSError, FileTooLargeError):
         return _empty_meta()
@@ -339,6 +362,9 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
         # the bug this function exists to fix.
         opens_fence = head.startswith("---\n") or head.startswith("---\r\n")
         body = "" if (truncated and opens_fence) else head
+    else:
+        # The body starts on the closer's line: ``--- # end of front matter`` keeps the comment.
+        body = "".join(body.splitlines(keepends=True)[1:])
     declared = fields.get("inclusion", "").strip()
     return {
         "description": _first_line(body),
@@ -348,6 +374,82 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
             fields.get("fileMatchPattern", "").strip()[:_STEERING_META_MAX_CHARS]
         ),
     }
+
+
+def _sorted_entries(directory: str, limit: int) -> list[os.DirEntry[str]]:
+    """At most *limit* entries of *directory* in ``Path`` sort order; none if unreadable."""
+    try:
+        with os.scandir(directory) as it:
+            return sorted(itertools.islice(it, limit), key=lambda e: os.path.normcase(e.name))
+    except OSError:
+        return []
+
+
+def _is_real_dir(entry: os.DirEntry[str]) -> bool:
+    """Whether the walk may descend *entry*: a directory, and not a link or junction.
+
+    A link swapped in after this answer is still bounded by the walk's entry
+    budget, and every listed file passes the listing's own trust-base checks.
+    """
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+    except OSError:
+        return False
+    return not is_link_or_junction(entry.path)
+
+
+def _bounded_entries(directory: str, budget: int) -> tuple[list[os.DirEntry[str]], bool]:
+    """At most *budget* sorted entries of *directory*, and whether any were left out.
+
+    One entry past the budget is asked for, so a cut is told from an exact fit;
+    with no budget left the directory is not read and counts as cut.
+    """
+    if budget <= 0:
+        return [], True
+    entries = _sorted_entries(directory, budget + 1)
+    return entries[:budget], len(entries) > budget
+
+
+def _steering_candidates(
+    root: Path, done: Callable[[], bool], on_truncated: Callable[[], None]
+) -> Iterator[Path]:
+    """Lazily yield the ``*.md`` paths under *root*, in ``sorted(rglob)`` order.
+
+    The walk never descends a linked directory (a symlink, or a junction on
+    Windows, which ``rglob`` treats as a real directory there): a junction
+    pointing back at its own parent made the walk endless, holding a
+    discovery-pool worker. A leaf link to a file is still yielded, and so is a
+    directory whose own name matches, as ``rglob`` yielded it, for the caller's
+    admission checks to refuse. Depth-first over sorted entries, yielding an
+    entry before descending it, reproduces ``Path`` ordering. *done* is asked
+    before every step, so the walk stops the moment the caller's cap is met,
+    and at most :data:`STEERING_MAX_WALK_ENTRIES` entries are kept in all.
+    Past that budget no directory is read, the entries already gathered are
+    still yielded, and *on_truncated* is called once with a warning logged.
+    """
+    budget = STEERING_MAX_WALK_ENTRIES
+    truncated = False
+    pending = [str(root)]
+    stack: list[Iterator[os.DirEntry[str]]] = []
+    while (pending or stack) and not done():
+        if pending:
+            entries, cut = _bounded_entries(pending.pop(), budget)
+            budget -= len(entries)
+            stack.append(iter(entries))
+            if cut and not truncated:
+                truncated = True
+                logger.warning("steering walk stopped at %d entries", STEERING_MAX_WALK_ENTRIES)
+                on_truncated()
+            continue
+        entry = next(stack[-1], None)
+        if entry is None:
+            stack.pop()
+            continue
+        if os.path.normcase(entry.name).endswith(".md"):
+            yield Path(entry.path)
+        if _is_real_dir(entry):
+            pending.append(entry.path)
 
 
 def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
@@ -361,16 +463,19 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
     (``""`` otherwise) and ``editable`` is False exactly for linked entries.
     ``readable`` is False for a link whose target is outside the link trust
     base: it is listed by name only, and its key does not resolve for read.
+    A root's ``truncated`` is True when its walk hit ``STEERING_MAX_WALK_ENTRIES``.
     """
     files: list[dict[str, Any]] = []
     roots: list[dict[str, Any]] = []
     for source, root in steering_roots(project_dir):
         exists = root.is_dir()
-        roots.append({
+        root_info: dict[str, Any] = {
             "source": source,
             "path": _redact_meta(_display_path(root)),
             "exists": exists,
-        })
+            "truncated": False,
+        }
+        roots.append(root_info)
         if not exists:
             continue
         base = _base_for(source, project_dir)
@@ -382,11 +487,11 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
             continue
         if not _contained(root, base_resolved):
             continue
-        try:
-            candidates = sorted(root.rglob("*.md"))
-        except OSError:
-            continue
-        for entry in candidates:
+        for entry in _steering_candidates(
+            root,
+            lambda: len(files) >= STEERING_MAX_FILES,
+            lambda: root_info.update(truncated=True),
+        ):
             if len(files) >= STEERING_MAX_FILES:
                 break
             if entry.name.startswith("."):
@@ -790,7 +895,9 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         return "", display, f"toolarge:{pre.st_size}"
     try:
         data = safe_read_file_bytes_nolink(
-            str(target), within_root=str(within_root), max_bytes=STEERING_FILE_MAX_BYTES
+            _share_as_drive(str(target)),
+            within_root=str(within_root),
+            max_bytes=STEERING_FILE_MAX_BYTES,
         )
     except FileTooLargeError:
         # Grew past the cap between the lstat and the descriptor read.
@@ -1059,11 +1166,22 @@ def _apply_declaration(content: str, body: dict[str, Any]) -> str:
     except ValueError as exc:
         raise _DeclarationError(str(exc), "steering_field_unrepresentable") from exc
 
+    # The edit may change only the fields it names. Removing a key can hand the
+    # line kept below it to a block scalar above, which then reads it as content.
+    # Checked against the RESULT, like the pattern check below.
+    fields, _ = split_frontmatter(out, STEERING_LOADER)
+    before, _ = split_frontmatter(content, STEERING_LOADER)
+    unnamed = (before.keys() | fields.keys()) - updates.keys()
+    if any(before.get(k) != fields.get(k) for k in unnamed):
+        raise _DeclarationError(
+            "this edit would also change another front-matter field",
+            "steering_edit_changes_other_field",
+        )
+
     # A fileMatch document with no pattern can never match, so it would be
     # withheld forever with nothing to explain why. Checked against the RESULT,
     # so a request that only flips the mode passes when the document already
     # carries a pattern.
-    fields, _ = split_frontmatter(out, STEERING_LOADER)
     resolved = _INCLUSION_CANONICAL.get(fields.get("inclusion", "").strip().lower(), "")
     if resolved == "fileMatch" and not fields.get("fileMatchPattern", "").strip():
         raise _DeclarationError(
@@ -1144,9 +1262,15 @@ async def api_steering(request: web.Request) -> web.Response:
         return owner_denied
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
-    # rglob + per-file stat/head-read over two roots is browser-triggerable
+    # A tree walk + per-file stat/head-read over two roots is browser-triggerable
     # blocking FS work: keep it off the event loop (same pool as /api/skills).
     result = await _offload(list_steering_blocking, project_dir)
+    # Kiro cloud's documents, list-only. Added here and not in the scan above: that
+    # scan also feeds the per-chat steering list, whose rows a chat can switch off.
+    # Under a bound of their own, so a full local listing never hides them.
+    cloud_files, truncated = await _offload(list_cloud_steering_blocking, STEERING_MAX_FILES)
+    result["cloud_truncated"] = truncated
+    result["files"] += cloud_files
     # Why there is no project, not just that there isn't one: the tab disables
     # workspace scope either way, but "no project set" and "your open chats are
     # on different projects" are different problems, and a UI told only ``None``

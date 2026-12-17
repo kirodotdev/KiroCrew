@@ -1,23 +1,23 @@
 name: PR Policy
 
-# Four cheap read-only pull-request policies, one runner.
+# Cheap read-only pull-request policies, one runner.
 #
-# PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence are
-# steps of ONE job. Every one does well under a minute of work, so as separate
-# one-job workflows the runner start is the cost: four per push (about 1,450
-# pushes a day), and two of them again on every `edited`, `labeled` and
-# `unlabeled` event. As steps they cost one runner start per event, with the
-# same scripts, the same thresholds, the same waiver labels.
+# PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+# Evidence are steps of ONE job. Every one does well under a minute of work, so
+# as separate one-job workflows the runner start is the cost: one per policy per
+# push (about 1,450 pushes a day), and three of them again on every `edited`,
+# `labeled` and `unlabeled` event. As steps they cost one runner start per
+# event, with the same scripts, the same thresholds, the same waiver labels.
 #
 # READ-ONLY IS THE ADMISSION RULE. Permissions are per job, so every step here
 # shares one token, and that token is `pull-requests: read`. A policy that needs
 # a write scope keeps its own workflow: `dependency-review.yml` stays separate
 # because `actions/dependency-review-action` posts its failure summary as a PR
-# comment, and folding it here would hand the write scope to the four policies
+# comment, and folding it here would hand the write scope to the policies
 # that only read. Keep it that way: a step that needs to write does not belong
 # in this job.
 #
-# Screenshot Evidence is the only one of the four that is a `PR Readiness`
+# Screenshot Evidence is the only one of them that is a `PR Readiness`
 # lane: readiness lists this file as `pr-policy.yml|Screenshot Evidence`, and a
 # red run holds it only when the last step, "Report Screenshot Evidence to PR
 # Readiness", is red. PR Size, PR Scope and Cross-Platform Portability
@@ -36,7 +36,7 @@ name: PR Policy
 # step reads every outcome, writes one `::error` annotation per red policy and
 # fails the job.
 #
-# Why these four and not the rest of the single-job fan-out:
+# Why these and not the rest of the single-job fan-out:
 # `internal-content-scan-gate.yml` and `macos-on-demand.yml` call reusable
 # workflows, which cannot be a step; `security-scope-review.yml` is a four-job
 # model lane; `dependency-review.yml` needs a write token (above);
@@ -86,6 +86,15 @@ name: PR Policy
 # routes through. The siblings `platform_owner_compat.py` and `platform_lock_compat.py`
 # ARE scanned, so a line matching a rule there needs the `posix-only-approved` label.
 #
+# -- Spec Touch (ADVISORY) ----------------------------------------------------
+# Names the spec a code change may have left behind: for each row of the "Read
+# before you touch" table in AGENTS.md whose code paths the PR changes while it
+# changes none of the row's docs, one warning naming those docs. NEVER exits
+# nonzero: a refactor or a fix often alters nothing a spec documents. The
+# `spec-not-affected` label or a `**Spec not affected:** <reason>` body line
+# silences it. The script is the default branch's, like PR Size's; the table is
+# read from the PR's merge commit.
+#
 # -- Screenshot Evidence (BLOCKING) -------------------------------------------
 # Requires visual evidence in the PR body when the diff touches a USER-VISIBLE
 # frontend surface: a reviewer cannot judge a layout, theme or component change
@@ -103,17 +112,18 @@ name: PR Policy
 
 on:
   pull_request:
-    # The union of the four policies' trigger lists. `edited` and the label
+    # The union of the policies' trigger lists. `edited` and the label
     # events belong to Screenshot Evidence (the body and the waiver label fix
-    # it) and the portability scan (its waiver label); PR Size and PR Scope run
-    # on them too, by the every-policy-every-event rule above.
+    # it), the portability scan (its waiver label) and Spec Touch (its body
+    # line and label); PR Size and PR Scope run on them too, by the
+    # every-policy-every-event rule above.
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 # Read-only, and the whole job is held to it (see the admission rule above).
 # The policies read the PR and the diff and write only annotations and the step
 # summary. No id-token, no contents:write -- this job runs no untrusted code
-# (the diff steps only `git diff` the PR, the size script is the default
-# branch's) and needs no cloud credentials.
+# (the diff steps only `git diff` the PR, the size and spec-touch scripts are
+# the default branch's) and needs no cloud credentials.
 permissions:
   contents: read
   pull-requests: read
@@ -129,7 +139,7 @@ jobs:
     # Two depth-2 checkouts, one `GET pulls/<n>` and a few seconds of grep each.
     timeout-minutes: 5
     steps:
-      # The pull request's merge commit, for the three diff-reading policies.
+      # The pull request's merge commit, for the diff-reading policies.
       # depth-2: the merge commit (HEAD) and its first parent (the base tip,
       # HEAD^1). `git diff HEAD^1 HEAD` is then the exact set of changes this PR
       # merges into main -- identical to the three-dot BASE...HEAD range on a
@@ -139,8 +149,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # The DEFAULT branch's scripts, for PR Size: the script that judges the
-      # pull request must not be the pull request's own copy.
+      # The DEFAULT branch's scripts, for PR Size and Spec Touch: the script that
+      # judges the pull request must not be the pull request's own copy.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -372,6 +382,34 @@ jobs:
           fi
           exit 1
 
+      - name: Warn when code changes but its owning spec does not
+        id: spec-touch
+        continue-on-error: true
+        env:
+          # The body is UNTRUSTED author input: it reaches the script through
+          # the environment and is only compared as text, never executed.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          EXEMPT: ${{ contains(github.event.pull_request.labels.*.name, 'spec-not-affected') }}
+        run: |
+          set -uo pipefail
+          if [ "$EXEMPT" = "true" ]; then
+            echo "'spec-not-affected' label present -- Spec Touch silenced."
+            exit 0
+          fi
+          # BOOTSTRAP GUARD: the pull request that adds the script runs this
+          # step before the script is on the default branch.
+          if [ ! -f base/.github/scripts/spec_touch.py ]; then
+            echo "::notice::Spec Touch is not on the default branch yet; nothing checked."
+            exit 0
+          fi
+          # --no-renames: a file moved out of an owned area lists its old path too.
+          if ! changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
+            echo "::warning::Could not compute the diff between the base and head commits, so Spec Touch checked nothing. Re-run this job for a real check."
+            exit 0
+          fi
+          python3 base/.github/scripts/spec_touch.py AGENTS.md <<< "$changed" \
+            || echo "::warning::Spec Touch could not run (exit $?), so it checked nothing."
+
       # Visual surfaces only. Mirrors the `frontend` bucket in ci.yml but
       # subtracts the paths that change without a visual delta.
       - name: Detect user-visible frontend changes
@@ -589,6 +627,7 @@ jobs:
             PR Size=${{ steps.pr-size.outcome }}
             PR Scope=${{ steps.pr-scope.outcome }}
             Cross-Platform Portability=${{ steps.cross-platform.outcome }}
+            Spec Touch=${{ steps.spec-touch.outcome }}
             Screenshot Evidence (detect)=${{ steps.visual.outcome }}
             Screenshot Evidence=${{ steps.screenshot-evidence.outcome }}
         run: |
@@ -623,7 +662,7 @@ jobs:
       # The step `PR Readiness` reads, by this exact name, when a run of this job
       # is red (`screenshot_evidence_verdict` in pr-readiness.yml). Its own
       # conclusion is Screenshot Evidence's alone, which is what lets the other
-      # three policies stay out of readiness. `!cancelled()` runs it after a red
+      # policies stay out of readiness. `!cancelled()` runs it after a red
       # verdict step above. It passes only when the detector itself succeeded:
       # a job that failed before the detector ran checked nothing, and that must
       # not read as a pass. The waivers pass here because they pass the evidence

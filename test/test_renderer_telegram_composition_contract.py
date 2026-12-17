@@ -81,6 +81,7 @@ MOVED_MEMBERS = {
     ),
     "renderer_live": (
         "on_text_chunk",
+        "on_refusal_hop",
         "_materialize_chip",
         "_rotate_at_markers",
         "_open_new_message",
@@ -117,6 +118,7 @@ BASE_MEMBERS = {
     "_note_progress": ("function", "(self) -> 'None'"),
     "_stall_mark": ("function", "(self) -> 'str'"),
     "on_text_chunk": ("coroutine", "(self, text: 'str') -> 'None'"),
+    "on_refusal_hop": ("coroutine", "(self, text: 'str') -> 'bool'"),
     "_materialize_chip": ("function", "(self) -> 'None'"),
     "on_steer_consumed": ("coroutine", "(self, summary: 'str' = '') -> 'None'"),
     "_rotate_at_markers": ("coroutine", "(self) -> 'None'"),

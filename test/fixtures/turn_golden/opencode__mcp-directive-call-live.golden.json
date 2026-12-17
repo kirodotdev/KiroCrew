@@ -39,7 +39,9 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
             "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -64,6 +66,7 @@
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -136,6 +139,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -280,6 +284,14 @@
         }
       },
       {
+        "type": "chat.turn.completed",
+        "data": {
+          "slot": "chat-golden-1",
+          "turn": 0,
+          "result": "completed"
+        }
+      },
+      {
         "type": "slots",
         "data": [
           {
@@ -308,7 +320,9 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
             "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -333,6 +347,7 @@
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": true,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -405,6 +420,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false

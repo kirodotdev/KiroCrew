@@ -26,7 +26,7 @@ from kiro_crew.agent_discovery_parts.spec_snapshot import (
     _dir_signature,
     _ListAgentsSig,
 )
-from kiro_crew.agent_spec_format import iter_agent_spec_files, spec_stem
+from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files, spec_stem
 from kiro_crew.config.paths import project_agents_dir, project_kiro_dir
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security import is_sensitive_path
@@ -172,25 +172,35 @@ def _project_agent_fallback_name(spec: Path) -> str:
 
 
 def _declared_project_agent_name(spec: Path) -> str | None:
-    """The dispatchable name *spec* declares, or ``None`` when it does not parse.
+    """The dispatchable name *spec* declares, or ``None`` when it has none.
 
     ``None`` (malformed JSON, unreadable file, sensitive symlink target) means the
     file cannot become a kiro-cli mode, so its name must not enter any dispatch
     allowlist: offering the filename of a broken spec has the session accept the
-    agent and then fail at ``session/set_mode``.
+    agent and then fail at ``session/set_mode``. A JSON spec's declared
+    ``"name": ""`` is ``None`` too: kiro-cli lists that spec under an empty name
+    and refuses its filename as ``--agent``, so no name runs it. A markdown spec
+    keeps its declared name as written, blank included.
     """
     data = _read_agent_spec(spec, operation="resolve_project_agent_name", source="unknown")
     if data is None:
         return None
-    return spec_str(data, "name", _project_agent_fallback_name(spec))
+    name = spec_str(data, "name", _project_agent_fallback_name(spec))
+    # shortcut: the blank-name rule is measured for kiro-cli's JSON specs only;
+    # extend it to markdown once a harness's handling of a blank markdown name is known.
+    if not name and not is_markdown_spec(spec):
+        logger.debug("Project agent config %s declares a blank name; no name runs it", spec)
+        return None
+    return name
 
 
 def project_agent_name(spec: Path) -> str:
     """The dispatchable name a project agent file declares.
 
     The declared ``name`` wins over the filename, matching what kiro-cli lists and
-    accepts for ``--agent``. The stem is the fallback, with
-    :data:`AGENT_SPEC_SUFFIX` stripped — a raw ``<name>.agent-spec`` stem is not a
+    accepts for ``--agent``, except for a blank declared name, which kiro-cli lists
+    under an empty name and runs by no name; this names it by its stem. The stem is
+    the fallback, with :data:`AGENT_SPEC_SUFFIX` stripped — a raw ``<name>.agent-spec`` stem is not a
     name anything downstream resolves.
     """
     return _declared_project_agent_name(spec) or _project_agent_fallback_name(spec)
@@ -267,9 +277,10 @@ def project_agent_names(
         # directory holding only sidecars is empty of specs, not broken.
         if not f.name.startswith("._"):
             candidates += 1
-        # Only a spec that parses contributes: a malformed or unreadable file can
-        # never become a kiro-cli mode, and admitting its filename fallback here
-        # would have dispatch accept a name whose session/set_mode then fails.
+        # Only a spec with a name kiro-cli runs contributes: a malformed,
+        # unreadable or blank-named file can never become a kiro-cli mode, and
+        # admitting its filename fallback here would have dispatch accept a name
+        # whose session/set_mode then fails.
         if (name := _declared_project_agent_name(f)) is not None:
             declared.append(name)
     _warn_on_systematic_scan_failure(project_agents_dir(project_dir), candidates, len(declared))

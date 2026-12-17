@@ -7,7 +7,7 @@
  * nothing and reported no progress, so it reads as not yet sending.
  */
 
-import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerModuleStateReset, settleInThisTest } from '../lib/moduleStateReset'
 
 /** Upload requests in flight at once, across every composer in this window. */
 export const UPLOAD_CONCURRENCY = 3
@@ -42,7 +42,8 @@ export function runQueuedUpload<T>(signal: AbortSignal, start: () => Promise<T>)
       const startedIn = generation
       let request: Promise<T>
       try { request = start() } catch (err) { request = Promise.reject(err) }
-      request.then(resolve, reject).finally(() => {
+      // Fenced: an upload a test reset made stale never settles into its caller.
+      settleInThisTest(request).then(resolve, reject).finally(() => {
         if (startedIn !== generation) return
         running--
         startNext()

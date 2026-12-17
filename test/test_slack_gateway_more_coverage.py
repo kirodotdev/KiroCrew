@@ -910,7 +910,8 @@ class TestStartEmbeddings:
         orch = _make_orchestrator()
         orch.vector_memory = MagicMock()
         orch.vector_memory.embed_fn = None
-        sentinel = object()
+        # A stand-in for the download task: boot adds a done-callback to whatever it gets.
+        sentinel = asyncio.get_running_loop().create_future()
         with caplog.at_level("WARNING"):
             with patch.object(gw, "model_file_present", return_value=False):
                 with patch.object(gw, "embedding_model_is_custom", return_value=True):

@@ -332,6 +332,49 @@ class BrowserRunConfig:
         )
 
 
+#: The range ``browser.windows.max_open`` is held to.
+WINDOWS_MAX_OPEN_CAP = 16
+#: The range ``browser.windows.idle_minutes`` is held to: a day.
+WINDOWS_IDLE_MINUTES_CAP = 24 * 60
+
+
+@dataclass
+class BrowserWindowsConfig:
+    """``browser.windows``: how many chats browse at once, each in a window of its own."""
+
+    max_open: int = field(
+        default=4,
+        metadata=_meta(
+            "Most chat windows at once",
+            "Each chat browses in a browser window of its own, and chats in different "
+            "windows browse at the same time. This is how many such windows may be "
+            "open at once. A chat that needs one more waits up to about two minutes "
+            "for another chat's window to close, then is told the browser is busy. "
+            "Each window costs memory, about as much as one open tab.",
+        ),
+    )
+    idle_minutes: int = field(
+        default=15,
+        metadata=_meta(
+            "Close an idle chat window after (minutes)",
+            "A chat's browser window closes on its own after this many minutes "
+            "without a browser step, and when the chat ends. The chat's next step "
+            "opens a new one; shared sign-ins stay, a separate chat's own cookies "
+            "do not.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "BrowserWindowsConfig":
+        if not isinstance(section, dict):
+            return cls()
+        reader = SectionReader(cls, section)
+        return cls(
+            max_open=reader.read("max_open", _safe_int, 1, WINDOWS_MAX_OPEN_CAP),
+            idle_minutes=reader.read("idle_minutes", _safe_int, 1, WINDOWS_IDLE_MINUTES_CAP),
+        )
+
+
 #: Most ``browser.credentials.domains`` entries kept; an allowlist is a handful of
 #: company domains, and the rest of a longer list is dropped with one warning.
 CREDENTIAL_DOMAINS_CAP = 64
@@ -446,6 +489,33 @@ class BrowserConfig:
             "document, not what is inside frames. Off by default.",
         ),
     )
+    task_judge: bool = field(
+        default=False,
+        metadata=_meta(
+            "Judge fast loops and keep site notes",
+            "When the browser's fast loop (`reflex`) ends, the decision model also "
+            "judges whether the goal was reached, whether the site blocked the "
+            "automated browser, and why it failed. Up to five short notes per site "
+            "about steps that failed or did nothing are kept on this computer, and "
+            "the next fast loop or page open on that site gets them. Notes never hold "
+            "the goal, typed values, links, e-mail addresses or long numbers. Works "
+            "only while the decision model may help the browser. Off by default.",
+        ),
+    )
+    local_network_access: bool = field(
+        default=True,
+        metadata=_meta(
+            "Let the agent's browser reach your local network",
+            "Kiro's Chromium lets every page it opens send requests to private-network "
+            "addresses this machine can reach (such as 10.x or 192.168.x), which some "
+            "internal sites need to load, including services on this machine that "
+            "listen on a network address. Loopback (127.0.0.1, localhost) and the "
+            "cloud metadata services (such as 169.254.169.254) stay blocked either "
+            "way. Off leaves Chromium's own default: blocked when it "
+            "runs with no window, a prompt when it has one. Takes effect the next "
+            "time the browser starts.",
+        ),
+    )
     live: BrowserLiveConfig = field(
         default_factory=BrowserLiveConfig,
         metadata=_meta("Live view", "The live view of the agent's browser in chat."),
@@ -474,6 +544,14 @@ class BrowserConfig:
             "step. Off by default.",
         ),
     )
+    windows: BrowserWindowsConfig = field(
+        default_factory=BrowserWindowsConfig,
+        metadata=_meta(
+            "Chat windows",
+            "Each chat browses in a window of its own, at the same time as other "
+            "chats: how many such windows may be open, and when an idle one closes.",
+        ),
+    )
 
     @classmethod
     def from_raw(cls, section: object) -> "BrowserConfig":
@@ -486,6 +564,10 @@ class BrowserConfig:
         would reach anyway). Accepts whatever ``json.loads`` produced, ``None`` and
         a non-dict included.
         """
+        # Imported here, not at module level: every module-level name an owner binds
+        # is served by the ``config.sections`` facade, whose import list is frozen.
+        from kiro_crew.config.fields import _coerce_bool
+
         if not isinstance(section, dict):
             return cls()
         reader = SectionReader(cls, section)
@@ -493,8 +575,18 @@ class BrowserConfig:
             choice=_validated_choice(reader.get("choice")),
             isolation=_validated_isolation(reader.get("isolation")),
             report_changes=reader.read("report_changes", _safe_bool),
+            task_judge=reader.read("task_judge", _safe_bool),
+            # ``_coerce_bool`` with an OFF fallback, as ``auto_update`` does: a
+            # hand-written ``"false"`` must stay off, and a value nobody can
+            # read must not widen what pages reach. Only an ABSENT key is on.
+            local_network_access=(
+                reader.default("local_network_access")
+                if "local_network_access" not in section
+                else _coerce_bool(section.get("local_network_access"), False)
+            ),
             live=BrowserLiveConfig.from_raw(section.get("live")),
             credentials=BrowserCredentialsConfig.from_raw(section.get("credentials")),
             recording=BrowserRecordingConfig.from_raw(section.get("recording")),
             run=BrowserRunConfig.from_raw(section.get("run")),
+            windows=BrowserWindowsConfig.from_raw(section.get("windows")),
         )

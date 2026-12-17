@@ -79,6 +79,9 @@ def test_pinned_ada_keeps_argv_semantics(command: str) -> None:
 
 @pytest.mark.parametrize("source", ["ceiling", "profile"])
 def test_pinned_ada_snapshot_is_locked(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ceiling pin holds in every session, so the row is on and locked. A pin from
+    a governance profile alone holds only for sessions bound to it, so the row shows
+    the owner's own choice (off until they turn it on) with ``lock_reason`` profile."""
     ceiling = gov.GovernanceCeiling(
         version=gov.POLICY_VERSION,
         boot=gov.BootControls(),
@@ -92,9 +95,13 @@ def test_pinned_ada_snapshot_is_locked(source: str, monkeypatch: pytest.MonkeyPa
     ):
         snapshot = build_denied_commands_snapshot()
         row = next(row for row in snapshot["builtins"] if row["id"] == RULE_ID)
-        assert row["enabled"] and row["pinned"]
-        assert row["lock_reason"] == "policy"
-        if source == "profile":
+        assert row["pinned"]
+        if source == "ceiling":
+            assert row["enabled"]
+            assert row["lock_reason"] == "policy"
+        else:
+            assert not row["enabled"]
+            assert row["lock_reason"] == "profile"
             assert RULE_ID not in security.pinned_builtin_command_ids()
             assert PATTERN not in resolve_effective_denied_regexes(HooksConfig())
 

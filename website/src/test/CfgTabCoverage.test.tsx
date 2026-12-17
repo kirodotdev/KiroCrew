@@ -12,6 +12,7 @@ import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import KiroCrewCfgTab, { AgentRunSettings } from '../pages/overview/KiroCrewCfgTab'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR } from '../hooks/useSettingHighlight'
 import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import { i18next } from '../i18n/all'
@@ -89,7 +90,7 @@ const CFG = {
   },
   session: { timeout_secs: 3600, pool_size: 2, pool_agent: '', pool_ttl_secs: 600 },
   memory: { embedding_provider: 'inherited-embedder' },
-  auto_update: true,
+  overnight_update: true,
 }
 
 /** Clone so a per-test tweak never leaks into the shared fixture. */
@@ -362,6 +363,13 @@ describe('KiroCrewCfgTab — numeric rows', () => {
 })
 
 // ── CfgSelect + CfgToggle ────────────────────────────────────────────────
+/** What a config.json save is answered when the file can't be read: the gateway's
+ *  English line, with the code the page maps to its own sentence. */
+const unreadableConfig = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable',
+}))
+const UNREADABLE_TEXT = "Failed to save. config.json can't be read."
+
 describe('KiroCrewCfgTab — select and toggle rows', () => {
   it('patches the selected option for the row that owns it', async () => {
     const updated = clone()
@@ -586,18 +594,35 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
 
   it('flips a boolean row and patches the negated value', async () => {
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     await renderTab()
-    const toggle = toggleFor('Auto Update')
+    const toggle = toggleFor('Update overnight')
     expect(toggle).toHaveTextContent('on')
 
     fireEvent.click(toggle)
     expect(toggle).toHaveTextContent('off')
     await waitFor(() => {
-      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false)
+      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false)
     })
+  })
+
+  it('tells the desktop app when the overnight switch is saved here', async () => {
+    const setAutoDownload = vi.fn(() => Promise.resolve({ ok: true }))
+    const prior = (window as unknown as { updateAPI?: unknown }).updateAPI
+    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { setAutoDownload }
+    try {
+      const updated = clone()
+      updated.overnight_update = false
+      seed(CFG, updated)
+
+      await renderTab()
+      fireEvent.click(toggleFor('Update overnight'))
+      await waitFor(() => expect(setAutoDownload).toHaveBeenCalledWith(false))
+    } finally {
+      ;(window as unknown as { updateAPI?: unknown }).updateAPI = prior
+    }
   })
 
   it('surfaces a failed patch in the card that hosts the save banner', async () => {
@@ -626,6 +651,23 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     // Shown through ErrorNotice, so it is announced as an alert.
     expect(await screen.findByRole('alert')).toHaveTextContent('read-only config')
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    ['the config table', async () => { await renderTab(); fireEvent.click(toggleFor('MCP Tool Search')) }],
+    ['the warm pool card', async () => {
+      await renderRun()
+      fireEvent.change(num('Kept Ready'), { target: { value: '4' } })
+      fireEvent.blur(num('Kept Ready'))
+    }],
+  ])('names an unreadable config.json in an alert in %s and links its note', async (_where, trigger) => {
+    vi.mocked(api).patchConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await trigger()
+
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
   })
 
   it('applies defaults for the keys an older config file omits', async () => {
@@ -741,6 +783,22 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     expect(saveBtn()).toBeEnabled()
   })
 
+  it('names an unreadable config.json in an alert and links its note', async () => {
+    const m = vi.mocked(api)
+    m.saveKirocrewConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await renderRun()
+    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '50' } })
+    fireEvent.click(saveBtn())
+
+    // An alert, so a screen reader announces the failed save.
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' }))
+      .toHaveAttribute('href', '/notifications?note_key=config-syntax-error')
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+    expect(saveBtn()).toBeEnabled()
+  })
+
   it('stringifies a non-Error thrown by the save call', async () => {
     const m = vi.mocked(api)
     m.saveKirocrewConfig = vi.fn().mockRejectedValue('gateway went away')
@@ -796,7 +854,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
 
     // A patch elsewhere on the page replaces the cached config; the subagent
     // block must follow the server, discarding the uncommitted 150.
-    fireEvent.click(toggleFor('Auto Update'))
+    fireEvent.click(toggleFor('Update overnight'))
     await waitFor(() => expect(num('Max Turns per Subagent').value).toBe('42'))
     expect(saveBtn()).toBeDisabled()
   })
@@ -805,13 +863,13 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     // A harness switch or warm-pool edit on the same tab replaces the cached
     // config with a new object whose subagent values are unchanged.
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     const { container } = await renderBoth()
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
-    fireEvent.click(toggleFor('Auto Update'))
-    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false))
+    fireEvent.click(toggleFor('Update overnight'))
+    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false))
     // useDirtyTrack ticks once the saved config is back in the cache, i.e. the
     // same render that hands both cards the new config object.
     await waitFor(() => expect(container.querySelector('.text-ok')).not.toBeNull())

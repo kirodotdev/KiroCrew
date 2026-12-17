@@ -179,6 +179,31 @@ async def test_a_chats_session_gets_the_chat_hint():
     assert str(raised.value).startswith(chat)
 
 
+#: What Claude Code 2.1.333 answers when the adapter's stdin settings meet a launcher's
+#: own ``--settings``, as claude-agent-acp 0.114.0 relays it.
+SETTINGS_CONFLICT = (
+    "JSON-RPC error: {'code': -32603, 'message': 'Internal error: Error: "
+    "--initialize-fields=settings cannot be used with --settings.', 'data': "
+    "{'startupFailureReason': 'initialize_fields_not_delivered'}}"
+)
+
+
+@pytest.mark.parametrize("version", [NEWER, CLAUDE_ACP_TESTED_VERSION])
+@pytest.mark.asyncio
+async def test_a_settings_flag_conflict_is_named_as_that_not_as_the_release(version):
+    """The release is not what failed this start, so the hint does not blame it."""
+    client = _client_failing_at_session_new(AcpError(SETTINGS_CONFLICT, code=-32603), version)
+
+    with pytest.raises(AcpError) as raised:
+        await client.ensure_ready()
+
+    head, sep, details = str(raised.value).partition("\n\nDetails: ")
+    assert sep and details == SETTINGS_CONFLICT
+    assert "--settings" in head
+    untested = _hint(CLAUDE, version, scheduled=False)
+    assert not (untested and head == untested)
+
+
 @pytest.mark.asyncio
 async def test_a_refusal_crew_raised_itself_keeps_its_text():
     """It carries no error code and names its own fix, which is not the adapter."""

@@ -628,6 +628,26 @@ def test_the_strict_check_ignores_case() -> None:
     assert not upload._strict_hidden(os.path.join(home, "Pictures", "a.png"))
 
 
+def test_with_no_card_gh_and_gcloud_windows_folders_go_to_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    appdata = home / "AppData" / "Roaming"
+    hidden = [appdata / "GitHub CLI" / "hosts.yml", appdata / "GCLOUD" / "credentials.db"]
+    note = home / "Documents" / "note.txt"
+    for file in (*hidden, note):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"fixture")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    for path in hidden:
+        with pytest.raises(upload._PathRefused) as refused:
+            upload._check_path(str(path), strict=True)
+        assert refused.value.code == upload.NEEDS_CARD, path
+    assert upload._check_path(str(note), strict=True) == str(note)
+
+
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

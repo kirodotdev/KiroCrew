@@ -58,10 +58,13 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
+
+if TYPE_CHECKING:
+    from kiro_crew.embed_admission_wait import Admission
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +91,7 @@ __all__ = [
     "crew_log_executor",
     "memory_preparation_executor",
     "governance_executor",
+    "identity_executor",
     "cron_gate_executor",
     "tool_gate_executor",
     "run_in_tool_gate_pool",
@@ -194,6 +198,11 @@ _APP_EMBED_BATCH_WORKERS = 1
 # queues among ITSELF, never evicting the maintenance sweeps.
 _MAX_GOVERNANCE_WORKERS = 4
 
+# Every turn awaits its pid-mapping and session-token writes before it starts.
+# The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
+# get their own pool and never queue behind housekeeping.
+_MAX_IDENTITY_WORKERS = 2
+
 # Cron FIRE-TIME gates get their OWN pool, not the governance one above, because
 # that pool is paced by REMOTE senders (one submit per inbound message, plus the
 # dashboard GETs).  A cron gate is awaited INSIDE the job's armed wake deadline
@@ -270,6 +279,12 @@ _TOOL_GATE_QUEUE_WAIT_SECS = 15.0
 # fast one; excess images queue among THEMSELVES here, never evicting the
 # maintenance sweeps or head-of-line blocking any other pool's work.
 _MAX_IMAGE_WORKERS = 2
+
+# Copying a file a brokered MCP server named in its own temp folder
+# (``mcp_gateway.temp_result_copy``) takes as long as the file is big, and the
+# server chooses the file. Its own pool, so a slow copy queues only behind other
+# copies, never in front of the maintenance pool's result and sweep work.
+_MAX_TEMP_COPY_WORKERS = 2
 
 # STT inference is the longest work here: minutes of CPU on a meeting-length
 # recording, and the first call for a model size can block on a multi-GB weight
@@ -397,8 +412,10 @@ _embed_pool: ThreadPoolExecutor | None = None
 _memory_background_pool: ThreadPoolExecutor | None = None
 _recall_pool: ThreadPoolExecutor | None = None
 _image_pool: ThreadPoolExecutor | None = None
+_temp_copy_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
+_identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
 _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
@@ -661,6 +678,20 @@ def image_executor() -> ThreadPoolExecutor:
     return _image_pool
 
 
+def temp_copy_executor() -> ThreadPoolExecutor:
+    """Return the pool that copies files out of MCP servers' temp folders (``mc-temp-copy``)."""
+    global _temp_copy_pool
+    if _temp_copy_pool is None:
+        with _lock:
+            if _temp_copy_pool is None:
+                _temp_copy_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_TEMP_COPY_WORKERS,
+                    thread_name_prefix="mc-temp-copy",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _temp_copy_pool
+
+
 def stt_executor() -> ThreadPoolExecutor:
     """Return the process-wide STT inference pool, creating it on first use.
 
@@ -896,6 +927,24 @@ def governance_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _governance_pool
+
+
+def identity_executor() -> ThreadPoolExecutor:
+    """Return the process-wide turn-identity pool, creating it on first use.
+
+    Threads are named ``mc-identity``.  Runs the pid-mapping and session-token
+    writes a turn awaits before it starts, apart from :func:`maintenance_executor`.
+    """
+    global _identity_pool
+    if _identity_pool is None:
+        with _lock:
+            if _identity_pool is None:
+                _identity_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_IDENTITY_WORKERS,
+                    thread_name_prefix="mc-identity",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _identity_pool
 
 
 def cron_gate_executor() -> ThreadPoolExecutor:
@@ -1325,9 +1374,7 @@ TURN_BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 _ADMISSION_BUSY = "Memory is busy, so this message could not be prepared. Try again in a moment."
 
 
-def _loop_admission(
-    loop: asyncio.AbstractEventLoop, admission_key: str, workers: int
-) -> asyncio.Semaphore:
+def _loop_admission(loop: asyncio.AbstractEventLoop, admission_key: str, workers: int) -> Admission:
     """The per-loop admission semaphore stored under *admission_key*, created once.
 
     One object per (loop, key), sized to *workers* on first use. Both the direct
@@ -1338,12 +1385,14 @@ def _loop_admission(
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
-        admission = asyncio.Semaphore(workers)
+        from kiro_crew.embed_admission_wait import Admission  # lazy: MCP listing budget
+
+        admission = Admission(workers)
         setattr(loop, admission_key, admission)
     return admission
 
 
-def _memory_admission(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+def _memory_admission(loop: asyncio.AbstractEventLoop) -> Admission:
     """The per-loop MEMORY-build admission semaphore, created on first use.
 
     One shared object per event loop, so :func:`run_in_embed_pool` and
@@ -1373,8 +1422,9 @@ class _AdmissionSlot:
     :meth:`release` is still idempotent as a backstop.
     """
 
-    def __init__(self, sem: asyncio.Semaphore) -> None:
+    def __init__(self, sem: Admission, token: object) -> None:
         self._sem = sem
+        self._token = token
         self._released = False
         self._handed_off = False
 
@@ -1390,7 +1440,7 @@ class _AdmissionSlot:
         """Release the slot once; later calls are no-ops."""
         if not self._released:
             self._released = True
-            self._sem.release()
+            self._sem.give_back(self._token)
 
 
 async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
@@ -1410,12 +1460,14 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     leaves nothing to restore. ``release`` is synchronous, so a caller can settle
     the slot from a suspension-free cleanup path.
     """
+    from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
+
     sem = _memory_admission(asyncio.get_running_loop())
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=timeout)
+        token = await acquire(sem, "a reserved prompt build", timeout)
     except asyncio.TimeoutError as exc:
         raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-    return _AdmissionSlot(sem)
+    return _AdmissionSlot(sem, token)
 
 
 async def run_in_embed_pool(
@@ -1514,18 +1566,18 @@ async def _run_admitted(
     """
     loop = asyncio.get_running_loop()
     if held is None:
-        admission = _loop_admission(loop, admission_key, workers)
-        if timeout is None:
-            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
+        from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
 
-            await acquire_unbounded(admission, workers)
-        else:
-            try:
-                await asyncio.wait_for(admission.acquire(), timeout=timeout)
-            except asyncio.TimeoutError as exc:
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+        admission = _loop_admission(loop, admission_key, workers)
+        holder = getattr(call, "func", call)
+        try:
+            token = await acquire(
+                admission, getattr(holder, "__qualname__", type(holder).__name__), timeout
+            )
+        except asyncio.TimeoutError as exc:
+            raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
         # An unreserved call releases the per-loop semaphore it just acquired.
-        release = admission.release
+        release: Callable[[], None] = functools.partial(admission.give_back, token)
     else:
         # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
         release = held.release
@@ -1562,7 +1614,8 @@ def shutdown_maintenance_executor() -> None:
     global _pool, _subprocess_pool, _cron_pool, _discovery_pool, _embed_pool, _recall_pool
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
-    global _governance_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
+    global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
+    global _temp_copy_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
@@ -1581,7 +1634,9 @@ def shutdown_maintenance_executor() -> None:
         memory_background_pool, _memory_background_pool = _memory_background_pool, None
         recall_pool, _recall_pool = _recall_pool, None
         governance_pool, _governance_pool = _governance_pool, None
+        identity_pool, _identity_pool = _identity_pool, None
         image_pool, _image_pool = _image_pool, None
+        temp_copy_pool, _temp_copy_pool = _temp_copy_pool, None
         cron_gate_pool, _cron_gate_pool = _cron_gate_pool, None
         tool_gate_pool, _tool_gate_pool = _tool_gate_pool, None
         stt_pool, _stt_pool = _stt_pool, None
@@ -1618,8 +1673,12 @@ def shutdown_maintenance_executor() -> None:
         recall_pool.shutdown(wait=False, cancel_futures=True)
     if governance_pool is not None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
+    if identity_pool is not None:
+        identity_pool.shutdown(wait=False, cancel_futures=True)
     if image_pool is not None:
         image_pool.shutdown(wait=False, cancel_futures=True)
+    if temp_copy_pool is not None:
+        temp_copy_pool.shutdown(wait=False, cancel_futures=True)
     if cron_gate_pool is not None:
         cron_gate_pool.shutdown(wait=False, cancel_futures=True)
     if tool_gate_pool is not None:

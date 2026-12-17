@@ -432,10 +432,12 @@ class LoopStore:
         re-fire past its cycle cap after a restart.
         """
         try:
-            raw = json.loads(self.quarantine_path.read_text(encoding="utf-8"))
+            # Copied inside the try: a sidecar nested deeper than ``deepcopy`` follows still
+            # parses, and the copy ``_load`` takes of each row would raise out of ``start()``.
+            raw = deepcopy(json.loads(self.quarantine_path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: nested too deep
             logger.warning(
                 "autonudge: quarantine sidecar at %s is unreadable; refusing writes so "
                 "it is not replaced or unlinked before it can be recovered",
@@ -580,11 +582,13 @@ class LoopStore:
             raw = self.quarantine_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
-        except OSError:
+        # A byte that is not UTF-8 is unreadable too: raising here, inside the move-aside's
+        # revalidation at startup, ends the process with the sidecar still at its name.
+        except (OSError, UnicodeDecodeError):
             return None
         try:
-            data = json.loads(raw)
-        except ValueError:
+            data = deepcopy(json.loads(raw))  # too deep to copy is unreadable, as at the first read
+        except (ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None

@@ -52,6 +52,7 @@ import {
   type WorkerPoolFailureCause,
   type WorkerPoolSnapshot,
 } from './workerPoolLifecycle'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Registered once, at the only module that loads the library, so every surface
 // that resolves a language from a FILENAME picks the override up. Fence tags go
@@ -422,6 +423,11 @@ let passiveNoticeOwner: symbol | undefined
 /** The terminal phase never exits, so the one notice is dismissible and the
  *  dismissal is tab-wide: no surface re-raises it until reload. */
 let passiveNoticeDismissed = false
+/** Test seam: the notice not dismissed, as at load. */
+function __resetPassiveNoticeDismissedForTests(): void {
+  passiveNoticeDismissed = false
+}
+registerModuleStateReset(__resetPassiveNoticeDismissedForTests)
 
 function dismissPassiveNotice() {
   passiveNoticeDismissed = true

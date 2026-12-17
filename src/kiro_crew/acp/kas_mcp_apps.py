@@ -548,7 +548,8 @@ async def fetch_ui_resource(
         delay = next(delays, None)
         if delay is None or clock() - started + delay >= FETCH_DEADLINE_SECS:
             raise FetchFailed(f"view resource unreadable: {error}") from error
-        logger.info("mcp-apps: retrying getResource for %s in %.1fs: %s", uri, delay, error)
+        # %r: the URI and the error text come from the server and may carry a newline.
+        logger.info("mcp-apps: retrying getResource for %r in %.1fs: %r", uri, delay, error)
         await sleep(delay)
 
 

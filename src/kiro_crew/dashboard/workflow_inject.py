@@ -58,13 +58,13 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
 # have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
-# a temp dir or a `C++` folder holds it. A path right after `~`, `}` or `)` is
-# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`): the
-# first branch takes it with no group up to a space, quote, bracket, `,`, `;` or
-# `|`, so the caller skips it and the scan never starts again inside it
-# (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
+# a temp dir or a `C++` folder holds it. A path right after `~`, `}`, `)` or `%` is
+# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`,
+# `%USERPROFILE%/r.md`): the first branch takes it with no group up to a space,
+# quote, bracket, `,`, `;` or `|`, so the caller skips it and the scan never starts
+# again inside it (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
 _PATH_RE = re.compile(
-    r"(?:[~})]/[^\s'\"`()\[\]{}<>,;|]*"
+    r"(?:[~})%]/[^\s'\"`()\[\]{}<>,;|]*"
     r"|(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b)"
 )
 # The Windows spelling, read on a Windows gateway only: a drive-letter path

@@ -49,6 +49,10 @@ import { registerCapsuleSegment, getCapsuleSegments } from '../apps/capsuleSegme
 import { registerOverviewStatCards, getOverviewStatCards } from '../pages/overviewStatCards'
 import { registerOverviewPanel, getOverviewPanel } from '../pages/overviewPanel'
 import {
+  registerRegistryFetchNoticeFooter,
+  getRegistryFetchNoticeFooter,
+} from '../components/appstore/registryFetchNoticeFooter'
+import {
   suppressOverviewBuiltin,
   isOverviewBuiltinSuppressed,
 } from '../pages/overviewBuiltins'
@@ -376,6 +380,28 @@ describe('overviewPanel — lower-region single-owner slot', () => {
       registerOverviewPanel({ id: 'testpanel:b', component: () => null }),
     ).toThrow(/already owns the overview panel slot/)
     expect(getOverviewPanel()?.id).toBe('testpanel:a')
+  })
+})
+
+describe('registryFetchNoticeFooter — App Store fetch notice single-owner slot', () => {
+  // Each test starts from an empty slot: the module registers its reset with
+  // moduleStateReset, which the vitest setup runs before every test.
+  it('is empty in the stock build until something claims it', () => {
+    expect(getRegistryFetchNoticeFooter()).toBeNull()
+  })
+
+  it('registers a footer and returns it', () => {
+    const Comp = () => null
+    registerRegistryFetchNoticeFooter({ id: 'testfooter:a', component: Comp })
+    expect(getRegistryFetchNoticeFooter()).toEqual({ id: 'testfooter:a', component: Comp })
+  })
+
+  it('throws on a second claim in dev/test; the first owner keeps the slot', () => {
+    registerRegistryFetchNoticeFooter({ id: 'testfooter:a', component: () => null })
+    expect(() =>
+      registerRegistryFetchNoticeFooter({ id: 'testfooter:b', component: () => null }),
+    ).toThrow(/already owns the registry fetch notice footer/)
+    expect(getRegistryFetchNoticeFooter()?.id).toBe('testfooter:a')
   })
 })
 
@@ -711,6 +737,7 @@ describe('composition root — stock extensions.ts is empty', () => {
     expect(getCapsuleSegments().every(s => !s.id.startsWith('edition:'))).toBe(true)
     expect(getOverviewStatCards().every(c => !c.id.startsWith('edition:'))).toBe(true)
     expect(getOverviewPanel()?.id.startsWith('edition:') ?? false).toBe(false)
+    expect(getRegistryFetchNoticeFooter()?.id.startsWith('edition:') ?? false).toBe(false)
   })
 
   it('importing it adds no registrations beyond the seeded core state', async () => {

@@ -190,6 +190,9 @@ class TestRunAws:
         rc, out, err = aws.run_aws(["sts", "get-caller-identity"])
         assert rc == 127
         assert "aws CLI not found" in err
+        # The install guide only: cloud-install.sh is Linux/macOS-only and install.ps1
+        # exists only in a source clone.
+        assert aws.AWS_CLI_INSTALL_URL in err and "install.ps1" not in err
         assert out == ""
 
     @pytest.mark.parametrize("posix", [True, False])
@@ -565,8 +568,14 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
         monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
         if pass_fds:
-            spawn = aws.popen_limited
-            monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, pass_fds=pass_fds))
+            spawn, held = aws.popen_limited, pass_fds
+
+            def _spawn(*a, pass_fds=(), **k):
+                # run_aws passes its own descriptors (the launch-refused pipe on Linux,
+                # none elsewhere); the stand-in's go with them.
+                return spawn(*a, pass_fds=(*pass_fds, *held), **k)
+
+            monkeypatch.setattr(aws, "popen_limited", _spawn)
         captured: dict = {}
         procs: list = []
 

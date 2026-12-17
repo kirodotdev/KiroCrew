@@ -21,6 +21,7 @@ import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
 import { ChatProjectDirCtx } from '../../../components/markdown/contexts'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
 import SessionPulseSurveyCard from '../../../components/SessionPulseSurveyCard'
+import WhereYouLeftOffRow from '../WhereYouLeftOffRow'
 import { ChatFooter } from '..'
 import { preparingCaption } from '../../../components/chat/preparingCaption'
 import PreparingReplyBubble from '../../../components/chat/PreparingReplyBubble'
@@ -263,6 +264,7 @@ export default function ChatTranscriptView({
           originIndex={visibleDisplayItems[0]?.index ?? Math.max(0, renderedDisplayItems.length - 1)}
           isMeasured={virt.farmIsMeasured}
           isMounted={virt.farmRowMounted}
+          inReach={virt.farmInReach}
           keyAt={(i) => { const it = renderedDisplayItems[i]; return it ? virtualKey(it, i) : null }}
           record={virt.farmRecord}
           renderItem={renderFarmItem}
@@ -275,6 +277,13 @@ export default function ChatTranscriptView({
         {/* The warm catch-up being prepared outside a turn: the gateway's
             caption inside a reply bubble, where the welcome then lands. */}
         <PreparingReplyBubble caption={preparingCaption(currentSlot)} shown={!!currentSlot?.preparing && !slotRunning} testId="chat-preparing-catch-up" />
+        {/* Keyed like the survey card below, and gated on the loaded history for
+            the same reason: the row compares the transcript with how it was
+            when this chat opened. A catch-up being prepared counts as busy:
+            its row is about to land. */}
+        {activeSlot && !slotLoading && !embedded && !popout && slotSwitchTarget !== activeSlot && (
+          <WhereYouLeftOffRow key={activeSlot} slot={activeSlot} busy={slotRunning || !!currentSlot?.preparing} />
+        )}
         {activeSlot && !slotLoading && !embedded && !popout && slotSwitchTarget !== activeSlot && (
           <div className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
             <SessionPulseSurveyCard

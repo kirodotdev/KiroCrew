@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any
 
+from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
 from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, advertised_model_ids
@@ -311,7 +312,11 @@ def next_fallback_candidate(
     and passes the same check, so a partition without it skips it instead of
     sending a no-op swap. An EMPTY advertised list fails OPEN: entitlement
     unknown is not entitlement denied (as in ``model_is_unusable``), and the
-    substitute ``set_model`` re-validates against the live list anyway.
+    substitute ``set_model`` re-validates against the live list anyway. The
+    exception is an exact Claude Code family alias (``CLAUDE_CODE_PASSTHROUGH_ALIASES``),
+    tried only where the advertised list holds it: KAS lists no models and would
+    take the bare alias unjudged. The kiro id that follows it in
+    :func:`configured_fallback_chain` is judged like any other entry.
 
     A persisted entry can carry a stale ``<namespace>::<bare-id>`` qualifier
     while the session advertises the bare id, so membership and the
@@ -321,12 +326,15 @@ def next_fallback_candidate(
     wire-facing callers re-fold it via :func:`_fallback_wire_spelling`.
     """
     adv = [a for a in (advertised or []) if isinstance(a, str) and a.strip()]
+    listed = {a.strip().lower() for a in adv}
     act = (active_model or "").strip().lower()
     for cand in chain:
         if not isinstance(cand, str):
             continue
         low = cand.strip().lower()
         if not low or low == act:
+            continue
+        if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and low not in listed:
             continue
         if adv:
             served = resolve_pin_spelling_on(cand, adv, backend=backend)
@@ -1036,17 +1044,27 @@ def configured_fallback_chain() -> tuple[str, ...]:
     ``""`` disables the feature (``()``, so Case 2.75 stays inert); ``"auto"``
     (the default) yields ``("auto",)``, the backend's availability-aware
     routing; a concrete id yields ``(id, "auto")``, the pin first and
-    ``"auto"`` as the final fallthrough.
+    ``"auto"`` as the final fallthrough. A Claude Code family alias, which
+    ``coerce_fallback_model`` keeps as written, is followed by its kiro id, which
+    the walk then judges like any other entry.
 
-    ``KiroCrewConfig.load()`` is fingerprint-cached, so the steady-state cost
-    is two stats, safe to run on the event loop every turn.
+    The field is read through ``load_memo``, so with the config files unchanged
+    the steady-state cost is the files' stat fingerprint and no section
+    dataclass is rebuilt: safe to run on the event loop every turn.
     """
     try:
-        fm = KiroCrewConfig.load().agent.fallback_model
+        from kiro_crew.config import load_memo
+
+        fm = load_memo.memoized(
+            "agent.fallback_model", KiroCrewConfig.load, lambda c: c.agent.fallback_model
+        )
     except Exception:
         return ()
     if not fm:
         return ()
     if fm == "auto":
         return ("auto",)
+    if fm in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        kiro_id = model_registry.to_provider_id(fm, "acp")
+        return (fm, kiro_id, "auto") if kiro_id else (fm, "auto")
     return (fm, "auto")

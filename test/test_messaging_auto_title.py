@@ -929,13 +929,32 @@ class TestTurn:
         seen: dict = {}
         real = auto_title.background_turn
 
-        def _spy(sessions, *, task, agent=None):
+        def _spy(sessions, *, task, **kwargs):
             seen["task"] = task
-            return real(sessions, task=task, agent=agent)
+            return real(sessions, task=task, **kwargs)
 
         monkeypatch.setattr(auto_title, "background_turn", _spy)
         await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
         assert seen["task"] == "telegram_auto_title"
+
+    @pytest.mark.asyncio
+    async def test_the_turn_ends_on_a_fresh_conversation(self, audits, monkeypatch):
+        """The title prompt is self-contained, so it must not ride the shared
+        background conversation: without the flag it resends that conversation's
+        earlier turns and leaves its own for the next caller.
+
+        Mutation: drop ``fresh_conversation=True`` -- red.
+        """
+        seen: dict = {}
+        real = auto_title.background_turn
+
+        def _spy(sessions, *, task, **kwargs):
+            seen.update(kwargs)
+            return real(sessions, task=task, **kwargs)
+
+        monkeypatch.setattr(auto_title, "background_turn", _spy)
+        await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
+        assert seen.get("fresh_conversation") is True
 
     @pytest.mark.asyncio
     async def test_the_prompt_is_bounded_on_both_sides(self, audits):

@@ -997,10 +997,33 @@ def _send(session_key: str, log: Any, kinds: frozenset[str]) -> tuple[str, froze
         return "", frozenset()
     # Only what is sent whole: a pin left out by the size guard stays in the ranked block.
     sent = frozenset(pin.id for pin, _ in settled.entries if pin.kind in LESSON_KINDS)
+    if sent:
+        _stamp_sent(binding.store)
     if kinds == frozenset(KINDS):
         # A send of fewer kinds measures less than the block holds.
         _measured(session_key, settled)
     return render(settled.entries, settled.left_out), sent
+
+
+def _stamp_sent(store: str) -> None:
+    """Stamp *store* for Dreaming after a send carried a lesson whole; never raises.
+
+    The compaction prompt leaves a lesson sent whole out of the ranked block its
+    receipt names, and a mid-turn send has no receipt, so the store is stamped
+    (``injection_receipts.stamp_unreceipted``) and ``retire_unused`` holds its
+    lessons rather than read a pinned one as unused. A mid-turn send stamps before
+    the steer is tried, so a steer that does not land still holds the store.
+
+    shortcut: the stamp holds every experience of the store for 30 days, as a
+    non-auto recall's does; naming the sent keys on the compaction receipt would
+    hold only those, once ``retire_unused`` needs to tell them apart.
+    """
+    try:
+        from kiro_crew import injection_receipts
+
+        injection_receipts.stamp_unreceipted(store or None)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the send
+        logger.debug("pinned memory: send not stamped", exc_info=True)
 
 
 def _measured(session_key: str, settled: _Settled) -> None:

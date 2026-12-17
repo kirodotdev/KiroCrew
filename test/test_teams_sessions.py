@@ -295,7 +295,7 @@ class TestOwnerOnly:
         await d.handle_message(_inbound("/sessions"))
 
         assert client.cards == [], "no list may be posted"
-        assert "requires exactly one" in client.sent[-1]
+        assert "is owner-only" in client.sent[-1]
 
     @pytest.mark.asyncio
     async def test_a_non_owner_is_refused_and_audited(self, monkeypatch) -> None:

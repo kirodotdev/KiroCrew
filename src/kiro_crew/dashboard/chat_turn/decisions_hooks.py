@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
     from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
     from kiro_crew.dashboard.chat_turn.tool_approval import _auto_approve_reason, _slot_is_trusted
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
 
 
@@ -741,6 +742,41 @@ def _session_auto_approves(state: DashboardState, slot: _ChatSlot) -> bool:
     a tool call.
     """
     return _slot_is_trusted(slot) or bool(state.is_yolo_active() and state.yolo_reaches(slot))
+
+
+def _turn_approval_mode(turn: _ChatTurn) -> str:
+    """The approval mode picked for *turn*, for the usage counter. Never raises.
+
+    Read from memory, the way the picker's own projection reads a scoped grant:
+    never through ``_slot_is_trusted`` (its scope check retires a lapsed grant,
+    and the permission branch must be the one read that does). Approve for me is
+    the person's pick: the owner check is not re-run here (its profile part reads
+    files), so a pick that check holds off still counts. Keep the permission
+    branch's order: a Dashboard card's turn takes no grant, then YOLO,
+    Trust (the person's or a live scoped grant), Reads, approve for me. It asks a
+    question and authorises nothing. A mode that could not be read is ``other``.
+    """
+    try:
+        if turn._card_origin:
+            return "normal"
+        if turn.state.is_yolo_active() and turn.state.yolo_reaches(
+            turn.slot, channel_origin=turn._directive_channel_origin
+        ):
+            return "yolo"
+        from kiro_crew.dashboard.slot_projection import live_trust_scope
+
+        if turn.slot._trust or live_trust_scope(turn.slot):
+            return "trust"
+        if turn.slot._trust_reads:
+            return "trust_reads"
+        from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
+        from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+        picked = effective_session_key(turn.slot) in approve_for_me_keys(turn.state)
+        return "approve_for_me" if picked and engine_supported() else "normal"
+    except Exception:  # an observation may not cost a turn
+        logger.debug("could not read the turn's approval mode", exc_info=True)
+        return "other"
 
 
 async def _tool_risk_meta(

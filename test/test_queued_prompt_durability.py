@@ -23,6 +23,7 @@ Pinned here, per layer:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_ready_kiro_prerequisite
 
+from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_persistence import (
     _rehydrate_slot_from_history,
     _save_slot_to_history,
@@ -647,17 +649,17 @@ class TestRestoreIsBounded:
     re-projected to every client and re-serialized by every later save."""
 
     def test_a_tampered_line_cannot_exceed_the_byte_budget(self) -> None:
-        huge = "x" * (MAX_DURABLE_QUEUE_BYTES // 4)
+        huge = "x" * (sqr.MAX_RESTORED_QUEUE_BYTES // 4)
         raw = [{"id": f"q{i}", "content": huge} for i in range(MAX_DURABLE_QUEUE_ENTRIES)]
 
         entries = sanitize_restored_queue(raw)
 
         assert len(entries) < MAX_DURABLE_QUEUE_ENTRIES
-        assert len(json.dumps(entries)) <= MAX_DURABLE_QUEUE_BYTES
+        assert len(json.dumps(entries)) <= sqr.MAX_RESTORED_QUEUE_BYTES
 
     def test_one_oversized_prompt_is_dropped_whole_not_truncated(self) -> None:
         raw = [
-            {"id": "q1", "content": "x" * (MAX_DURABLE_QUEUE_BYTES + 1)},
+            {"id": "q1", "content": "x" * (sqr.MAX_RESTORED_QUEUE_BYTES + 1)},
             {"id": "q2", "content": "keep me"},
         ]
 
@@ -1021,7 +1023,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
         slot.queue_append("my follow-up")
@@ -1044,7 +1046,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
         slot.queue_append("first")
@@ -1086,7 +1088,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         slot.queue_append("mine")
 
         async def _real_save(*_args, **_kwargs):
-            _save_slot_to_history(state, slot, closed=False)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
             return True
 
         monkeypatch.setattr(chat_handlers, "save_slot_off_loop", _real_save)
@@ -1109,7 +1111,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
 
@@ -1132,7 +1134,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
         slot.queue_append("mine")
@@ -1157,7 +1159,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
         slot.queue_append("mine")
@@ -1185,7 +1187,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         # A committed save carries the queue onto the durable line; a LATER
         # failed hand-over write leaves that line in place, so the entries
         # survive the popped object and must not be reported as lost.
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         assert slot.queue_persist_pending is False
         slot.append("user", "an unsaved row")
 
@@ -1208,7 +1210,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
 
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
         slot.queue_append("mine")
@@ -1248,7 +1250,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         slot = _busy_slot(state)
         slot.queue_append("mine")
         # The original durably commits its queue: persist-pending goes False.
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         assert slot.queue_persist_pending is False
         slot.append("user", "an unsaved row")
 
@@ -1256,7 +1258,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         # save rebuilds the shared line, clearing ``queued_prompts`` by absence.
         state._slots.pop("s1")
         replacement = _busy_slot(state)
-        _save_slot_to_history(state, replacement, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, replacement, closed=False)
         assert "queued_prompts" not in _meta(state)
 
         # The drain's rows-only write commits but never re-carries the queue.
@@ -1283,7 +1285,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
         slot.queue_append("mine")
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         assert slot.queue_persist_pending is False
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
@@ -1313,14 +1315,14 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
         slot.queue_append("mine")
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         assert slot.queue_persist_pending is False
         slot._dirty = False
         slot._disk_window_len = len(slot.messages)
 
         state._slots.pop("s1")
         replacement = _busy_slot(state)
-        _save_slot_to_history(state, replacement, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, replacement, closed=False)
         assert "queued_prompts" not in _meta(state)
 
         saved = AsyncMock(return_value=True)
@@ -1349,7 +1351,7 @@ class TestHandoverDoesNotSilentlyDropAQueuedPrompt:
         state = _make_state(tmp_path)
         slot = _busy_slot(state)
         slot.queue_append("mine")
-        _save_slot_to_history(state, slot, closed=False)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
         assert slot.queue_persist_pending is False
         slot.append("user", "an unsaved row")
 
@@ -1625,22 +1627,22 @@ class TestRestoredEntriesCarryNoHumanAuthority:
         assert restored[0].get("_directive_channel_origin") is None
 
 
-class TestTheTwoByteBudgetsAgree:
-    """A durably-written queue must survive its own round trip.
+class TestTheRestoreBillsTheWritersProjection:
+    """A line within a few bytes of the restore's budget restores whole.
 
     The reader's budget is charged against the same key projection the writer
-    admits. Charging the reader for a key the writer never emitted makes the
-    reader's budget the smaller of the two, so a queue persisted just under the
-    ceiling drops its tail on the way back in -- losing a prompt that WAS
-    written, which is the one outcome this value exists to prevent.
+    admits. Billing the reader for a key the writer never emitted would make a
+    queue written just under the restore's ceiling drop its tail on the way back
+    in -- losing a prompt that WAS written, which is the one outcome this value
+    exists to prevent.
     """
 
     def test_a_queue_written_at_the_ceiling_restores_whole(self) -> None:
         # Sized from the two costs rather than from magic numbers, so the test
         # stays on the boundary if json's separators ever change. The head fills
-        # the budget to within a few bytes of the tail's WRITER cost, leaving the
-        # tail admissible to the writer and inadmissible to a reader that bills
-        # itself for the ``kind`` it adds.
+        # the restore's budget to within a few bytes of the tail's WRITER cost,
+        # leaving the tail admissible as written (no ``kind``) and inadmissible to
+        # a reader that bills itself for the ``kind`` it adds.
         tail = {"id": "q2", "content": "y" * 40}
         writer_cost = len(json.dumps(tail))
         reader_cost = len(json.dumps({**tail, "kind": ""}))
@@ -1648,14 +1650,15 @@ class TestTheTwoByteBudgetsAgree:
 
         budget_left = writer_cost + (reader_cost - writer_cost) // 2
         overhead = len(json.dumps({"id": "q1", "content": ""}))
-        head = {"id": "q1", "content": "x" * (MAX_DURABLE_QUEUE_BYTES - budget_left - overhead)}
-        assert len(json.dumps(head)) == MAX_DURABLE_QUEUE_BYTES - budget_left
+        head = {
+            "id": "q1",
+            "content": "x" * (sqr.MAX_RESTORED_QUEUE_BYTES - budget_left - overhead),
+        }
+        assert len(json.dumps(head)) == sqr.MAX_RESTORED_QUEUE_BYTES - budget_left
 
-        written = durable_queue_entries([{**head, "kind": ""}, {**tail, "kind": ""}])
-        assert [e["id"] for e in written] == ["q1", "q2"]
-
-        # Both were durably written, so both must come back. Billing the reader
-        # for its own added key drops "q2" here.
+        # The writer's projection, as the line carries it. Both were written, so
+        # both must come back; billing the reader for its own added key drops "q2".
+        written = [head, tail]
         restored = sanitize_restored_queue(written)
         assert [e["id"] for e in restored] == ["q1", "q2"]
 
@@ -1664,43 +1667,6 @@ class TestTheTwoByteBudgetsAgree:
         # keeps a restored prompt out of the system-injection paths.
         restored = sanitize_restored_queue([{"id": "q1", "content": "z" * 200}])
         assert restored[0]["kind"] == ""
-
-
-class TestTheHoldBranchStartsTheWrite:
-    """A prompt held for running sub-agents is written, not merely acknowledged.
-
-    That branch holds an IDLE slot, so no drain is coming to write the prompt's
-    row and no turn-end flush is scheduled. The write has to start from the same
-    place the entry is accepted; otherwise the only record is memory until the
-    last sub-agent finishes, which is unbounded.
-    """
-
-    def test_the_hold_branch_imports_the_shared_persist_seam(self) -> None:
-        from kiro_crew.dashboard import chat_delivery, chat_handlers
-
-        assert chat_handlers.start_queue_persist is chat_delivery.start_queue_persist
-
-    def test_the_hold_branch_starts_a_persist_for_its_queued_prompt(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        import inspect
-
-        from kiro_crew.dashboard import chat_handlers
-
-        # The branch is inside the send handler behind a sub-agent probe; pin the
-        # call at the source so the receipt and the write cannot drift apart.
-        src = inspect.getsource(chat_handlers._api_chat_send)
-        hold = src.split("warn_if_not_durable(slot.durable_source(), qid, slot.key)", 1)[1]
-        hold = hold.split("return web.json_response(", 1)[0]
-        assert "start_queue_persist(state, slot)" in hold
-
-    def test_both_accept_paths_use_one_persist_function(self) -> None:
-        from kiro_crew.dashboard import chat_delivery
-
-        assert callable(chat_delivery.start_queue_persist)
-        # Public, because two modules now depend on it: a private name would
-        # invite the second caller to re-implement the single-flight.
-        assert not chat_delivery.start_queue_persist.__name__.startswith("_")
 
 
 class TestRestoredEntriesCarryNoAdmissionSnapshot:

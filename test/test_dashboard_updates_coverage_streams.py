@@ -12,6 +12,7 @@ import asyncio
 import collections
 import json
 import logging
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,7 +25,7 @@ from dashboard_updates_coverage_helpers import (  # noqa: F401 -- the autouse fi
 
 from kiro_crew.dashboard.handlers import updates, updates_streams
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until, finished
 
 
 class TestLogLevel:
@@ -115,6 +116,13 @@ def _record(msg: str = "hello", level: int = logging.INFO) -> logging.LogRecord:
     return logging.LogRecord("kiro_crew.test", level, __file__, 1, msg, None, None)
 
 
+def _served_on(loop: asyncio.AbstractEventLoop) -> MagicMock:
+    """A dashboard state stub whose one serving loop is *loop*."""
+    state = MagicMock()
+    state.serving_loop = loop
+    return state
+
+
 class TestQueueLogHandler:
     """The per-connection SSE handler must never raise into ``logging``."""
 
@@ -141,6 +149,79 @@ class TestQueueLogHandler:
 
         assert queue.qsize() == 1
         assert json.loads(queue.get_nowait())["msg"] == "kept"
+
+    def test_a_line_from_another_thread_wakes_an_idle_reader(self):
+        """The reader's loop has no timer and no I/O: only the hand-over can wake it."""
+        loop = asyncio.new_event_loop()
+        runner = threading.Thread(target=loop.run_forever, name="idle-log-reader", daemon=True)
+        runner.start()
+        delivered = threading.Event()
+
+        async def _park_a_reader():
+            queue: asyncio.Queue[str] = asyncio.Queue()
+            handler = updates._QueueLogHandler(queue)
+            handler._state = _served_on(loop)
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            read = asyncio.ensure_future(queue.get())
+            read.add_done_callback(lambda _read: delivered.set())
+            await asyncio.sleep(0)  # the read runs first and parks on the empty queue
+            return handler, read
+
+        try:
+            parked = asyncio.run_coroutine_threadsafe(_park_a_reader(), loop)
+            handler, read = parked.result(timeout=FALLBACK_TIMEOUT_SECS)
+            handler.emit(_record("from another thread"))
+            assert delivered.wait(FALLBACK_TIMEOUT_SECS), "the line did not wake the idle reader"
+            assert json.loads(read.result())["msg"] == "from another thread"
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            runner.join(FALLBACK_TIMEOUT_SECS)
+            loop.close()
+        assert not runner.is_alive()
+
+    def test_a_stalled_loop_holds_no_more_hand_overs_than_the_queue_holds(self):
+        """Past the queue's size a line is dropped at emit(), a call the loop refuses takes
+        no room, and a hand-over that finds the queue full is dropped on the loop without
+        reaching its exception handler."""
+        loop = asyncio.new_event_loop()
+        errors: list[dict] = []
+        loop.set_exception_handler(lambda _loop, context: errors.append(context))
+        scheduled: list[object] = []
+        refusals = [RuntimeError("refused once")]
+        schedule = loop.call_soon_threadsafe
+
+        def _schedule(*args):
+            if refusals:
+                raise refusals.pop()
+            scheduled.append(schedule(*args))
+
+        loop.call_soon_threadsafe = _schedule  # type: ignore[method-assign]
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2)
+        handler = updates._QueueLogHandler(queue)
+        handler._state = _served_on(loop)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+
+        try:
+            for n in range(6):  # the loop is not running, so nothing is handed over yet
+                handler.emit(_record(f"line {n}"))
+            assert len(scheduled) == 2, "the hand-overs did not stop at the queue's size"
+            loop.run_until_complete(asyncio.sleep(0))
+            handler.emit(_record("onto a full queue"))
+            loop.run_until_complete(asyncio.sleep(0))
+        finally:
+            loop.close()
+
+        assert len(scheduled) == 3 and errors == []
+        assert [json.loads(queue.get_nowait())["msg"] for _ in range(2)] == ["line 1", "line 2"]
+        assert queue.empty()
+
+    def test_a_line_logged_after_the_readers_loop_closed_does_not_raise(self):
+        loop = asyncio.new_event_loop()
+        loop.close()
+        handler = updates._QueueLogHandler(asyncio.Queue())
+        handler._state = _served_on(loop)
+
+        handler.emit(_record("after the loop closed"))
 
 
 class TestSafeWsSend:
@@ -367,8 +448,10 @@ class TestLogsStream:
         writes = _stub_stream(monkeypatch)
         root = logging.getLogger("kiro_crew")
         before = len(root.handlers)
+        req = _request(query={"lines": "1"})
+        req.app["state"].serving_loop = asyncio.get_running_loop()
 
-        task = asyncio.ensure_future(updates.api_logs(_request(query={"lines": "1"})))
+        task = asyncio.ensure_future(updates.api_logs(req))
         await async_wait_until(
             lambda: any(isinstance(h, updates._QueueLogHandler) for h in root.handlers),
             describe=lambda: f"handlers={root.handlers!r}",
@@ -386,6 +469,46 @@ class TestLogsStream:
         # The finally block must detach the per-connection handler, or every
         # disconnected client would keep formatting records forever.
         assert len(root.handlers) == before
+
+    @pytest.mark.asyncio
+    async def test_lines_from_a_worker_thread_keep_coming_in_asyncio_debug_mode(self, monkeypatch):
+        """Debug mode refuses a loop call from another thread; the stream must not stall on it."""
+        writes = _stub_stream(monkeypatch)
+        root = logging.getLogger("kiro_crew")
+        stream_logger = logging.getLogger("kiro_crew.stream")
+        markers = ("from a worker thread", "then on the loop")
+
+        def _live() -> list[str]:
+            payloads = [
+                json.loads(w.decode().removeprefix("data: ").strip())["msg"]
+                for w in writes
+                if w.startswith(b"data: ")
+            ]
+            return [marker for payload in payloads for marker in markers if marker in payload]
+
+        loop = asyncio.get_running_loop()
+        was_debug = loop.get_debug()
+        loop.set_debug(True)
+        req = _request(query={"lines": "1"})
+        req.app["state"].serving_loop = loop
+        try:
+            task = asyncio.ensure_future(updates.api_logs(req))
+            await async_wait_until(
+                lambda: any(isinstance(h, updates._QueueLogHandler) for h in root.handlers),
+                describe=lambda: f"handlers={root.handlers!r}",
+            )
+            await finished(
+                asyncio.to_thread(stream_logger.warning, markers[0]),
+                what="the log call on a worker thread",
+            )
+            stream_logger.warning(markers[1])
+            await async_wait_until(lambda: len(_live()) >= 2, describe=lambda: f"writes={writes!r}")
+            task.cancel()
+            await await_until(task, what="the cancelled logs stream to return")
+        finally:
+            loop.set_debug(was_debug)
+
+        assert _live() == list(markers)
 
     @pytest.mark.asyncio
     async def test_an_idle_stream_emits_a_keepalive_comment(self, monkeypatch):
@@ -406,8 +529,8 @@ class TestLogsStream:
             later one parks on ``idle`` until the test cancels the stream.
             """
 
-            def __init__(self, queue):
-                super().__init__(queue)
+            def __init__(self, queue, *args):
+                super().__init__(queue, *args)
                 keepalive_due = [True]
 
                 async def _get():

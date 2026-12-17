@@ -4,6 +4,7 @@ import { noteUserChat } from '../../api/membersQuery'
 import { queryClient } from '../../api/queryClient'
 import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
 import { confirmedDelivered, readSendReceipt, SendReceiptBody, SendResponseLike } from '../../utils/sendDelivery'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The one send-id minter lives in `utils/sendDelivery`; re-exported here so a
  *  transport caller imports the minter and the send from one module. */
@@ -267,6 +268,13 @@ export function abortPendingSends(slot: string): boolean {
  *  cancelled send owns the slot's pending mark. A new cancellable send on the
  *  slot supersedes it. */
 const cancelledSends = new Set<string>()
+
+/** Test seam: no send held for Stop and none cancelled, as at load. */
+function __resetPendingSendsForTests(): void {
+  pendingSends.clear()
+  cancelledSends.clear()
+}
+registerModuleStateReset(__resetPendingSendsForTests)
 
 /** A `not running` answer settled the cancelled send's pending mark. */
 export function settleCancelledSends(slot: string): void {

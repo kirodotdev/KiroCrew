@@ -1646,6 +1646,7 @@ def on_session_closed(
     reason: str,
     *,
     on_settled: "Callable[[bool], None] | None" = None,
+    by_self: bool = False,
 ) -> None:
     """Record a session teardown and drop its cached state.
 
@@ -1685,6 +1686,11 @@ def on_session_closed(
     see :func:`awaiting_commit`. The deliberate-close path uses it so the ``removed``
     edge lands before the conductor is woken; every other caller omits it and keeps
     the fire-and-forget behaviour.
+
+    ``by_self`` adds ``"by": "self"`` when the session closed its own tab
+    (``close_target`` with the caller as the target), so a reader can tell the
+    turn that close cancelled from work another caller cut off. Unset, the entry
+    is exactly what it always was.
     """
 
     # on_settled fires BEFORE after (via _after: settle.after() then after()), and
@@ -1718,7 +1724,7 @@ def on_session_closed(
     _write(
         session_id,
         "session/closed",
-        {"reason": reason},
+        {"reason": reason, "by": "self"} if by_self else {"reason": reason},
         src=_SRC_GATEWAY,
         after=functools.partial(_forget_session, session_id),
         on_settled=_on_settled_with_release,

@@ -238,6 +238,29 @@ async def test_test_and_disconnect_answer_with_the_status(sel, sup, monkeypatch)
     assert {r["operation"] for r in sel.rows} >= {routes.OP_TEST, routes.OP_DISCONNECT}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probe", "ok"),
+    [
+        ({"connection": "connected", "tabs": 2, "detail": ""}, True),
+        ({"connection": "connected", "tabs": 0, "detail": ""}, True),
+        ({"connection": "connected", "tabs": None, "detail": "keepalive ping timeout"}, False),
+        ({"connection": "disconnected", "tabs": None, "detail": ""}, False),
+        ({"connection": "disconnected", "tabs": 1, "detail": ""}, False),
+    ],
+)
+async def test_test_is_ok_only_when_connected_and_the_tab_probe_answered(
+    sel, sup, monkeypatch, probe, ok
+) -> None:
+    async def fake_test(wait_secs: float) -> dict[str, Any]:
+        return dict(probe)
+
+    monkeypatch.setattr(sup, "test", fake_test)
+    tested = _payload(await routes.api_browser_harness_test(_owner("/api/browser/test", sup)))
+    assert tested["ok"] is ok
+    assert tested["detail"] == probe["detail"]
+
+
 def test_the_routes_are_registered_on_the_contract_paths() -> None:
     from aiohttp import web
 

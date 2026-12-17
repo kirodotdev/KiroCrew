@@ -136,6 +136,51 @@ def test_weixin_policy_closed_mid_ingestion_keeps_the_guest_posture(tmp_path, mo
     _assert_guest(turn)
 
 
+def test_weixin_open_stranger_gets_no_dashboard_link(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+
+    d, _seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    d.cfg.dashboard = SimpleNamespace(url="http://localhost:8765")
+    real = token_auth.generate_token
+    minted: list[int] = []
+
+    def mint(subject, *, ttl_seconds, **kw):
+        minted.append(ttl_seconds)
+        return real(subject, ttl_seconds=ttl_seconds, **kw)
+
+    audited: list[dict] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(token_auth, "generate_token", mint)
+    # raising=False: with the command's code reverted (prove.py) there is no
+    # ``sel`` here, and the assertions below, not this patch, must catch that.
+    monkeypatch.setattr(td, "sel", lambda: recorder, raising=False)
+    asyncio.run(d.handle_message(_msg("/dashboard", user="stranger-1")))
+    # Nothing is minted, and the refusal itself is audited as denied.
+    assert minted == []
+    assert [(a["operation"], a["outcome"], a["caller"]) for a in audited] == [
+        ("weixin.dashboard_token", "denied", "weixin:stranger-1")
+    ]
+    # The stranger is answered, without a link.
+    assert d.client.sent and "?token=" not in d.client.sent[-1]["text"]
+
+    # A listed sender on the same open policy gets a link for a one-hour session,
+    # audited, and the reply names the shorter window to open it in.
+    asyncio.run(d.handle_message(_msg("/dashboard", user="owner-1")))
+    assert minted == [3600]
+    assert [(a["operation"], a["outcome"], a["resources"]) for a in audited[1:]] == [
+        ("weixin.dashboard_token", "ok", "ttl=3600")
+    ]
+    assert "?token=" in d.client.sent[-1]["text"]
+    from kiro_crew.messaging.commands import format_ttl
+
+    # Only the text before the token: a random token could spell "5m" itself.
+    head = d.client.sent[-1]["text"].split("?token=")[0]
+    assert format_ttl(token_auth.LINK_WINDOW_SECS) in head and format_ttl(3600) in head
+
+
 # ── WeCom ─────────────────────────────────────────────────────────────────────
 
 

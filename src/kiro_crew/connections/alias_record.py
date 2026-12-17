@@ -318,7 +318,7 @@ def load_claimed(fingerprint: str) -> frozenset[EmittedAlias]:
         return frozenset()
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         logger.debug("Ignoring malformed Connections alias record", exc_info=True)
         return frozenset()
     if not isinstance(data, dict) or data.get("version") != _RECORD_VERSION:

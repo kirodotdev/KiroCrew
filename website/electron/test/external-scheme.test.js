@@ -15,11 +15,11 @@ const PANE_ACCESSIBILITY =
 const PANE_SCREEN =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
-/* The allowlist is now exact-match on whole URLs, so it is only correct while it
- * stays byte-identical to the pane constants the backend publishes and the panel
- * sends. A drift in either direction silently re-creates the dead button this
- * change fixed, so pin it against the real sources rather than a restated copy. */
-describe("pane constants agree across backend, panel and this allowlist", () => {
+/* The allowlist is exact-match on whole URLs, so it is only correct while it
+ * stays byte-identical to the pane URLs the panel sends. A drift in either
+ * direction makes the grant buttons dead clicks, so pin it against the real
+ * source rather than a restated copy. */
+describe("pane constants agree across the panel and this allowlist", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -29,10 +29,6 @@ describe("pane constants agree across backend, panel and this allowlist", () => 
     const text = fs.readFileSync(path.join(repoRoot, relPath), "utf8");
     return [...new Set(text.match(PANE_RE) || [])].sort();
   }
-
-  it("matches src/kiro_crew/computer_use/permissions.py", () => {
-    assert.deepEqual(panesIn("src/kiro_crew/computer_use/permissions.py"), [...EXTERNAL_URLS].sort());
-  });
 
   it("matches website/src/pages/settings/computerUseSetup.ts", () => {
     assert.deepEqual(
@@ -251,7 +247,7 @@ describe("parity with the previous inline handler", () => {
     "https://d123.cloudfront.net/index.html", // deployed artifact
     "http://localhost:3000/", // another loopback port
     "http://mypod.localhost:6777/app", // tunnel URL
-    "about:blank", // DevFleetPage shim
+    "about:blank", // useRelayViewerCrews / WrappedHost blank tab
     "blob:https://evil.example/x",
     "data:text/html,<b>x</b>",
     "file:///etc/passwd",

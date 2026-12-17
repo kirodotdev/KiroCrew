@@ -25,6 +25,28 @@ export function sessionSearchScan(d: unknown): SessionSearchScan | null {
   return s >= 0 && s < t ? { searched: s, total: t, local: scan.scope === 'local' } : null
 }
 
+/** That the meaning index a search read is still being built
+ *  (`session.semantic_search`): some visible session in the scan window is not
+ *  embedded yet, so a missing hit may still arrive. The server sends no count. */
+export interface SessionSemanticCoverage { complete: false }
+
+/** The response's `semantic` when it says the index is incomplete, else `null`. */
+export function sessionSemanticCoverage(d: unknown): SessionSemanticCoverage | null {
+  const semantic = (d as { semantic?: unknown } | null | undefined)?.semantic as
+    | { complete?: unknown }
+    | undefined
+  if (!semantic || typeof semantic !== 'object') return null
+  return semantic.complete === false ? { complete: false } : null
+}
+
+/** Whether a search row was found by meaning: the vector leg returned it and the
+ *  query's words need not occur in it, so its snippet is the matched passage and
+ *  carries no highlight. A row without `match` (a peer on an older build) is a
+ *  text match. */
+export function isMeaningRow(row: { match?: unknown }): boolean {
+  return row.match === 'meaning'
+}
+
 /** What the sidebar keeps from one session-search reply. `ranks` is the backend
  *  relevance rank per local slot key (0 = best); `snippets` is the match-centred
  *  text the server returned for a hit, already redacted there. Both are keyed by
@@ -34,7 +56,10 @@ export interface SidebarSearchHits {
   snippets: Map<string, string>
   /** The spans of each snippet the query matched (UTF-16 units), for the rows that have them. */
   marks: Map<string, Array<[number, number]>>
+  /** Local keys whose hit was found by meaning (see {@link isMeaningRow}). */
+  related: Set<string>
   scan: SessionSearchScan | null
+  semantic: SessionSemanticCoverage | null
 }
 
 /** One reply's rows as {@link SidebarSearchHits}. First wins on a canonical-key
@@ -42,12 +67,14 @@ export interface SidebarSearchHits {
  *  its snippet. A remote row (`instance_id`) names a session on another gateway and
  *  is skipped: its key is not a local key. */
 export function sidebarSearchHits(
-  sessions: { key: string; snippet?: unknown; marks?: unknown; instance_id?: string }[],
+  sessions: { key: string; snippet?: unknown; marks?: unknown; match?: unknown; instance_id?: string }[],
   scan: SessionSearchScan | null,
+  semantic: SessionSemanticCoverage | null = null,
 ): SidebarSearchHits {
   const ranks = new Map<string, number>()
   const snippets = new Map<string, string>()
   const marks = new Map<string, Array<[number, number]>>()
+  const related = new Set<string>()
   sessions.forEach((s, i) => {
     if (s.instance_id) return
     const key = s.key.replace(/^dashboard_/, '')
@@ -57,8 +84,9 @@ export function sidebarSearchHits(
     if (snippet) snippets.set(key, snippet)
     // The spans name the snippet as the server sent it, so a snippet the trim changed has none.
     if (snippet && snippet === s.snippet && Array.isArray(s.marks)) marks.set(key, s.marks as Array<[number, number]>)
+    if (isMeaningRow(s)) related.add(key)
   })
-  return { ranks, snippets, marks, scan }
+  return { ranks, snippets, marks, related, scan, semantic }
 }
 
 /**
@@ -74,7 +102,8 @@ export function sidebarSearchHits(
  *
  * `transform` also receives the response's scan-window note
  * (see {@link sessionSearchScan}), so a caller can say when older sessions were
- * not searched.
+ * not searched, and its meaning-index coverage (see {@link sessionSemanticCoverage}),
+ * so it can say while that index is still being built.
  */
 export function useDebouncedSessionSearch<T>(
   query: string,
@@ -85,7 +114,7 @@ export function useDebouncedSessionSearch<T>(
   return useDebouncedSessionSearchState(query, transform, revalidateSignal, federated).result
 }
 
-type SessionSearchTransform<T> = (sessions: { key: string; title?: string; snippet?: string; created?: string; modified?: number; agent?: string; memory_mode?: 'persistent' | 'incognito' | 'temporary'; folder_id?: string; instance_id?: string; instance_name?: string }[], scan: SessionSearchScan | null) => T
+type SessionSearchTransform<T> = (sessions: { key: string; title?: string; snippet?: string; match?: 'text' | 'meaning'; created?: string; modified?: number; agent?: string; memory_mode?: 'persistent' | 'incognito' | 'temporary'; folder_id?: string; instance_id?: string; instance_name?: string }[], scan: SessionSearchScan | null, semantic: SessionSemanticCoverage | null) => T
 
 /**
  * `useDebouncedSessionSearch` plus whether the latest search failed.
@@ -167,7 +196,7 @@ export function useDebouncedSessionSearchState<T>(
         try {
           const d = await fetchSessions(currentQuery)
           if (cancelled || currentToken !== token.current) return false
-          setResult(transform(d.sessions || [], sessionSearchScan(d)))
+          setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)))
         } catch {
           if (cancelled || currentToken !== token.current) return false
           setFailed()
@@ -220,7 +249,7 @@ export function useDebouncedSessionSearchState<T>(
       try {
         const d = await fetchSessions(q)
         if (cancelled || myToken !== token.current) return
-        setResult(transform(d.sessions || [], sessionSearchScan(d)))
+        setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)))
       } catch {
         if (cancelled || myToken !== token.current) return
         setFailed()

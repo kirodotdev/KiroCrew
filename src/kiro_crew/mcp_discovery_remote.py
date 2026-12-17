@@ -374,6 +374,9 @@ async def _probe_remote(
 ) -> McpServerInfo:
     """Probe a remote Streamable HTTP MCP server via POST."""
     server.status = "probing"
+    # Cleared for the reason the stdio probe clears it: the row arrives with the
+    # cached error, and only a failing path below may write one.
+    server.error = ""
     server.probed_at = time.time()
     server.probe_mode = "handshake"
     # Each probe is the sole authority for its own authorization evidence, so it

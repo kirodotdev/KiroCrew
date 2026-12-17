@@ -4,6 +4,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { CONTEXT_SINGLETON_DEDUPE } from '../vite.shared'
+import { enCatalogSplitPlugin } from '../scripts/lib/enCatalogSplit.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -13,7 +14,9 @@ const here = path.dirname(fileURLToPath(import.meta.url))
  * pieces a component needs to resolve at all — the `@` source alias and the
  * context-carrying singleton dedupe list, imported from the same module the app
  * build reads. Tailwind v4 needs the same Vite plugin as production to compile
- * `src/index.css` utilities for visual review.
+ * `src/index.css` utilities for visual review. The virtual modules the source
+ * imports resolve to empty stand-ins: no edition languages, and English whole
+ * (the catalog split plugin, disabled, serves an empty `virtual:kirocrew-en-rest`).
  */
 export default defineConfig({
   plugins: [
@@ -33,6 +36,7 @@ export default defineConfig({
           : null
       },
     },
+    enCatalogSplitPlugin({ root: path.resolve(here, '..'), disabled: true }),
   ],
   resolve: {
     alias: {

@@ -77,7 +77,7 @@ def test_gate_clearing_an_absent_reason_changes_nothing() -> None:
     assert gate.is_open
 
 
-@pytest.mark.parametrize("reason", ["", "Login", "has space", "x" * 65, None])
+@pytest.mark.parametrize("reason", ["", "Login", "has space", "login_required\n", "x" * 65, None])
 def test_gate_refuses_a_malformed_reason(reason: Any) -> None:
     gate = LtsGate()
     with pytest.raises(ValueError):
@@ -780,3 +780,8 @@ def test_no_websocket_route_is_allowlisted() -> None:
     for method, canonical in _route_table():
         if canonical.endswith("/ws") or "/ws/" in canonical:
             assert not gate_mw.allowed_while_closed(method, _sample_path(canonical))
+
+
+def test_pwa_icon_allowlist_rejects_trailing_newline() -> None:
+    assert gate_mw.allowed_while_closed("GET", "/icon-192.png")
+    assert not gate_mw.allowed_while_closed("GET", "/icon-192.png\n")

@@ -111,6 +111,24 @@ def _isolate_advertised_models_listener():
 
 
 @per_test_guard
+def _reset_verdict_log():
+    """No projection or autoApprove verdict said yet: ``kiro_crew.verdict_log`` says
+    each one at INFO once per process, so leftover state turns the next test's INFO
+    line into a DEBUG one."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.verdict_log")
+        if module is not None:
+            module._said.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_secret_storage_unknown_kind_warnings():
     """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
     per kind per process, so leftover state silences the next test's WARNING."""
@@ -385,6 +403,25 @@ def _reset_user_rate_limit_pause():
         module = sys.modules.get("kiro_crew.acp.user_rate_limit_errors")
         if module is not None:
             module._last_user_rate_limit_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_usage_limit_pause():
+    """No usage-limit hold and no window noticed yet: ``usage_limit_pause`` keeps both,
+    and a test that met a limit with the preview on would hold the background passes
+    and mute the cron bell of the tests after it on the worker."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.usage_limit_pause")
+        if module is not None:
+            module._hold_until = None
+            module._noticed_reset = None
 
     clear()
     try:

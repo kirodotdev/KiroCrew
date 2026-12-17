@@ -18,6 +18,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import llm_helpers
@@ -96,7 +97,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, _RecordingProvider, list[dict
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, provider, rows
 

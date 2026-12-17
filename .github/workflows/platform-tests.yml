@@ -205,6 +205,22 @@ jobs:
             exit 1
           }
 
+      # hide_kiro_home's real-child test is the macOS evidence for this keyword: the
+      # seatbelt backend, five layouts. As with the canary above, `-q` names no test
+      # and a case that never ran exits 0, so it runs by node id here, and the step
+      # fails unless pytest's summary line is exactly "5 passed" (warnings allowed).
+      - name: Assert the hide_kiro_home real-child cases pass on macOS
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov --color=no --timeout=300 \
+            "test/test_app_backend_sdk_hide_kiro_home.py::test_a_real_child_reads_the_ceilings_and_leaves_the_machine_unchanged" \
+            | tee hkh-real-child.log
+          grep -qE '^=+ 5 passed(, [0-9]+ warnings?)? in [0-9.]+s' hkh-real-child.log || {
+            echo "::error::the hide_kiro_home real-child test did not pass all 5 cases on macOS"
+            exit 1
+          }
+
       - name: Terminal handler suite (verbose, so a darwin PTY hang names its test)
         # test/macos-collect-ignore.txt keeps these files (test_terminal_handler.py
         # and its topic parts) out of the shards and this step runs them instead:

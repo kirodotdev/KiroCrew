@@ -75,10 +75,12 @@ from kiro_crew.acp.types import (
     OWN_STEERING_REQUEST_METHODS,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
+    STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_outcome,
@@ -167,21 +169,21 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.62.0 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: VERIFIED RANGE 1.62.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
 #: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
 #: every goose capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.61.1"
-GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
+GOOSE_TESTED_VERSION = "1.62.0"
+GOOSE_TESTED_RANGE = ((1, 62, 0), (1, 63, 0))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.12.1"
+CODEX_ACP_TESTED_VERSION = "2.13.0"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.8.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
 PI_ACP_TESTED_VERSION = "0.0.35"
 PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
@@ -250,7 +252,7 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
     """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.61.x`` for a minor line."""
+    release up to a major's end, else ``1.62.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
@@ -349,6 +351,36 @@ def untested_startup_hint(client: object, *, scheduled: bool) -> str:
         f"{'To go back' if newer else 'To update'}, run '{fix}' and "
         f"{'run the job again' if scheduled else 'start a new chat'}."
     )
+
+
+#: What Claude Code prints when it is started with the adapter's stdin delivery of a
+#: session's settings (``--initialize-fields=settings``) beside a ``--settings`` flag
+#: of its launcher's own.
+_CLAUDE_SETTINGS_FLAG_CONFLICT = "--initialize-fields=settings cannot be used with --settings"
+
+
+def startup_failure_hint(client: object, error: BaseException, *, scheduled: bool) -> str:
+    """What a person reads first when *client*'s session could not start, else ``""``.
+
+    A claude that refused the adapter's settings beside its own ``--settings`` is named
+    as that, whatever the adapter's release: the release is not what failed it.
+    Otherwise :func:`untested_startup_hint`.
+    """
+    release = _client_harness_release(client)
+    if (
+        release
+        and release[0] == ACP_BACKEND_CLAUDE
+        and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
+    ):
+        return (
+            f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
+            "Crew runs adds a --settings of its own, so Claude Code refused the "
+            f"settings the Claude adapter {release[1]} sent it at startup. Run a claude "
+            "that adds no --settings, or remove most of the permission rules in this "
+            "folder's .claude settings files, then "
+            f"{'run the job again' if scheduled else 'start a new chat'}."
+        )
+    return untested_startup_hint(client, scheduled=scheduled)
 
 
 def steer_unadvertised_issue(backend: str, init: object) -> str:
@@ -733,6 +765,17 @@ def _steering_waiters(self: AcpClient) -> dict[int, "asyncio.Future[Any]"]:
     return waiters
 
 
+def _steering_request_texts(self: AcpClient) -> dict[int, tuple[int, str]]:
+    """``(turn request id, wrapped text)`` of each unanswered steering request, by
+    request id. Created on first use so a client built without ``__init__`` (test
+    doubles) has one."""
+    texts = getattr(self, "_steering_request_text_map", None)
+    if texts is None:
+        texts = {}
+        self._steering_request_text_map = texts
+    return texts
+
+
 def _unanswered_steering_ids(self: AcpClient) -> set[int]:
     """Ids of steering requests whose answer has not been read yet. Created on
     first use so a client built without ``__init__`` (test doubles) has one."""
@@ -756,6 +799,17 @@ def _settle_steering_answer(self: AcpClient, msg: JsonRpcMessage) -> bool:
     answer = waiters.pop(msg.id, None)
     if answer is None:
         return False
+    sent = self._steering_request_texts().pop(msg.id, None)
+    if (
+        sent is not None
+        and msg.error is None
+        and sent[0] == self._steering_turn_req
+        and not self._turn_done.is_set()
+        and steering_outcome(msg.result) == STEERING_INJECTED
+    ):
+        # Noted where the one reader reads it, so the frames this turn reads next
+        # are the adapter's output after it (``ClaudeSteerRuns``).
+        claude_steer_runs(self).landed(sent[1])
     if not answer.done():
         if msg.error is not None:
             answer.set_exception(AcpError("steering request refused"))
@@ -815,8 +869,16 @@ async def _steer_via_steering_request(self: AcpClient, text: str) -> bool:
     ):
         return False
     if held or self._active_tool_calls.possibly_open:
+        if not held:
+            self._steers_held_since = time.monotonic()
         held.append((aimed_at, text))
         self._last_steer_monotonic = time.monotonic()
+        logger.info(
+            "steer held: turn %s, %d tool call(s) open, %d held",
+            aimed_at,
+            len(self._active_tool_calls),
+            len(held),
+        )
         self._release_held_steers()
         return True
     # Registered before the write, as for a held steer: a turn that ends while the
@@ -831,7 +893,12 @@ async def _steer_via_steering_request(self: AcpClient, text: str) -> bool:
         raise
     if delivered is not None:
         possibly_delivered.discard(text)
+    logger.info("steer sent: turn %s, %s", aimed_at, _STEER_OUTCOMES.get(delivered, "unknown"))
     return delivered is True
+
+
+#: How a log line names what ``_send_steering_request`` answered.
+_STEER_OUTCOMES = {True: "injected", False: "not written or refused", None: "no answer"}
 
 
 def _held_steers(self: AcpClient) -> list[tuple[int, str]]:
@@ -909,6 +976,12 @@ async def _send_held_steers(self: AcpClient) -> None:
             or self._cancelled
             or getattr(self, "_stdin_stalled", False)
         ):
+            logger.info(
+                "%d held steer(s) dropped unsent: turn %s, oldest held %.1fs",
+                len(held),
+                aimed_at,
+                time.monotonic() - self._steers_held_since,
+            )
             self._held_steer_unsent().update(text for _, text in held)
             held.clear()
             return
@@ -923,11 +996,22 @@ async def _send_held_steers(self: AcpClient) -> None:
         except Exception as exc:
             # The frame may sit in the pipe already, so it is not sent again;
             # the caller queues the text at the turn's end, at least once.
-            logger.debug("held steer not sent: %s", type(exc).__name__)
+            logger.info(
+                "held steer not sent: turn %s, oldest held %.1fs, %s",
+                aimed_at,
+                time.monotonic() - self._steers_held_since,
+                type(exc).__name__,
+            )
             if getattr(exc, "ambiguous_delivery", False) is not True:
                 possibly_delivered.discard(text)
                 self._held_steer_unsent().add(text)
         else:
+            logger.info(
+                "held steer sent: turn %s, %s, oldest held %.1fs",
+                aimed_at,
+                _STEER_OUTCOMES.get(delivered, "unknown"),
+                time.monotonic() - self._steers_held_since,
+            )
             if delivered is not None:
                 possibly_delivered.discard(text)
             if delivered is False:
@@ -952,11 +1036,13 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
     answer: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     sent: list[int] = []
     unanswered = self._unanswered_steering_ids()
+    texts = self._steering_request_texts()
 
     def _register(request_id: int) -> None:
         sent.append(request_id)
         waiters[request_id] = answer
         unanswered.add(request_id)
+        texts[request_id] = (aimed_at, wrap_user_message(text))
 
     turn_done = self._turn_done
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
@@ -983,6 +1069,7 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
         # Every exit stops waiting, so a late answer is skipped as stray.
         if sent:
             waiters.pop(sent[0], None)
+            texts.pop(sent[0], None)
             if answer.done():
                 unanswered.discard(sent[0])
     if not answer.done() or answer.cancelled():
@@ -1032,12 +1119,16 @@ async def _await_steering_answer(
 
 
 def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal: Any) -> list[str]:
-    """Echo text for the steers accepted into turn *req_id*, at a clean end only.
+    """Echo text for the steers accepted into turn *req_id* that the turn ran.
 
     claude-agent-acp settles a steered turn only once a result answers the
     steer, so a turn that ends with ``end_turn``, uncancelled and unrefused,
-    has run every steer it accepted. On any other ending nothing is reported
-    and the caller's pending entry for each is queued instead. The turn
+    has run every steer it accepted. A Stop (a cancel, or a ``cancelled``
+    stop reason) reports the accepted steers a model cycle had already started
+    on (:class:`ClaudeSteerRuns`): those are in Claude Code's conversation, and
+    queueing one again would run it twice. On any other ending nothing is
+    reported, and the caller's pending entry for each steer not reported is
+    queued instead. The turn
     stops taking steers here, before its terminal is yielded, so a steer
     answered after this point is not accepted into a turn that has ended. A
     steer still held here was never sent, so it is dropped and queued the same
@@ -1045,14 +1136,29 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     """
     accepted = getattr(self, "_steers_accepted", None) or []
     self._steers_accepted = []
-    unresolved = self._held_steer_writes()
-    self._held_steer_unsent().update(
-        text for _, text in self._held_steers() if text not in unresolved
+    ran = claude_steer_runs(self).take(
+        wrapped for aimed_at, wrapped in accepted if aimed_at == req_id
     )
+    unresolved = self._held_steer_writes()
+    unsent = [text for _, text in self._held_steers() if text not in unresolved]
+    if unsent:
+        # The caller queues each as the next turn (``held_steers_unsent``).
+        logger.info(
+            "%d held steer(s) unsent at the end of turn %s: oldest held %.1fs, %d tool call(s) open",
+            len(unsent),
+            req_id,
+            time.monotonic() - self._steers_held_since,
+            len(self._active_tool_calls),
+        )
+    self._held_steer_unsent().update(unsent)
     self._steers_held = []
     if self._steering_turn_req == req_id:
         self._steering_turn_req = None
-    if self._cancelled or refusal or reason != STOP_REASON_END_TURN:
+    if refusal:
+        return []
+    if self._cancelled or reason == STOP_REASON_CANCELLED:
+        return ran
+    if reason != STOP_REASON_END_TURN:
         return []
     return [wrapped for aimed_at, wrapped in accepted if aimed_at == req_id]
 

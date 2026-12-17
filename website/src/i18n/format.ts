@@ -71,6 +71,7 @@
  */
 
 import { i18next } from './index'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The language every formatter here resolves against.
@@ -112,6 +113,7 @@ function memo<T>(kind: string, locale: string, options: unknown, build: () => T)
 export function __resetFormatterCache(): void {
   formatters.clear()
 }
+registerModuleStateReset(__resetFormatterCache)
 
 /**
  * Coerce the several timestamp shapes this codebase carries into a `Date`.
@@ -653,6 +655,20 @@ export function fmtList(
   return memo('list', locale, { type, style }, () =>
     new Intl.ListFormat(locale, { localeMatcher: 'lookup', type, style }),
   ).format(items.filter((item) => item !== ''))
+}
+
+/** `fmtList` as parts, so a caller can set the items apart from the words that
+ *  join them (command names in mono, "or" in prose). */
+export function fmtListParts(
+  items: readonly string[],
+  options?: { type?: 'conjunction' | 'disjunction' | 'unit'; style?: 'long' | 'short' | 'narrow' },
+): { type: 'element' | 'literal'; value: string }[] {
+  const type = options?.type ?? 'conjunction'
+  const style = options?.style ?? 'long'
+  const locale = activeLocale()
+  return memo('list', locale, { type, style }, () =>
+    new Intl.ListFormat(locale, { localeMatcher: 'lookup', type, style }),
+  ).formatToParts(items.filter((item) => item !== ''))
 }
 
 /**

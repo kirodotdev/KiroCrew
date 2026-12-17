@@ -65,6 +65,10 @@ const rowOnlySignals = (m: MemberRosterRow): MemberSignals => ({
  * is on both: each row here draws the column's own `CrewmateStarButton`
  * through the same `toggleStar` (issue #30935). While the
  * column is showing the same action reads "Hide the roster".
+ * Under it, a small "Always keep it open" turns on Settings > Display > Sidebar >
+ * "Keep the roster open on the Bots page" and pins the column at once: it sits
+ * where a person who wants the column on every visit reaches for it, and the
+ * page passes it only while that setting is off.
  *
  * Under the chip the page draws `CrewmateUnreadColumn` (below): one small pill
  * per crewmate with an UNREAD message who is not the open one (issue #19045).
@@ -101,6 +105,7 @@ export default function CrewmateSwitcher({
   onCreate,
   canImport = true,
   onShowRoster,
+  onKeepRosterOpen,
   onToggleStar,
   starPending,
   signals = rowOnlySignals,
@@ -125,6 +130,11 @@ export default function CrewmateSwitcher({
    *  only ever shows; the column's own close lifts the pin. Omitted, the
    *  footer action is not drawn. */
   onShowRoster?: () => void
+  /** Turns on "Keep the roster open on the Bots page" and pins the roster
+   *  column now, from a small link under "Show the full roster". The page
+   *  omits it while that setting is on; without `onShowRoster` it is not drawn
+   *  either. */
+  onKeepRosterOpen?: () => void
   /** Stars or unstars a row: the roster's own `toggleStar`, so a star pressed
    *  here is the column's star. Omitted, the rows draw no star. */
   onToggleStar?: (m: MemberRosterRow) => void
@@ -426,6 +436,20 @@ export default function CrewmateSwitcher({
                   <PanelLeft size={15} />
                 </span>
                 {t('pages.membersPage.roster_show')}
+              </button>
+            )}
+            {onShowRoster && onKeepRosterOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  toRosterRef.current = true
+                  setOpen(false)
+                  onKeepRosterOpen()
+                }}
+                className="block w-full pl-[52px] pr-2.5 pb-1.5 -mt-1 rounded-xl text-left text-[12px] font-medium text-accent hover:underline cursor-pointer"
+                data-testid="crewmate-switcher-keep-roster-open"
+              >
+                {t('pages.membersPage.roster_keep_open')}
               </button>
             )}
           </div>

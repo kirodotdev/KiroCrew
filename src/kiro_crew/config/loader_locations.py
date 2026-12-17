@@ -357,13 +357,16 @@ def config_local_path() -> Path:
 
 
 def denied_commands_path() -> Path:
-    """Return path to denied_commands.json — the denied-command opt-out state.
+    """Return path to denied_commands.json — the denied-command state.
 
     This is a KEYSTONE trust-root file (on ``security._SENSITIVE_HOME_DIRS``):
-    it holds ``{disable_all, disabled_ids, user_added}``, the user's opt-out from
-    the built-in deny ceiling. It lives OUTSIDE the agent-readable
-    ``config.json`` precisely so an auto-approved/YOLO agent shell cannot write
-    it (via any shell trick) and disable its own deny ceiling. Only the operator
+    it holds ``{enabled_ids, disable_all, disabled_ids, user_added}``, which
+    built-in deny rules the owner turned on (each ships off) and their own rules.
+    It lives OUTSIDE the agent-readable ``config.json``; the file tools refuse it,
+    the OS sandbox mounts it read-only at spawn, and where the Linux seal lapses at
+    the gateway's next save of it, ``loosening_provenance`` serves the endorsed copy,
+    so an auto-approved/YOLO agent shell the sandbox confines cannot turn off its own
+    deny ceiling. Only the operator
     edits it out-of-band — through the dashboard ``/api/security/…`` endpoints,
     which do not route through the agent tool gate. Respects ``KIROCREW_HOME``.
     """

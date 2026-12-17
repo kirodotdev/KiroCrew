@@ -206,8 +206,11 @@ def _starts_sign_in_when_named(provider: Any) -> bool:
         return False
 
 
-def _redacted_auth_blocked(payload: dict[str, Any] | None) -> tuple[dict[str, str], str]:
-    """The report's ``blocked`` map and identity provider name, redacted for a chat row.
+def _redacted_auth_blocked(
+    payload: dict[str, Any] | None,
+) -> tuple[dict[str, str], str, frozenset[str]]:
+    """The report's ``blocked`` map, identity provider name and client-credentials
+    servers (``client_credentials``), redacted for a chat row.
 
     Both are host-controlled text that reaches chat content and the WS broadcast,
     so each is passed through :func:`_redact_acp_string` here, beside the sign-in
@@ -224,7 +227,17 @@ def _redacted_auth_blocked(payload: dict[str, Any] | None) -> tuple[dict[str, st
         else {}
     )
     idp = (payload or {}).get("identity_provider")
-    return names, _redact_acp_string(idp) if isinstance(idp, str) and idp else ""
+    plain = (payload or {}).get("client_credentials")
+    client_credentials = frozenset(
+        _redact_acp_string(name)
+        for name in (plain if isinstance(plain, list) else ())
+        if isinstance(name, str) and name
+    )
+    return (
+        names,
+        (_redact_acp_string(idp) if isinstance(idp, str) and idp else ""),
+        client_credentials,
+    )
 
 
 def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:

@@ -74,6 +74,12 @@ async def _reconcile_after_ready(state: Any) -> list[str]:
                 marked.append(name)
     if marked:
         logger.info("App(s) need session approval consent: %s", marked)
+        # Marking disabled each App, which paused its Crew API grant: stop its turns.
+        from kiro_crew.dashboard.crew_api_response_cancel import (  # noqa: PLC0415
+            stop_ended_grant_turns_after,
+        )
+
+        await stop_ended_grant_turns_after(state, "session approval reconcile")
         from kiro_crew.agent import rebuild_agent_config  # noqa: PLC0415 - circular import
 
         try:

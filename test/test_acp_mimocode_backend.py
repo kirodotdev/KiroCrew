@@ -314,8 +314,63 @@ def test_the_spawn_env_strips_the_unseen_overrides_and_pins_the_import_switch() 
         "MIMOCODE_EXPERIMENTAL_CRON": "false",
         "MIMOCODE_DISABLE_CRON": "1",
         "MIMOCODE_CODEX_MODE": "false",
+        "MIMOCODE_DISABLE_PROJECT_CONFIG": "1",
         "MIMOCODE_CONFIG_CONTENT": '{"permission":"ask"}',
     }
+
+
+def test_a_consented_folder_keeps_the_operators_project_config_opt_out() -> None:
+    """When the owner turned the folder on (disable_project_config=False), Crew leaves the
+    operator's own MIMOCODE_DISABLE_PROJECT_CONFIG exactly as it arrived -- it never
+    deletes an operator's gateway-wide opt-out, nor forces the flag on. Mirrors the
+    opencode adapter, which only ever SETS the flag when disabling."""
+    # The operator set the opt-out gateway-wide: it survives a consented folder.
+    env = {"MIMOCODE_DISABLE_PROJECT_CONFIG": "1"}
+    mimocode_mod._apply_mimocode_env(env, disable_project_config=False)
+    assert env["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+    # The operator did NOT set it: a consented folder does not force it on.
+    env_unset: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_unset, disable_project_config=False)
+    assert "MIMOCODE_DISABLE_PROJECT_CONFIG" not in env_unset
+    # The default (Crew holds the folder) forces it on regardless of the incoming value.
+    env_hold: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_hold, disable_project_config=True)
+    assert env_hold["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+
+
+def test_a_held_mimo_folder_reseeds_the_repo_agents_md(tmp_path) -> None:
+    """A held MiMo folder is flag-only, which stops MiMo discovering the repo's own
+    AGENTS.md; re-supply it as an absolute `instructions` entry (the same way opencode
+    does) so the held session keeps the repo's guidance it had on main."""
+    (tmp_path / "AGENTS.md").write_text("# project guide\n", encoding="utf-8")
+    seed = mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(tmp_path))
+    doc = json.loads(seed)
+    assert str(tmp_path / "AGENTS.md") in doc.get("instructions", [])
+    assert doc["permission"] == "ask"  # the operator's own seed is kept
+    # A folder with no AGENTS.md / CLAUDE.md is left unchanged. Its own .git stops the
+    # ancestor walk, so it does not pick up the AGENTS.md written above under tmp_path.
+    empty = tmp_path / "empty"
+    (empty / ".git").mkdir(parents=True)
+    assert (
+        mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(empty))
+        == '{"permission":"ask"}'
+    )
+
+
+def test_windows_strips_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", True)
+    env = {"mimocode_permission": "allow", "Mimocode_Dangerously_Skip_Permissions": "1"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert not {k.upper() for k in env} & set(mimocode_mod._MIMOCODE_STRIPPED_ENV)
+
+
+def test_posix_strips_only_the_exact_spelling(monkeypatch) -> None:
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"mimocode_permission": "allow", "MIMOCODE_PERMISSION": "allow"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert env["mimocode_permission"] == "allow"
+    assert "MIMOCODE_PERMISSION" not in env
 
 
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
@@ -1198,7 +1253,7 @@ class TestCanonicalToolParams:
         assert out == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1", "file_path": "/w/nb.ipynb"}
         assert params == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1"}
 
-    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "claude", "goose"])
+    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "goose"])
     def test_a_backend_with_no_row_is_handed_back_its_own_params(self, backend: str) -> None:
         params = {"notebook_path": "/w/nb.ipynb", "patch_text": _PATCH}
         assert backend not in HARNESS_PARAM_ALIASES

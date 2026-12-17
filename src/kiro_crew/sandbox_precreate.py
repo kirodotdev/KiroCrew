@@ -46,7 +46,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``aws_service_consent.json`` — ``aws_consent._read_all`` returns ``{}`` for
 #:      both absent and empty, so every service stays unconfirmed;
 #:    * ``denied_commands.json`` — ``hooks.load_denied_commands_state`` returns ``{}``
-#:      for both, so nothing is opted out (criterion 2 is argued at its entry);
+#:      for both, so no built-in rule is turned on and only the floors and pins
+#:      apply, the shipped default (criterion 2 is argued at its entry);
 #:    * ``decisions_consent.json`` — ``decisions.consent.load_state`` reads ``{}``
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
@@ -235,6 +236,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Without this entry the name is one an agent could create to forge the record that
     # lets a changed config.json pass the pin.
     "config-provenance",
+    # The app checkout root. An empty directory is "no app installed", exactly as an
+    # absent one, and the bind is live, so a checkout the installer adds later is seen.
+    # Without this entry the seal skips the directory on every install that has not
+    # installed an app yet, and a sandboxed shell could create it and plant a checkout.
+    "app-sources",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -268,6 +274,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "skill-projection",
     "seed-provenance",
     "config-provenance",
+    "app-sources",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -413,6 +420,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "app-agent-launch": (
         "sealed app-agent launch directory",
         "the agent could plant the agent spec kiro-cli runs for an app's own agent",
+    ),
+    "app-sources": (
+        "sealed app source checkouts",
+        "the agent could rewrite the code an installed app runs on its next start",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(
@@ -584,6 +595,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record. Criterion 1: ``alias_record.load_claimed``
+    # reads ``{}`` (no matching ``version``) as no claim, exactly as it reads an absent
+    # file. Criterion 2: a reader frozen at ``{}`` claims nothing, so the rebuild keeps
+    # every alias rather than deleting one, the direction ``alias_record`` invariant 4
+    # already takes. The record is written only when the alias map changes, and only by
+    # the gateway, so the file seal rarely sees a rename.
+    "connections-tool-aliases.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note
@@ -654,6 +672,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The pending update approval, by the same rule: the first arm can come while a sandbox
+    # is already running.
+    "update-approval",
     # The first dashboard import may start after a sandbox; its mask needs a target now.
     "import-staging",
     # ``crew-panels`` is the same requirement seen from the mirror side of the
@@ -731,6 +752,11 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # the spool's own ``restrict_to_owner=True`` writes already require of it; its
     # readers open the leaf inside, so an empty root reads exactly as an absent one.
     "inbound-spool",
+    # The private desktop's root: created by the gateway when it first registers the
+    # desktop, which may be after a sandbox started, so it is made empty at 0700 for the
+    # mask to cover. Every start makes its own directory inside, so an empty root reads
+    # as "never started".
+    "computer-use-desktop",
     # The resource-subscription store has the same lazy first-write shape. Its
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.

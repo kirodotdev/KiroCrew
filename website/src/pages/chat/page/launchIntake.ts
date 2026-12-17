@@ -12,6 +12,7 @@ import { addNotification } from '../../../store/notificationsSlice'
 import { mergeIntoDraft, setDraft } from '../../../utils/chatDrafts'
 import { consumeChatHandoff, handoffToChat, persistClaimedChatHandoffs, subscribeChatHandoff } from '../../../utils/errorReport'
 import { PREFILL_STORAGE_KEY, writePrefill } from '../../../utils/navIntent'
+import { markExternalPrefill, takeExternalPendingInput } from '../../../utils/externalPrefill'
 import { sendAsChallenge, takeChallengeAutoSend } from '../../../utils/channelChallengeSend'
 import { safeSetSessionItem } from '../../../utils/safeStorage'
 import { revealComposer } from '../composerFocus'
@@ -19,9 +20,9 @@ import { uniqueNotificationTs } from './notificationTs'
 
 /**
  * How text reaches the composer from outside a keystroke: the Redux
- * `pendingInput` hand-off (the Projects page, the command palette, a follow-up
- * card), a popout's `?prefill=` fallback URL, an error surface's "Ask the
- * agent" hand-off, an app's launch intent, the auto-send those arm, and a
+ * `pendingInput` hand-off (the command palette, a follow-up card), a popout's
+ * `?prefill=` fallback URL, an error surface's "Ask the agent" hand-off, an
+ * app's launch intent, the auto-send those arm, and a
  * widget action's prefill. Only an explicit request
  * (`?autoSend=1`, a signed token, an app launch) ever sends; everything else
  * seeds the composer for the user to review.
@@ -67,7 +68,7 @@ export function usePendingInputIntake({
   setInput,
   raisePrefillHint,
 }: PendingInputIntakeOptions) {
-  // Consume pendingInput from Redux (e.g. from "Chat" button on Projects page)
+  // Consume pendingInput from Redux (e.g. from the command palette)
   useEffect(() => {
     if (pendingInput) {
       dispatch(setPendingInput(null))
@@ -75,7 +76,9 @@ export function usePendingInputIntake({
       // once. Disconnected, it is seeded instead: a send left waiting for the
       // socket could fire after the person has moved on, and a second one would
       // replace it.
-      const shouldAutoSend = embedded ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
+      // Text staged by an external link is never auto-sent: it goes to the guarded composer.
+      const external = takeExternalPendingInput(pendingInput)
+      const shouldAutoSend = embedded || external ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
       const wantNew = embedded ? false : searchParams.get('newSession') === '1'
       if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) setSearchParams({}, { replace: true })
       if (shouldAutoSend) {
@@ -99,6 +102,7 @@ export function usePendingInputIntake({
       } else {
         if (activeSlot) { setDraft(drafts.current, activeSlot, pendingInput); saveDraftsDebounced() }
         setInput(pendingInput)
+        if (activeSlot && external) markExternalPrefill(activeSlot)
         raisePrefillHint()
       }
     }

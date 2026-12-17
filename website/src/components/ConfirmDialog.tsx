@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { guideConfirm } from '../uiLocations/targetRegistry'
 
 import Modal from './Modal'
@@ -35,6 +35,9 @@ export interface ConfirmOptions {
   /** `top` paints the prompt above a full-screen overlay (`z-[9999]`) the
    *  caller may be raising it from; see `Modal`'s `layer`. */
   layer?: 'dialog' | 'top'
+  /** Where focus goes when the prompt closes, for a prompt a menu item opened
+   *  (`useMenuOpensDialog`'s `openerRef`); see `Modal`'s `returnFocusTo`. */
+  returnFocusTo?: RefObject<HTMLElement | null>
 }
 
 interface PendingConfirm {
@@ -101,6 +104,7 @@ export function useConfirm(): {
       title={opts.title}
       maxWidth={440}
       layer={opts.layer}
+      returnFocusTo={opts.returnFocusTo}
       footer={
         <>
           <Btn onClick={() => settle(false)}>

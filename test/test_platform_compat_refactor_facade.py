@@ -171,7 +171,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _flock_acquirer_in_fdinfo parent_pid pids_holding_file _descriptors_on
         _proc_status_rss_kb _stat_tokens _STAT_TOKEN_MAX_DIGITS _stat_token_int _parse_ppid
         ProcStat _linux_proc_root read_proc_stat _LINUX_EXITED_STATES linux_pgroup_members
-        linux_session_members _linux_stat_members
+        linux_session_members _linux_stat_members linux_session_snapshot
+        _PROC_READ_CHUNK _read_proc_file
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),
@@ -235,7 +236,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES
         _windows_system_dirs _FOLDERID_DOCUMENTS _POWERSHELL_USER_PROFILES windows_documents_dir
-        windows_powershell_profile_paths _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
+        windows_powershell_profile_paths windows_powershell_env _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
         _WINDOWS_GIT_DIRS trusted_git_bin trusted_system_bin _trusted_bin_search
         trusted_system_bin_quiet _LOCAL_SYSTEM_BIN_DIR POSIX_DEFAULT_BIN_DIRS _UNTRUSTED_AWS_BIN_LOGGED
         _MAX_SYMLINK_HOPS _root_owned_entry traversed_components traversed_components_and_links
@@ -260,6 +261,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
         process_is_sandboxed process_can_read_under_sandbox ProcessIdentitySource
@@ -267,7 +269,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_handle_identity process_matches process_image_name
         _win_process_image_name process_argv process_argv_matches_exact process_argv_fingerprint
         linux_process_name process_cgroups_match process_command_line process_owner_uid
-        effective_uid _UCRED_FORMAT unix_socket_peer_uid _START_TIME_PS_TIMEOUT
+        UserNamespaceRelation _NS_GET_PARENT USER_NAMESPACE_WALK_LIMIT _pin_process
+        _pin_by_pidfd _still_pinned _open_user_namespace _namespace_id _namespace_parent
+        _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
+        _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
+        effective_uid _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
+        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd unix_socket_peer_uid
+        _START_TIME_PS_TIMEOUT
         _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
         process_incarnation_id own_process_start_time
@@ -352,6 +360,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
         _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
+        _CORE_FOUNDATION_PATH _CF_NUMBER_SINT64 macos_volume_available_bytes
         _linux_available_mib host_total_mib _darwin_memsize_bytes host_available_mib MEMORY_PRESSURE_NORMAL
         _LINUX_MEMORY_PSI_PATH linux_memory_psi_full_avg10
         MEMORY_PRESSURE_WARN MEMORY_PRESSURE_CRITICAL _MEMORY_PRESSURE_NAMES
@@ -793,7 +802,7 @@ def test_a_patched_effective_ids_flag_reaches_the_writability_check(
 #: rendered path is one callers import, and it resolves to the very class.
 _FACADE_NAMED_CLASSES: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_proctable": ("_DarwinLibprocUnavailable",),
-    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource",),
+    "kiro_crew.platform_compat_identity": ("ProcessIdentitySource", "UserNamespaceRelation"),
     "kiro_crew.platform_compat_descendants": (
         "_ProcessStartOrder",
         "WindowsCleanupCapacityError",

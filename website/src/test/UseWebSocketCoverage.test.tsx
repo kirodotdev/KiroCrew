@@ -1472,6 +1472,19 @@ describe('useWebSocket frame router', () => {
     expect(steer?.meta?.author).toEqual(author)
   })
 
+  it('a steer echo keeps its paste blocks and knowledge mark, so another tab draws the chips', () => {
+    const { ws } = mount()
+    const pasted = 'line one\nline two\nline three'
+    const pastes = [{ id: 'p1', seq: 1, lines: 3, content: pasted }]
+    const knowledgeEnvelope = { len: 40, hash: '1abc2de' }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: `${pasted}\nalso this`, ts: '33', meta: { pastes, knowledgeEnvelope } } })
+    })
+    const steer = chat().messages.find(m => m.content === `${pasted}\nalso this`)
+    expect(steer?.meta?.pastes).toEqual(pastes)
+    expect(steer?.meta?.knowledgeEnvelope).toEqual(knowledgeEnvelope)
+  })
+
   it('records a tool call and its result against the slot', () => {
     const { ws } = mount()
     act(() => {

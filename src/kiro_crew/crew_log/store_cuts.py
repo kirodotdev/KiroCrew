@@ -463,10 +463,34 @@ def _note_cut_if_shorter(path: Path, size: int) -> bool:
     return False
 
 
+def _adopt_cuts(directory: Path) -> None:
+    """Give *directory*'s log a counter when it has none that reads, under the append lock.
+
+    A log created before the counter existed, or whose counter a failed raise retired
+    (:func:`_unprove_cuts`), states no count, and a log that states none is on the slow
+    path for the rest of its life: every slot savepoint beside it is refused or never
+    written, and every resume walks it from its first record. A busy unit is never cut,
+    so waiting for its first cut to create the counter means waiting forever.
+
+    Called by a WRITER holding the unit's lock, which every cut also holds, so no cut is
+    in flight here and the bytes are settled. The value is a fresh EVEN one
+    (one below :func:`_fresh_phase`), so it can equal no count this unit
+    issued before: a savepoint or a warm cell holding an older count, or the zero an
+    earlier build recorded, still compares unequal and is refused. Odd values are left
+    alone: they are a cut whose close is owed (:func:`_close_cut`).
+
+    Best-effort and silent, like :func:`_seed_cuts`: a failure leaves the log as it was.
+    """
+    if _read_cuts_raw(directory) is not None:
+        return
+    _write_cuts(directory, _fresh_phase() - 1)
+
+
 def _seed_cuts(directory: Path) -> None:
     """Start *directory*'s cut counter at zero, at create.
 
-    Written at CREATE and nowhere else, so the file is never produced by a read. What
+    Written at CREATE, and by :func:`_adopt_cuts` for a log that has none, so the file
+    is never produced by a read. What
     it buys is that a log whose counter exists is on the cheap read path from its first
     entry: an absent counter is unproven rather than zero, so a reader that found none
     would fall back to hashing the records it folded for the whole life of the log.

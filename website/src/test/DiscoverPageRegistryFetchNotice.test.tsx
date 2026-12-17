@@ -48,6 +48,11 @@ vi.mock('../components/AppIcon', () => ({
 }))
 
 import DiscoverPage from '../pages/apps/DiscoverPage'
+import {
+  getRegistryFetchNoticeFooter,
+  registerRegistryFetchNoticeFooter,
+  type RegistryFetchNoticeFooterProps,
+} from '../components/appstore/registryFetchNoticeFooter'
 
 const NOTICE = 'registry-fetch-notice'
 const CATALOG_UNREACHABLE = 'Could not reach the official app catalog, so the store is showing its offline list.'
@@ -199,6 +204,81 @@ describe('the registry fetch notice', () => {
         'git.example.com could not be found for team. '
         + 'Connect to your VPN or check your network, then try again.',
       )
+    })
+  })
+
+  describe('with an edition footer (registryFetchNoticeFooter)', () => {
+    const MISSING = 'Apps from team are missing from the store.'
+    const failure = { name: 'team', ok: false, cause: 'other', host: 'git.example.com', cached: false }
+
+    function EditionFooter({ failures }: RegistryFetchNoticeFooterProps) {
+      return (
+        <span data-testid="edition-footer">
+          {failures.map(f => `${f.name}:${f.cause ?? ''}`).join(',')}
+        </span>
+      )
+    }
+
+    it('adds nothing under the message when no edition registered one', async () => {
+      listRegistry.mockResolvedValue(listing([failure]))
+      renderPage()
+      const notice = await screen.findByTestId(NOTICE)
+
+      expect(getRegistryFetchNoticeFooter()).toBeNull()
+      // The notice puts a footer right after its message; with none, what follows
+      // the message is nothing or the action row.
+      const next = within(notice).getByText(MISSING, { exact: false }).nextElementSibling
+      expect(next === null || next.hasAttribute('data-notice-actions')).toBe(true)
+    })
+
+    it('renders the registered footer inside the notice with the failures it lists', async () => {
+      registerRegistryFetchNoticeFooter({ id: 'test:footer', component: EditionFooter })
+      listRegistry.mockResolvedValue(listing([
+        failure,
+        { name: 'other-team', ok: false, cause: 'dns', host: 'git.example.org', cached: true },
+      ]))
+      renderPage()
+      const notice = await screen.findByTestId(NOTICE)
+
+      expect(within(notice).getByTestId('edition-footer')).toHaveTextContent('team:other,other-team:dns')
+      // Right after the message: the place the stock test above finds empty.
+      const next = within(notice).getByText(MISSING, { exact: false }).nextElementSibling
+      expect(next?.contains(within(notice).getByTestId('edition-footer'))).toBe(true)
+    })
+
+    it('closes with the notice', async () => {
+      registerRegistryFetchNoticeFooter({ id: 'test:footer', component: EditionFooter })
+      listRegistry.mockResolvedValue(listing([failure]))
+      renderPage()
+      const notice = await screen.findByTestId(NOTICE)
+      expect(within(notice).getByTestId('edition-footer')).toBeInTheDocument()
+
+      await userEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+
+      await waitFor(() => expect(screen.queryByTestId('edition-footer')).toBeNull())
+    })
+
+    it('keeps the notice when the footer throws', async () => {
+      registerRegistryFetchNoticeFooter({
+        id: 'test:broken',
+        component: () => { throw new Error('footer broke') },
+      })
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        listRegistry.mockResolvedValue(listing([failure]))
+        renderPage()
+
+        const notice = await screen.findByTestId(NOTICE)
+        expect(notice).toHaveTextContent(MISSING)
+        // The footer was reached and its own boundary caught it, showing nothing
+        // in its place: no crash card inside the notice.
+        await waitFor(() => expect(quiet).toHaveBeenCalledWith(
+          '[ErrorBoundary:registry-fetch-notice-footer:test:broken]', expect.anything(), expect.anything(),
+        ))
+        expect(within(notice).queryByRole('button', { name: /try again/i })).toBeNull()
+      } finally {
+        quiet.mockRestore()
+      }
     })
   })
 })

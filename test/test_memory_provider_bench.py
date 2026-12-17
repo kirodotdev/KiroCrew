@@ -728,6 +728,29 @@ def test_an_updated_fact_is_newer_than_the_value_it_replaced(tmp_path) -> None:
     assert old[0][1] == "The owner lives in Denver."
 
 
+def test_a_proposal_awaiting_review_adds_no_knowledge_update_probe(tmp_path, opened) -> None:
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    path = tmp_path / "memory.db"
+    store = opened(VectorMemoryStore(db_path=path))
+    store.init()
+    store.set_semantic("user.city", "The owner lives in Denver.", 0.9, "owner")
+    assert store.delete_semantic("user.city", source="user_explicit")
+    # Consolidation re-learning a forgotten fact files a proposal for review instead.
+    assert store.set_semantic("user.city", "The owner lives in Portland.", 0.9, "consolidation")
+    assert store.get_semantic("user.city") is None
+    saved = store.set_semantic("user.city", "The owner lives in Seattle.", 1.0, "user_explicit")
+    assert saved is None
+    store.close()
+    copy = own_memory.snapshot_store(path, tmp_path / "copy" / "default.db")
+    items, revisions = own_memory._items_from_copy(copy, "default")
+    # Denver was replaced once, by the owner's save; the proposal replaced nothing.
+    assert [r[1] for r in revisions] == ["The owner lives in Denver."]
+    options = own_memory.EvalSetOptions(stores=["default"], probes=("P3",))
+    _written, queries = own_memory.build_probes(items, revisions, options)
+    assert [q.query_id for q in queries] == ["P3:default:fact:user.city:0"]
+
+
 def test_a_resume_refuses_a_provider_that_changed() -> None:
     from kiro_crew.dashboard.handlers import memory_provider_bench as bench
 

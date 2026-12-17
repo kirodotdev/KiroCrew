@@ -83,6 +83,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
     import codecs
     import json
 
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import _opened_file_matches_validated_path, validate_file_path
     from kiro_crew.jsonl_util import open_regular_nofollow
 
@@ -91,7 +92,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
             return None
     except OSError:
         return None
-    canonical = validate_file_path(str(path))
+    canonical = validate_file_path(_share_as_drive(str(path)))
     root = os.path.realpath(folder)
     if canonical is None:
         return None
@@ -400,13 +401,20 @@ async def hold_project_servers(
 
 
 async def hold_session_params(
-    backend: str, agent: str | None, params: dict[str, Any]
+    backend: str,
+    agent: str | None,
+    params: dict[str, Any],
+    *,
+    agent_version: str | None = None,
 ) -> dict[str, Any]:
     """Hold project servers in direct-client sessions, model probes and parking loads.
 
     Use the request's folder, not the process's launch folder. Ordinary runtime
     sessions apply their hold before KAS hoisting and remote-workspace rewriting.
-    File reads and stub construction stay off-loop.
+    File reads and stub construction stay off-loop. On the Claude backend the same
+    step also gives a request with no ``settingSources`` the folder's settings hold
+    (:mod:`kiro_crew.acp.claude_aux_settings`); *agent_version* is the adapter's
+    version, when the caller has one.
     """
     import asyncio
 
@@ -416,7 +424,21 @@ async def hold_session_params(
     if not work_dir:
         return params
 
-    return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    if backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+        return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    return await asyncio.to_thread(
+        _apply_claude_session_hold, backend, agent, params, agent_version
+    )
+
+
+def _apply_claude_session_hold(
+    backend: str, agent: str | None, params: dict[str, Any], agent_version: str | None
+) -> dict[str, Any]:
+    """The project-server hold, then the settings hold of a bare request. Blocking."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    held = _apply_session_hold(backend, agent, params)
+    return aux_claude_settings(backend, held, agent_version=agent_version)
 
 
 def _apply_session_hold(

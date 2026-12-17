@@ -1737,3 +1737,12 @@ def test_app_tokens_are_not_links() -> None:
     token = generate_token("myapp", app="myapp")
     assert "kind" not in _claims_of(token)
     assert validate_token_with_app(token, use_session_exp=True)[:1] == (True,)
+
+
+@pytest.mark.asyncio
+async def test_app_token_route_bypass_rejects_trailing_newline() -> None:
+    mw = token_auth_middleware()
+    allowed = await mw(_make_request(method="POST", path="/api/apps/myapp/token"), _ok_handler)
+    assert allowed.status == 200
+    refused = await mw(_make_request(method="POST", path="/api/apps/myapp/token\n"), _ok_handler)
+    assert refused.status == 403

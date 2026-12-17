@@ -31,7 +31,6 @@ from kiro_crew import model_registry
 from kiro_crew.config import config_dir
 from kiro_crew.cron import (
     _JOB_TIMEOUT_SECS,
-    _SUBPROC_CLEANUP_ALLOWANCE_SECS,
     CronSchedule,
     CronService,
     CronStoreBusy,
@@ -54,6 +53,7 @@ from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
+
 from kiro_crew.validation import (
     _AGENT_NAME_RE,
     _MODEL_NAME_RE,
@@ -72,7 +72,11 @@ _CHANNEL_ID_HINT = (
 
 
 def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
-    """Human-readable schedule description (CLI shows full date for 'at' jobs)."""
+    """Human-readable schedule description (CLI shows full date for 'at' jobs).
+
+    The zone reads as its IANA name (``Asia/Seoul``), as the Schedule page names
+    it, not as an abbreviation (``KST``).
+    """
     from kiro_crew.cron import resolve_timezone_name
 
     if not isinstance(schedule, CronSchedule):
@@ -80,13 +84,12 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
     if schedule.kind == "at" and schedule.at_ts:
         try:
             if tz_name:
-                dt = datetime.fromtimestamp(
-                    schedule.at_ts, ZoneInfo(resolve_timezone_name(tz_name) or "UTC")
-                )
-                return f"at {dt:%Y-%m-%d %H:%M %Z}"
-            _, configured_tz = get_local_tz()
+                zone_name = resolve_timezone_name(tz_name) or "UTC"
+                dt = datetime.fromtimestamp(schedule.at_ts, ZoneInfo(zone_name))
+                return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
+            zone_name, configured_tz = get_local_tz()
             dt = datetime.fromtimestamp(schedule.at_ts, configured_tz)
-            return f"at {dt:%Y-%m-%d %H:%M %Z}"
+            return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
         except Exception:
             # Same degrade-on-render posture as cron.format_schedule: an
             # extreme stored at_ts (beyond year 9999, epoch milliseconds)
@@ -94,8 +97,8 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
             # shared renderer, whose own fallback string covers it.
             pass
     if tz_name:
-        return format_schedule(schedule, tz_name=tz_name)
-    return format_schedule(schedule)
+        return format_schedule(schedule, tz_name=tz_name, name_zone=True)
+    return format_schedule(schedule, name_zone=True)
 
 
 def _cron_list_cell(value: str) -> str:
@@ -317,8 +320,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     ``--timeout`` and ``--timeout-secs`` are given, ``_build_job`` at the
     persistence owner validates the pair and the CLI surfaces its
     ``ValueError``; when ``--timeout-secs`` is omitted the CLI passes ``0``,
-    which ``_build_job`` reads as "no wake budget given", so the CLI itself
-    checks ``--timeout`` against the default wake budget it knows will apply.
+    which ``_build_job`` holds to the default wake budget. The CLI runs that
+    same check (``check_wake_budget_covers``) first, so the refusal comes
+    before the vet and any write, in the words every other surface uses.
 
     A ``--script`` file must already live under ``<config_dir>/crons/``
     (``resolve_script_path`` enforces containment) -- the CLI registers, it
@@ -411,17 +415,13 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         lo, hi = _cron_add_bounds("timeout_secs")
         if not lo <= int(timeout_secs) <= hi:
             _cron_add_fail(f"--timeout-secs must be within {lo}..{hi}, got {timeout_secs}")
-    effective_timeout_secs = int(timeout_secs) if timeout_secs is not None else _JOB_TIMEOUT_SECS
-    if (
-        zero_token
-        and timeout is not None
-        and timeout_secs is None
-        and int(timeout) + _SUBPROC_CLEANUP_ALLOWANCE_SECS > effective_timeout_secs
-    ):
-        _cron_add_fail(
-            f"--timeout {timeout} plus cleanup exceeds the {effective_timeout_secs}s "
-            "wake budget; pass a larger --timeout-secs"
-        )
+    if zero_token and timeout is not None and timeout_secs is None:
+        from kiro_crew.cron_service.fields import check_wake_budget_covers
+
+        try:
+            check_wake_budget_covers(_JOB_TIMEOUT_SECS, int(timeout), script=bool(script))
+        except ValueError as exc:
+            _cron_add_fail(f"{exc} Pass a larger --timeout-secs.")
 
     # ── Schedule: exactly one of --every / --cron / --at ──
     # A zero or blank value is the schedule flag the caller DID pass (the parser
@@ -470,7 +470,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                try:
+                    shown_tz = (
+                        ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                    )
+                except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                    shown_tz = get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
@@ -794,6 +799,7 @@ def _running_since() -> dict[str, float]:
 def _cron_dispatch(args: argparse.Namespace) -> None:
     """Dispatch cron subcommands: list, add, remove, pause, resume."""
     from kiro_crew.cron import job_zone_name
+    from kiro_crew.cron_service.auto_vouch import withheld_note
 
     action = getattr(args, "cron_action", None)
     if action not in (
@@ -826,6 +832,13 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         else None
     )
     if refusal:
+        # A script cron's child has its job's own gateway identity, so its write
+        # goes through the cron tools instead; an agent turn has none and is refused.
+        from kiro_crew import cli_cron_gateway
+
+        if action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller():
+            cli_cron_gateway.run_through_gateway(action, args)
+            return
         print(refusal, file=sys.stderr)
         sys.exit(1)
 
@@ -855,6 +868,25 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
+        if getattr(args, "json", False):
+            # Imported here: a module-level name would be served by the cli_commands facade.
+            from dataclasses import asdict
+
+            # The job store is readable inside an agent's sandbox, where the run
+            # history is not, so this is how a script cron sees each job's last run.
+            rows = [
+                {
+                    "id": j.id,
+                    "name": j.name,
+                    "enabled": j.enabled,
+                    "schedule": asdict(j.schedule),
+                    "last_run_ts": j.last_run_ts,
+                    "last_status": j.last_status,
+                }
+                for j in jobs
+            ]
+            print(json.dumps({"jobs": rows}, indent=2))
+            return
         if not jobs:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
@@ -889,6 +921,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             )
             if health is not None:
                 print(f"      {_cron_list_health_note(j, health, cell_id)}")
+            if withheld_note(j):
+                print(f"      {withheld_note(j)}")
             if dateless:
                 expr = safe_terminal_line(j.schedule.cron_expr or "")
                 print(
@@ -1185,6 +1219,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             _cron_update_not_found(args.job_id)
 
     elif action == "remove":
+        # Local for the facade reason ``trigger`` gives below.
+        from kiro_crew.cli_commands_gateway_api import _RunStopper
+
+        # The gateway holds the job's run, not this process: end it there, as Cancel
+        # run does, before the removal (the route needs the job listed). A run its
+        # timer starts after this ask, for a job it read as due before the removal,
+        # is not ended here.
+        runs = _RunStopper()
         job_id = getattr(args, "job_id", None)
         managed_by = getattr(args, "managed_by", None)
         if managed_by is not None:
@@ -1208,9 +1250,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # Removed by the ids just read: a re-install that lands in between
             # mints a fresh id, which this removal cannot touch.
             for jid in owned:
+                runs.before_removal(jid)
                 if svc.remove_job(jid, actor="cli", source="cli"):
                     print(f"Removed job: {jid} (managed by {managed_by})")
             return
+        if svc.get_job(job_id) is not None:
+            runs.before_removal(job_id)
         removed = svc.remove_job(job_id, actor="cli", source="cli")
         if removed:
             print(f"Removed job: {job_id}")
@@ -1274,8 +1319,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
+        McpToolError,
         Report,
         Skip,
+        _keep_returned,
         _redact_deep,
         _scanned_tool_args,
         resolve_script_path,
@@ -1313,10 +1360,11 @@ def _cron_preview(args: argparse.Namespace) -> None:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as e:
-        # A script that fails to import (a syntax error, a missing module) is the
-        # common case while debugging one: report it like the function-error path
-        # below, not as a traceback through the CLI, and still audit the run.
+    except (Exception, SystemExit) as e:
+        # A script that fails to import (a syntax error, a missing module, a
+        # ``sys.exit`` at module level) is the common case while debugging one:
+        # report it like the function-error path below, not as a traceback through
+        # the CLI or a silent exit, and still audit the run.
         sys.modules.pop(spec.name, None)
         print(f"Error: cannot load {script_path}: {type(e).__name__}: {e}", file=sys.stderr)
         traceback.print_exc()
@@ -1355,16 +1403,21 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self.job = _PreviewJob()
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
+            self._returned: dict[str, str] = {}
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
-            # The argument scan and one server per name kept for the run, stopped by
-            # close() once the script returns (same as production ScriptContext.call_tool)
+            # The argument scan, told what the same server returned earlier in the run, and
+            # one server per name kept for the run, stopped by close() once the script
+            # returns (same as production ScriptContext.call_tool)
             outcome = "ok"
             try:
-                safe_args = _scanned_tool_args(server, tool, args)
+                safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
-            except Exception:
+                _keep_returned(self._returned, server, result)
+            except Exception as exc:
                 outcome = "error"
+                if isinstance(exc, McpToolError) and exc.returned:
+                    _keep_returned(self._returned, server, exc.returned)
                 raise
             finally:
                 sel().log_tool_invocation(
@@ -1392,6 +1445,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
         # of reaching the gateway, and returns a stand-in of the shape production returns.
         def list_session_folders(self) -> list[dict]:
             self._suppressed("list_session_folders")
+            return []
+
+        def list_sessions(self) -> list[dict]:
+            self._suppressed("list_sessions")
             return []
 
         def create_session_folder(self, name: str, *, parent_id: str = "") -> dict:
@@ -1442,6 +1499,16 @@ def _cron_preview(args: argparse.Namespace) -> None:
         print(f"\n📢 Report:\n{r}")
     except Done as d:
         print(f"\n🏁 Done:\n{d}")
+    except SystemExit as e:
+        # A scheduled run's launcher child ends with the function, before its status
+        # line, so the gateway files a failed run ("Bad output", or the exit code).
+        outcome = "error"
+        print(
+            f"\n❌ Error: the function ended the process (SystemExit: {e.code!r}); "
+            "a scheduled run reads that as a failed run. Return, or raise Skip, Done "
+            "or Report, instead."
+        )
+        traceback.print_exc()
     except Exception as e:
         outcome = "error"
         print(f"\n❌ Error: {type(e).__name__}: {e}")

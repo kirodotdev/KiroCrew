@@ -6,8 +6,9 @@ Covers the dynamic ``JIRA_TOKEN_<HEX>`` credential keys, the inherited shell pre
 ``name_grant`` refuses, the logging record factory, logger levels, the CLI log queue
 listener, the environment CLI startup mutates, the hooks dispatcher globals, the
 globals a gateway wires once at boot (relay ingress, the dashboard state's hooks), the
-adoption pin table's caches, and the skills loaders a test opened. The
-other floor guards are in ``test_host_isolation_floor.py`` and the worker budget in
+adoption pin table's caches, the skills loaders a test opened, and the standard
+library's ``ssl.SSLContext`` after a truststore injection. The other floor guards are in
+``test_host_isolation_floor.py`` and the worker budget in
 ``test_host_isolation_floor_worker_budget.py``; the conftest loader comes from
 ``host_isolation_floor_helpers.py``.
 """
@@ -20,9 +21,11 @@ import logging
 import os
 import queue
 import random
+import ssl
 import sys
 from logging.handlers import QueueListener
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from host_isolation_floor_helpers import (
@@ -700,7 +703,7 @@ class TestBootWiredGlobalsGoBack:
         from kiro_crew.decisions import impl_llm
 
         return [
-            chat_runtime_sharing._tree_root_reader,
+            chat_runtime_sharing._tree_placement_reader,
             subagent._parent_project_resolver,
             impl_llm._runner_factory,
         ]
@@ -717,7 +720,7 @@ class TestBootWiredGlobalsGoBack:
         from kiro_crew.decisions import impl_llm
 
         inherited = object()
-        monkeypatch.setattr(chat_runtime_sharing, "_tree_root_reader", inherited)
+        monkeypatch.setattr(chat_runtime_sharing, "_tree_placement_reader", inherited)
         monkeypatch.setattr(subagent, "_parent_project_resolver", inherited)
         monkeypatch.setattr(impl_llm, "_runner_factory", inherited)
 
@@ -978,3 +981,68 @@ class TestSkillsLoadersATestOpensAreClosed:
         with pytest.raises(StopIteration):
             next(cycle)
         assert index._conn is None
+
+
+# ── a truststore injection into ssl is lifted before every test ────────────
+
+
+def _setup_floor(name: str):
+    """The plain function the rootdir conftest's ``pytest_runtest_setup`` calls as *name*.
+
+    Asserts the call is still there: the floor's guarantee is that it runs before every
+    test's fixtures, and one dropped from the hook would still pass a direct call.
+    """
+    assert (
+        name in _root.pytest_runtest_setup.__code__.co_names
+    ), f"conftest.pytest_runtest_setup does not call {name}, so nothing runs it before a test"
+    return getattr(_root, name)
+
+
+class TestATruststoreInjectionIsLifted:
+    """A botocore client built after a truststore injection must not recurse.
+
+    The order a macOS worker reaches when a file importing ``boto3`` is collected before
+    one importing the CLI, run on any platform: ``botocore.httpsession`` keeps the
+    ``SSLContext`` it bound at import, the CLI's TLS prelude then injects truststore, and
+    the next botocore context is a standard-library instance whose ``options`` setter
+    finds truststore's subclass under ``ssl.SSLContext`` and calls itself. The fake
+    ``truststore`` injects the way 0.10.4 does on CPython, a subclass of the standard
+    library's class set on ``ssl`` and on ``urllib3.util.ssl_``, and pinning botocore's
+    binding to the standard library's class stands for an import that ran before the
+    injection.
+    """
+
+    def test_a_botocore_context_bound_before_the_injection_builds_after_the_lift(
+        self, monkeypatch
+    ) -> None:
+        httpsession = pytest.importorskip("botocore.httpsession")
+        urllib3_ssl = pytest.importorskip("urllib3.util.ssl_")
+        lift = _setup_floor("_lift_truststore_injection")
+        stdlib = ssl.SSLContext
+        assert stdlib.__module__ == "ssl", f"this test started on an injected {stdlib!r}"
+
+        class _Injected(stdlib):
+            pass
+
+        def _bind(cls: type) -> None:
+            monkeypatch.setattr(ssl, "SSLContext", cls)
+            monkeypatch.setattr("urllib3.util.ssl_.SSLContext", cls)
+
+        truststore = SimpleNamespace(
+            SSLContext=_Injected,
+            inject_into_ssl=lambda: _bind(_Injected),
+            extract_from_ssl=lambda: _bind(stdlib),
+        )
+        monkeypatch.setitem(sys.modules, "truststore", truststore)
+        monkeypatch.setattr(httpsession, "SSLContext", stdlib)
+        truststore.inject_into_ssl()
+        with pytest.raises(RecursionError):
+            httpsession.create_urllib3_context()
+
+        lift()
+
+        assert ssl.SSLContext is stdlib
+        assert urllib3_ssl.SSLContext is stdlib
+        context = httpsession.create_urllib3_context()
+        assert type(context) is stdlib
+        assert context.options & ssl.OP_NO_COMPRESSION, "the options setter did not run"

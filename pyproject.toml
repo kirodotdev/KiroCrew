@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kirocrew"
-version = "0.16.0"
+version = "0.17.0"
 description = "Personal AI agent that runs locally — chat via CLI, dashboard, desktop app, or messaging channels like Slack and Discord"
 readme = "README.md"
 # macOS (x86_64 + arm64) and Linux (x86_64 + aarch64), CPython 3.12-3.13.
@@ -87,6 +87,11 @@ dev-base = [
     # runtime concern for the desktop bundle, NOT a core install_requires. Pinned to
     # the exact version the desktop matrix ships (packaging/build-desktop.sh).
     "imageio-ffmpeg==0.6.0",
+    # Test-only, NOT a runtime dependency. test/e2e/test_crew_api_openai_client.py
+    # calls a headless gateway with the unmodified OpenAI client, the program the
+    # Crew API's OpenAI-shaped routes promise to work with. Without the package the
+    # module importorskips, and the CI step that runs it fails on any skip.
+    "openai==3.68.0",
     # Python vulnerability audit, pinned like every other tool here and installed
     # by the SAME `--group dev` step, which is what makes the audit reproducible:
     # the step this replaces ran `pip install pip-audit` with no version, so two

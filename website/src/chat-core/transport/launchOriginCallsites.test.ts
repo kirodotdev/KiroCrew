@@ -57,6 +57,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/page/composerSend.ts': { launch: 1, person: 0, reason: 'the composer’s send: forwards `launchOrigin` only on an isolated send whose caller passes it, and a typed send passes none' },
   'src/pages/chat/page/launchIntake.ts': { launch: 1, person: 0, reason: 'the armed launch the routed chat sends, staged here or forwarded from a pop-out' },
   'src/pages/chat/page/turnActions.ts': { launch: 0, person: 1, reason: 'the composer’s steer' },
+  'src/pages/desktop-agent/useDesktopAgentPanel.ts': { launch: 0, person: 2, reason: 'the request the person types or speaks in the desktop agent panel, and the words or card answer they give it to steer the running turn' },
   'src/pages/members/MembersPageProfile.tsx': { launch: 0, person: 1, reason: 'the opening message the person writes in the New goal modal' },
   'src/pages/members/sendCardReply.ts': { launch: 0, person: 2, reason: 'a Dashboard card’s reply: the person clicks the button the card labels, and the card’s own route decides what its text may do' },
   'src/pages/useArtifactDetailPageCompanion.ts': { launch: 0, person: 1, reason: 'the artifact comments the person wrote, submitted by them' },
@@ -70,11 +71,9 @@ type Staged = { stage: number; autoSendUrl: number; composeSend: number }
 type StagedRow = Staged & { why: 'seen' | 'no picture' | 'unmarked launch'; reason: string }
 
 const STAGED: Record<string, StagedRow> = {
-  'src/apps/dev-fleet/DevFleetPage.tsx': { stage: 0, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'QA video: fixed wording around a worktree’s directory name, which holds no `/`' },
   'src/components/chat/GrillCard.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'a discussion card: the person reads and edits its fields, then presses Start or No thanks' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'seen', reason: 'a command with an argument: the person reads the resolved text under Will send and presses Enter' },
   'src/components/milestones/useMilestones.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'a direct-send starter: a shipped catalog prompt that names no path' },
-  'src/pages/ProjectsPage.tsx': { stage: 0, autoSendUrl: 1, composeSend: 0, why: 'unmarked launch', reason: 'a planned run’s Chat: the plan’s text goes out unmarked' },
   'src/pages/chat/McpSignInNeededNotice.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'the person presses the Sign in button that names its server, which sends the catalog sign-in sentence' },
   'src/pages/overview/PromptsTab.tsx': { stage: 0, autoSendUrl: 2, composeSend: 0, why: 'no picture', reason: 'Send to: only the prompt’s `@name` goes out, which cannot name a picture; the gateway expands it as it does a typed `@name`' },
 }

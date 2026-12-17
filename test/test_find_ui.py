@@ -372,10 +372,28 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("无痕模式在哪里", "zh-CN", "chat.memory-mode"),
             ],
         ),
+        # The side panel's Context breakdown row, by its label and by the words for
+        # the "Steering in this chat" list it opens.
+        *named_cases(
+            "test_the_per_chat_steering_list_is_found",
+            ("query", "lang", "target"),
+            [
+                ("Context breakdown", "en", "chat.side-panel.context"),
+                ("Steering in this chat", "en", "chat.side-panel.context"),
+                ("is my project steering loaded", "en", "chat.side-panel.context"),
+                ("上下文构成", "zh-CN", "chat.side-panel.context"),
+                ("此聊天中的 Steering", "zh-CN", "chat.side-panel.context"),
+            ],
+        ),
     ],
 )
 def test_newcomer_words_find_their_target(query: str, lang: str, target: str) -> None:
     assert _top(ui_index.find_ui(query, lang))["id"] == target
+
+
+def test_steering_files_names_the_tab_then_the_per_chat_list() -> None:
+    ids = [r["id"] for r in ui_index.find_ui("Steering files", "en")["results"]]
+    assert ids[:2] == ["tab.capabilities.steering", "chat.side-panel.context"]
 
 
 def test_every_setting_has_english_search_words() -> None:
@@ -738,6 +756,20 @@ def test_a_generic_word_inside_a_longer_label_is_dropped() -> None:
 def test_another_languages_question_words_are_dropped_in_that_language() -> None:
     top = _top(ui_index.find_ui("¿dónde están las conversaciones anteriores?", "es"))
     assert top["id"] == "chat.older-sessions"
+
+
+def test_turkish_question_words_are_dropped_in_turkish() -> None:
+    asked = ui_index.find_ui("Ayarlar nerede?", "tr")
+    assert asked["status"] != "no_match"
+    bare = ui_index.find_ui("Ayarlar", "tr")
+    assert [r["id"] for r in asked["results"]] == [r["id"] for r in bare["results"]]
+
+
+def test_a_turkish_label_with_a_capital_dotted_i_is_found_in_lowercase() -> None:
+    lower = ui_index.find_ui("izinler nerede", "tr")
+    assert lower["status"] != "no_match"
+    upper = ui_index.find_ui("İzinler nerede", "tr")
+    assert lower["results"][0]["id"] == upper["results"][0]["id"]
 
 
 def test_malformed_terms_make_the_index_unavailable(tmp_path: Path) -> None:

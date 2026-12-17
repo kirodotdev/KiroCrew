@@ -3,10 +3,10 @@ title: Guards on a delegated start -- tell the person, or ask first, when the ba
 status: accepted
 author: buluoray, with kirocrew-worker
 created: 2026-12-05
-last-audited: 2026-12-05
-audited-at: 3eeebb1efe18
+last-audited: 2026-12-08
+audited-at: d266aa2328d8
 doc-pr: 47740
-implementation-prs: [46706]
+implementation-prs: [53238]
 tracking-issues: [45684]
 supersedes: []
 superseded-by: []
@@ -16,18 +16,19 @@ superseded-by: []
 
 - Status: accepted. Maintainer bolichen97 accepted it as written on 2026-12-08, in
   [his review of #47740](https://github.com/kirodotdev/KiroCrew/pull/47740#pullrequestreview-6232985142).
-  Nothing of it is on main.
-  [#46706](https://github.com/kirodotdev/KiroCrew/pull/46706) builds all of it and is
-  open. The run with real Claude Code and Codex harness processes has not been made
-  yet (section 6).
+  [#53238](https://github.com/kirodotdev/KiroCrew/pull/53238) builds all of it and
+  takes effect when it merges. It replaces #46706 with the same change. The run with
+  real Claude Code and Codex harness processes is recorded in #53238's description
+  (section 6).
 - Tracking issue: [#45684](https://github.com/kirodotdev/KiroCrew/issues/45684).
   The hand-off inside KAS that the issue reports is a separate change,
   [#45686](https://github.com/kirodotdev/KiroCrew/pull/45686), and is not part of
   this design.
-- Code read at `3eeebb1efe18`, the head of #46706. Unless another file is named, a
-  symbol below is in `src/kiro_crew/subagent_backend_guards.py`. Code is cited by
-  file and symbol name. Main was `4a7e0c83a1` when this was written. Where this
-  document and the code differ, the code wins and this document is the bug.
+- Code read in #46706 as it sat on main `d266aa2328d8`; #53238 carries the same
+  change. Unless another file is
+  named, a symbol below is in `src/kiro_crew/subagent_backend_guards.py`. Code is
+  cited by file and symbol name. Main was `4a7e0c83a1` when this was first written.
+  Where this document and the code differ, the code wins and this document is the bug.
 
 Words used here. A **guard** is something an agent's own file sets to hold the agent
 back: a `preToolUse` hook, or a limit on shell commands, file paths or web addresses.
@@ -110,7 +111,7 @@ An enabled `preToolUse` hook that the agent file itself declares
 (`declares_pre_tool_use_hook` in
 `src/kiro_crew/agent_materialization/kiro_hooks.py`), and a `toolsSettings`
 limit. A key that only grants is not a limit, and neither is a key set to `false`,
-`[]` or `{}`. The full list is in `docs/system-specs/modules/subagent.md` as #46706
+`[]` or `{}`. The full list is in `docs/system-specs/modules/subagent.md` as #53238
 writes it. Hooks on other events, and a narrowed `tools` or `mcpServers` list, are
 not counted.
 
@@ -169,6 +170,11 @@ only lost guard and no installed harness runs it, the line says "No installed ag
 harness runs it." In every other case where no harness can be worked out, the line
 names none. For a lost limit only Kiro CLI is checked.
 
+On the approval prompt only, a last sentence says what approving does, at the
+maintainer's request in review of #53238:
+
+> Approving lets only this sub-agent run go ahead without the check; the next one asks again.
+
 The one notice line also says where to switch, when it names a harness
 (`guard_notice`). In a dashboard chat it ends with a link, "Open Agent
 Harness", that opens Settings on the Agent Harness tab. Where no link can be drawn it
@@ -194,6 +200,15 @@ approve or reject only; a Trust answer that reaches it anyway approves only that
 start and makes no standing grant. The reason: the question is whether this person
 accepts this agent running without this guard, and a standing answer given for other
 prompts did not consider it.
+
+The one notice line of section 5.3 goes into the chat the work came from when that
+chat has a dashboard tab (`_line_place`). Otherwise a sub-agent run carries it on
+its own result as `guard_note`: the completion event and the completion notification
+start with it, `spawn_status` and `spawn_list` print it, a blocking
+`spawn_sub_agents` batch returns it beside that member's result, `kirocrew spawn
+list` prints it under the run's row, and `kirocrew spawn run` prints it to stderr so
+a pipe still receives only the result. A workflow step's line goes to the workflow
+run's log.
 
 ### 5.6 What is remembered
 
@@ -232,7 +247,7 @@ configured default still counts.
 
 ## 6. Migration plan
 
-One phase, built in #46706. Exit criteria:
+One phase, built in #53238. Exit criteria:
 
 - An agent with a `preToolUse` hook, started with `spawn_run` on a backend that does
   not run the hook and that the person's settings did not choose, does not start
@@ -245,10 +260,11 @@ One phase, built in #46706. Exit criteria:
   with the next step.
 - An agent whose file sets no guard starts exactly as on main on every path above.
 
-Still owed: one run with real Claude Code and Codex harness processes, main and the
-head of #46706 side by side. The tests and the scripted walk in #46706 use stand-in
-harness processes. The result is recorded in #46706's description, and the status
-line of this document is updated to point at it.
+One run with real Claude Code and Codex harness processes, main and the head of
+#53238 side by side on one machine, checked the first three criteria. Neither
+harness was signed in to a model account, so each run that started failed at its
+first model call; every decision above is made before that call. The result is
+recorded in #53238's description under Real-machine verification.
 
 ## 7. Backward compatibility
 
@@ -260,7 +276,7 @@ refused when nobody can be asked. A workflow agent step, and `session_create` /
 
 Starts on a backend the person's settings chose, and agents with no guard, behave as
 before. No stored data, config key or file format changes shape: the two records in
-section 5.6 are new and additive. A `git revert` of #46706 restores main's behaviour.
+section 5.6 are new and additive. A `git revert` of #53238 restores main's behaviour.
 
 ## 8. Security considerations
 
@@ -304,7 +320,7 @@ Two properties are kept on purpose:
 
 ## 10. Known limits
 
-These are accepted in #46706 and are not fixed there.
+These are accepted in #53238 and are not fixed there.
 
 | Limit | Detail |
 |---|---|
@@ -317,6 +333,9 @@ These are accepted in #46706 and are not fixed there.
 | Other hooks, tool lists | Hooks on events other than `preToolUse`, and a narrowed `tools` or `mcpServers` list, are not counted as guards. |
 | A hook Kiro Crew's conversion rejects | A declared, enabled `preToolUse` command still counts as a hook when the conversion would drop it (for its matcher or its length), so that agent is asked about more often than needed. |
 | A queued run after a restart | A run waiting in the durable queue does not keep its approval. It is asked about again, or refused when nobody can be asked. |
+| Run views with no chat row | When the line rides on a run's result, the Subagents panel, the command center and the run detail show the run and not the line. The run status and run list answers carry it. |
+| Channel and cron chats | The parent agent receives the line with the run's completion. The person reads that agent's reply, which may leave the line out, and a cron that reports nothing sends no notification. |
+| A run read back after a restart | `guard_note` lives on the running record and is not written to the run's `state.json`, so a run read back from disk has no line. |
 | Failover | A hop reads a bot's own worker as its stock file, so a run can move onto a backend where that worker's start is then refused. |
 | The harness named | One only. For a lost limit only Kiro CLI is checked. |
 | A bot's own harness | The line names the place in words; no link opens that control. |
@@ -324,9 +343,9 @@ These are accepted in #46706 and are not fixed there.
 
 ## 11. Open questions
 
-1. The real-harness run in section 6 has not been made. If a real Claude Code or
-   Codex process behaves differently from the stand-in, this document and #46706
-   change together.
+1. The real-harness run in section 6 had no model account signed in, so no tool call
+   was made. If a signed-in Claude Code or Codex process behaves differently, this
+   document and #53238 change together.
 2. Should the final check where a session becomes usable (section 9) be built
    later? It would cover the rows "Switching the agent of an existing chat" and "A
    start that names a bot" of section 10. No issue is open for it yet.

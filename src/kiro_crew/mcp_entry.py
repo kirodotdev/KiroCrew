@@ -24,6 +24,7 @@ once, so a session's servers that are never called stay at the size they listed 
 
 from __future__ import annotations
 
+import gc
 import importlib
 import logging
 import os
@@ -220,10 +221,13 @@ def slim_server(argv: list[str]) -> Callable[[], None] | None:
         return _boot(argv, relayed)
     # The client holds the list: boot when it first asks for something the handlers
     # serve, not now. A session's servers that are never called stay this small.
-    from kiro_crew.mcp_listing_relay import wait_for_a_request
+    from kiro_crew.mcp_listing_relay import wait_for_a_request, wait_lightly
     from kiro_crew.platform.tree_liveness import hold_running_tree_lock
 
     hold_running_tree_lock()  # before the wait: an update must not prune the tree under it
+    # Where it can, the process waits as a fresh, light interpreter, which runs this
+    # entry again on the first request; it returns here only where it cannot.
+    wait_lightly(argv[0], relayed)
     if not wait_for_a_request(relayed):
         return _ended  # the client left before asking for anything
     try:
@@ -280,7 +284,35 @@ def _refuse_waiting_requests(command: str, relayed: Any, exc: Exception) -> None
 
 
 def _boot(argv: list[str], relayed: Any) -> Callable[[], None] | None:
-    """The start-up steps after the relay: configuration, platform, early answers, handlers."""
+    """The start-up steps after the relay, with the cyclic GC kept off the boot heap.
+
+    Nearly everything boot builds (modules, classes, functions) lives as long as the
+    server, yet each full collection walks all of it again: about 40 ms in
+    ``mcp-core``, where one landed inside a chat's first ``memory_recall``. So boot
+    runs with the collector off and then freezes the heap it built, which later passes
+    skip. A full pass then walks only what was made since boot, so it costs little,
+    and one runs after every generation-1 pass from here on. The collection right
+    after the freeze restarts CPython's count of the long-lived heap at that small
+    size, which would otherwise hold full passes back. Full passes also empty the
+    object free lists; held back, a burst of work such as ``mcp-guide``'s first
+    ``find_ui`` peaks about 0.6 MB higher.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        server = _boot_steps(argv, relayed)
+        gc.freeze()
+        gc.collect()
+        young, middle, _old = gc.get_threshold()
+        gc.set_threshold(young, middle, 1)
+        return server
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def _boot_steps(argv: list[str], relayed: Any) -> Callable[[], None] | None:
+    """Configuration, platform, early answers, handlers."""
     # The configuration loader, which the relay above must not wait for.
     from kiro_crew.config import config_dir, ensure_data_home
 

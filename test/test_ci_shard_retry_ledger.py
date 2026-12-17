@@ -17,7 +17,7 @@ Pinned:
 * CHAIN -- `retries.jsonl` rides the ledger's artifact: restored, extended, no
   record read twice, rows older than the window dropped; a failure in it never
   costs the ledger its pass.
-* WIRING -- the groups and the window are `ci.yml`'s.
+* WIRING -- the prefixes, the groups and the window are `ci.yml`'s.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ TOKEN = "token-for-the-api"
 BLOBS = "https://blobs.example.invalid/retry/"
 TODAY = datetime(2026, 11, 30, 5, 11, tzinfo=timezone.utc)
 ENV = {"GITHUB_REPOSITORY": REPO, "DEFAULT_BRANCH": BRANCH, "GH_TOKEN": TOKEN}
+WINDOWS, LINUX = retries.ARTIFACTS
 FLAKY = "test/test_kept.py::test_flaky"
 OTHER = "test/test_other.py::test_once"
 # The ledger's own artifact on the previous night's run, for a restore.
@@ -61,12 +62,12 @@ def _zip(members: dict[str, bytes]) -> bytes:
     return data.getvalue()
 
 
-def _record(tmp_path: Path, *tests: tuple[str, bool]) -> bytes:
+def _record(tmp_path: Path, *tests: tuple[str, bool], shard: str = "windows-3") -> bytes:
     """An uploaded record: the shard's writer on a runner, zipped as the upload stores it."""
     runner = tmp_path / f"runner-{len(list(tmp_path.glob('runner-*')))}"
     path = RETRY.record_path({"RUNNER_TEMP": str(runner)})
     rows = [
-        record.row(nodeid, "AssertionError: 1 != 2", passed, "windows-3", "sha-the-record-names")
+        record.row(nodeid, "AssertionError: 1 != 2", passed, shard, "sha-the-record-names")
         for nodeid, passed in tests
     ]
     record.append(path, rows)
@@ -93,22 +94,28 @@ class Api:
     """GitHub as a night reads it: the ledger's own artifact, and the shards' retry records."""
 
     def __init__(self) -> None:
-        self.listed: dict[int, list[dict[str, Any]]] = {}
+        self.listed: dict[str, list[dict[str, Any]]] = {}
         self.runs: dict[int, dict[str, Any]] = {}
         self.archives: dict[int, bytes | tuple[int, dict[str, str], bytes]] = {}
         self.answers: dict[str, tuple[int, dict[str, str], bytes]] = {}
         self.sent: list[str] = []
 
     def upload(
-        self, run: dict, group: int, archive: Any, day: datetime = TODAY, expired: bool = False
+        self,
+        run: dict,
+        group: int,
+        archive: Any,
+        day: datetime = TODAY,
+        expired: bool = False,
+        prefix: str = WINDOWS,
     ) -> int:
         artifact = 1000 + len(self.archives)
         self.runs[run["id"]] = run
-        self.listed.setdefault(group, []).insert(
+        self.listed.setdefault(f"{prefix}{group}", []).insert(
             0,
             {
                 "id": artifact,
-                "name": f"{retries.ARTIFACT}{group}",
+                "name": f"{prefix}{group}",
                 "expired": expired,
                 "created_at": day.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "workflow_run": {"id": run["id"]},
@@ -131,11 +138,11 @@ class Api:
             held = self.archives[int(url[len(BLOBS) :])]
             return held if isinstance(held, tuple) else (200, {}, held)
         listing = re.fullmatch(
-            rf".*/actions/artifacts\?name={retries.ARTIFACT}(\d+)&per_page=(\d+)&page=(\d+)", url
+            r".*/actions/artifacts\?name=([\w-]+)&per_page=(\d+)&page=(\d+)", url
         )
         if listing:
-            group, per, page = (int(part) for part in listing.groups())
-            items = self.listed.get(group, [])[(page - 1) * per : page * per]
+            name, per, page = listing.group(1), int(listing.group(2)), int(listing.group(3))
+            items = self.listed.get(name, [])[(page - 1) * per : page * per]
             return 200, {}, json.dumps({"artifacts": items}).encode()
         zipped = re.fullmatch(r".*/actions/artifacts/(\d+)/zip", url)
         if zipped:
@@ -214,6 +221,20 @@ def test_a_test_retried_green_on_two_unrelated_pull_requests_is_a_case(tmp_path:
     )
     assert "Read 2 new retry records (3 rows)" in section
     assert "Unread records" not in section
+
+
+def test_a_linux_shards_record_is_read_and_counted_beside_a_windows_one(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.upload(_run(12, pull=2), 5, _record(tmp_path, (FLAKY, True), shard="linux-5"), prefix=LINUX)
+    section = _pass(api, tmp_path / "out")
+    assert f"name={LINUX}5&" in " ".join(api.sent)
+    assert {row["shard"] for row in _kept(tmp_path / "out")} == {"windows-3", "linux-5"}
+    # One test retried green on a Windows shard of one pull request and a Linux
+    # shard of another is one case, each row naming its shard.
+    assert _case_tests(section) == [FLAKY]
+    assert "| linux-5 |" in section and "| windows-3 |" in section
+    assert "Read 2 new retry records (2 rows)" in section
 
 
 @pytest.mark.parametrize(
@@ -333,9 +354,9 @@ def test_a_record_that_cannot_be_read_is_unread_and_read_by_a_later_pass(tmp_pat
 def test_a_listing_that_cannot_be_read_is_unread(tmp_path: Path) -> None:
     api = Api()
     api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
-    api.answers[f"name={retries.ARTIFACT}2&"] = (502, {}, b"")
+    api.answers[f"name={WINDOWS}2&"] = (502, {}, b"")
     section = _pass(api, tmp_path / "out")
-    assert f"- the `{retries.ARTIFACT}2` listing: NoBundle: HTTP 502 from the API" in section
+    assert f"- the `{WINDOWS}2` listing: NoBundle: HTTP 502 from the API" in section
     assert len(_kept(tmp_path / "out")) == 1
 
 
@@ -353,8 +374,8 @@ def test_the_calls_are_capped_the_oldest_record_first_and_the_rest_unread(tmp_pa
     section = _pass(api, tmp_path / "out")
     assert api.reads() == retries.MAX_CALLS
     read = [row["run"] for row in _kept(tmp_path / "out")]
-    # Two calls a record after the eight listings, oldest first.
-    first = (retries.MAX_CALLS - len(retries.GROUPS)) // 2
+    # Two calls a record after the listings, oldest first.
+    first = (retries.MAX_CALLS - len(retries.LISTINGS)) // 2
     assert read == list(range(100, 100 + first))
     unread = section.split("#### Unread records", 1)[1]
     assert f"this pass made its {retries.MAX_CALLS} calls" in unread
@@ -568,9 +589,9 @@ def test_a_record_archive_damaged_anywhere_never_ends_the_pass(tmp_path: Path) -
 def test_a_listing_that_is_not_json_is_unread(tmp_path: Path) -> None:
     api = Api()
     api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
-    api.answers[f"name={retries.ARTIFACT}2&"] = (200, {}, b"not json")
+    api.answers[f"name={WINDOWS}2&"] = (200, {}, b"not json")
     section = _pass(api, tmp_path / "out")
-    assert f"- the `{retries.ARTIFACT}2` listing: JSONDecodeError: " in section
+    assert f"- the `{WINDOWS}2` listing: JSONDecodeError: " in section
     assert len(_kept(tmp_path / "out")) == 1
 
 
@@ -619,7 +640,7 @@ def test_a_pass_whose_every_listing_fails_is_loud(
     api = Api()
     api.answers["/actions/artifacts?name="] = (200, {}, b"not json")
     section = _pass(api, tmp_path / "out")
-    loud = f"Every retry listing failed tonight (JSONDecodeError x{len(retries.GROUPS)})"
+    loud = f"Every retry listing failed tonight (JSONDecodeError x{len(retries.LISTINGS)})"
     assert section.split("\n\n")[1].startswith(f"**{loud}")
     assert f"::warning::shard retries: {loud}" in capsys.readouterr().out
 
@@ -636,7 +657,7 @@ def test_a_pass_that_read_something_or_tried_nothing_is_not_loud(
     api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
     if night == "calls run out":
         # Only the listings fit: nothing is tried, so nothing failed.
-        monkeypatch.setattr(retries, "MAX_CALLS", len(retries.GROUPS))
+        monkeypatch.setattr(retries, "MAX_CALLS", len(retries.LISTINGS))
     section = _pass(api, tmp_path / "out", low="the pool is low" if night == "low pool" else None)
     assert "**Every" not in section and "::warning::" not in capsys.readouterr().out
 
@@ -696,7 +717,7 @@ def test_a_record_no_pass_has_tried_is_read_before_one_that_failed_before(
     assert _marks(tmp_path / "out")[older]["tries"] == 1
     api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
     # Room for the listings and one record: its run and its archive.
-    monkeypatch.setattr(retries, "MAX_CALLS", len(retries.GROUPS) + 2)
+    monkeypatch.setattr(retries, "MAX_CALLS", len(retries.LISTINGS) + 2)
     section = _pass(api, tmp_path / "out")
     assert [row["run"] for row in _kept(tmp_path / "out")] == [12]
     assert f"- artifact {older} (run 11): this pass made its {retries.MAX_CALLS} calls" in section
@@ -750,7 +771,7 @@ def test_an_error_text_from_the_boundary_cannot_add_markup(
 def test_a_listed_artifact_whose_created_is_not_a_date_is_not_read(tmp_path: Path) -> None:
     api = Api()
     api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
-    api.listed[3][0]["created_at"] = "not a date"
+    api.listed[f"{WINDOWS}3"][0]["created_at"] = "not a date"
     _pass(api, tmp_path / "out")
     # Compared as a string, it would sort after every real date and never age out.
     assert api.downloads() == [] and _kept(tmp_path / "out") == []
@@ -770,7 +791,7 @@ def test_a_restored_line_whose_created_is_not_a_date_is_dropped(tmp_path: Path) 
 def test_an_artifact_listed_twice_is_read_once(tmp_path: Path) -> None:
     api = Api()
     twice = api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
-    api.listed[3].append(dict(api.listed[3][0]))
+    api.listed[f"{WINDOWS}3"].append(dict(api.listed[f"{WINDOWS}3"][0]))
     _pass(api, tmp_path / "out")
     assert api.downloads() == [twice] and len(_kept(tmp_path / "out")) == 1
 
@@ -943,20 +964,21 @@ def test_a_failure_in_the_retry_reads_never_costs_the_ledger_its_pass(
 # -- WIRING --------------------------------------------------------------------
 
 
-def test_the_groups_and_the_window_are_the_windows_shards_upload() -> None:
+@pytest.mark.parametrize("prefix", retries.ARTIFACTS)
+def test_the_groups_and_the_window_are_the_backend_shards_upload(prefix: str) -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     uploads = [
         (job, step_["with"])
         for job in jobs.values()
         for step_ in job.get("steps", [])
-        if str((step_.get("with") or {}).get("name", "")).startswith(retries.ARTIFACT)
+        if str((step_.get("with") or {}).get("name", "")).startswith(prefix)
     ]
     # Whatever jobs upload the record, each upload holds the contract the reader reads,
     # and together their groups are the reader's: each group once, none missing.
-    assert uploads, f"no job of ci.yml uploads a {retries.ARTIFACT}<group> artifact"
+    assert uploads, f"no job of ci.yml uploads a {prefix}<group> artifact"
     groups: list[int] = []
     for job, upload in uploads:
-        assert upload["name"] == retries.ARTIFACT + "${{ matrix.group }}"
+        assert upload["name"] == prefix + "${{ matrix.group }}"
         assert upload["path"].endswith("/" + record.NAME)
         assert upload["retention-days"] == retries.WINDOW_DAYS
         groups += job["strategy"]["matrix"]["group"]

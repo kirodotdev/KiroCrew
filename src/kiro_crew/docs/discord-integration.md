@@ -177,6 +177,14 @@ again; the save reconnects with the thread intents.
 
 ## Access control
 
+- **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
+  `agent.approval_mode`: under the default `auto`, their tool calls run without a
+  prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
+  and OS sandbox still apply to them as they do to you. Only add people you would
+  let run your tools. To have their calls that need approval denied, set
+  `agent.approval_mode` to `interactive` and `discord.owner_id` to your own user
+  ID (it must also be on `allowed_user_ids`), then restart the gateway: you get
+  the prompt for your own calls, and theirs are denied.
 - **Two allow-lists for threads.** A server-thread turn runs only when both the
   sender and exact thread are approved. An empty user list denies all traffic;
   an empty thread list preserves DM-only behavior.
@@ -220,7 +228,8 @@ again; the save reconnects with the thread intents.
   link or changes the gateway's auto-approve grant. Those act on the OPERATOR's
   authority rather than the caller's, and the machine running the gateway (or the
   dashboard itself) is where they belong -- an allow-listed chat participant is
-  authorized to drive the agent, which is a different claim.
+  authorized to drive the agent, which is a different claim, though driving it
+  still runs your tools (see the first point above).
 - **Conversation scope.** Approved participants in one thread share that
   thread's agent session and context. DMs remain isolated per user.
 - **Token handling.** The token lives in `~/.kiro/crew/.env` (mode 0600), is
@@ -389,13 +398,26 @@ session, by the same `!steer` / `!queue` / default-mode rules. The DM confirms
 which one happened. A message with attachments, one that meets a full queue, and
 one for a session that was closed or moved are refused, and the DM says so.
 
-`!sessions` is **owner-only and requires exactly one entry in
-`discord.allowed_user_ids`**. Session listing and resume can reach any dashboard
-conversation plus this DM's native generations, so with two
-or more allowed users Kiro Crew cannot tell which one owns the workspace and
-refuses the command instead of guessing. Incognito and temporary sessions are
+`!sessions` and `!bot` are **owner-only**. Session listing and resume can reach
+any dashboard conversation plus this DM's native generations. Set
+`discord.owner_id` to your own user ID to name the owner; it must also be in
+`discord.allowed_user_ids`, because it admits nobody on its own. When
+`owner_id` is empty, the owner is the only entry in `discord.allowed_user_ids`.
+With two or more allowed users and no `owner_id`, Kiro Crew cannot tell which
+one owns the workspace and refuses the command instead of guessing. Changing
+`owner_id` applies to new sends and stops a send already in flight to the old
+owner before its next part; to cut someone off, remove them from
+`discord.allowed_user_ids`, which also stops a message already in flight to them. Incognito and temporary sessions are
 never listed, and session titles plus replayed messages are scrubbed of
 credentials, inside URLs too, before they reach Discord.
+
+The same owner is the only one who answers a tool approval. Anyone else's
+**Approve** press counts as **Deny**, a turn they start shows no approval prompt
+(under `interactive` its tool calls are denied), and the YOLO grant and trusted
+sessions approve only the owner's tool calls. A dashboard chat tied to Discord
+takes messages back only from the owner's own DM: a tie to an approved thread or
+to another user's DM sends the chat's replies there, but messages written there
+do not reach the chat.
 
 Each reply ends with a small "Finished in 12s · ctx 8%" line showing how long the
 turn took and how full the context is. Turn off **Reply time and context line**

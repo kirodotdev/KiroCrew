@@ -3,7 +3,7 @@
 Its hooks requests (list, session start, execute), the checkpoint rewind of an
 unanswered prompt, the verbs behind a person's ``/context``, ``/knowledge`` and
 ``/code`` (``kas_command_call``), and its own session-update discriminants (mode,
-session info).
+session info, an observed turn's boundaries).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_profile, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
 from kiro_crew.acp.client import (
@@ -91,9 +91,11 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     without it KAS keeps the failed copy and the model reads both. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, or when a later turn started
+    announce checkpoints, when a turn is running, when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
-    rewound. One shot.
+    rewound, or once the engine answered that prompt (text, a tool call, a
+    sub-agent's dispatch or activity, or the turn's end) or its consumer left
+    the turn: ``session_handle_turn`` forgets the row then. One shot.
     """
     row = self._kas_prompt_row
     self._kas_prompt_row = None
@@ -156,6 +158,34 @@ async def kas_command_call(
         return {"success": False, "message": redact_text(str(exc))}
     result = getattr(msg, "result", None)
     return result if isinstance(result, dict) else {"success": False}
+
+
+async def kas_job_call(
+    self: AcpSessionHandle, method: str, params: dict[str, Any], timeout: float
+) -> dict[str, Any] | None:
+    """Send one of KAS's job client methods for this session, off the session queue.
+
+    ``_kiro/job/cancel``, ``_kiro/job/output`` or ``_kiro/job/moveToBackground``
+    (``kas_background_jobs.JOB_CLIENT_METHODS``). Its ``result``, or None when the
+    backend is not KAS, *method* is not one of them, or the engine did not list all
+    three in ``initialize`` (fails closed). The answer resolves off the queue
+    (``AcpRuntime.extension_request``), so a poll while a turn streams takes none of
+    that turn's frames. An error answer raises ``AcpRuntimeError``; a timeout raises
+    ``AcpRuntimeError`` too. The session id is this handle's own: *params* cannot
+    name another session.
+    """
+    from kiro_crew.acp.kas_background_jobs import JOB_CLIENT_METHODS, engine_has_jobs
+
+    is_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
+    if not is_kas or method not in JOB_CLIENT_METHODS:
+        return None
+    if not engine_has_jobs(getattr(self._runtime, "_agent_capabilities", None)):
+        return None
+    request = getattr(self._runtime, "extension_request", None)
+    if request is None:
+        return None
+    result = await request(method, {**params, "sessionId": self._session_id}, timeout=timeout)
+    return result if isinstance(result, dict) else {}
 
 
 #: How long a person's ``/context``, ``/knowledge`` or ``/code`` waits for KAS.
@@ -397,6 +427,20 @@ def _handle_kas_update(
     return None
 
 
+def _observed_turn_boundary(self: AcpSessionHandle, msg: JsonRpcMessage) -> tuple[str, str] | None:
+    """This session's own engine turn boundary in *msg*, for an observed turn.
+
+    Only a frame that names THIS session and was routed to it (not fanned out
+    to every co-tenant) counts: a child's or a co-tenant's ``turn_end`` says
+    nothing about the turn being observed here.
+    """
+    if self._runtime.acp_backend == ACP_BACKEND_KAS and not msg.fanout_no_owner:
+        params = msg.params if isinstance(msg.params, dict) else {}
+        if str(params.get("sessionId") or "") == self._session_id:
+            return kas_wire.turn_boundary(params.get("update"))
+    return None
+
+
 def _note_kas_advertised_commands(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> None:
     """Keep the commands an ``available_commands_update`` frame outside a turn lists.
 
@@ -483,7 +527,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # rides the SAME dispatch loop, so it gets the same bounded
             # post-failure wait — a KAS turn abandoned after failed
             # summarization must not drain to the ceiling either.
-            self._compaction_failed_at = time.monotonic()
+            self._compaction_failed_at = platform_compat.awake_now()
             self.last_compaction_transient = compaction_failure_is_transient(kiro)
         else:
             status_type = "started"

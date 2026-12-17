@@ -853,8 +853,38 @@ class ChatSlotSDK:
         a pending subagent synthesis. A stop that only ended the turn would hand the
         agent its next prompt. :meth:`stop_turn` and :meth:`archive` call this
         before they stop anything; call it yourself only to clear without stopping.
+
+        A peer's steer held for the turn's next tool call is dropped too (the turn's
+        hand-off would queue it at the head), and its sender is told, as a hard stop
+        tells it.
         """
         self._require_own(slot)
+        self._discard_queued(slot, self._state(None))
+
+    def _discard_queued(self, slot: Any, state: Any) -> None:
+        """:meth:`discard_queued` with the dashboard *state* a held steer's notice needs.
+
+        A sub-agent report it drops, queued or held, has its delivery settled as the
+        dashboard's own discards settle it, so a restart does not announce it again.
+        """
+        if getattr(slot, "_deferred_steers", None):
+            try:
+                self._discard_held_steers(state, slot)
+            except Exception:
+                logger.debug("%s: could not discard held steers", self._app, exc_info=True)
+        self._forget_pending_steers(slot)
+        # Reports as a Stop's hold reads them: the ledger is keyed by a report's text.
+        queue_drain = "kiro_crew.dashboard.chat_turn.queue_drain"
+        kind = _host("kiro_crew.dashboard.chat_utils", "SUBAGENT_COMPLETION_KIND")
+        replays = _host(queue_drain, "_REPLAYS_COMPLETION_KEY")
+        dropped = [
+            item["content"]
+            for attr in ("_queue", "_held_reports")
+            for item in getattr(slot, attr, None) or ()
+            if isinstance(item, dict)
+            and (item.get("kind") == kind or item.get(replays) is True)
+            and isinstance(item.get("content"), str)
+        ]
         # ``_held_reports``: the sub-agent reports a person's Stop set aside.
         for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
@@ -864,10 +894,56 @@ class ChatSlotSDK:
                 seq.clear()
             except Exception:
                 logger.debug("%s: could not clear %s", self._app, attr, exc_info=True)
+        if dropped:
+            try:
+                _host(queue_drain, "settle_drained_subagent_notices")(state, slot, dropped)
+            except Exception:
+                logger.debug("%s: could not settle the dropped reports", self._app, exc_info=True)
         try:
             slot._pending_synthesis = False
         except Exception:
             logger.debug("%s: could not clear the pending synthesis", self._app, exc_info=True)
+
+    def _forget_pending_steers(self, slot: Any) -> None:
+        """Drop each pending steer with the per-text records kept beside it.
+
+        Those records are keyed by the text alone, so one left behind is read as the
+        provenance of the next steer with the same text: an automation origin on a
+        person's words. A steer whose RPC is still awaiting keeps its records, which
+        that call settles itself when it resumes.
+        """
+        in_flight = getattr(slot, "_steer_rpc_in_flight", None) or ()
+        forget = _host("kiro_crew.dashboard.steer_retract", "forget_pending_steer")
+        for message in list(getattr(slot, "_pending_steers", None) or ()):
+            if message in in_flight:
+                continue
+            try:
+                forget(slot, message)
+            except Exception:
+                logger.debug("%s: could not forget a pending steer", self._app, exc_info=True)
+
+    def _discard_held_steers(self, state: Any, slot: Any) -> None:
+        """Discard *slot*'s held steers, telling each sender, as ``turn_stop`` does."""
+        containment = importlib.import_module(
+            "kiro_crew.dashboard.session_control_parts.delivery_containment"
+        )
+
+        def _notify(held: Any) -> None:
+            if state is None:
+                return
+            containment.notify_send_origin_discarded(
+                state,
+                entry_meta=held.origin_meta,
+                target_slot=slot,
+                text=held.text,
+                cause=(
+                    containment.SEND_DISCARD_HARD_STOP_STEER
+                    if held.steer_id in slot._deferred_steer_delivered
+                    else containment.SEND_DISCARD_HARD_STOP
+                ),
+            )
+
+        _host("kiro_crew.dashboard.deferred_steer", "discard_all")(slot, _notify)
 
     async def stop_turn(self, state: Any, slot: Any) -> bool:
         """Stop the turn running on this app's *slot*, keeping the slot and its transcript.
@@ -881,7 +957,7 @@ class ChatSlotSDK:
         if not getattr(slot, "running", False):
             return False
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(slot.key)
-        self.discard_queued(slot)
+        self._discard_queued(slot, state)
         # Read before the cooperative stop's await: the turn can end during it and a
         # successor take ``slot.task``, which this stop must not cancel.
         task = getattr(slot, "task", None)
@@ -924,7 +1000,7 @@ class ChatSlotSDK:
         self._require_own(slot)
         if state.get_slot(slot.key) is not slot:
             return True
-        self.discard_queued(slot)
+        self._discard_queued(slot, state)
         task = getattr(slot, "task", None)
         if task is not None and not task.done():
             task.cancel()
@@ -938,7 +1014,7 @@ class ChatSlotSDK:
                 return True
             # The wait is an await: a send in it may have queued work again, and the
             # queue's hand-off may already have started the next turn on this slot.
-            self.discard_queued(slot)
+            self._discard_queued(slot, state)
             successor = getattr(slot, "task", None)
             if successor is not None and successor is not task and not successor.done():
                 logger.warning(

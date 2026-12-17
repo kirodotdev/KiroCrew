@@ -6,15 +6,21 @@ decide whether an action proceeds, and no caller may treat a ``missing`` result 
 **both** grants reported ``missing`` while a full-fidelity window capture and a
 complete accessibility tree came back successfully.
 
-The reason is how macOS attributes a TCC grant. The grant follows the
-**responsible parent** of the process tree, not the process that asks. The
-gateway spawns kiro-cli, which spawns the MCP sidecar, so the grant belongs to
-whatever launched the tree — ``KiroCrew.app`` when packaged, ``Terminal.app`` for a
-dev ``kirocrew gateway``, an IDE if launched from one. A probe inspects only its
-own process's grant and therefore reports ``missing`` for a tree that is fully
-authorized. :attr:`PermissionProbe.responsible_hint` names the process the user
-should actually grant, because "grant Accessibility to KiroCrew" is unactionable
-advice when the thing holding the grant is their terminal.
+The reason is how macOS attributes a TCC grant. The grant follows the process macOS
+holds **responsible** for the one that asks, not the process that asks. The gateway
+spawns kiro-cli, which spawns the MCP sidecar, so the grant belongs to whatever
+launched the tree: the desktop app when packaged, the terminal for a dev
+``kirocrew gateway``, an IDE if launched from one. A probe inspects only its own
+process's grant and therefore reports ``missing`` for a tree that is fully
+authorized. :func:`responsible_app` names the app the user should actually grant,
+because "grant Accessibility to Kiro Crew" is unactionable advice when the thing
+holding the grant is their terminal.
+
+It reads macOS's own responsibility record rather than guessing from the process
+tree. A parent walk was measured wrong: a non-root caller cannot read the full BSD
+info of the root ``login`` every terminal tab runs under, so the walk stopped there
+and named the Python interpreter. It is also blind to tmux, the launch agent and
+trees whose starting app quit, which the record answers for.
 
 Two related hazards this module is careful about:
 
@@ -26,17 +32,26 @@ Two related hazards this module is careful about:
   (observed permanently breaking Accessibility 3/3 times on a re-signed bundle).
   ``packaging/resign-macos-libs.sh`` re-signs native libs, so a user whose
   permissions "worked yesterday" may have been broken by an update rather than by
-  a setting. The hint text has to leave room for that.
+  a setting.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import sys
+from pathlib import PurePosixPath
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi
+from kiro_crew.computer_use.responsible import (
+    KIND_OTHER_APP,
+    KIND_PROGRAM,
+    KIND_SELF,
+    KIND_TERMINAL,
+    KIND_THIS_APP,
+    KIND_UNKNOWN,
+    ResponsibleApp,
+    clean_name,
+)
 from kiro_crew.computer_use.types import (
     PERMISSION_GRANTED,
     PERMISSION_MISSING,
@@ -47,39 +62,20 @@ from kiro_crew.computer_use.types import (
 
 logger = logging.getLogger(__name__)
 
-# Advisory copy for the Settings rows. Deliberately says "not detected" rather
-# than "missing" or "denied": the probe genuinely cannot distinguish "not granted"
-# from "granted to an ancestor we cannot see", and overclaiming here would send
-# users to System Settings to fix something that is not broken.
-HINT_RESPONSIBLE = (
-    "macOS attributes Accessibility and Screen Recording grants to the process "
-    "that launched Kiro Crew, not to Kiro Crew itself. Grant them to {process} — "
-    "and note that 'not detected' does not always mean unavailable."
-)
-HINT_UNSUPPORTED = (
-    "the Accessibility / Screen Recording permission probe applies only to macOS; "
-    "there is nothing to grant on this platform."
-)
-HINT_UNKNOWN = (
-    "the permission state could not be read. Computer use may still work: grants "
-    "follow the launching process, which a probe cannot inspect."
-)
-
-# System Settings deep links, for the Settings panel's grant buttons.
-SETTINGS_URL_ACCESSIBILITY = (
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-)
-SETTINGS_URL_SCREEN_RECORDING = (
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-)
-
 # Payload keys, so the handler, the CLI and the frontend share one spelling.
 KEY_ACCESSIBILITY = "accessibility"
 KEY_SCREEN_RECORDING = "screen_recording"
 KEY_RESPONSIBLE_HINT = "responsible_hint"
 
-# Fallback label when the responsible process cannot be named.
-_UNKNOWN_PROCESS = "the application that launched Kiro Crew"
+#: :func:`holder_identity`'s kind for a holder that is an app's main executable. Not a
+#: wire kind: which app it is (the desktop app, a terminal, another app) only chooses
+#: words, and the bundle's path already says which app holds the grants.
+HOLDER_APP = "app"
+
+#: ``Foo.app/Contents/MacOS/Foo``: the two directories between a bundle and its main
+#: executable.
+_BUNDLE_EXECUTABLE_DIRS = ("Contents", "MacOS")
+_APP_SUFFIX = ".app"
 
 
 def probe() -> PermissionProbe:
@@ -92,11 +88,8 @@ def probe() -> PermissionProbe:
     """
     if not platform_compat.IS_MACOS:
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint=HINT_UNSUPPORTED,
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
-    hint = HINT_RESPONSIBLE.format(process=responsible_process_name())
     try:
         accessibility = (
             PERMISSION_GRANTED if macos_ffi.ax_is_process_trusted() else PERMISSION_MISSING
@@ -104,16 +97,12 @@ def probe() -> PermissionProbe:
     except Exception:
         logger.debug("AXIsProcessTrusted probe failed", exc_info=True)
         accessibility = PERMISSION_UNKNOWN
-        hint = HINT_UNKNOWN
     try:
         screen = PERMISSION_GRANTED if macos_ffi.preflight_screen_capture() else PERMISSION_MISSING
     except Exception:
         logger.debug("CGPreflightScreenCaptureAccess probe failed", exc_info=True)
         screen = PERMISSION_UNKNOWN
-        hint = HINT_UNKNOWN
-    return PermissionProbe(
-        accessibility=accessibility, screen_recording=screen, responsible_hint=hint
-    )
+    return PermissionProbe(accessibility=accessibility, screen_recording=screen)
 
 
 def probe_dict() -> dict[str, str]:
@@ -126,73 +115,153 @@ def probe_dict() -> dict[str, str]:
     return {
         KEY_ACCESSIBILITY: result.accessibility,
         KEY_SCREEN_RECORDING: result.screen_recording,
-        KEY_RESPONSIBLE_HINT: result.responsible_hint,
     }
 
 
-def responsible_process_name() -> str:
-    """Best-effort name of the process that actually holds the TCC grants.
+def responsible_app(subject_pid: int) -> ResponsibleApp:
+    """The app macOS holds responsible for *subject_pid*'s grants. ADVISORY. Never raises.
 
-    Walks up the parent chain (through :mod:`platform_compat`, never a raw
-    ``/proc`` read or a ``ps`` shell-out) to the outermost ancestor we can still
-    identify, and reports its bundle display name when it has one. That ancestor
-    is what macOS considers responsible for the tree, so it is the process the user
-    must grant.
+    The probe child passes its parent, the gateway; the doctor passes the running
+    gateway, or itself when none runs. Rules, in order, over macOS's responsibility
+    record, executable paths, and a process's parent and flags (no file is read):
 
-    Best-effort by design: the walk is bounded, every step tolerates failure, and
-    an unresolvable chain yields a generic phrase. A wrong hint is a cosmetic
-    problem; raising here would break the Settings page over a diagnostic.
+    * no record: ``unknown``;
+    * the record names the subject itself: ``self``, unnamed. No app holds the
+      grants then, and the subject's live parent, when there is one, is a program
+      such as the Python that started it, which nobody can quit and reopen;
+    * the holder is not an app's main executable: ``program``, named by file name;
+    * the holder is the subject's parent and the subject's program lies inside the
+      holder's app: ``this_app``;
+    * some process the holder is responsible for has a controlling terminal:
+      ``terminal``;
+    * otherwise ``other_app``.
+
+    An app is named by its bundle's file name without ``.app``. Off macOS, and on any
+    failure, the answer is ``unknown``: a wrong name sends a user to the wrong switch.
     """
-    # Late import to avoid a module-scope cycle: apps_macos imports macos_ffi,
-    # which is fine, but permissions is imported by the driver that apps_macos
-    # also feeds, and keeping this local documents that the dependency is
-    # diagnostic-only.
-    from kiro_crew.computer_use import apps_macos
-
-    pid = os.getpid()
-    best = ""
-    # Bounded ancestor walk. 8 levels is far more than the real chain
-    # (launcher -> gateway -> kiro-cli -> sidecar) and terminates regardless of
-    # what a hostile or unusual process tree reports.
-    for _ in range(8):
-        identity = apps_macos.resolve_identity(pid)
-        if identity.display_name:
-            best = identity.display_name
-        try:
-            parent = platform_compat.get_ppid(pid)
-        except Exception:
-            break
-        if not parent or parent <= 1 or parent == pid:
-            break
-        pid = parent
-    if best:
-        return best
-    # No bundle anywhere in the chain: a bare python/venv launch. Naming the
-    # executable is still more useful than nothing.
-    return os.path.basename(sys.executable) or _UNKNOWN_PROCESS
+    if not platform_compat.IS_MACOS or subject_pid <= 0:
+        return ResponsibleApp()
+    try:
+        return _responsible_app(subject_pid)
+    except Exception:
+        logger.debug("responsible app lookup failed", exc_info=True)
+        return ResponsibleApp()
 
 
-def settings_urls() -> dict[str, str]:
-    """System Settings deep links for the two grants (macOS only, else empty)."""
-    if not platform_compat.IS_MACOS:
-        return {}
-    return {
-        KEY_ACCESSIBILITY: SETTINGS_URL_ACCESSIBILITY,
-        KEY_SCREEN_RECORDING: SETTINGS_URL_SCREEN_RECORDING,
-    }
+def holder_identity(subject_pid: int) -> tuple[str, str]:
+    """Who holds *subject_pid*'s grants, as ``(kind, path)``: what a desktop check is
+    recorded for. Never raises.
+
+    The record and the first rules of :func:`responsible_app`, without the reads that
+    only choose its words (the subject's parent, the pass over the process table), so a
+    setup status read pays two libproc reads for it:
+
+    * ``("self", "")``: the record names the subject itself;
+    * ``("app", <the bundle's path>)``: the holder is an app's main executable;
+    * ``("program", <its executable's path>)``: the holder is any other program;
+    * ``("unknown", "")``: no record, the holder's program could not be read, off macOS,
+      or any failure. It is its own value, so it never equals a named holder or ``self``.
+    """
+    if not platform_compat.IS_MACOS or subject_pid <= 0:
+        return KIND_UNKNOWN, ""
+    try:
+        holder, image = _read_holder(subject_pid)
+    except Exception:
+        logger.debug("responsible holder lookup failed", exc_info=True)
+        return KIND_UNKNOWN, ""
+    if holder == subject_pid:
+        return KIND_SELF, ""
+    if not image:
+        return KIND_UNKNOWN, ""
+    bundle = _main_executable_bundle(image)
+    return (HOLDER_APP, str(bundle)) if bundle is not None else (KIND_PROGRAM, image)
+
+
+def _read_holder(subject: int) -> tuple[int, str]:
+    """macOS's record for *subject*: the holder's pid, and its program's path.
+
+    The path is ``""`` when the record names no holder, names the subject itself, or the
+    holder's program cannot be read.
+    """
+    holder = macos_ffi.responsible_pid(subject)
+    if holder <= 0 or holder == subject:
+        return holder, ""
+    return holder, macos_ffi.executable_path(holder)
+
+
+def _responsible_app(subject: int) -> ResponsibleApp:
+    holder, image = _read_holder(subject)
+    if holder == subject:
+        return ResponsibleApp(kind=KIND_SELF)
+    if not image:
+        return ResponsibleApp()
+    bundle = _main_executable_bundle(image)
+    if bundle is None:
+        return ResponsibleApp(kind=KIND_PROGRAM, name=clean_name(PurePosixPath(image).name))
+    name = _bundle_name(bundle)
+    facts = macos_ffi.process_parent_and_flags(subject)
+    parent = facts[0] if facts is not None else -1
+    if holder == parent and _lies_inside(macos_ffi.executable_path(subject), bundle):
+        return ResponsibleApp(kind=KIND_THIS_APP, name=name)
+    if _holds_a_terminal(holder):
+        return ResponsibleApp(kind=KIND_TERMINAL, name=name)
+    return ResponsibleApp(kind=KIND_OTHER_APP, name=name)
+
+
+def _main_executable_bundle(image: str) -> PurePosixPath | None:
+    """The ``.app`` whose main executable *image* is, or ``None``.
+
+    The path shape alone, ``Foo.app/Contents/MacOS/<file>``: a helper binary deeper in
+    a bundle is not the app the record names, and nothing on disk is read.
+    """
+    path = PurePosixPath(image)
+    if not path.is_absolute() or len(path.parts) < 5:
+        return None
+    contents, macos_dir = path.parts[-3], path.parts[-2]
+    bundle = path.parent.parent.parent
+    if (contents, macos_dir) != _BUNDLE_EXECUTABLE_DIRS or not _is_app_name(bundle.name):
+        return None
+    return bundle
+
+
+def _lies_inside(image: str, bundle: PurePosixPath) -> bool:
+    return PurePosixPath(image).is_relative_to(bundle)
+
+
+def _is_app_name(name: str) -> bool:
+    return name.endswith(_APP_SUFFIX) and len(name) > len(_APP_SUFFIX)
+
+
+def _bundle_name(bundle: PurePosixPath) -> str:
+    return clean_name(bundle.name[: -len(_APP_SUFFIX)])
+
+
+def _holds_a_terminal(holder: int) -> bool:
+    """Whether a process *holder* is responsible for has a controlling terminal.
+
+    Keyed to the holder, not to the gateway's own terminal, so the answer survives a
+    restart that starts the gateway in a new session. One pass over the process table,
+    which :func:`macos_ffi.all_pids` caps; the record is read only for the processes
+    with a terminal.
+    """
+    for pid in macos_ffi.all_pids():
+        if pid == holder:
+            continue
+        facts = macos_ffi.process_parent_and_flags(pid)
+        if facts is None or not facts[1] & macos_ffi.PROC_FLAG_CONTROLT:
+            continue
+        if macos_ffi.responsible_pid(pid) == holder:
+            return True
+    return False
 
 
 __all__ = [
-    "HINT_RESPONSIBLE",
-    "HINT_UNKNOWN",
-    "HINT_UNSUPPORTED",
+    "HOLDER_APP",
     "KEY_ACCESSIBILITY",
     "KEY_RESPONSIBLE_HINT",
     "KEY_SCREEN_RECORDING",
-    "SETTINGS_URL_ACCESSIBILITY",
-    "SETTINGS_URL_SCREEN_RECORDING",
+    "holder_identity",
     "probe",
     "probe_dict",
-    "responsible_process_name",
-    "settings_urls",
+    "responsible_app",
 ]

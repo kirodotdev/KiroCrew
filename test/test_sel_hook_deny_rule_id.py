@@ -29,13 +29,14 @@ from dashboard_approval_helpers import (
     _permission_event,
     _set_stream,
 )
+from denied_builtins_on import manager_with_builtins_on
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401 - the fixture, by import
 
 from kiro_crew.acp.types import AcpEvent
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
-from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig, ToolHookResult, hook_gate_kwargs
+from kiro_crew.hooks import TOOL_DENY, HookManager, ToolHookResult, hook_gate_kwargs
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.messaging import APPROVAL_AUTO, TurnDriver
 from kiro_crew.messaging.dispatch import _without_deny_reason, build_tool_gate
@@ -107,7 +108,7 @@ async def test_a_background_refusal_row_names_the_real_gates_rule():
         is_shell=True,
         shell_classified=True,
     )
-    hooks = HookManager(HooksConfig())
+    hooks = manager_with_builtins_on()
     verdict = hooks.on_tool_call(event.title, **hook_gate_kwargs(event))
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "unverifiable-shell")
 
@@ -233,7 +234,7 @@ def test_a_messaging_turn_refusal_row_names_the_real_gates_rule(channel_gate, mo
     # A turn on claude behind the channel's own gate over the real hooks: a multi-line
     # command that uploads a file body. The exfil rule refuses it before the deny rules
     # run, so no deny_event is written and the driver's row is the one that can name it.
-    gate = channel_gate(HookManager(HooksConfig()), monkeypatch)
+    gate = channel_gate(manager_with_builtins_on(), monkeypatch)
     provider = ScriptedProvider([_upload_event(), complete()], backend=ACP_BACKEND_CLAUDE)
     with patch("kiro_crew.messaging.driver.sel") as sel:
         driver = TurnDriver(
@@ -248,7 +249,7 @@ def test_a_messaging_turn_refusal_row_names_the_real_gates_rule(channel_gate, mo
 
 
 def test_discords_gate_keeps_the_rule_for_the_row_and_hides_the_reason():
-    gate = _discord_gate(HookManager(HooksConfig()), None)
+    gate = _discord_gate(manager_with_builtins_on(), None)
     assert gate(_upload_event()) == "deny"
     assert getattr(gate, "last_deny_rule", None) == "exfil"
     assert not hasattr(gate, "last_deny_reason")

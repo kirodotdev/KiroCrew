@@ -25,6 +25,8 @@ from voice_reply_helpers import (
     _prepared,
 )
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.voice_reply import (
     SYSTEM_ENGINE_ESPEAK,
@@ -202,6 +204,32 @@ class TestSynthesizeSystem:
         # The text file is scratch: leaving it behind would persist a decoded
         # copy of the reply in the temp dir.
         assert not any(os.path.exists(p) for p in allocated if p.endswith(".txt"))
+
+    @pytest.mark.asyncio
+    async def test_sapi_gets_no_module_path_from_the_gateway(self) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        SAPI's Windows PowerShell 5.1 gets the scrubbed environment without it."""
+        scrubbed = {"PSMODULEPATH": r"C:\Program Files\PowerShell\7\Modules", "KEPT": "1"}
+        envs: list[dict[str, str]] = []
+
+        async def fake_exec(*_cmd, **kwargs):
+            envs.append(kwargs["env"])
+            return _mock_subprocess(returncode=1)
+
+        with (
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+            ),
+            patch(
+                "kiro_crew.voice_reply.sandboxed_spawn_argv_async",
+                side_effect=_prepared(env=dict(scrubbed)),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            assert await _synthesize_system("hello") is None
+        assert envs == [{"KEPT": "1"}]
 
     @pytest.mark.asyncio
     async def test_every_engine_is_wrapped_and_only_sapi_claims_first_party(self) -> None:
@@ -907,15 +935,15 @@ class TestSynthesizePolly:
         assert wrap_called["n"] == 1, "wrap_argv must be invoked exactly once"
 
     @pytest.mark.asyncio
-    async def test_timeout_kills_and_returns_none(self, tmp_path) -> None:
-        """Polly timeout must kill the subprocess so it doesn't linger."""
-        import asyncio as _asyncio
-
+    async def test_timeout_kills_and_returns_none(self, tmp_path, monkeypatch) -> None:
+        """A Polly timeout ends the child's whole tree so it doesn't linger: a
+        Windows ``aws.cmd`` launcher's CLI child holds the pipes."""
+        tree_kill = AsyncMock()
+        monkeypatch.setattr(platform_compat, "kill_process_tree_async", tree_kill)
         proc = _mock_subprocess(returncode=0)
-
-        async def hang_wait_for(coro, timeout=None):
-            coro.close()
-            raise _asyncio.TimeoutError()
+        proc.pid, proc.returncode = UNALLOCATABLE_PID, None
+        # The bounded wait times out, and so does the bounded reap after the kill.
+        proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError)
 
         with (
             patch(
@@ -926,14 +954,13 @@ class TestSynthesizePolly:
                 "asyncio.create_subprocess_exec",
                 return_value=proc,
             ),
-            patch("asyncio.wait_for", side_effect=hang_wait_for),
         ):
             assert await _synthesize_polly("<speak>hi</speak>") is None
 
-        proc.kill.assert_called_once()
+        tree_kill.assert_awaited_once_with(UNALLOCATABLE_PID, platform_compat.SIGKILL)
         # The reap goes through communicate(), not wait(): wait_for already
         # cancelled the pipe readers, so wait() on a full-PIPE child hangs.
-        proc.communicate.assert_awaited()
+        assert proc.communicate.await_count == 2
         proc.wait.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1133,6 +1160,8 @@ class _CancelOnceProc:
     """Process double: first ``communicate`` raises ``CancelledError``, the
     second (the reap) records itself and returns."""
 
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
+
     def __init__(self, events: list[str]):
         self._events = events
         self._calls = 0
@@ -1151,6 +1180,8 @@ class _CancelOnceProc:
 class _CancelAlwaysProc:
     """Process double: EVERY ``communicate`` raises ``CancelledError`` — the
     second raise is the repeat cancellation landing on the reap await."""
+
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
 
     def __init__(self, events: list[str]):
         self._events = events

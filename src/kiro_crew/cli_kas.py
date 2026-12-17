@@ -146,6 +146,18 @@ def _install(args: argparse.Namespace) -> int:
     """
     if not getattr(args, "if_in_use", False):
         return _install_now(args)
+    if _inside_agent_sandbox():
+        # The sandbox seals the engines leaf, so a build an agent runs there never
+        # writes it, even when a shared or packaged copy is what it can see; the
+        # gateway outside it installs the engine when it starts.
+        if kas_bundle.installed_bundle() is not None:
+            print("Inside an agent sandbox; the KAS engine it can see is already there.")
+        else:
+            print(
+                "Inside an agent sandbox the KAS engine cannot be installed; the gateway "
+                "installs it when it starts (or run `kirocrew kas install` in a terminal)."
+            )
+        return 0
     unsupported = _host_unsupported_reason()
     if unsupported:
         print(f"{unsupported} Nothing was installed; the KAS engine is unavailable here.")
@@ -155,6 +167,14 @@ def _install(args: argparse.Namespace) -> int:
         print("Nothing was installed; the KAS engine is unavailable on this host (see above).")
         return 0
     return rc
+
+
+def _inside_agent_sandbox() -> bool:
+    # ``cli.main`` notes and then clears the marker before any command runs, so
+    # the noted answer is the one to read, never the environment alone.
+    from kiro_crew.sandbox_launch_mark import launched_in_sandbox
+
+    return launched_in_sandbox()
 
 
 def _host_unsupported_reason() -> str:
@@ -297,7 +317,11 @@ def _report_installed(installed: kas_bundle.InstalledKasBundle, *, already: bool
     # one), the route resolves to the bundle automatically, and telling the user to
     # "turn it on" would contradict doctor's "route: bundle" row.
     route = kas_bundle.kas_route()
-    if not route.bundle:
+    if not route.bundle and kas_bundle.crew_sign_in_moves_to_bundle():
+        # The build already prefers the engine and only Kiro Crew's sign-in is
+        # missing, so turning the switch on is not the step to name.
+        print("\nKiro Crew will use this engine once you sign in to Kiro Crew.")
+    elif not route.bundle:
         print(
             "\nThe bundle route is off. Turn it on, then restart:\n"
             "  kirocrew config set agent.kas_bundle true\n"
@@ -308,6 +332,11 @@ def _report_installed(installed: kas_bundle.InstalledKasBundle, *, already: bool
             "\nKiro Crew will use this engine: the ACP runtime sharing preview "
             "picks it while agent.kas_bundle is off. `kirocrew restart` picks "
             "the new engine up."
+        )
+    elif kas_bundle.route_chosen_by_build_default(route):
+        print(
+            "\nKiro Crew will use this engine: this build prefers it while "
+            "agent.kas_bundle is unset. `kirocrew restart` picks the new engine up."
         )
     elif route.automatic:
         print(

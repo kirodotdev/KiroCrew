@@ -31,6 +31,10 @@ async def api_tunnel_status(request: web.Request) -> web.Response:
     an eligibility hold the status marks ``cannot_host_yet``); ``error`` says why,
     and the Overview tile shows nothing for it. A transport fault and an ``error``
     state are never marked, so they show as they do for any Crew.
+    ``access_check`` is present only while relayed requests are refused because
+    the issuer key set their tokens are checked against cannot be fetched
+    (``key_set_url``, ``key_set_error``, ``key_set_error_at``,
+    ``key_set_ever_fetched``); the host connection itself can be up meanwhile.
     """
     state: DashboardState = request.app["state"]
     mgr = state.tunnel_manager
@@ -68,6 +72,7 @@ async def api_tunnel_status(request: web.Request) -> web.Response:
             "uptime": round(uptime),
             "reconnect_attempt": status.reconnect_attempt,
             "reason": reason,
+            **({"access_check": status.access_check} if status.access_check else {}),
         }
     )
 

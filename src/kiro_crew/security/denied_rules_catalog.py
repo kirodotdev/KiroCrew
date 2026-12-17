@@ -1360,6 +1360,83 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "existing data on the target device."
         ),
     ),
+    # The Windows tools with the effect of mkfs, dd and a system-folder chmod. Each is
+    # matched on its argv (``argv_rules_windows``), so the pattern is the row's statement.
+    DeniedCommandRule(
+        id="local-destructive-win-format",
+        pattern="format <drive letter>:",
+        category="local-destructive",
+        description="Blocks format on a drive letter (format D:), which erases the volume.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-diskpart",
+        pattern="diskpart <fed clean, format, delete or convert>",
+        category="local-destructive",
+        description=(
+            "Blocks diskpart when the text piped into it names clean, format, delete or "
+            "convert, which erase disks and partitions. A /s script file is not read."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-clear-disk",
+        pattern="Clear-Disk <any arguments>",
+        category="local-destructive",
+        description="Blocks Clear-Disk, which removes every partition and volume from a disk.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-format-volume",
+        pattern="Format-Volume <any arguments>",
+        category="local-destructive",
+        description="Blocks Format-Volume, which formats a volume and erases its data.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-cipher-wipe",
+        pattern="cipher /w:<folder>",
+        category="local-destructive",
+        description="Blocks cipher /w, which overwrites free space so deleted files are gone.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-vssadmin-delete",
+        pattern="vssadmin delete shadows",
+        category="local-destructive",
+        description=(
+            "Blocks vssadmin delete, which removes Volume Shadow Copies, the restore "
+            "points of earlier file versions."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-wmic-shadowcopy-delete",
+        pattern="wmic shadowcopy delete",
+        category="local-destructive",
+        description="Blocks wmic shadowcopy delete, which removes Volume Shadow Copies.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-bcdedit-change",
+        pattern="bcdedit /set <boot setting>",
+        category="local-destructive",
+        description=(
+            "Blocks bcdedit /delete and /import, a /set that turns recovery or boot-failure "
+            "handling off, or a /set of the boot device, which can stop Windows starting."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-icacls-system",
+        pattern="icacls <Windows system folder> /grant",
+        category="local-destructive",
+        description=(
+            "Blocks icacls permission changes on C:\\, a Program Files folder itself, or the "
+            "Windows folder and what is under it except Windows\\Temp. Reading them still runs."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-takeown-system",
+        pattern="takeown /f <Windows system folder>",
+        category="local-destructive",
+        description=(
+            "Blocks takeown on C:\\, a Program Files folder itself, or the Windows folder "
+            "and what is under it except Windows\\Temp."
+        ),
+    ),
     DeniedCommandRule(
         id="reverse-shell-nc",
         pattern=_NETCAT_EXEC_PATTERN,
@@ -1462,6 +1539,45 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "allow-list of interlopers would need extending on each new spelling. A single '&' "
             "is allowed through because '2>&1' is a redirection, while '&&' still ends the "
             "match: the three words have to belong to ONE simple command."
+        ),
+    ),
+    DeniedCommandRule(
+        id="self-protection-grants-approve-argv",
+        # Companion to the ``self-protection-grants-approve`` argv floor (no catalog
+        # row) for an INTERPRETER payload that spawns the CLI through a library call,
+        # which that floor never reads as a shell command; modelled on
+        # ``credential-exfil-kirocrew-token-argv``:
+        # (a) the words as adjacent QUOTED argv elements, (b) the words in one quoted
+        # string handed to a call that executes it.  The separator class and the sink
+        # list are that rule's, for the same reasons (a regex literal and prose stay
+        # unmatched).  Both are matched in code (``denied_rules_tables._grants_argv_hit``),
+        # not by a regex: as regexes, (a)'s two gaps and (b)'s three backtracked
+        # polynomially on a long run of their own words (a 6 KB payload took seconds,
+        # 20 KB minutes), and a length cap on a gap let a padded payload through.  The
+        # code reads each quoted span once.  So the pattern below never matches: it is
+        # the row's identity (refusals, SEL, the golden fixture, pins), and the row's
+        # ``_DenyMatcher`` and the interpreter copy in ``deny_gate`` call the code.  It
+        # spells ``crew`` because every hit of the code does, which is what lets
+        # ``deny_gate`` skip the interpreter copy for a text without it.
+        # This row is in the interpreter set (``_INTERPRETER_RULE_IDS``), so it is also
+        # matched against the copy of the text with adjacent string literals joined, a
+        # ``%`` format applied and simple name bindings inlined.  On Windows the
+        # host-process check accepts every caller
+        # (``member_memory_auth._verified_host_process``), so the floor and this row
+        # are the stop there.
+        pattern=(
+            "[^\\s\\S]self-protection-grants-approve-argv is matched in code; "
+            "every hit spells crew"
+        ),
+        category="self-protection",
+        description=(
+            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
+            "grants resume' through a library call rather than as a shell command -- the "
+            "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
+            "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
+            "all three in one quoted string handed to a call that executes it (an "
+            '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
+            "no executing call (a regex literal, prose) is not matched."
         ),
     ),
     DeniedCommandRule(

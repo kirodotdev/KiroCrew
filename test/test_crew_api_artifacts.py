@@ -266,6 +266,34 @@ async def test_an_apps_id_never_shows_a_name_the_user_already_used(library, stor
 
 
 @pytest.mark.asyncio
+async def test_a_grant_that_keeps_the_most_artifacts_is_403_until_a_delete(
+    library, store, clock, monkeypatch
+) -> None:
+    """Without the limit the third create is 201 and the library keeps growing."""
+    monkeypatch.setattr(arts, "GRANT_ARTIFACTS_MAX", 2, raising=False)
+    tokens = kit._grant(store, clock, scope=BOTH)
+    other = kit._grant(store, clock, client_id="another-app", scope=BOTH)
+    made = [(await _app_creates(store, tokens, name=f"n{i}"))["id"] for i in range(2)]
+    before = _stored(library)
+    status, body = await _create(_as_app(_request("POST", arts.PATH, _new()), store, tokens))
+    assert (status, body["error"]["type"], body["error"]["code"]) == (
+        403,
+        "permission_error",
+        "artifact_limit_reached",
+    )
+    assert _stored(library) == before
+    row = library.audit.log_api_access.call_args.kwargs
+    assert (row["outcome"], row["error"]) == ("denied", "artifact_limit_reached")
+    # Another grant and the machine owner are not held by this grant's count.
+    await _app_creates(store, other)
+    status, _ = await _create(_request("POST", arts.PATH, _new()))
+    assert status == 201
+    # A delete makes room.
+    library.store.delete(made[0])
+    await _app_creates(store, tokens)
+
+
+@pytest.mark.asyncio
 async def test_the_content_is_stored_as_sent_and_its_kind_is_never_sniffed(
     library, store, clock
 ) -> None:

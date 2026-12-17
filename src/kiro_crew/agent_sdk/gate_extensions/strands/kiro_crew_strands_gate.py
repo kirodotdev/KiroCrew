@@ -30,11 +30,13 @@ read-only copy; it is never imported by Kiro Crew itself.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
 import inspect
+import ipaddress
 import json
 import os
 import runpy
@@ -45,6 +47,7 @@ import uuid
 import zipimport
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import strands_harness
 from strands import Agent
@@ -197,6 +200,29 @@ _PROVIDER_KEYS = _load_provider_keys(_KEYS_FILE) if _KEYS_FILE else {}
 # A runtime change of this process's environment: ``/proc/<pid>/environ`` keeps
 # showing the launch block, which never held these.
 os.environ.update(_PROVIDER_KEYS)
+
+#: The preset flags Kiro Crew may write beside the keys, by the names of
+#: ``kiro_crew.acp.harness.strands_presets``: how the ``openai`` and ``anthropic``
+#: wires talk to a vendor's own endpoint. Not secrets; read once here and removed
+#: from ``os.environ``, so no tool or shell sees them.
+_OPENAI_WIRE_FLAG = "KIROCREW_STRANDS_OPENAI_WIRE"
+_RESPONSES_DROP_FLAG = "KIROCREW_STRANDS_RESPONSES_DROP"
+_CHAT_THINKING_FLAG = "KIROCREW_STRANDS_CHAT_THINKING"
+_ANTHROPIC_THINKING_FLAG = "KIROCREW_STRANDS_ANTHROPIC_THINKING"
+_ANTHROPIC_AUTH_FLAG = "KIROCREW_STRANDS_ANTHROPIC_AUTH"
+# Only from the key file: a flag the launch environment carries is not Crew's.
+_PRESET_FLAGS = {
+    name: _PROVIDER_KEYS.get(name, "")
+    for name in (
+        _OPENAI_WIRE_FLAG,
+        _RESPONSES_DROP_FLAG,
+        _CHAT_THINKING_FLAG,
+        _ANTHROPIC_THINKING_FLAG,
+        _ANTHROPIC_AUTH_FLAG,
+    )
+}
+for _flag in _PRESET_FLAGS:
+    os.environ.pop(_flag, None)
 # Read BEFORE the worker locks itself: once non-dumpable, even this process cannot
 # open its own ``/proc/self/environ``.
 _LAUNCH_ENV_HOLDS = _launch_env_holds(os.getpid(), sorted(_PROVIDER_KEYS))
@@ -342,6 +368,295 @@ def _mantle_build(model_id: str, effort: str | None, web_search: bool, caching: 
 
 if _original_mantle_provider is not None:
     _harness_providers[_MANTLE_PROVIDER] = _original_mantle_provider._replace(build=_mantle_build)
+
+# ── a base URL Kiro Crew maps: the openai and anthropic providers ──
+#
+# ``OPENAI_BASE_URL`` and ``ANTHROPIC_BASE_URL`` send a vault key to an endpoint the
+# owner chose. Each swap keeps the harness's own build and changes how a request
+# reaches that endpoint: never through a redirect (a 3xx would hand the keyed request
+# to a host nobody checked), only to a URL :func:`_base_url_issue` accepts, checked
+# again on every request, and through the env proxy only for a remote host (users
+# reach far vendors through ``HTTPS_PROXY``). The URL and key are read per request,
+# never at build, as the mantle route reads them: the read-back boot runs with a
+# canary under every mapped name.
+
+_OPENAI_PROVIDER = "openai"
+_ANTHROPIC_PROVIDER = "anthropic"
+_OPENAI_BASE_URL_ENV = "OPENAI_BASE_URL"
+_OPENAI_KEY_ENV = "OPENAI_API_KEY"
+_ANTHROPIC_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
+_ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
+_ANTHROPIC_TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN"
+#: The top-level Responses request fields a preset may have the gate leave out.
+_RESPONSES_DROPPABLE = ("include", "prompt_cache_key", "reasoning")
+
+#: A copy of ``kiro_crew.config.sections_agent_env.strands_base_url_issue``'s rule:
+#: this module imports nothing of Kiro Crew. A test runs the same cases on both.
+_LAN_URL_NAMES = frozenset({"LITELLM_BASE_URL", "OLLAMA_HOST"})
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _base_url_issue(name: str, url: str) -> str:
+    """Why *url* may not be the address under *name*, or ``""``. Never quotes the URL."""
+    value = url.strip()
+    if name == "OLLAMA_HOST" and "://" not in value:
+        value = f"http://{value}"
+    try:
+        parts = urlsplit(value)
+        parts.port  # noqa: B018 -- raises on a port that is not a number
+    except ValueError:
+        return "is not a URL"
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        return "must be an https:// URL"
+    if "@" in parts.netloc:
+        return "must not carry a user name or password"
+    if "#" in value:
+        return "must not carry a #fragment"
+    if parts.scheme == "https" or _is_loopback_host(parts.hostname):
+        return ""
+    if name in _LAN_URL_NAMES:
+        try:
+            address = ipaddress.ip_address(parts.hostname)
+        except ValueError:
+            return "uses http with a host name; use the server's IP address, or https"
+        if any(address in network for network in _PRIVATE_NETWORKS):
+            return ""
+        return "uses http to a public address; use https"
+    return "uses http to another machine; use https"
+
+
+class BaseUrlRefused(RuntimeError):
+    """A request would go to a base URL the rule refuses, or away from it."""
+
+
+def _checked_base_url(name: str) -> str:
+    """The base URL under *name* now, or :exc:`BaseUrlRefused`."""
+    url = os.environ.get(name, "")
+    issue = _base_url_issue(name, url)
+    if issue:
+        raise BaseUrlRefused(f"{name} {issue}; Kiro Crew does not send the provider key there.")
+    return url.strip()
+
+
+def _guarded_http_client(sdk: Any, name: str, base_url: str) -> Any:
+    """*sdk*'s own default async HTTP client, following no redirect, re-checking each request.
+
+    Every request is held to the base URL under *name* as it stands then: the URL
+    must still pass the rule, and the request must go to its scheme, host and port.
+    """
+
+    async def recheck(request: Any) -> None:
+        # Both sides through the HTTP library's own URL type, so a default port
+        # written out (``:443``) and an IDNA host compare the way it sends them.
+        url = request.url
+        base = type(url)(_checked_base_url(name))
+        if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            raise BaseUrlRefused(
+                f"a request left the host {name} names; Kiro Crew does not send the "
+                "provider key elsewhere."
+            )
+
+    host = urlsplit(base_url.strip()).hostname or ""
+    return sdk.DefaultAsyncHttpxClient(
+        follow_redirects=False,
+        trust_env=not _is_loopback_host(host),
+        event_hooks={"request": [recheck]},
+    )
+
+
+def _require(owner: Any, names: tuple[str, ...], what: str) -> None:
+    """Refuse to start when *owner* lacks an attribute a swap relies on."""
+    missing = [name for name in names if getattr(owner, name, None) is None]
+    if missing:
+        raise RuntimeError(
+            f"This Strands .venv's {what} has no {', '.join(missing)}, which Kiro Crew's "
+            "base URL route needs. Re-run Kiro Crew's Strands install command."
+        )
+
+
+def _openai_client_args(model: Any) -> dict[str, Any]:
+    """The OpenAI client arguments for one request: key, base URL, guarded client.
+
+    Built per call: the SDK opens and closes an ``AsyncOpenAI`` around each request,
+    and closing it closes the HTTP client it was given.
+    """
+    import openai
+
+    base_url = _checked_base_url(_OPENAI_BASE_URL_ENV)
+    args = dict(model.client_args or {})
+    args["base_url"] = base_url
+    args["api_key"] = os.environ.get(_OPENAI_KEY_ENV, "")
+    args["http_client"] = _guarded_http_client(openai, _OPENAI_BASE_URL_ENV, base_url)
+    return args
+
+
+def _responses_drops() -> tuple[str, ...]:
+    drops = tuple(
+        field.strip() for field in _PRESET_FLAGS[_RESPONSES_DROP_FLAG].split(",") if field.strip()
+    )
+    unknown = [field for field in drops if field not in _RESPONSES_DROPPABLE]
+    if unknown:
+        raise RuntimeError(
+            "Kiro Crew's provider preset names a Responses field the gate cannot leave out."
+        )
+    return drops
+
+
+def _chat_thinking() -> dict[str, Any] | None:
+    raw = _PRESET_FLAGS[_CHAT_THINKING_FLAG]
+    if not raw:
+        return None
+    try:
+        thinking = json.loads(raw)
+    except ValueError:
+        thinking = None
+    if not isinstance(thinking, dict):
+        raise RuntimeError(
+            "Kiro Crew's provider preset carries a thinking field that is not an object."
+        )
+    return thinking
+
+
+def _chat_model(model_id: str, effort: str | None) -> Any:
+    """The ``openai`` provider on Chat Completions, for a vendor with no Responses API.
+
+    No reasoning level is sent: the launch passes only ``auto`` or ``off`` on this
+    wire. The preset's vendor ``thinking`` field goes with every request except
+    under ``off``.
+    """
+    if not os.environ.get(_OPENAI_BASE_URL_ENV):
+        raise RuntimeError(
+            "Kiro Crew's provider preset runs on Chat Completions, which needs "
+            "OPENAI_BASE_URL; none is set."
+        )
+    chat_cls: Any = getattr(importlib.import_module("strands.models.openai"), "OpenAIModel", None)
+    _require(
+        chat_cls, ("_resolve_client_args", "format_request"), "strands.models.openai.OpenAIModel"
+    )
+    thinking = _chat_thinking()
+    params: dict[str, Any] = {}
+    if thinking is not None and effort != "none":
+        params["extra_body"] = {"thinking": thinking}
+    model = chat_cls(client_args={}, model_id=model_id, **({"params": params} if params else {}))
+    model._resolve_client_args = lambda: _openai_client_args(model)
+    return model
+
+
+def _openai_build(model_id: str, effort: str | None, web_search: bool, caching: bool) -> Any:
+    """The harness's ``openai`` model, sent to ``OPENAI_BASE_URL`` when one is mapped."""
+    wire = _PRESET_FLAGS[_OPENAI_WIRE_FLAG]
+    if wire == "chat":
+        return _chat_model(model_id, effort)
+    if wire:
+        raise RuntimeError(
+            "Kiro Crew's provider preset names an OpenAI wire the gate does not know."
+        )
+    model = _original_openai_provider.build(model_id, effort, web_search, caching)
+    if not os.environ.get(_OPENAI_BASE_URL_ENV):
+        return model
+    _require(model, ("_resolve_client_args", "_format_request"), "OpenAIResponsesModel")
+    model._resolve_client_args = lambda: _openai_client_args(model)
+    drops = _responses_drops()
+    if drops:
+        format_request = model._format_request
+
+        def without_dropped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            request = format_request(*args, **kwargs)
+            for field in drops:
+                request.pop(field, None)
+            return request
+
+        model._format_request = without_dropped
+    return model
+
+
+def _vendor_anthropic_config(model: Any, effort: str | None) -> None:
+    """Fit the harness's Claude config to another vendor's Messages endpoint.
+
+    The harness reads an id it does not know as a new Claude and asks for adaptive
+    thinking, ``output_config`` and a tools cache TTL, which other vendors refuse.
+    Extended thinking stays only for a preset whose flag asks for it.
+    """
+    config = model.config
+    params = dict(config.get("params") or {})
+    params.pop("thinking", None)
+    params.pop("output_config", None)
+    if effort is not None and _PRESET_FLAGS[_ANTHROPIC_THINKING_FLAG] == "extended":
+        _require(_harness_models, ("_claude_extended_thinking",), "strands_harness.models")
+        extended = _harness_models._claude_extended_thinking
+        params.update(extended(effort, int(config.get("max_tokens") or 0)))
+    if params:
+        config["params"] = params
+    else:
+        config.pop("params", None)
+    cache = config.get("cache_config")
+    if cache is not None and getattr(cache, "tools_ttl", False):
+        config["cache_config"] = dataclasses.replace(cache, tools_ttl=False)
+
+
+def _anthropic_build(model_id: str, effort: str | None, web_search: bool, caching: bool) -> Any:
+    """The harness's ``anthropic`` model, sent to ``ANTHROPIC_BASE_URL`` when one is mapped.
+
+    The Anthropic model holds one client from init, so the client is built here with
+    the base URL and key of this process; the guarded HTTP client re-checks each
+    request. A base URL ending in ``/v1`` drops it: the SDK adds ``/v1/messages``.
+    """
+    model = _original_anthropic_provider.build(model_id, effort, web_search, caching)
+    base_url = os.environ.get(_ANTHROPIC_BASE_URL_ENV, "").strip()
+    if not base_url:
+        return model
+    import anthropic
+
+    _require(anthropic, ("AsyncAnthropic", "DefaultAsyncHttpxClient"), "anthropic SDK")
+    _require(model, ("client", "config"), "AnthropicModel")
+    if "claude" not in model_id.lower():
+        _vendor_anthropic_config(model, effort)
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    http_client = _guarded_http_client(anthropic, _ANTHROPIC_BASE_URL_ENV, base_url)
+    # Bearer when the preset says so, or when only a token is mapped.
+    bearer = _PRESET_FLAGS[_ANTHROPIC_AUTH_FLAG] == "bearer" or (
+        not os.environ.get(_ANTHROPIC_KEY_ENV) and bool(os.environ.get(_ANTHROPIC_TOKEN_ENV))
+    )
+    if bearer:
+        client = anthropic.AsyncAnthropic(
+            auth_token=os.environ.get(_ANTHROPIC_TOKEN_ENV, ""),
+            base_url=root,
+            http_client=http_client,
+        )
+        # Bearer only: no x-api-key, whatever else the environment holds.
+        client.api_key = None
+    else:
+        client = anthropic.AsyncAnthropic(
+            api_key=os.environ.get(_ANTHROPIC_KEY_ENV, ""), base_url=root, http_client=http_client
+        )
+    model.client = client
+    return model
+
+
+_harness_models = importlib.import_module("strands_harness.models")
+_original_openai_provider: Any = _harness_providers.get(_OPENAI_PROVIDER)
+_original_anthropic_provider: Any = _harness_providers.get(_ANTHROPIC_PROVIDER)
+if _original_openai_provider is not None:
+    _harness_providers[_OPENAI_PROVIDER] = _original_openai_provider._replace(build=_openai_build)
+if _original_anthropic_provider is not None:
+    _harness_providers[_ANTHROPIC_PROVIDER] = _original_anthropic_provider._replace(
+        build=_anthropic_build
+    )
 
 
 def _tool_identity(event: BeforeToolCallEvent) -> tuple[str, str]:

@@ -59,12 +59,13 @@ class SessionNotReloadedError(AcpError):
     """The relaunched process opened a different session than the one it was given."""
 
 
-#: What a turn fails with when a relaunch could not reopen this chat. The load stays
-#: owed, so the next message tries again; a chat whose saved session is gone keeps
-#: failing, so the text names the way out.
+#: What a turn fails with when a relaunch could not reopen this chat. The error is
+#: marked ``session_unknown`` (:func:`_not_reopened`), so the surface's lost-session
+#: recovery starts the chat on a fresh process: the same session when it loads there,
+#: otherwise a new one with the chat's history.
 RELAUNCH_FAILED_TEXT = (
-    "Kiro Crew restarted the agent but could not reopen this chat. Send your message "
-    "again to retry; if this keeps happening, start a new chat."
+    "Kiro Crew restarted the agent for an MCP change but could not reopen this chat's "
+    "session, so the chat reconnects on a new session."
 )
 
 
@@ -78,8 +79,10 @@ async def relaunch_and_reload(client: AcpClient) -> None:
     session is not this conversation. Either way the client is left stalled with
     the session id as its resume id and as ``_relaunch_owed_session``: the next
     ``ensure_ready`` replaces the process again, and :func:`apply_pending_mcp_relaunch`
-    refuses every turn until a replacement serves that id, so no turn is prompted
-    into another conversation.
+    refuses every turn this client serves until a replacement serves that id, so no
+    turn is prompted into another conversation. The refusal sends the surface down its
+    lost-session recovery, which starts the chat on a fresh client
+    (:func:`_not_reopened`).
     """
     session_id = client._session_id
     if not session_id:
@@ -142,7 +145,8 @@ def _settle_owed_load(client: AcpClient) -> None:
 
     Called after ``ensure_ready``: a replacement that loaded the owed id settles the
     debt; one that opened any other session (``ensure_ready``'s fallback to
-    ``session/new``) is replaced again before the next turn, and this one is refused.
+    ``session/new``) is replaced again before the next turn, and this one is refused
+    into the lost-session recovery (:func:`_not_reopened`).
     """
     owed = getattr(client, "_relaunch_owed_session", "")
     if not owed:
@@ -158,7 +162,22 @@ def _settle_owed_load(client: AcpClient) -> None:
         client._session_id,
     )
     _owe_the_load(client, owed)
-    raise AcpError(RELAUNCH_FAILED_TEXT, transient=False, user_worded=True)
+    raise _not_reopened()
+
+
+def _not_reopened() -> AcpError:
+    """The refusal of a turn whose chat a relaunch could not reopen.
+
+    Marked ``session_unknown`` so every surface's lost-session recovery
+    (``llm_helpers.acp_error_is_session_not_found``) drops this client and starts the
+    chat again, as a KAS reload that failed after its close does. The fresh process
+    reads the MCP set as it is now and loads the saved id; when that load fails too, it
+    opens a new session and the turn carries the chat's history. This client keeps the
+    load owed, so a turn that still reaches it is never prompted into another session.
+    """
+    err = AcpError(RELAUNCH_FAILED_TEXT, transient=False, user_worded=True)
+    err.session_unknown = True
+    return err
 
 
 def mcp_config_relaunch_reload(client: AcpClient) -> bool:
@@ -192,7 +211,8 @@ async def apply_pending_mcp_relaunch(client: AcpClient) -> None:
     holding a session is left for the next spawn, which reads the new set. The mark is consumed before the relaunch is awaited, so a write
     landing during it marks the client again and the next boundary applies it. A
     replacement that opened another session, or a failure that is not an
-    ``AcpError``, refuses this turn with :data:`RELAUNCH_FAILED_TEXT`. Any other
+    ``AcpError``, refuses this turn with :data:`RELAUNCH_FAILED_TEXT`, marked for the
+    lost-session recovery (:func:`_not_reopened`). Any other
     ``AcpError`` (a spawn refusal that names its own remedy, a process that died)
     reaches the caller unchanged, as it would from an ordinary ``ensure_ready``;
     the load stays owed either way.
@@ -218,7 +238,7 @@ async def apply_pending_mcp_relaunch(client: AcpClient) -> None:
     try:
         await relaunch_and_reload(client)
     except SessionNotReloadedError as exc:
-        raise AcpError(RELAUNCH_FAILED_TEXT, transient=False, user_worded=True) from exc
+        raise _not_reopened() from exc
     except AcpError:
         logger.warning(
             "%s session %s: relaunch for the MCP change was refused",
@@ -234,5 +254,5 @@ async def apply_pending_mcp_relaunch(client: AcpClient) -> None:
             session_id,
             exc_info=True,
         )
-        raise AcpError(RELAUNCH_FAILED_TEXT, transient=False, user_worded=True) from exc
+        raise _not_reopened() from exc
     logger.info("%s session %s: relaunched; the new MCP set is live", client.backend, session_id)

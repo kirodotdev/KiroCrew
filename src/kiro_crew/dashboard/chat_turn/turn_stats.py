@@ -249,6 +249,7 @@ def _attach_turn_stats(
     cache_rewrite: bool = False,
     cache_likely: bool = False,
     first_event_ms: int = 0,
+    first_visible_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -272,6 +273,9 @@ def _attach_turn_stats(
     ``first_event_ms`` is the prompt stream's open to its first event of any
     kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
     wait before the prompt went out and the wait for the model.
+    ``first_visible_ms`` has ``ttft_ms``'s start but stops at the first text or
+    tool call the runner receives, so a thought does not stop it
+    (``_FirstVisibleClock.mark_visible``).
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -300,6 +304,8 @@ def _attach_turn_stats(
         stats["ttft_ms"] = int(ttft_ms)
     if first_event_ms > 0:
         stats["first_event_ms"] = int(first_event_ms)
+    if first_visible_ms > 0:
+        stats["first_visible_ms"] = int(first_visible_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -329,18 +335,29 @@ class _FirstVisibleClock:
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
     The runner starts a second one at the prompt stream's open and stops it at
     the stream's first event, for ``first_event_ms``.
+    ``visible_ms`` is a second reading from the same start, stopped by
+    :meth:`mark_visible` at the first text or tool call the runner receives,
+    so a thought does not stop it (``first_visible_ms``). A model that thinks
+    for minutes before it writes reads fast on ``ms`` and slow here.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
     def __init__(self, t0: float | None, clock: Callable[[], float] = time.monotonic) -> None:
         self._t0 = t0
+        self._visible_t0 = t0
         self._clock = clock
         self.ms = 0
+        self.visible_ms = 0
 
     def mark(self, wire: str) -> None:
         if wire and self._t0 is not None:
             self.ms = int((self._clock() - self._t0) * 1000.0)
             self._t0 = None
+
+    def mark_visible(self) -> None:
+        if self._visible_t0 is not None:
+            self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
+            self._visible_t0 = None
 
 
 def _turn_clock(
@@ -385,6 +402,19 @@ def _session_selected_auto(slot: Any) -> str:
     """
     selected = getattr(slot, "_session_requested_model", None)
     return "auto" if isinstance(selected, str) and selected.strip().lower() == "auto" else ""
+
+
+def _turn_effort(turn: Any) -> str:
+    """The reasoning effort this turn asked its session for, for the usage row.
+
+    Read off the allocation the turn built at admission (``_allocation_kwargs``),
+    never off the slot when the turn ends: a level picked while the reply
+    streams is written to the slot at once and the session takes it at the next
+    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
+    none: no level picked, or a turn that ended before its admission.
+    """
+    asked = getattr(turn, "_allocation_kwargs", None) or {}
+    return asked.get("reasoning_effort_override") or ""
 
 
 def _turn_outcome(stop_reason: str | None, *, exhausted: bool = False) -> str:
@@ -1162,6 +1192,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
                 emit_metric=False,
                 # Final: no text chunk can arrive after the terminal event.
                 delivered=turn._saw_text_chunk,
+                reasoning_effort=_turn_effort(turn),
             )
         )
     # The turn's crew log closers are STASHED, not emitted here. This
@@ -1293,9 +1324,8 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         # turn must not re-arm a second discard without that evidence.
         _escalation.record_landed_turn()
         slot._session_not_found_retry_used = False
-        # This turn landed: the prompt (including any re-injected skills
-        # index) reached the model, so _turn_settle_debts (chat_turn/prompt_assembly.py)
-        # must NOT restore the one-shot flag.
+        # This turn landed. _turn_settle_debts (chat_turn/prompt_assembly.py)
+        # restores the one-shot flag only when its copy did not (_copy_landed).
         _turn_landed = True
         turn._turn_landed = _turn_landed
         if turn._stop_reason == STOP_REASON_END_TURN:
@@ -1387,6 +1417,7 @@ async def _persist_abnormal_turn_usage(
     since: object = _NO_PRIOR_STATS,
     usage: TurnUsage | None = None,
     delivered: bool | None = None,
+    reasoning_effort: str = "",
 ) -> bool:
     """Write the usage row for a turn ending without ``EVENT_COMPLETE``.
 
@@ -1432,6 +1463,10 @@ async def _persist_abnormal_turn_usage(
 
     ``delivered`` is whether the turn streamed any reply text, as on the
     complete path's row; ``None`` leaves the field off.
+
+    ``reasoning_effort`` is the level the turn asked its session for
+    (:func:`_turn_effort`), as on the complete path's row; ``""`` leaves the
+    key off.
     """
     try:
         if usage is None:
@@ -1457,6 +1492,7 @@ async def _persist_abnormal_turn_usage(
             elapsed_ms=elapsed_ms,
             model_source=client,
             delivered=delivered,
+            reasoning_effort=reasoning_effort,
             # Abnormal-turn histogram sampling is out of scope here
             # (the usage ROW is the deliverable); opt the row's persist out of
             # the metric so it does not file a sample under slot.key, which for a

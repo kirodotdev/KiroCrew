@@ -1,8 +1,8 @@
 """The cron history pages skip a row with a non-string text field and serve the rest.
 
 ``GET /api/crons/{id}/history``, ``GET /api/crons/{id}/history/{run_id}`` and
-``GET /api/crons/history`` redact each run's ``summary``, ``error`` and
-``trace`` with string scanners. A history line whose text field holds a number,
+``GET /api/crons/history`` redact each run's ``job_name``, ``summary``,
+``error`` and ``trace`` with string scanners. A history line whose text field holds a number,
 a list or an object (a hand edit, another writer) raised there, so one such row
 turned the whole page into a 500. The readers skip that row, as they skip a line
 that is not JSON, and serve the rest; the row stays on disk. A row whose
@@ -63,7 +63,7 @@ async def _get(crons: CronService, url: str) -> tuple[int, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["summary", "error", "trace"])
+@pytest.mark.parametrize("field", ["job_name", "summary", "error", "trace"])
 @pytest.mark.parametrize("value", [5, ["a"], {"a": 1}])
 async def test_a_non_string_text_row_is_skipped_and_the_rest_served(
     tmp_path, field: str, value: object

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -332,18 +333,30 @@ def _begin_life(db: sqlite3.Connection, record_id: str, token: str) -> None:
         if "no such table" not in str(exc):
             raise
         logger.warning("memory metadata: no incarnation table; life id not kept for %s", record_id)
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='memory_record_life_note'").fetchone():
+        # The trigger's notes name lives that ended before this one.
+        db.execute("DELETE FROM memory_record_life_note WHERE record_id = ?", (record_id,))
 
 
 def incarnation_of(db: sqlite3.Connection, record_id: str) -> str:
     """The token of *record_id*'s current life, or ``""`` for a record whose life began
-    before tokens were kept (or that has no metadata row). Reads only."""
-    try:
-        row = db.execute(
-            "SELECT token FROM memory_record_incarnation WHERE record_id = ?", (record_id,)
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return ""
-    return str(row[0]) if row else ""
+    before tokens were kept (or that has no metadata row). Reads only, in one statement:
+    a life the trigger began is its latest note, ahead of the table, and an
+    OperationalError names no life; a store without the notes reads the table alone."""
+    for sql in (
+        "SELECT COALESCE((SELECT token FROM memory_record_life_note WHERE record_id = :id "
+        "ORDER BY rowid DESC LIMIT 1), (SELECT token FROM memory_record_incarnation "
+        "WHERE record_id = :id))",
+        "SELECT token FROM memory_record_incarnation WHERE record_id = :id",
+    ):
+        try:
+            row = db.execute(sql, {"id": record_id}).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table: memory_record_life_note" in str(exc):
+                continue
+            return ""
+        return "" if row is None or row[0] is None else str(row[0])
+    return ""
 
 
 def _timestamp(value: Any, field: str) -> str:
@@ -621,6 +634,8 @@ def sync_record(
         "updated_at",
     )
     values = tuple(_json(emails) if key == "email_addresses" else result[key] for key in columns)
+    # Read before the UPDATE, whose trigger notes a new life for a record it revives.
+    kept = incarnation_of(db, record_id) if operation == "restore" else ""
     updated = db.execute(
         "UPDATE memory_record_meta SET "
         + ", ".join(f"{key}=?" for key in columns[1:])
@@ -638,8 +653,7 @@ def sync_record(
         )
     if current["status"] == "active" and old.get("status", "") != "active":
         # A new life gets a new random id; an undelete keeps the life it had.
-        if operation != "restore" or not incarnation_of(db, record_id):
-            _begin_life(db, record_id, _new_life_id())
+        _begin_life(db, record_id, kept or _new_life_id())
     _append_revision(
         db,
         record_id=record_id,
@@ -664,7 +678,9 @@ def sync_record(
             (record_id,),
         )
         if after and not after.get("is_deleted") and current["status"] == "active":
-            body = " ".join(str(after.get(key) or "") for key in ("key", "text", "value_json"))
+            # A fact's value_json writes a line break as an escape; index its visible text.
+            value = memory_v2.visible_text(str(after.get("value_json") or ""))
+            body = " ".join((str(after.get("key") or ""), str(after.get("text") or ""), value))
             db.execute("INSERT INTO memory_fts (path,content) VALUES (?,?)", (record_id, body))
     return result
 
@@ -816,6 +832,61 @@ def _layout(db: sqlite3.Connection, relation: str, pk: str) -> str:
     return hashlib.sha256("\n".join(_triggers(db, relation, pk).values()).encode()).hexdigest()
 
 
+# A record that becomes active from another status starts a new life inside the
+# writer's own UPDATE: the first trigger notes a new random id for it, so a build that
+# never writes life ids (0.14.3 and older) still ends the old life a pin holds. A build
+# that writes one (sync_record here, or any build with the table) INSERTs it, and the
+# second trigger drops the notes; an undelete's revision (operation "restore" in every
+# release) drops the note of its own write, so it keeps the life it had. The bodies only
+# INSERT into or DELETE from the notes, so a copy that keeps them uploads as before.
+_LIFE_NOTES_SQL = (
+    "CREATE TABLE IF NOT EXISTS memory_record_life_note "
+    "(id INTEGER PRIMARY KEY, record_id TEXT, revision INTEGER, token TEXT)"
+)
+_LIFE_TRIGGERS = {
+    "memory_reconcile_new_life": (
+        "CREATE TRIGGER memory_reconcile_new_life AFTER UPDATE OF status ON memory_record_meta "
+        "WHEN NEW.status = 'active' AND OLD.status <> 'active' BEGIN "
+        "INSERT INTO memory_record_life_note (record_id, revision, token) "
+        "VALUES (NEW.record_id, NEW.revision, lower(hex(randomblob(8)))); END"
+    ),
+    "memory_reconcile_life_kept": (
+        "CREATE TRIGGER memory_reconcile_life_kept AFTER INSERT ON memory_record_incarnation "
+        "BEGIN DELETE FROM memory_record_life_note WHERE record_id = NEW.record_id; END"
+    ),
+    "memory_reconcile_life_restored": (
+        "CREATE TRIGGER memory_reconcile_life_restored AFTER INSERT ON memory_revisions "
+        "WHEN NEW.operation = 'restore' AND NEW.status = 'accepted' BEGIN "
+        "DELETE FROM memory_record_life_note "
+        "WHERE record_id = NEW.record_id AND revision = NEW.revision; END"
+    ),
+}
+
+
+def install_life_trigger(db: sqlite3.Connection) -> None:
+    """Install the triggers that start and keep a life, on a store that keeps life ids.
+
+    Named like the change-noting triggers, so :func:`strip_reconcile_state` drops them
+    from a copy that leaves the host, and the next full pass or member open puts them
+    back; the notes are life ids and stay. The caller commits.
+    """
+    if has_incarnation_table(db):
+        db.execute(_LIFE_NOTES_SQL)
+        db.execute("DROP TRIGGER IF EXISTS memory_reconcile_new_life")
+        db.execute("DROP TRIGGER IF EXISTS memory_reconcile_life_kept")
+        db.execute("DROP TRIGGER IF EXISTS memory_reconcile_life_restored")
+        for sql in _LIFE_TRIGGERS.values():
+            db.execute(sql)
+
+
+def life_trigger_is_current(db: sqlite3.Connection) -> bool:
+    """Whether *db* keeps life ids and carries this build's triggers and notes. Reads only."""
+    installed = dict(db.execute("SELECT name, sql FROM sqlite_schema WHERE type='trigger'"))
+    notes = db.execute("SELECT 1 FROM sqlite_schema WHERE name='memory_record_life_note'")
+    current = all(installed.get(name) == sql for name, sql in _LIFE_TRIGGERS.items())
+    return current and notes.fetchone() is not None and has_incarnation_table(db)
+
+
 def _version() -> str:
     from kiro_crew import __version__
 
@@ -829,7 +900,7 @@ def invalidate_marker(db: sqlite3.Connection) -> None:
 
 
 def strip_reconcile_state(db: sqlite3.Connection) -> None:
-    """Remove the triggers, marker and notes: a copy that leaves the host carries none.
+    """Remove the triggers, marker and dirty-row notes: a copy that leaves the host carries none.
 
     The next start on a restored copy finds no marker and runs the full pass. The
     snapshot redactor rewrites keys in place, which would fire the triggers and
@@ -865,6 +936,8 @@ def _marker_is_trusted(db: sqlite3.Connection) -> bool:
                 return False
             if any(installed.get(n) != sql for n, sql in _triggers(db, relation, pk).items()):
                 return False
+        if has_incarnation_table(db) and not life_trigger_is_current(db):
+            return False
     except sqlite3.DatabaseError:
         return False
     return True
@@ -909,6 +982,7 @@ def _install_marker(db: sqlite3.Connection) -> None:
             "INSERT OR REPLACE INTO memory_reconcile_state VALUES (?, ?, ?)",
             (relation, _version(), _layout(db, relation, pk)),
         )
+    install_life_trigger(db)
     db.execute("DELETE FROM memory_reconcile_dirty")
 
 
@@ -961,7 +1035,8 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
     """Backfill metadata, or journal writes made by an older compatible binary.
 
     A completed full pass installs triggers that note every row whose content may
-    change, and a marker (binary version, trigger layout). While the marker and
+    change, the three that start and keep a record's life when it turns active,
+    and a marker (binary version, trigger layout). While the marker and
     triggers are intact, only the noted rows are checked; anything else (first run,
     a new version, a restore, a missing or foreign marker, ``full=True``) re-checks
     every row. Like the pass it replaced, the scan holds no write lock, so a store

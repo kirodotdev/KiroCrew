@@ -14,7 +14,8 @@ Orchestrator fields read: ``_cfg``, ``_cron_injecting``, ``_no_crons``,
 ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: ``_cron_armed``, ``_cron_quarantine``,
 ``_cron_reconciled``, ``_cron_runs_holding`` (a message run's task, from before its
-first acquire to its end), ``cron_svc``.
+first acquire to its end), ``_cron_fires_in_flight`` (every fire's task, from the
+callback's start to its end), ``cron_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        work_holders,
     )
 
 
@@ -76,6 +78,10 @@ class _CronCapture(NamedTuple):
     # of a capture that selected a member, read before a crewmate's worker swap.
     # "" for any other capture.
     bot_member_id: str = ""
+    # The job's work and allowed deny rules as this fire captured them
+    # (``cron_deny_allow.run_view``): an edit while the run awaits cannot lend
+    # it another version's waivers. None: no waiver applies.
+    deny_view: Any = None
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -157,10 +163,9 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                     )
                 await self._alert_cron_failure(job, gate_reason, denied=True)
                 return None
-            if await _awaits_host_sign_in(job):
+            if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
                 # no one. Its owner hears it from the notice.
-                job.quiet_run = True
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)
@@ -314,6 +319,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             return None
         # ── Reminder: the message reaches the user as written, no agent turn ──
         if job.notify_only is True:
+            # As a command or script job: a restart that closed admission must
+            # not see a delivery start after its last count of running work.
+            if getattr(self.sessions, "admission_closed", False) is True:
+                logger.info("Cron '%s': gateway admission is closed, deferring", job.name)
+                _defer_cron_before_dispatch(job, "gateway admission is closed")
+                return None
             return await self._deliver_cron_reminder(job)
         if await _awaits_host_sign_in(job):
             return None
@@ -345,7 +356,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         return await admitted_cron_dispatch(job, _held(dispatch))
 
-    async def _awaits_host_sign_in(job: CronJob) -> bool:
+    async def _awaits_host_sign_in(job: CronJob, *, quiet: bool = False) -> bool:
         # ── The host's own sign-in ──
         # An edition whose tools sign in with the host's own credential says when
         # it has expired (IdentityProvider.credential_freshness). A scheduled
@@ -372,13 +383,16 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         job.run_never_started = False
         if expired is None:
             return False
-        logger.info("Cron '%s': the host sign-in expired; not starting this run", job.name)
         _defer_cron_before_dispatch(job, expired.remedy)
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
-        # pass that told its owner writes a history row. A recurring job writes
+        # pass that opened the wait writes a history row (it told its owner, or
+        # told nobody because the owner turned the notice off). A recurring job writes
         # one for each slot it was held at, as a run at that slot would.
-        job.quiet_run = job.schedule.kind == "at" and not told
+        job.quiet_run = quiet or (job.schedule.kind == "at" and not told)
+        # A held run with a history row also shows at the gateway's default log level.
+        log = logger.info if job.quiet_run else logger.warning
+        log("Cron '%s' (%s): the host sign-in expired; not starting this run", job.name, job.id)
         return True
 
     async def _held(dispatch: Any) -> Any:
@@ -400,6 +414,15 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             if owned is not None:
                 self._cron_runs_holding.discard(owned)
 
+    async def _cron_fire(job: CronJob) -> str | None:
+        # The whole fire, for the overnight restart's count of work it would
+        # cut: a reminder's send never reaches the agent dispatch _held tracks.
+        in_flight = getattr(self, "_cron_fires_in_flight", None)
+        if in_flight is None:
+            # An orchestrator built without its init (a test double) has none.
+            in_flight = self._cron_fires_in_flight = set()
+        return await work_holders.track(in_flight, _cron_callback(job))
+
     self._cron_reconciled = False
     self._cron_armed = False
     # A store at the pre-directory location stays put here: readers resolve it
@@ -408,7 +431,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
     self.cron_svc = await CronService.create(
-        base_dir=data_home(), on_job=_cron_callback, quarantine_unreadable=True
+        base_dir=data_home(), on_job=_cron_fire, quarantine_unreadable=True
     )
     moved = getattr(self.cron_svc, "quarantined_store", None)
     self._cron_quarantine = moved if isinstance(moved, Path) else None
@@ -516,6 +539,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    from kiro_crew.dashboard.cron_deny_allow import run_view
+
+    # Taken with the prompt, before any await, so the waivers match what runs.
+    deny_view = run_view(job)
     # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
     retry_key = getattr(job, "_cron_retry_session_key", None)
     if isinstance(retry_key, str) and retry_key:
@@ -734,6 +761,11 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         else:
             cron_agent = _default_agent
             _default_substituted = True
+    from kiro_crew.dashboard.cron_deny_allow import same_work
+
+    # The capture awaited above: a job edited meanwhile runs with no waiver.
+    if not same_work(deny_view, job):
+        deny_view = None
     return _CronCapture(
         session_key,
         msg,
@@ -745,6 +777,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         prior_result,
         _gate_alias or cron_agent,
         _bot_member_id,
+        deny_view,
     )
 
 
@@ -1236,7 +1269,9 @@ async def _cron_batch_kind_defers(
         return False
     if not reprojected and not await self._cron_key_work_pending(key):
         return False
-    logger.info("Cron '%s': %s runs a person's batch; deferring this fire", job.name, key)
+    logger.warning(
+        "Cron '%s' (%s): %s runs a person's batch; deferring this fire", job.name, job.id, key
+    )
     _defer_cron_before_dispatch(
         job, "the session runs a batch a person's turn projected and cannot be re-projected yet"
     )

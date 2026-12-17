@@ -6,29 +6,33 @@ import { isAccountOnly } from '../../api/kiroUsage'
  *
  * - The Credits entry is off (`showCredits` false): hidden.
  * - A build with no Kiro sign-in: always shown, it is the tab's only card.
- * - Shown when Kiro Crew is signed in (and not lapsed), or when there is
- *   something to report: a reading (an object, account-only included),
- *   `no-limit`, a failed usage read (`failed`) or a failed config read
- *   (`config-unreadable`), each with its own notice.
- * - Shown in every usage state when kiro-cli is active (sessions run on
- *   kiro-cli's login, or the backend is kiro-cli): that login has a balance
- *   behind it, `none` there means "no reading yet, refresh", and a missing or
- *   refused credential gets the card's kiro-cli remedy.
- * - Hidden only in the plain case: Crew signed out or lapsed, kiro-cli not
- *   active, and nothing read (`null`, `none`, `api-key`, or a sign-in state
- *   that only Crew's own sign-in header can fix).
+ * - Shown when Kiro Crew is signed in (and not lapsed), or when a failed config
+ *   read (`config-unreadable`) leaves the harness unknown.
+ * - Shown in every usage state on the Kiro CLI harness: kiro-cli's login has a
+ *   balance behind it, `none` there means "no reading yet, refresh", and a
+ *   missing or refused credential gets the card's kiro-cli remedy.
+ * - On any other harness with no sign-in stored in Kiro Crew: hidden. The tab
+ *   is about the account signed in to Kiro Crew, so a reading of kiro-cli's
+ *   login, which sessions may still run on, is not shown there. A `KIRO_API_KEY`
+ *   the built-in engine signs in with counts as stored (`crewStored`): its
+ *   reading is the key's account.
+ * - A lapsed Kiro Crew sign-in: shown when there is something to report, a
+ *   reading (an object, account-only included), `no-limit` or a failed usage
+ *   read (`failed`), each with its own notice.
  */
-export function creditsVisible({ showCredits, signInOffered, crewSignedIn, kiroCliActive, usage }: {
+export function creditsVisible({ showCredits, signInOffered, crewStored, crewSignedIn, kiroCliHarness, usage }: {
   showCredits: boolean
   signInOffered: boolean
+  crewStored: boolean
   crewSignedIn: boolean
-  kiroCliActive: boolean
+  kiroCliHarness: boolean
   usage: KiroAccountUsage
 }): boolean {
   if (!showCredits) return false
-  if (!signInOffered || crewSignedIn || kiroCliActive) return true
+  if (!signInOffered || crewSignedIn || kiroCliHarness || usage === 'config-unreadable') return true
+  if (!crewStored) return false
   if (typeof usage === 'object' && usage !== null) return true
-  return usage === 'no-limit' || usage === 'failed' || usage === 'config-unreadable'
+  return usage === 'no-limit' || usage === 'failed'
 }
 
 /**

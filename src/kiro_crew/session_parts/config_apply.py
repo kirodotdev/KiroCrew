@@ -127,9 +127,11 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
         compaction = self.__dict__.get("_compaction")
         if compaction is not None:
             compaction.idle.cancel_all()
-    if change.touched("watchdog", "agent.chat_turn_timeout_secs") or any(
-        path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")
-    ):
+    # Every config input ``_load_watchdog_settings`` reads: the windows, the
+    # ceiling that clamps them, the interactive policy and the crew overrides.
+    if change.touched(
+        "watchdog", "agent.chat_turn_timeout_secs", "agent.interactive_command_policy"
+    ) or any(path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")):
         await self._rebind_live_watchdogs(change.new)
 
 

@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reaches_a_channel,
         _readmit_caller,
         _refuse_non_internal,
+        _refuse_unattested,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -94,6 +95,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_is_bound_worker,
     )
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
+        _DISPATCH_GUIDANCE_FIELDS,
         _RELEASE_LOCKS,
         CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
@@ -103,6 +105,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _close_warning,
         _count_crew_mode_run,
         _count_recorded,
+        _dispatch_guidance,
         _ensure,
         _forward_remote_decide,
         _is_code_channel_worker,
@@ -253,6 +256,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         unit_for_session_key,
     )
     from kiro_crew.dashboard import (  # noqa: F401
+        ready_worker,
         session_control,
         session_control_replay,
         session_managers,
@@ -301,4 +305,5 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
         WORK_MAX_RETIRE_REASON_CHARS,
+        merge_deliverables,
     )

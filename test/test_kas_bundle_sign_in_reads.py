@@ -9,7 +9,7 @@ the result to every question, with that one read still audited.
 Real vault and kiro-cli stores in a temporary directory. Faked: the build, the
 config, kiro-cli's binary, and the relay's own sign-in check
 (``kas_route.kiro_cli_signed_out``), which reads the store through another reader
-this block does not cover.
+with its own audit id; ``test_identity_fingerprint_read_sharing.py`` counts that one.
 """
 
 from __future__ import annotations

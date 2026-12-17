@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import extras
 from kiro_crew.dashboard import memory_index_install as mii
 from kiro_crew.memory_index import store_index
+from kiro_crew.testing.synthetic_credentials import B64, synth
 
 
 def _cfg(mode: str = "on", backend: str = "local") -> Any:
@@ -206,7 +208,9 @@ def test_pip_installs_the_extras_pin_from_wheels_in_the_sandbox(monkeypatch) -> 
     )
     assert seen["mode"] == "standard"
     assert seen["env"] == {"PATH": "/usr/bin"}
-    assert "usearch>=2.26.6,<3" in seen["argv"]
+    # Only wheels pinned by sha256 in the memory-index hash lock are installed.
+    assert "--require-hashes" in seen["argv"] and "--no-deps" in seen["argv"]
+    assert str(extras.ACCELERATOR_LOCKS_DIR / "memory-index.txt") in seen["argv"]
     assert "--only-binary=:all:" in seen["argv"]
 
 
@@ -243,3 +247,131 @@ def test_a_harness_gateway_never_installs_into_the_test_interpreter(monkeypatch,
     assert harness_environment(tmp_path, tmp_path)[mii.SKIP_INSTALL_ENV] == "1"
     monkeypatch.setenv(mii.SKIP_INSTALL_ENV, "0")
     assert harness_environment(tmp_path, tmp_path)[mii.SKIP_INSTALL_ENV] == "0"
+
+
+#: One pip -q retry warning; pip prints one per attempt, then its verdict.
+_RETRY = (
+    "WARNING: Retrying (Retry(total={n}, connect=None, read=None, redirect=None, status=None))"
+    " after connection broken by '{cause}': /simple/usearch/\n"
+)
+_TIMED_OUT = (
+    "ConnectTimeoutError(<HTTPSConnection(host='pypi.org', port=443) at 0xffff934526c0>,"
+    " 'Connection to pypi.org timed out. (connect timeout=15)')"
+)
+_REFUSED = (
+    "NewConnectionError('<HTTPSConnection(host='pypi.org', port=443) at 0xffff934526c0>:"
+    " Failed to establish a new connection: [Errno 111] Connection refused')"
+)
+_NO_MATCH = (
+    "ERROR: Could not find a version that satisfies the requirement usearch==2.26.6"
+    " (from versions: none)\nERROR: No matching distribution found for usearch==2.26.6\n"
+)
+_NO_USEARCH = "pip found no usearch it could install (no network, or no wheel for this computer)"
+_NO_SPACE = (
+    "ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device"
+)
+_HASHES = (
+    "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE. If you have"
+    " updated the package versions, please update the hashes.\n"
+    "    usearch==2.26.6 from https://files.pythonhosted.org/packages/usearch-2.26.6.whl:\n"
+    f"        Expected sha256 {'0' * 64}\n             Got        {'1' * 64}\n"
+)
+_VALUE = synth(20, seed=3)
+
+
+def _retries(cause: str, count: int = 5) -> str:
+    """pip's retry warnings for *count* attempts, counting down as pip prints them."""
+    return "".join(_RETRY.format(n=n, cause=cause) for n in reversed(range(count)))
+
+
+def _failing_pip(monkeypatch: pytest.MonkeyPatch, stderr: str) -> None:
+    """The sandboxed pip run exits 1 with *stderr*."""
+    monkeypatch.setattr(mii, "is_bundled_interpreter", lambda: False)
+    monkeypatch.setattr(mii, "_ensure_pip_available", AsyncMock(return_value=(True, "")))
+    monkeypatch.setattr(mii, "wrap_argv_async", AsyncMock(side_effect=lambda a, **kw: (a, None)))
+    monkeypatch.setattr(mii, "cgroup_scope_argv", lambda argv: argv)
+    proc = MagicMock(returncode=1)
+    proc.communicate = AsyncMock(return_value=(b"", stderr.encode()))
+    monkeypatch.setattr(mii, "create_subprocess_limited", AsyncMock(return_value=proc))
+    monkeypatch.setattr(mii, "minimal_env", lambda: {"PATH": "/usr/bin"})
+
+
+def test_an_offline_install_logs_the_reason_written_for_it(monkeypatch, caplog) -> None:
+    # pip's five retries (about 1,400 bytes) fill the 500 characters of its stderr
+    # the reason is read from, so its verdict is past them.
+    stderr = _retries(_TIMED_OUT) + _NO_MATCH
+    assert len(stderr) > 1400
+    monkeypatch.delenv(mii.SKIP_INSTALL_ENV, raising=False)
+    _present(monkeypatch, False)
+    _failing_pip(monkeypatch, stderr)
+
+    with caplog.at_level("WARNING", logger=mii.logger.name):
+        asyncio.run(mii.ensure(_State(), _cfg("on")))
+
+    [record] = [r for r in caplog.records if r.name == mii.logger.name]
+    assert record.getMessage() == (
+        f"memory index: usearch did not install ({_NO_USEARCH}); recall reads every memory"
+    )
+
+
+@pytest.mark.parametrize(
+    ("stderr", "reason"),
+    [
+        pytest.param(_retries(_REFUSED) + _NO_MATCH, _NO_USEARCH, id="offline-refused"),
+        pytest.param(_NO_MATCH, _NO_USEARCH, id="no-wheel"),
+        pytest.param(_retries(_TIMED_OUT, 1) + _NO_MATCH, _NO_USEARCH, id="one-retry"),
+        pytest.param(
+            "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied\n"
+            "\n[notice] A new release of pip is available: 25.0.1 -> 26.3\n",
+            "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied",
+            id="read-only-interpreter",
+        ),
+        pytest.param(
+            f"{_NO_SPACE}\nWARNING: There was an error checking the latest version of pip.\n",
+            _NO_SPACE,
+            id="a-warning-after-the-error",
+        ),
+        pytest.param(_HASHES, _HASHES.splitlines()[0][:200], id="hash-mismatch"),
+        pytest.param(
+            f"ERROR: password:\n{_VALUE}\nWARNING: There was an error checking the latest version.\n",
+            "ERROR: password:",
+            id="a-line-after-the-error",
+        ),
+        pytest.param(
+            _retries(_TIMED_OUT, 1), _RETRY.format(n=0, cause=_TIMED_OUT)[:200], id="warnings-only"
+        ),
+        pytest.param("", "pip could not install usearch", id="no-output"),
+    ],
+)
+def test_the_reason_is_pips_verdict_not_its_warnings(monkeypatch, stderr, reason) -> None:
+    _failing_pip(monkeypatch, stderr)
+
+    assert asyncio.run(mii._pip_install()) == reason
+
+
+def test_the_verdict_is_still_redacted(monkeypatch) -> None:
+    secret = synth(20, seed=7279)
+    verdict = f"ERROR: HTTP error 401 while getting https://ci-bot:{secret}@pypi.corp.example/\n"
+    _failing_pip(monkeypatch, _retries(_TIMED_OUT) + verdict)
+
+    reason = asyncio.run(mii._pip_install())
+
+    assert reason.startswith("ERROR: HTTP error 401 while getting ")
+    assert secret not in reason and "[REDACTED: credential]" in reason
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_key_begun_on_a_warning_line_is_still_masked(monkeypatch, newline) -> None:
+    # The redaction reads the whole stderr before pip's warnings are set aside, so a
+    # key whose header is on a warning line is masked where its body goes on.
+    body = synth(64, B64, seed=198)
+    header = "WARNING: -----BEGIN " + "PRIVATE KEY-----"
+    stderr = f"{header}{newline}{body}{newline}"
+    _failing_pip(monkeypatch, stderr)
+
+    reason = asyncio.run(mii._pip_install())
+
+    assert body not in reason and reason == "[REDACTED: credential]"
+    # The second pass, in _redact_pip_stderr, leaves main's mask as it is.
+    masked = mii._redact_pip_stderr(stderr.encode()).splitlines(keepends=True)
+    assert mii._pip_verdict(stderr.encode()) == "".join(masked[1:])

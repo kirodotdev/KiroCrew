@@ -1692,10 +1692,25 @@ class TestStopConfirm:
     async def test_idle_outcome_dismisses_ephemeral(
         self, stop_orch: MagicMock, _mock_aiohttp: AsyncMock, audit: Any
     ) -> None:
+        stop_orch.sessions.is_busy = MagicMock(return_value=False)
         stop_orch.sessions.stop_turn = AsyncMock(return_value="idle")
         payload = _payload(response_url="https://hooks.slack.com/z")
         await ix._handle_stop_confirm(payload, "C1", "m1", "U1")
         assert _mock_aiohttp.post.await_args.kwargs["json"]["text"] == "Nothing running."
+        assert _stops(audit) == [("m1", "idle")]
+
+    @pytest.mark.asyncio
+    async def test_idle_outcome_on_a_still_held_session_reads_as_stopped(
+        self, stop_orch: MagicMock, _mock_aiohttp: AsyncMock, audit: Any
+    ) -> None:
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop ``stop_turn`` recorded ends it before the prompt goes out."""
+        stop_orch.sessions.is_busy = MagicMock(return_value=True)
+        stop_orch.sessions.stop_turn = AsyncMock(return_value="idle")
+        payload = _payload(response_url="https://hooks.slack.com/z")
+        await ix._handle_stop_confirm(payload, "C1", "m1", "U1")
+        assert _mock_aiohttp.post.await_args.kwargs["json"]["text"] == "⏹ Execution stopped."
+        stop_orch.sessions.is_busy.assert_any_call("m1")
         assert _stops(audit) == [("m1", "idle")]
 
     @pytest.mark.asyncio

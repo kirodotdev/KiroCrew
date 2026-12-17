@@ -148,10 +148,10 @@ class SpritesClient:
     # -- WebSockets ----------------------------------------------------------------
     async def _ws(self, path: str, params: list[tuple[str, str]]) -> tuple[Any, Any]:
         # On the https URL, so a NO_PROXY "host:443" entry matches as it does for _request.
-        proxy = await asyncio.to_thread(resolve_proxy, self._url(path))
         session = aiohttp.ClientSession()
         url = _ws_base(self.base_url) + path + ("?" + urlencode(params) if params else "")
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, self._url(path))
             ws = await session.ws_connect(
                 url, headers=self._headers(), max_msg_size=_WS_MAX_MSG, heartbeat=15.0, proxy=proxy
             )

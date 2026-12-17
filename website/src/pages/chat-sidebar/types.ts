@@ -33,6 +33,9 @@ export interface Slot {
   lineage_pending?: boolean
   /** A Crew Mode root (`crew_mode.stamp_rows`): the Crew Mode chip matches it. */
   crew_mode_root?: boolean
+  /** Who opened the session (the gateway's `SlotOrigin`): `"cron"` on a scheduled
+   *  job's tab and on a chat a job opened, which the Scheduled jobs chip matches. */
+  origin?: string
   /** On a session a Crew Mode root dispatched: the root's key. Such rows are left
    *  out of the list before it is built (`crewModeView`). */
   crew_root?: string
@@ -226,7 +229,7 @@ export interface AgentInfo {
   display_name?: string
 }
 
-export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'crew'
+export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'cron' | 'crew'
 
 /**
  * Which session lane the list renders. One persisted preference, three values.

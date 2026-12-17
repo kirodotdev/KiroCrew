@@ -877,7 +877,10 @@ class TestHeartbeatHooks:
         from kiro_crew.hooks import TOOL_DENY
         from kiro_crew.slack.gateway import _build_heartbeat_hooks
 
-        hb = _build_heartbeat_hooks(self._user_hooks())
+        # The owner turned the row on; the heartbeat manager keeps it on.
+        hb = _build_heartbeat_hooks(
+            self._user_hooks(denied_commands_enabled_ids=["local-destructive-rm-rf-root"])
+        )
         assert (
             hb.on_tool_call(
                 "Running: rm -rf /", tool_kind="execute", is_shell=True, command="rm -rf /"

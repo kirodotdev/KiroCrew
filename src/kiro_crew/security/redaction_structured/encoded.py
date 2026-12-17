@@ -1,7 +1,7 @@
 """Detector E: an encoded run whose decoded text holds a credential another row reads.
 
-Two encodings are read: base64 and percent-encoding (``%67%68%70%5F...``, the form
-a URL query carries). The text is written one byte per character (Latin-1, every
+Three encodings are read: base64, hex (``6768705f...``, two digits a byte, either case)
+and percent-encoding (``%67%68%70%5F...``, the form a URL query carries). The text is written one byte per character (Latin-1, every
 other character as ``?``), mapped through a byte table that blanks each byte outside
 the encoding's alphabet, and split at the blanks with ``bytes.split``, so the scan
 runs at C speed and only a run long enough to decode costs a Python step; for
@@ -74,10 +74,34 @@ _BLANK = 0x20
 
 _SPLIT = _split_table(_ALPHABET)
 _PERCENT_SPLIT = _split_table(_PERCENT_ALPHABET)
+_HEX_SPLIT = _split_table("0123456789abcdefABCDEF")
 #: Escapes a run needs before it is read as percent-encoded text: one is enough, since
 #: an encoded ``=`` alone hides a label's value (``aws_secret_access_key%3D...``).
 _PERCENT_MIN_ESCAPES = 1
 _HEX = frozenset("0123456789abcdefABCDEF")
+#: The production stream's discard mode for a hex-only overflow, with no padding.
+TAIL_HEXRUN = "hexrun"
+
+
+def overflow_tail(tail: str, text: str, start: int, end: int) -> str:
+    """Keep the encoding kind when the production stream arms an encoded-run drop."""
+    if tail == TAIL_ENCRUN:
+        head = text[start : min(end, start + 2 * _HEAD)]
+        # Hex digits also belong to base64. Keep the wider drop when its head is text.
+        if (
+            _hex_text_head(head)
+            and not _text_head(head)
+            and all(c in _HEX for c in text[start:end])
+        ):
+            return TAIL_HEXRUN
+    return tail
+
+
+def discard_hex(text: str) -> tuple[int, int, bool]:
+    """Drop only hex digits; the first other character, including ``=``, stays."""
+    end = len(text) - len(text.lstrip("0123456789abcdefABCDEF"))
+    return end, 0, end < len(text)
+
 
 Reader = Callable[[str, int], bool]
 
@@ -119,6 +143,22 @@ def _percent_decoded(run: str) -> str | None:
         raw.append(int(part[:2], 16))
         raw += part[2:].encode()
     return _text(raw)
+
+
+def _hex_decoded(run: str, limit: int | None = None) -> str | None:
+    """*run* decoded as hex (a last odd digit dropped), when it is text.
+
+    With *limit*, only its first *limit* characters, as :func:`_decoded` does."""
+    body = run if limit is None else run[:limit]
+    try:
+        return _text(bytes.fromhex(body[: len(body) - len(body) % 2]))
+    except ValueError:
+        return None
+
+
+def _hex_text_head(run: str) -> bool:
+    """Whether *run*'s head decodes as hex text: only then can its decode hold a credential."""
+    return _hex_decoded(run, 2 * _HEAD) is not None
 
 
 def _text_head(run: str) -> bool:
@@ -219,6 +259,21 @@ def detect_encoded(
         decoded = _decoded(run)
         if decoded is not None and holds_secret(decoded, depth + 1):
             hits.append(Hit(start, stop, row.id, row.tier, "encoded", "fixed_format"))
+    # Hex digits are base64 characters too, but a hex run reads as base64 noise: its own read.
+    for start, run in _runs(text, _HEX_SPLIT, row.min_length):
+        end = start + len(run)
+        if end == n and not final:
+            _hold(start, run, _hex_text_head, row, hits, opens)
+            continue
+        if not _hex_text_head(run):
+            continue
+        if budget <= 0:
+            hits.append(Hit(start, end, row.id, row.tier, "encoded", "fixed_format"))
+            continue
+        budget -= len(run)
+        decoded = _hex_decoded(run)
+        if decoded is not None and holds_secret(decoded, depth + 1):
+            hits.append(Hit(start, end, row.id, row.tier, "encoded", "fixed_format"))
     if "%" not in text:
         return hits, opens
     for start, run in _runs(text, _PERCENT_SPLIT, row.min_length):

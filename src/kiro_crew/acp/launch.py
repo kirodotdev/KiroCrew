@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import importlib
 import json
 import logging
 import os
@@ -47,17 +48,23 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
-from kiro_crew import acp_tool_gate, platform_compat
+from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
+from kiro_crew.constants import (
+    KIROCREW_SPAWN_INSTANCE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
 from kiro_crew.env import (
+    _node_version_key,
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
     mise_data_dir,
+    mise_data_dirs,
 )
 from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
 from kiro_crew.platform.interfaces import SpawnIdentity
@@ -209,28 +216,52 @@ def _mise_node_installs_dir() -> Path:
     return Path(mise_data_dir(str(Path.home()))) / "installs" / "node"
 
 
+def _mise_node_installs_dirs() -> tuple[Path, ...]:
+    """Every mise Node installs dir, :func:`_mise_node_installs_dir` first.
+
+    The others come from :func:`kiro_crew.env.mise_data_dirs`: on Windows without
+    ``MISE_DATA_DIR`` / ``XDG_DATA_HOME``, the folder mise used there before
+    ``%LOCALAPPDATA%\\mise``.
+    """
+    older = mise_data_dirs(str(Path.home()))[1:]
+    return (_mise_node_installs_dir(), *(Path(d) / "installs" / "node" for d in older))
+
+
 def _resolve_node_for_script(script_path: str) -> str | None:
     """Derive the correct node binary for a script installed under mise.
 
-    If *script_path* lives under mise's Node installs dir (see
-    :func:`_mise_node_installs_dir` — honours ``MISE_DATA_DIR`` /
-    ``XDG_DATA_HOME``), return the co-located ``bin/node``.  This avoids
-    reliance on shim resolution which requires mise global config and a
-    cooperative cwd.
+    If *script_path* lives under one of mise's Node installs dirs (see
+    :func:`_mise_node_installs_dirs` — honours ``MISE_DATA_DIR`` /
+    ``XDG_DATA_HOME``), return the co-located ``bin/node``, or on Windows the
+    version folder's own ``node.exe``.  This avoids reliance on shim
+    resolution which requires mise global config and a cooperative cwd.
+
+    On Windows a file there with a runnable suffix (a ``.cmd`` launcher, say;
+    see ``platform_compat.is_executable_file``) gets ``None``: node cannot run it.
 
     Resolves both $HOME and the script path to real paths to handle
     a home directory reached through a symlink (a home under a mounted volume).
     """
     resolved = Path(script_path).resolve()
-    mise_installs = _mise_node_installs_dir().resolve()
-    try:
-        rel = resolved.relative_to(mise_installs)
-        version_dir = mise_installs / rel.parts[0]
-        node_bin = version_dir / "bin" / "node"
-        if platform_compat.is_executable_file(node_bin):
-            return str(node_bin)
-    except (ValueError, IndexError):
-        pass
+    for installs in _mise_node_installs_dirs():
+        mise_installs = installs.resolve()
+        try:
+            version_dir = mise_installs / resolved.relative_to(mise_installs).parts[0]
+            break
+        except (ValueError, IndexError):
+            continue
+    else:
+        return None
+    if platform_compat.IS_WINDOWS:
+        if platform_compat.is_executable_file(resolved, platform_name="win32"):
+            return None
+        node_exe = version_dir / "node.exe"
+        if platform_compat.is_executable_file(node_exe, platform_name="win32"):
+            return str(node_exe)
+        return None
+    node_bin = version_dir / "bin" / "node"
+    if platform_compat.is_executable_file(node_bin):
+        return str(node_bin)
     return None
 
 
@@ -300,13 +331,15 @@ def _resolve_node_adapter_argv(
     bin_name: str,
     override_env: str,
     vendored_entry: Callable[[], str | None],
+    package_entry: Path,
 ) -> tuple[list[str] | None, str]:
     """Find a Node stdio adapter's entry and the PATH searched for it.
 
     ONE ladder for every adapter published as an npm package -- claude-agent-acp,
     codex-acp and pi-acp today -- so an operator debugging one is debugging all of
-    them, and a harness added later is one call with three arguments rather than a
-    fourth copy. The first item is argv suitable for subprocess use
+    them, and a harness added later is one call with four arguments rather than a
+    fourth copy. *package_entry* is the adapter's entry script inside its package
+    (``<package>/dist/index.js``). The first item is argv suitable for subprocess use
     (``["node", "script.js"]`` or ``["/path/to/binary"]``), or ``None`` when nothing
     was found; the second is the PATH searched at the last rung. Node is resolved
     explicitly rather than left to a ``#!/usr/bin/env node`` shebang, which fails
@@ -323,8 +356,15 @@ def _resolve_node_adapter_argv(
          required, and no ESM import crash after the spawn. A copy that is
          skipped is logged, so the fall-through to a global copy is never silent.
       3. ``mise which <bin_name>`` (respects all mise config).
-      4. Direct glob under mise installs (fallback if mise exec fails).
+      4. Direct glob under mise installs (fallback if mise exec fails), the
+         highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
+
+    On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
+    adapter (:func:`_npm_windows_shim_target`) is never returned: the argv is the
+    script it launches under the ``node.exe`` beside it, as the shim itself would
+    pick, else under the ``node`` Crew finds on PATH. With no node, the candidate is
+    skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -353,9 +393,16 @@ def _resolve_node_adapter_argv(
 
     # Fallback: search mise installs directory directly (handles case where
     # `mise which` fails due to missing global config in daemon context).
-    mise_installs = _mise_node_installs_dir()
-    if mise_installs.is_dir():
-        for bin_path in sorted(mise_installs.glob("*/bin/" + bin_name), reverse=True):
+    # Highest numbered version first (``env._node_version_key``), an alias
+    # folder such as ``lts-iron`` below every numbered one; one per installs dir.
+    for mise_installs in _mise_node_installs_dirs():
+        if not mise_installs.is_dir():
+            continue
+        for bin_path in sorted(
+            mise_installs.glob("*/bin/" + bin_name),
+            key=lambda p: _node_version_key(p.parent.parent.name),
+            reverse=True,
+        ):
             if bin_path.is_file():
                 candidates.append(str(bin_path))
                 break
@@ -368,6 +415,17 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
+        shim_target = (
+            _npm_windows_shim_target(script, bin_name, package_entry)
+            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
+            else None
+        )
+        if shim_target:
+            beside = Path(script).parent / "node.exe"
+            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
+            if shim_node:
+                return [shim_node, str(Path(shim_target).resolve())], search_path
+            continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
         if node:
@@ -1409,6 +1467,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     scratch_hop = (
         host._to_thread_guarding_sandbox if request.guard_scratch_hops else asyncio.to_thread
     )
+    respawn = _child_stop()._is_a_respawn(host)
     if host._shared_scratch is None and host._scratch_dir is not None:
         # A respawn: the directory the previous process exposed IS this
         # session's tree -- the children it spawned mounted it, and the work it
@@ -1439,6 +1498,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         host._shared_scratch = await scratch_hop(
             tools.agent_scratch.shared_scratch_window, host._shared_scratch
         )
+    await _child_stop()._drop_a_refused_shared_scratch(
+        host, request, respawn, scratch_hop, tools.logger
+    )
     if host._shared_scratch is not None:
         scratch_window = (*scratch_window, str(host._shared_scratch))
     scratch_window = (*scratch_window, *request.extra_private_dirs)
@@ -1688,9 +1750,38 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         await host._discard_bound_workspace()
         host._discard_sandbox_cleanup()
         raise
+    token = env.get(KIROCREW_SPAWN_INSTANCE_ENV, "")
+    await _child_stop()._stop_a_child_that_mounted_a_refused_tree(
+        host, request, process, respawn, scratch_hop, tools.logger, token
+    )
     # The live-agent confinement check trusts a namespace launcher only from this
     # record: the launcher stays in the host namespaces by design, so its command
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)
+
+
+#: The child-stop names ``launch_child_stop`` owns, served by NAME through the mirror
+#: (:mod:`kiro_crew._facade_mirror`); ``test/test_launch_child_stop_mirror.py`` pins it.
+_CHILD_STOP_OWNER = "kiro_crew.acp.launch_child_stop"
+_NAMES = ("_drop_a_refused_shared_scratch", "_leave_a_refused_scratch_cwd", "_stop_child")
+_EXPORTS = dict.fromkeys((*_NAMES, "_stop_a_child_that_mounted_a_refused_tree"), _CHILD_STOP_OWNER)
+
+
+def _child_stop() -> ModuleType:
+    """The child-stop owner, from :data:`sys.modules` on each use."""
+    return importlib.import_module(_CHILD_STOP_OWNER)
+
+
+_child_stop()
+_MIRROR = _facade_mirror.install(
+    sys.modules[__name__],
+    (_CHILD_STOP_OWNER,),
+    excluded=(),
+    forwards=_EXPORTS,
+    forward_reads="import_module",
+    surface=frozenset(globals()),
+)
+sys.modules[__name__].__class__ = _facade_mirror.MirroredModule

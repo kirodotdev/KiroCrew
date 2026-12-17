@@ -13,7 +13,7 @@ leaves the process. These tests close it by driving that live path and reading
 what an exporter actually received.
 
 Two tiers, because the OTLP exporter is an optional extra
-(``pip install "kirocrew[otlp]"``) that a default dev environment does not have
+(``pip install -e ".[otlp]"``) that a default dev environment does not have
 (CI's backend test lanes install it):
 
 * **Tier 1 — serialization (always runs).** The live build's own JSONL exporter
@@ -450,7 +450,7 @@ def _otlp_available():
 
 requires_otlp = pytest.mark.skipif(
     not _otlp_available(),
-    reason='OTLP wire tier needs the optional extra: pip install "kirocrew[otlp]"',
+    reason='OTLP wire tier needs the optional extra: pip install -e ".[otlp]"',
 )
 
 

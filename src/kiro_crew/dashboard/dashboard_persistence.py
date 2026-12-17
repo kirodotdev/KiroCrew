@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.dashboard import slot_window_release
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slot_registry import SlotRegistry, TakeoverBasis
 
 AtomicWriter = Callable[..., None]
@@ -129,8 +130,12 @@ class DashboardPersistenceCoordinator:
 
     def flush_slot_now(
         self, owner: Any, slot: Any, takeover_basis: TakeoverBasis | None = None
-    ) -> None:
+    ) -> bool:
         """Write one dirty slot and clear only the generation that was saved.
+
+        Returns True only when the window is on disk or this writer owed nothing;
+        False when the write raised, was refused, or was put off (a guarded save in
+        flight, a close in progress), so the window is not yet durable here.
 
         ``takeover_basis`` is the slot key's open takeover watch, opened and
         closed by the caller around this call (``_flush_dirty_slots`` opens it
@@ -145,7 +150,7 @@ class DashboardPersistenceCoordinator:
         # history write.  Do not let this unpinned periodic writer make that
         # provisional value durable while the guarded writer is still waiting.
         if getattr(slot, "_metadata_persist_inflight", 0):
-            return
+            return False
         # Nor while the slot's NAME is being retracted. A fenced slot is still
         # the occupant of its name until the pop, so this 5-second pass still
         # visits it, and this write carries no ``expected_slot_name`` -- so the
@@ -156,14 +161,14 @@ class DashboardPersistenceCoordinator:
         # pass writes it if the close is abandoned, and a close that completes
         # persists the window itself through its own archival save.
         if getattr(slot, "is_closing", False):
-            return
+            return False
         if not owner.conversation_log:
-            return
+            return True
         # A queued user prompt is persisted by the metadata line, not by a row,
         # so an enqueue does not make the transcript dirty. Save on either
         # signal: ``_dirty`` for the window, queue drift for the queue.
         if not slot._dirty and not getattr(slot, "queue_persist_pending", False):
-            return
+            return True
         # A message-less slot has no window to write, but it can still owe a
         # metadata edit: a newborn from ``session_create`` has a birth line, and
         # a sidebar color, title or similar edit made before its first message
@@ -198,7 +203,7 @@ class DashboardPersistenceCoordinator:
             # metadata rebuild -- it does not request the ``rows_only`` deferral
             # that keeps another holder's folder, title and tag.
             if force:
-                save_slot_to_history(
+                saved = save_slot_to_history(
                     owner,
                     slot,
                     expected_slot_name=slot.key,
@@ -207,15 +212,18 @@ class DashboardPersistenceCoordinator:
                     takeover_basis=takeover_basis,
                 )
             else:
-                save_slot_to_history(
+                saved = save_slot_to_history(
                     owner, slot, expected_slot_name=slot.key, takeover_basis=takeover_basis
                 )
         except Exception:
             # A failed write remains owed to the next periodic pass.
             self._logger_provider().warning("Flush failed for slot %s", slot.key, exc_info=True)
-        else:
-            if slot._dirty_gen == generation:
-                slot._dirty = False
+            return False
+        if slot._dirty_gen == generation:
+            slot._dirty = False
+        # A refused save wrote nothing; a caller that needs the window on disk
+        # re-marks the slot and tries again.
+        return saved is not False
 
     def _flush_dirty_slots(self, owner: Any) -> None:
         """Persist dirty transcripts, open tabs, then context snapshots."""
@@ -425,6 +433,7 @@ class DashboardPersistenceCoordinator:
         """The body of :meth:`_persist_open_slots`, with its lock already held."""
         try:
             path = self._config_dir_provider() / "open_slots.json"
+            ready = unlisted_ready_workers(owner)
             # Incognito, temporary, and future non-persistent modes must never
             # be resurrected by a later gateway process.
             keys = [
@@ -436,6 +445,8 @@ class DashboardPersistenceCoordinator:
                 # resurrect a half-hydrated slot. Its constructor adds it on the
                 # normal flush once construction ends.
                 and name not in getattr(owner, "_slots_under_construction", ())
+                # An untaken ready worker is no tab yet: a restart does not reopen it.
+                and name not in ready
             ]
             # A transient read failure during restore must not let the next
             # live-slot snapshot erase the unread key permanently. The restore
@@ -556,7 +567,13 @@ class DashboardPersistenceCoordinator:
         slot_key: str,
         payload: dict,
     ) -> None:
-        """Broadcast one context reading and record its durable snapshot."""
+        """Broadcast one context reading and record its durable snapshot.
+
+        The snapshot carries ``at``, the wall-clock time this reading was first
+        recorded. An unchanged reading keeps its first ``at``: context grows with every
+        request, so a repeat measures no new one. The context cap reads it as the end
+        of the chat's last turn once the session that took the reading is gone.
+        """
         owner.broadcast_ws("context_usage", payload)
         slot = owner.get_slot(slot_key)
         if slot is None:
@@ -582,8 +599,13 @@ class DashboardPersistenceCoordinator:
             snapshot["window_tokens"] = window
             snapshot["used_tokens"] = payload.get("used_tokens", 0)
         with owner._context_snapshots_lock:
-            if owner._context_snapshots.get(slot_key) == snapshot:
+            previous = owner._context_snapshots.get(slot_key)
+            if (
+                isinstance(previous, dict)
+                and {key: value for key, value in previous.items() if key != "at"} == snapshot
+            ):
                 return
+            snapshot["at"] = self._wall_time_provider()
             owner._context_snapshots[slot_key] = snapshot
             owner._context_snapshots_dirty = True
 
@@ -597,16 +619,29 @@ class DashboardPersistenceCoordinator:
         and the next call retries. Latching an empty map here would let the
         next flush replace the file with only the live readings and destroy
         every other tab's saved reading. Content that was read but does not
-        parse (truncated or non-object JSON) holds nothing recoverable, so it
-        is treated as empty and latched, and the next write repairs the file.
+        parse (undecodable bytes, truncated or non-object JSON) holds nothing
+        recoverable, so it is treated as empty and latched, and the next write
+        repairs the file.
         """
         with owner._context_snapshots_lock:
             if owner._context_snapshots_loaded:
                 return True
         try:
-            text = (self._config_dir_provider() / "context_snapshots.json").read_text()
+            text = (self._config_dir_provider() / "context_snapshots.json").read_text(
+                encoding="utf-8"
+            )
         except FileNotFoundError:
             text = None
+        except UnicodeDecodeError:
+            # Read, but not text: damage, like content that does not parse, so it
+            # is merged as empty below and the next write repairs the file. Caught
+            # by name because it is a ``ValueError`` the OSError clause cannot see,
+            # and a raise here ends the periodic flush loop.
+            self._logger_provider().debug(
+                "context_snapshots.json is not valid text; starting empty",
+                exc_info=True,
+            )
+            text = "{}"
         except OSError:
             self._logger_provider().debug(
                 "context_snapshots.json unreadable; not latching, will retry",

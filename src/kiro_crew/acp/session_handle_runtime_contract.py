@@ -338,6 +338,7 @@ class AcpRuntimeProtocol(Protocol):
         method: str,
         params: dict[str, Any],
         on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+        on_answered: "Callable[[], None] | None" = None,
     ) -> "asyncio.Future[dict[str, Any]]": ...
 
     def forget_request(self, future: "asyncio.Future[dict[str, Any]]") -> None: ...

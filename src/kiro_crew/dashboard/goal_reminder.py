@@ -262,7 +262,9 @@ def finished_tasks(slot_key: str, cadence: str) -> list[dict[str, str]]:
     Read through the Crew board's own reader
     (:func:`~kiro_crew.dashboard.handlers.work_ledger_board.closed_items`, the
     slot's ledger key), newest last, each ``{title, state, summary}`` and
-    scrubbed like every string the crewmate wrote. A thread that owns no ledger
+    scrubbed like every string the crewmate wrote. Every task of the window is
+    returned, so :func:`_finished_lines` can give the real count when it lists
+    only the newest :data:`_MAX_FINISHED_TASKS`. A thread that owns no ledger
     has finished nothing here. Blocking file IO.
     """
     from kiro_crew.dashboard.handlers import work_ledger_board
@@ -284,11 +286,19 @@ def finished_tasks(slot_key: str, cadence: str) -> list[dict[str, str]]:
             )
         )
     done.sort(key=lambda pair: pair[0])
-    return [task for _closed, task in done][-_MAX_FINISHED_TASKS:]
+    return [task for _closed, task in done]
 
 
 def _finished_lines(tasks: list[dict[str, str]]) -> str:
     lines = []
+    if len(tasks) > _MAX_FINISHED_TASKS:
+        # The report rules ask for real counts, so a shortened list carries the
+        # period's own total rather than reading as the whole period.
+        lines.append(
+            f"(You closed {len(tasks)} tasks in this period; the newest "
+            f"{_MAX_FINISHED_TASKS} are listed.)"
+        )
+        tasks = tasks[-_MAX_FINISHED_TASKS:]
     for task in tasks:
         line = f"- [{task['state']}] {task['title']}"
         if task["summary"]:
@@ -882,7 +892,9 @@ async def fire(state: Any, job: Any) -> str:
         )
     # No tab opened this turn, so only the configured language is known; it
     # replaces the preamble's language sentence (mate_welcome.with_language).
-    language = await asyncio.to_thread(hidden_turn_language)
+    language = await asyncio.to_thread(
+        hidden_turn_language, "", getattr(slot, "reply_language", "")
+    )
     if gateway_stopping():
         return STOPPING_SKIP
     again, skip = _idle_thread(state, slot_key, member)

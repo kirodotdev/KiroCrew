@@ -259,6 +259,22 @@ class TestJsonObjectBodyGuard:
             assert (await resp.json())["code"] == "body_not_object"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("tags", ['["ok", "\\ud800"]', '{"k": "\\ud800"}', '"\\ud800"'])
+    async def test_update_item_lone_surrogate_in_tags_is_400(self, store, tags):
+        # The raw body carries the escape, which json.loads turns into a lone
+        # surrogate that SQLite cannot bind as UTF-8.
+        item_id = store.add_item("a", "body", "note")
+        async with _client(_guard_app(store)) as client:
+            resp = await client.patch(
+                f"/api/knowledge/items/{item_id}",
+                data='{"tags": ' + tags + "}",
+                headers={"Content-Type": "application/json"},
+            )
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "text_not_encodable"
+        assert store.get_item(item_id)["tags"] == "[]"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("payload", _NON_OBJECT_BODIES)
     async def test_add_source_non_object_body_is_400(self, store, payload):
         async with _client(_guard_app(store)) as client:

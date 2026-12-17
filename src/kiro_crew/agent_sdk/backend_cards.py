@@ -654,10 +654,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "Invisible when right, a memory leak when wrong, which is a defect"
     ),
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": (
-        "whether a reused workflow worker or a consolidation pass starts its fresh "
-        "conversation on the live process or by kill and respawn. Both give the same "
-        "empty conversation, so a reader choosing a harness loses nothing; a wrong "
-        "membership leaves an old session resident, which is a defect"
+        "whether a reused workflow worker, a consolidation pass or a knowledge pool "
+        "worker starts its fresh conversation on the live process or by kill and "
+        "respawn. Both give the same empty conversation, so a reader choosing a harness "
+        "loses nothing; a wrong membership leaves an old session resident, which is a "
+        "defect"
     ),
     "ACP_BACKENDS_MEMBER_TOOL_LIMITS": (
         "whether a saved member spec's per-tool tool switch-off is honoured. A "
@@ -864,6 +865,15 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "liveness windows later, and neither cuts a call that reports progress; a wrong "
         "membership cuts a quiet MCP call at the built-in bound or recovers a lost call "
         "late, which is a defect, not a feature the reader would choose a harness by"
+    ),
+    "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": (
+        "whether a brokered spawn_sub_agents reply's relayed mark is held until the "
+        "harness reports that call with the same reply, which needs a stubbed "
+        "kirocrew-core. Both states deliver every child's result: a member skips the "
+        "completion turn of a reply it confirmed, a non-member plays it. A wrong "
+        "membership holds a mark that no report confirms, so its completions arrive "
+        "when the turn ends, which is a defect, not a feature the reader would choose "
+        "a harness by"
     ),
     "ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS": (
         "whether an advertised <model>[<effort>] id is applied as two writes. The "

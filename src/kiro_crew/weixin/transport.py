@@ -89,6 +89,9 @@ KNOWN_USERS_CAP = 512
 #: about the real iLink id length, so it never drops or truncates a message.
 MAX_RETAINED_USER_ID_LEN = 256
 
+#: Wait after iLink answers with its frequency limit (``RATE_LIMIT_ERRCODE``).
+_RATE_LIMIT_BACKOFF_SECS = 30
+
 # iLink renders Markdown natively; DM-only; no threads. ``files_inbound=True``
 # because inbound image/voice/file items are downloaded from the WeChat CDN and
 # AES-128-ECB decrypted (weixin/media.py) then handed to the shared attachment
@@ -502,7 +505,7 @@ class WeixinTransport(MessagingTransport):
                     await asyncio.sleep(600)
                     continue
                 if errcode == RATE_LIMIT_ERRCODE:
-                    await asyncio.sleep(30)  # iLink frequency limit — back off
+                    await asyncio.sleep(_RATE_LIMIT_BACKOFF_SECS)
                     continue
                 if errcode is not None:
                     # Unknown protocol error: still back off. Without this an

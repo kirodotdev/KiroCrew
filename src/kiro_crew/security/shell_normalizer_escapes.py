@@ -11,7 +11,10 @@ here.
 
 from __future__ import annotations
 
+import functools
 import re
+import unicodedata
+from collections.abc import Callable
 
 _PRINTF_ESCAPES = (("\\n", " "), ("\\t", " "), ("\\r", " "), ("\\v", " "), ("\\f", " "))
 
@@ -148,6 +151,35 @@ _ANSI_C_LITERAL_ESCAPES = {"\\": "\\", "'": "'", '"': '"', "?": "?"}
 _ANSI_C_SPACE_ESCAPES = frozenset("abefnrtvE")
 
 
+def _join_utf8_byte_runs(parts: "list[tuple[str, bool]]") -> str:
+    """Join decoded pieces; a run of byte escapes (``\\xHH``, octal) >= 0x80 reads as UTF-8.
+
+    bash passes each such escape as ONE BYTE and the program reads the run as UTF-8,
+    so ``$'\\xe2\\x84\\xaa'`` is the one character U+212A, not three Latin-1 ones. A run
+    that is not valid UTF-8 keeps one character per byte, as before.
+    """
+    out: list[str] = []
+    run = bytearray()
+    for text, is_byte in parts:
+        if is_byte:
+            run.append(ord(text))
+            continue
+        if run:
+            out.append(_utf8_or_latin1(run))
+            run.clear()
+        out.append(text)
+    if run:
+        out.append(_utf8_or_latin1(run))
+    return "".join(out)
+
+
+def _utf8_or_latin1(raw: "bytearray") -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
 def _decode_ansi_c_body(body: str) -> str:
     """Resolve the escapes inside one ``$'…'`` body, in a SINGLE left-to-right pass.
 
@@ -163,22 +195,22 @@ def _decode_ansi_c_body(body: str) -> str:
     ``\\UHHHHHHHH``) and the inert guard, so a NUL or lone surrogate stays encoded.
     An unrecognised escape keeps both characters, as bash does.
     """
-    out: list[str] = []
+    out: list[tuple[str, bool]] = []
     i = 0
     n = len(body)
     while i < n:
         ch = body[i]
         if ch != "\\" or i + 1 >= n:
-            out.append(ch)
+            out.append((ch, False))
             i += 1
             continue
         nxt = body[i + 1]
         if nxt in _ANSI_C_LITERAL_ESCAPES:
-            out.append(_ANSI_C_LITERAL_ESCAPES[nxt])
+            out.append((_ANSI_C_LITERAL_ESCAPES[nxt], False))
             i += 2
             continue
         if nxt in _ANSI_C_SPACE_ESCAPES:
-            out.append(" ")
+            out.append((" ", False))
             i += 2
             continue
         if nxt == "c" and i + 2 < n and body[i + 2].isascii():
@@ -204,8 +236,8 @@ def _decode_ansi_c_body(body: str) -> str:
             if code == 0:
                 # ``\c@`` is a NUL, and bash TRUNCATES the word there -- see the
                 # numeric branch below for the measurement.
-                return "".join(out)
-            out.append(" ")
+                return _join_utf8_byte_runs(out)
+            out.append((" ", False))
             i += 3
             continue
         match = _ANSI_C_NUMERIC_ESCAPE_RE.match(body, i)
@@ -223,11 +255,181 @@ def _decode_ansi_c_body(body: str) -> str:
             # is what the measurements above exist to avoid.
             numeric_code = _numeric_escape_code(match)
             if numeric_code == 0:
-                return "".join(out)
-            out.append(_numeric_escape_char(match))
+                return _join_utf8_byte_runs(out)
+            char = _numeric_escape_char(match)
+            # A hex or octal escape >= 0x80 is one byte of a possibly multi-byte character.
+            is_byte = 0x80 <= ord(char[0]) <= 0xFF and not match.group(2) and not match.group(3)
+            out.append((char, is_byte and len(char) == 1))
             i = match.end()
             continue
         # Unrecognised: bash keeps the backslash and the character.
-        out.append(body[i : i + 2])
+        out.append((body[i : i + 2], False))
         i += 2
-    return "".join(out)
+    return _join_utf8_byte_runs(out)
+
+
+# ---------------------------------------------------------------------------
+# Escape-decoded readings of a command, taken on the text AS SUBMITTED.
+#
+# The self-protection floors match lowercased ASCII text. A language that reads escapes
+# inside a string literal (Python source, ``printf``, ``echo -e``, ``$'...'``) can spell
+# any character with a numeric or named escape, and lowercasing rewrites ``\\N{...}`` and
+# ``\\U0000006b`` into other escapes, so the decode runs before it. A floor judges the text
+# as written and then each reading, so a reading can only add refusals.
+# ---------------------------------------------------------------------------
+
+#: Rounds of decoding. A backslash run of any length is read in one round, so a round
+#: is not a level of nesting; it is one more escape whose OUTPUT is another escape.
+_MAX_ROUNDS = 4
+_HEX = frozenset("0123456789abcdefABCDEF")
+_OCTAL = frozenset("01234567")
+#: Characters that set the quoting or the command structure of a shell line. An escape
+#: that decodes to one stays as written, so a reading keeps the quoting of the line as
+#: submitted. A shell that does decode it there (``$'...'``, ``printf`` piped to a shell)
+#: is read by the tokenizer and the payload checks.
+_STRUCTURAL = frozenset("'\"`;&|$()<>\n")
+#: A decoded backslash is kept only before an escape body, where it starts the escape
+#: the next round reads (``\\x5cx69``) and quotes nothing the shell would split on.
+_ESCAPE_BODY_START = frozenset("xuUN") | _OCTAL
+
+
+def _digits(text: str, start: int, allowed: "frozenset[str]", most: int) -> str:
+    end = start
+    while end < len(text) and end - start < most and text[end] in allowed:
+        end += 1
+    return text[start:end]
+
+
+def _named(text: str, start: int) -> "tuple[str, int] | None":
+    """``(character, end)`` for ``{NAME}`` at *start*, else None."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    close = text.find("}", start, start + 100)
+    if close < 0:
+        return None
+    try:
+        character = unicodedata.lookup(text[start + 1 : close])
+    except KeyError:
+        return None
+    return (character, close + 1) if len(character) == 1 else None
+
+
+def _read_escape(text: str, at: int) -> "tuple[int, int | None] | None":
+    """``(end, code point or byte)`` of the escape that starts at ``text[at]``.
+
+    ``None`` when the text is not a numeric or named escape. Widths are exact, as
+    Python reads them: ``\\xHH``, ``\\uHHHH``, ``\\UHHHHHHHH``, one to three octal digits.
+    A code below 0x100 from ``\\x`` or octal is a BYTE, which the caller may join
+    with its neighbours as UTF-8.
+    """
+    kind = text[at + 1] if at + 1 < len(text) else ""
+    body = at + 2
+    if kind == "x":
+        digits = _digits(text, body, _HEX, 2)
+        return (body + 2, int(digits, 16)) if len(digits) == 2 else None
+    if kind in ("u", "U"):
+        width = 4 if kind == "u" else 8
+        digits = _digits(text, body, _HEX, width)
+        if len(digits) != width:
+            return None
+        code = int(digits, 16)
+        return (body + width, code) if code <= 0x10FFFF else None
+    if kind == "N":
+        named = _named(text, body)
+        return (named[1], ord(named[0])) if named else None
+    if kind in _OCTAL:
+        digits = _digits(text, at + 1, _OCTAL, 3)
+        return at + 1 + len(digits), int(digits, 8) & 0xFF
+    return None
+
+
+def _kept_as_written(code: int, text: str, end: int) -> bool:
+    """True when the escape ending at *end* stays as written: NUL, lone surrogate, ``_STRUCTURAL``."""
+    if code == 0 or 0xD800 <= code <= 0xDFFF:
+        return True
+    if code == 0x5C:
+        return end >= len(text) or text[end] not in _ESCAPE_BODY_START
+    return code < 0x80 and chr(code) in _STRUCTURAL
+
+
+def _one_round(text: str) -> "tuple[str, bool]":
+    """*text* with every numeric or named escape read, and whether any was.
+
+    An escape that decodes to a quote, a separator or another ``_STRUCTURAL`` character
+    stays as written, so a reading never changes how the shell splits the line.
+
+    A run of backslashes before an escape body is read as that escape whatever its
+    length: each level of string nesting doubles the backslashes, so ``\\\\x69`` is
+    the ``\\x69`` of a string two levels down. Matching the run's length to a level
+    would make the depth a payload picks decide whether it is read.
+    """
+    out: list[str] = []
+    pending = bytearray()  # a run of \x / octal bytes >= 0x80, read together as UTF-8
+    decoded = False
+
+    def flush() -> None:
+        if pending:
+            try:
+                out.append(bytes(pending).decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append(bytes(pending).decode("latin-1"))
+            pending.clear()
+
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "\\":
+            flush()
+            out.append(text[i])
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and text[run_end] == "\\":
+            run_end += 1
+        end, code = _read_escape(text, run_end - 1) or (run_end, None)
+        if code is None or _kept_as_written(code, text, end):
+            flush()
+            out.append(text[i:run_end])
+            i = run_end
+            continue
+        decoded = True
+        if code >= 0x80 and text[run_end] in "01234567x":
+            pending.append(code)
+        else:
+            flush()
+            out.append(chr(code))
+        i = end
+    flush()
+    return "".join(out), decoded
+
+
+def escape_views(text: str) -> "list[str]":
+    """The readings of *text* after each round of escape decoding that changed it.
+
+    Empty when the text holds no escape that decodes, which is nearly every command.
+    A second round reads what the first produced (``\\x5cx69`` is a backslash, then
+    ``\\x69``), up to ``_MAX_ROUNDS``.
+    """
+    views: list[str] = []
+    current = text
+    while "\\" in current and len(views) < _MAX_ROUNDS:
+        current, decoded = _one_round(current)
+        if not decoded:
+            break
+        views.append(current)
+    return views
+
+
+def reads_escapes(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* (``text_lower, *, raw_text``) judged on the text as written, then on each reading."""
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+        if predicate(text_lower, raw_text=raw_text):
+            return True
+        for view in escape_views(text_lower if raw_text is None else raw_text):
+            if predicate(view.lower(), raw_text=view):
+                return True
+        return False
+
+    return wrapper

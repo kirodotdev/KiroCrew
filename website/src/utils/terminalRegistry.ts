@@ -3,6 +3,7 @@ import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { shellBaseName } from './fenceShell'
 import type { Osc52CopyHandle } from '../lib/terminalOsc52'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * sessionId → shell-ready WebSocket. Each terminal tab owns one entry.
@@ -769,6 +770,15 @@ function connect(sessionId: string, c: Conn) {
           }
           registerTerminalWs(sessionId, ws)
         }
+        if (m && m.type === 'size' && typeof m.cols === 'number' && typeof m.rows === 'number'
+          && !c.term.element?.offsetParent) {
+          // The replay that follows was drawn for the PTY's size. A tab that is
+          // still opening or hidden cannot fit, so it would parse the replay at
+          // its current size (80x24 on a fresh page); the later fit then matches
+          // the PTY, no SIGWINCH reaches the shell, and nothing redraws the
+          // reflowed screen.
+          c.term.resize(m.cols, m.rows)
+        }
         if (m && m.type === 'replayed') {
           // The server marks the replay boundary independently of shell readiness.
           // xterm runs this callback once preceding output is parsed, so copies
@@ -923,3 +933,14 @@ export function disposeTerminalConnection(sessionId: string): void {
   }
   if (listeners) for (const listener of listeners) listener.onFailure?.()
 }
+
+/** Test seam: the terminal off, with no connection, socket, ready waiter or held input,
+ *  as at load. A connection is released as a tab close releases it; a waiter is dropped,
+ *  not failed, so no callback of an earlier test runs in this one. */
+export function __resetTerminalRegistryForTests(): void {
+  readyListeners.clear()
+  for (const sessionId of [...conns.keys(), ...earlyInput.keys()]) disposeTerminalConnection(sessionId)
+  registry.clear()
+  _enabled = false
+}
+registerModuleStateReset(__resetTerminalRegistryForTests)

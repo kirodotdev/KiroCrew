@@ -231,6 +231,9 @@ class LayoutSidecar:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._model: _Model | None = None
+        #: The files (:meth:`_file_id`) :meth:`find_damage` last found sound and damaged.
+        self._sound: tuple[int, int] | None = None
+        self._damaged: tuple[int, int] | None = None
 
     def _connect(self) -> sqlite3.Connection:
         # ``mode=rw``: only a build creates the file, never a read or a placement.
@@ -266,6 +269,8 @@ class LayoutSidecar:
     def meta(self) -> dict | None:
         """The file's meta row, or None when it is missing, corrupt or stale."""
         if not self.path.exists():
+            return None
+        if self._damaged is not None and self._file_id() == self._damaged:
             return None
         try:
             with self._lock:
@@ -391,11 +396,48 @@ class LayoutSidecar:
             return True
         return not hold_drift and self.drift() > gl.REBUILD_DRIFT
 
+    def _file_id(self) -> tuple[int, int] | None:
+        """The file's device and inode: kept by the pass's writes, new after an adoption."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def find_damage(self, again: bool = False) -> bool:
+        """True when SQLite's own check (``PRAGMA integrity_check``) finds this file
+        damaged, which then reads as unusable (:meth:`meta`) until :meth:`adopt`
+        replaces it. Each file is checked once, or *again*; one with no usable meta
+        never. A check that cannot answer (a busy lock, an I/O error) finds nothing.
+        Not under this file's lock, like :meth:`_with_store`: only the pass calls it."""
+        ident = self._file_id()
+        if ident is None or (ident == self._sound and not again) or self.meta() is None:
+            return False
+        try:
+            db = self._connect()
+            try:
+                verdict = db.execute("PRAGMA integrity_check(1)").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.DatabaseError as exc:
+            # A damaged page can stop the check itself (SQLite's CORRUPT and NOTADB
+            # codes); a subclass (a busy lock, an I/O error) says nothing of the pages.
+            if type(exc) is not sqlite3.DatabaseError:
+                return False
+            verdict = str(exc)
+        if verdict == "ok":
+            self._sound = ident
+            return False
+        self._damaged = ident
+        return True
+
     def adopt(self, built: Path) -> None:
         """Replace the served file with the finished build at *built*."""
         with self._lock:
             replace_with_retry(built, self.path)
             self._model = None
+            # A new file: checked by its own first pass (find_damage).
+            self._sound = self._damaged = None
 
     # --- reads ----------------------------------------------------------
 

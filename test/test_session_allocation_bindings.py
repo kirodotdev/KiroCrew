@@ -50,6 +50,7 @@ _HOMES: dict[str, str] = {
     "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
     "joined_start": "kiro_crew.session_allocation_parts.joined_start",
+    "scratch_ownership": "kiro_crew.session_allocation_parts.scratch_ownership",
 }
 
 #: Member -> (kind, coroutine, signature digest, owner). Frozen at the split: the kind,
@@ -58,6 +59,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "398c8297cf1c", "facade"),
     "_allocation_reservations": ("property", False, "32c2221e31f8", "facade"),
     "_append_companion_runtime_rows": ("function", False, "d30b1c0d706e", "companions"),
+    "_apply_codex_task_model": ("function", True, "bd881e093a5b", "facade"),
     "_closing": ("property", False, "a6632a57e602", "facade"),
     "_continuable_fallback": ("property", False, "bc1a086eaf85", "facade"),
     "_continuable_keys": ("property", False, "67a56d539800", "facade"),
@@ -80,7 +82,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_parent_aws_profile": ("function", False, "410e4e9178a1", "companions"),
     "_parent_runtime_kwargs": ("function", False, "f408fa261a2b", "companions"),
     "_reacquire_and_validate": ("function", True, "a7bd750ed9a6", "get_or_create"),
-    "_record_scratch_tree": ("function", True, "d224f00b6cd2", "get_or_create"),
+    "_record_scratch_tree": ("function", True, "6ec3574746fd", "scratch_ownership"),
     "_refuse_if_ending": ("function", False, "4fa619d0b3bc", "facade"),
     "_release_reacquired": ("function", False, "a6707a152144", "get_or_create"),
     "_remember_capability_failure": ("function", False, "6efcfdf79280", "get_or_create"),
@@ -408,6 +410,7 @@ _REFUSALS = (
     "SessionClosingError",
     "SessionEndingError",
     "SpeculativeResumeRefused",
+    "TaskSessionModelError",
 )
 
 

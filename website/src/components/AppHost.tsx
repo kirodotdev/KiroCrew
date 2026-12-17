@@ -16,10 +16,12 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, RefreshCw, PowerOff, AlertTriangle, Package, Bot } from 'lucide-react'
 import { AppApiProvider, type AppUpdate } from '../app-sdk'
 import { KeepAliveContext, type KeepAliveControl } from '../app-sdk/keepAlive'
+import { ChatLinkClaimContext } from '../app-sdk/chatLinkClaims'
 import { useReloadHeldFor } from './keptAppReloadHold'
 import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
+import { appStartupRefusal } from './appStartupRefusal'
 import { appBundleReplacedSinceImport, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
 import ErrorNotice from './ErrorNotice'
@@ -29,6 +31,10 @@ import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
 import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
+import { guideAppRootProps } from '../guide/appTargets'
+
+/** The guide root around an app's routed page adds no box: see `guide/appTargets.ts`. */
+const GUIDE_ROOT_STYLE = { display: 'contents' } as const
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -285,22 +291,6 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
 const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
 const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
 
-/**
- * Whether the gateway refuses `bundlePath` because the app's files no longer match
- * its startup approval (`routes_static.handle_app_ui_file`). Read once after an
- * import fails; any other answer, or no answer, keeps the import's own error.
- */
-async function refusedByStartupApproval(bundlePath: string): Promise<boolean> {
-  try {
-    const res = await fetch(bundlePath)
-    if (res.status !== 409) return false
-    const body: unknown = await res.json()
-    return (body as { code?: unknown } | null)?.code === 'app_startup_approval_required'
-  } catch {
-    return false
-  }
-}
-
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -415,7 +405,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
         // A rejected import() carries no status or body, so the gateway's refusal
         // of an app whose files changed since its startup approval (a 409 with a
         // remedy) would reach the person as a bare import error.
-        const approvalRefused = await refusedByStartupApproval(bundlePath)
+        const approvalRefused = (await appStartupRefusal(bundlePath)) !== null
         // Return a module with a default export that shows the error
         return {
           default: () => (
@@ -475,6 +465,9 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
     window.dispatchEvent(new CustomEvent('mc:notify', { detail: { message, ...opts } }))
   }, [])
 
+  // A side-panel tab (`entry` override) is not the page a guide opens.
+  const guideRoot = !entryOverride
+
   return (
     <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure} onCrash={onCrash}>
       <AppApiProvider
@@ -523,7 +516,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
               window reloads, and stays with a way to retry when a page's
               unsaved-changes prompt cancels that reload. */}
           {bundleReplaced || replacedWhileHeld ? <ReplacedBundleNotice /> : (
-            <KeepAliveContext.Provider value={keepAlive ?? null}><LazyApp /></KeepAliveContext.Provider>
+            <KeepAliveContext.Provider value={keepAlive ?? null}>
+              {/* Only the routed page on screen may claim a card's chat links:
+                  a side-panel tab, a startup module and a desktop window mount
+                  an `entry` override, and a kept page is hidden while inactive. */}
+              <ChatLinkClaimContext.Provider value={guideRoot && active}>
+                {/* The guide's root for the routed page (`guide/appTargets.ts`).
+                    `display: contents` draws no box of its own, so the app's own
+                    elements lay out exactly as they would without it. */}
+                {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+              </ChatLinkClaimContext.Provider>
+            </KeepAliveContext.Provider>
           )}
         </Suspense>
       </AppApiProvider>

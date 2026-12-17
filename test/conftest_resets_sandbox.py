@@ -7,7 +7,9 @@ never collected.
 
 from __future__ import annotations
 
+import contextlib
 import sys
+from collections.abc import Iterator
 
 from conftest_guards import per_test_guard
 
@@ -31,3 +33,75 @@ def _forget_sandbox_exec_failure():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _pin_scope_oom_policy_answer():
+    """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
+
+    The answer is process state the gateway fills once. Left unanswered (None), the
+    next ``cgroup_scope_argv`` starts a thread that runs a real ``systemd-run``; left
+    at another test's True, a later test's argv would carry a property it did not ask
+    for. A test of the probe sets the value it needs with ``monkeypatch``.
+    """
+    import kiro_crew.sandbox as sb
+
+    def pin():
+        sb._SCOPE_OOM_POLICY_OK = False
+        sb._SCOPE_OOM_POLICY_PROBED_AT = None
+
+    pin()
+    try:
+        yield
+    finally:
+        pin()
+
+
+@contextlib.contextmanager
+def no_host_tmux_socket_dir() -> Iterator[None]:
+    """Plan sandboxes as if the tmux socket directory could not be made, while it is held.
+
+    The live plan host and ``sandbox_exec_argv`` make ``/tmp/kirocrew-<uid>`` on every
+    namespace and Seatbelt spawn, so a test or a collection probe that builds a launcher
+    or a Seatbelt argv would make it on the real host. It starts and ends with the
+    process not yet warned about the directory.
+    """
+    try:
+        import kiro_crew.sandbox_tmux as sandbox_tmux
+    except ImportError:  # prove.py runs the suite against the base, which has no helper
+        yield
+        return
+    real = sandbox_tmux._tmux_socket_dir
+    sandbox_tmux._tmux_socket_dir = lambda uid, base="/tmp": ""
+    sandbox_tmux._tmux_socket_dir_warned = False
+    try:
+        yield
+    finally:
+        sandbox_tmux._tmux_socket_dir = real
+        sandbox_tmux._tmux_socket_dir_warned = False
+
+
+@per_test_guard
+def _hide_host_session_bus_from_plans():
+    """Plan every test's sandbox as if this host had no session bus or user manager.
+
+    The live plan host lists the real ``/run/user/<uid>`` endpoints it finds, and the
+    tests that replay a plan's mounts against a model of the filesystem move each
+    target aside, so a developer's real session bus socket would be renamed. The gh
+    keyring hand-off would read the developer's real keyring the same way, and the
+    tmux socket directory would be made on the host (``no_host_tmux_socket_dir``). A
+    test of any of them calls the function it imported directly.
+    """
+    import kiro_crew.gh_keyring_handoff as gh_keyring_handoff
+    import kiro_crew.sandbox_argv as sandbox_argv
+
+    real_endpoints = sandbox_argv._session_service_endpoints
+    real_keyring = gh_keyring_handoff._keyring_token
+    sandbox_argv._session_service_endpoints = lambda uid, environ: ((), ())
+    gh_keyring_handoff._keyring_token = lambda host, environ: ""
+    try:
+        with no_host_tmux_socket_dir():
+            yield
+    finally:
+        sandbox_argv._session_service_endpoints = real_endpoints
+        gh_keyring_handoff._keyring_token = real_keyring

@@ -54,6 +54,10 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
         "a session made for this one request and removed when it returns: it is born "
         "with no hold and nothing restores one into it"
     ),
+    ("dashboard/crew_api_bot_wake.py", "_run_turn"): (
+        "a session made for this one wake and removed when its turn ends: it is born "
+        "with no hold and nothing restores one into it"
+    ),
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): (
         f"sub-agent result synthesis: {_AUTOMATIC}"
     ),
@@ -75,6 +79,14 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"
+    ),
+    ("dashboard/handlers/kas_workflows.py", "_send_reconnect"): (
+        "a Kiro Workflows reconnect, which turn admission answers itself without "
+        "sending the model a prompt; the hold waits for this turn's cycle end"
+    ),
+    ("dashboard/handlers/kas_workflows.py", "observe_turn_starter"): (
+        "the turn that reads a finished run's result from the turn Kiro Agent started "
+        f"on the chat, with no prompt of its own: {_AUTOMATIC}"
     ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): (
         "re-enters the turn already running with the expanded prompt; that turn's "

@@ -321,7 +321,11 @@ async def _post(url: str, body: bytes, signed: SignedCall) -> _Reply:
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                url, data=body, headers=headers, allow_redirects=False, proxy=resolve_proxy(url)
+                url,
+                data=body,
+                headers=headers,
+                allow_redirects=False,
+                proxy=resolve_proxy(url),
             ) as resp:
                 declared = resp.content_length
                 if declared is not None and declared > MAX_RESPONSE_BYTES:

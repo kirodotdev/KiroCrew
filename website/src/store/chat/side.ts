@@ -9,6 +9,7 @@ import type { SideSnapshot } from '../../types'
 import { mergeIntoDraft } from '../../utils/chatDrafts'
 import type { ChatState, SideMessage, SideQueueEntry, SideSendStatus, SideStandingNotice, SideState } from './state'
 import { isUnsafeKey, safeKey } from './wire'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const MAX_RETIRED_QUEUE_IDS = 50
 const MAX_SUBMITTED_STEER_TEXT = 50
@@ -195,6 +196,18 @@ const queueEditBroadcasts = new Map<string, Map<string, number>>()
 type PendingQueueEdit = { content: string; handedBack: boolean }
 const pendingQueueEdits = new Map<string, Map<string, PendingQueueEdit>>()
 const liveQueueEditDrafts = new Map<string, Map<string, string>>()
+/** Test seam: no steer, queue card, cancel or queue edit recorded, as at load. */
+function __resetSideRecordsForTests(): void {
+  sideSteerSubmittedText.clear()
+  sideQueueCardsDroppedByClose.clear()
+  sideQueueCardsDroppedByResync.clear()
+  sideQueueCancelsWaiting.clear()
+  sideQueueCardsDroppedByResyncThenClosed.clear()
+  queueEditBroadcasts.clear()
+  pendingQueueEdits.clear()
+  liveQueueEditDrafts.clear()
+}
+registerModuleStateReset(__resetSideRecordsForTests)
 
 /** Keep an open side queue editor's local text available until that editor exits. */
 export function setSideQueueEditDraft(slot: string, queueId: string, content: string | undefined): void {

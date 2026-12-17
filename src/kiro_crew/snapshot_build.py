@@ -23,9 +23,11 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -38,11 +40,13 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
+    APP_DATA,
     COMPONENTS,
     NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    app_data_trees,
     is_named_workspace_tree,
     name_crons_for_archive,
     safe_tree_root,
@@ -102,11 +106,29 @@ def _configured_named_workspace_trees(mc: Path) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
-    """The trees component *comp* stages from the data home *mc*."""
+def _staged_trees(
+    mc: Path, comp: str, *, left_out: list[tuple[str, bool]] | None = None
+) -> tuple[str, ...]:
+    """The trees component *comp* stages from the data home *mc*.
+
+    *left_out* collects the app data folders kept out (:func:`app_data_trees`).
+    """
     if comp == NAMED_WORKSPACES:
         return _configured_named_workspace_trees(mc)
+    if comp == APP_DATA:
+        return app_data_trees(mc, left_out=left_out)
     return COMPONENTS[comp].trees
+
+
+def _report_app_data_left_out(left_out: list[tuple[str, bool]]) -> None:
+    """One line per app data folder this bundle does not carry, in `_report_skip`'s voice."""
+    for tree, judged in dict.fromkeys(left_out):
+        why = (
+            "Kiro Crew hides files in it from its agents"
+            if judged
+            else "could not read which of its files Kiro Crew hides from its agents"
+        )
+        print(f"⚠️  Not carrying {_terminal_safe(tree)}: {why}. Copy that folder by hand.")
 
 
 def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
@@ -362,8 +384,10 @@ def _build_snapshot(
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging
         # primitive refuses a destination that already exists in a tree it created.
         wanted_trees: list[tuple[str, str]] = []
+        # Said here and nowhere else: the size estimate lists the same trees silently.
+        app_data_left_out: list[tuple[str, bool]] = []
         for comp in selected:
-            for tree in _staged_trees(mc, comp):
+            for tree in _staged_trees(mc, comp, left_out=app_data_left_out):
                 # An unsafe root FAILS the snapshot rather than being skipped: a manifest
                 # declaring a component whose tree is missing is worse than no backup.
                 # safe_tree_root returns None only for an unsafe or unresolvable root, not
@@ -371,7 +395,7 @@ def _build_snapshot(
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
-                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
                     if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
@@ -385,6 +409,7 @@ def _build_snapshot(
                         f"(it is usually a symlink) and re-run."
                     )
                 wanted_trees.append((comp, tree))
+        _report_app_data_left_out(app_data_left_out)
         covered = {t for _, t in wanted_trees}
         staged_trees = [
             (comp, tree)
@@ -498,19 +523,26 @@ def _build_snapshot(
         # spent and no unrestorable file lands where `--keep` and restore look.
         _refuse_oversized_tree(stage, max_bytes=max_archive_bytes)
 
-        # Tarball — write to temp file and rename atomically to avoid corrupt partials
-        out.mkdir(parents=True, exist_ok=True)
+        # Tarball — write to temp file and rename atomically to avoid corrupt partials.
+        # The bundle carries credentials, so a folder made here is owner-only and the
+        # temp is created 0600 before its first byte: a chmod after the write would not
+        # revoke a descriptor another account opened during it. The temp is opened
+        # exclusively outside the try, so a clash never unlinks a temp this run did not make.
+        mkdirs_owner_only(out)
         outfile = out / f"{name}.tar.gz"
         tmp_tar = outfile.with_suffix(".tar.gz.tmp")
+        raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
-            with tarfile.open(str(tmp_tar), "w:gz") as tar:
+            with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
                 tar.add(str(stage), arcname=arcname, filter=_data_filter)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
-            # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
-            # would swallow OSError), so a failure publishes nothing. A same-directory
-            # rename keeps the Windows owner-only ACE.
+            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
+            # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
+            # restrict_to_owner fails loud (chmod_safe would swallow OSError), so a
+            # failure publishes nothing. A same-directory rename keeps the Windows
+            # owner-only ACE. It retries the Windows sharing violation a scanner holding
+            # the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            tmp_tar.rename(outfile)
+            replace_with_retry(tmp_tar, outfile)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise

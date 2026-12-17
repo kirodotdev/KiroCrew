@@ -19,6 +19,7 @@ import urllib.parse
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from e2e.crew_api_contract_spec import (
@@ -33,6 +34,7 @@ from e2e.crew_api_contract_spec import (
     Case,
     Operation,
     Reply,
+    multipart_body,
 )
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -117,6 +119,33 @@ class Gateway:
             "GET /api/token/local",
         )
         return str(json.loads(minted.body)["token"])
+
+    @property
+    def owner_credential(self) -> str:
+        """The owner's bearer credential, for a client that brings its own HTTP stack."""
+        return self._owner
+
+    @property
+    def home(self) -> Path:
+        """The gateway's data home: its own throwaway ``KIROCREW_HOME``."""
+        return Path(self._handle.home)
+
+    def owner_as_dashboard(self, method: str, target: str, payload: Any = None) -> Reply:
+        """A call as the owner's dashboard page makes it: the session in the session cookie.
+
+        ``/api/*`` routes read no ``Authorization`` header, so a read compared across
+        an ``/api/*`` route and a Crew API route goes through the cookie on this side.
+        A *payload* is sent as the JSON body.
+        """
+        headers = {"Cookie": f"mc_token_{self._handle.port}={self._owner}", "Origin": self.origin}
+        if payload is None:
+            return self._http(method, target, headers=headers)
+        headers["Content-Type"] = "application/json"
+        return self._http(method, target, headers=headers, body=json.dumps(payload).encode())
+
+    def owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
+        """A Crew API call as the owner, with the owner's session as its bearer token."""
+        return self._owner_call(method, target, payload)
 
     def _owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
         headers = {"Authorization": f"Bearer {self._owner}"}
@@ -407,6 +436,23 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def owner_file(self) -> str:
+        """The id of a text file the owner uploaded."""
+        content_type, body = multipart_body(
+            {"purpose": "user_data", "file": ("notes.txt", b"contract notes", "text/plain")}
+        )
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/files",
+                headers={"Authorization": f"Bearer {self._owner}", "Content-Type": content_type},
+                body=body,
+            ),
+            201,
+            "POST /v1/files",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(
@@ -415,6 +461,44 @@ class Gateway:
             "POST /v1/responses",
         )
         return str(json.loads(ran.body)["conversation"]["id"])
+
+    def _dashboard(self, method: str, target: str, payload: Any) -> Any:
+        """A JSON call as the owner's dashboard page makes it, with the session cookie."""
+        headers = {
+            "Cookie": f"mc_token_{self._handle.port}={self._owner}",
+            "Origin": self.origin,
+            "Content-Type": JSON,
+        }
+        reply = self._must(
+            self._http(method, target, headers=headers, body=json.dumps(payload).encode()),
+            200,
+            f"{method} {target}",
+        )
+        return json.loads(reply.body)
+
+    @functools.cached_property
+    def chat_with_a_turn(self) -> str:
+        """The ``chat_`` id of a dashboard chat the owner ran one finished turn in."""
+        listed = self._chat_ids()
+        key = self._dashboard("POST", "/api/chat/slots", {"agent": "default"})["key"]
+        self._dashboard("POST", "/api/chat?ws=1", {"slot": key, "message": "hello"})
+
+        def finished() -> bool:
+            read = self._must(
+                self.owner_as_dashboard("GET", f"/api/chat/slots/{key}"), 200, "the chat's rows"
+            )
+            body = json.loads(read.body)
+            return not body["running"] and any(
+                row.get("role") == "assistant" for row in body["messages"]
+            )
+
+        wait_until(finished, describe=self.diagnostics)
+        (chat,) = self._chat_ids() - listed
+        return chat
+
+    def _chat_ids(self) -> set[str]:
+        read = self._must(self._owner_call("GET", "/v1/crew/chats"), 200, "GET /v1/crew/chats")
+        return {str(row["id"]) for row in json.loads(read.body)["data"]}
 
     def approval_state(self, approval_id: str) -> str:
         read = self._must(
@@ -527,6 +611,53 @@ class Gateway:
         assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
         return str(bots[0])
 
+    @functools.cached_property
+    def owner_bot(self) -> tuple[str, str]:
+        """``(slug, name)`` of the first row of the owner's roster, for the goal routes."""
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/bots"), 200, "GET /v1/crew/owner/bots"
+        )
+        rows = json.loads(listed.body)["members"]
+        assert rows, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(rows[0]["slug"]), str(rows[0]["name"])
+
+    def bot_goal_record(self) -> dict[str, Any]:
+        """The owner's Bot's goal record, with at least one goal and one key result."""
+        slug, name = self.owner_bot
+        base = f"/v1/crew/owner/bots/{urllib.parse.quote(slug, safe='')}/goals"
+        member = urllib.parse.urlencode({"member": name})
+        record = json.loads(
+            self._must(self._owner_call("GET", f"{base}?{member}"), 200, f"GET {base}").body
+        )
+        if not record["goals"]:
+            self._must(
+                self._owner_call("PUT", f"{base}/long-term", {"member": name, "long_term": "Ship"}),
+                200,
+                f"PUT {base}/long-term",
+            )
+        if not record["key_results"]:
+            items = [{"text": "Endpoints live", "target": "31", "current": "1"}]
+            self._must(
+                self._owner_call("PUT", f"{base}/key-results", {"member": name, "items": items}),
+                200,
+                f"PUT {base}/key-results",
+            )
+        return json.loads(
+            self._must(self._owner_call("GET", f"{base}?{member}"), 200, f"GET {base}").body
+        )
+
+    def removed_bot_item(self, kind: str) -> str:
+        """The id of a goal (*kind* ``items``) or key result (``key-results``) just removed."""
+        slug, name = self.owner_bot
+        record = self.bot_goal_record()
+        item = (record["goals"] if kind == "items" else record["key_results"])[0]["id"]
+        target = (
+            f"/v1/crew/owner/bots/{urllib.parse.quote(slug, safe='')}/goals/{kind}/{item}?"
+            + urllib.parse.urlencode({"member": name})
+        )
+        self._must(self._owner_call("DELETE", target), 200, f"DELETE {target}")
+        return str(item)
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
@@ -545,7 +676,9 @@ class Gateway:
         if credential is not None:
             headers["Authorization"] = f"Bearer {credential}"
         body = None
-        if case.json is not NO_BODY:
+        if case.multipart is not None:
+            headers["Content-Type"], body = multipart_body(case.multipart)
+        elif case.json is not NO_BODY:
             payload = case.json(self) if callable(case.json) else case.json
             body = json.dumps(payload).encode()
             headers["Content-Type"] = JSON

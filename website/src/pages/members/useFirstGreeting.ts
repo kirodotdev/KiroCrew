@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { store } from '../../store'
 import { selectSlotRunEpoch, startServerTurn } from '../../store/chatSlice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Thread slot keys this tab has already asked to greet. Module-level so a
  *  return to a crewmate (another member in between, a remount) does not ask
@@ -15,6 +16,7 @@ const requested = new Set<string>()
 export function resetFirstGreetingRequests(): void {
   requested.clear()
 }
+registerModuleStateReset(resetFirstGreetingRequests)
 
 /**
  * Ask the gateway for a crewmate's first greeting once its pinned thread is open.

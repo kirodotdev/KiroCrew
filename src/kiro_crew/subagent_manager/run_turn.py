@@ -64,13 +64,13 @@ if TYPE_CHECKING:
         SubagentInfo,
         _context_groups_of,
         _redact,
-        _refused_spawn_pin,
         _resolved_model_of,
         _RunCreditAccounting,
         _selection_kind,
         _spawning_agents,
         _validate_agent,
         _vet_spawn_governance,
+        acp_error_is_throttle,
         acp_error_is_transient,
         advance_fallback_after_activity,
         advance_fallback_candidate,
@@ -162,6 +162,7 @@ async def _run_inner_impl(
         EVENT_SUBAGENT_LIST,
     )
     from kiro_crew.recovery.ladder import InfraError
+    from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit as _park
     from kiro_crew.taskq.dependency import classify_exception
 
     # The per-scope dependency coordinator (None without a durable queue):
@@ -228,7 +229,7 @@ async def _run_inner_impl(
             else execution.template_id
         ),
     )
-    agent = info.agent or execution.template_id
+    agent = _session.start_agent(info)
     kind = _selection_kind(info)
     if info.crew or execution.member_id or (not info.agent and agent):
         policy_agent = info.crew or (execution.selection_name if kind == "member" else agent)
@@ -388,7 +389,7 @@ async def _run_inner_impl(
         use_session_sharing=use_session_sharing,
     )
 
-    _session.capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await _session.session_started(self, info, session_key, agent, client, is_cc=is_cc)
 
     # Both arms above land here with a live session, so this is the one place
     # that can say what its MCP servers reported — before the run spends its
@@ -409,18 +410,7 @@ async def _run_inner_impl(
             "may be locked by a live process or its files corrupt; "
             "re-spawn with a fresh task carrying a summary."
         )
-    # Fail CLOSED on a spawn whose own model pin the session withheld: the
-    # backend default would answer in its place, and the parent would read
-    # that answer as the named model's.
-    refused_pin = _refused_spawn_pin(info, client)
-    if refused_pin:
-        info.error_code = "model_unavailable"
-        raise RuntimeError(
-            f"model_unavailable: model {_redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
-        )
+    _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
     # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
     named_agent = bool(info.agent and is_registered_agent_name(info.agent))
@@ -554,11 +544,12 @@ async def _run_inner_impl(
         is_finished_child_call as _child_call_finished,
     )
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
-    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
 
     _pending_tool_ids: dict[str, PostToolIdentity] = {}
+    _pending_tool_inputs: dict[str, dict | None] = {}  # its PostToolUse tool_input
     # The card rows a call's ``tool_call_update`` renames.
     _card_titles = CardToolTitles(client)
     # The subagent's OWN spec hooks, when its OWN backend never receives them:
@@ -600,7 +591,7 @@ async def _run_inner_impl(
     # attribution of the caller (the spawning app's profile keeps
     # constraining the child's ongoing tool calls). Bound to a name because
     # test_hooks' extraction scan recognises the assignment shape.
-    def _consult_gate(event: LLMEvent) -> object:
+    def _consult_gate(event: LLMEvent, **deny_waivers: frozenset[str]) -> object:
         verdict = self._manager._ctx_builder.hooks.on_tool_call(
             event.title,
             session_key=session_key,
@@ -611,6 +602,7 @@ async def _run_inner_impl(
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
+            **deny_waivers,  # a YOLO pass's keys (``tool_permission._deny_rule_pass``)
         )
         return verdict
 
@@ -739,7 +731,8 @@ async def _run_inner_impl(
 
         Parity with the main path's retry ladder (chat_runner B1/B2):
         - Pre-token (no text streamed yet): re-send the SAME prompt on the
-          same live session, up to TRANSIENT_RETRIES with exp backoff.
+          same live session, up to TRANSIENT_RETRIES with exp backoff, each
+          time after dropping the failed copy (``discard_unanswered_prompt``).
         - Post-token (partial already streamed): send a CONTINUE prompt so
           the preserved partial is finished, not duplicated.
         Non-transient errors and exhausted budgets propagate unchanged
@@ -767,10 +760,20 @@ async def _run_inner_impl(
         # capacity or throttle error after it moves to the next fallback).
         # TRANSIENT_RETRIES applies only while zero activity was observed
         # (replaying the bare prompt is side-effect-free by definition).
+        # A continue a throttle or capacity error ends, with no fallback taking it, is
+        # not that ONE attempt either: after a wait on the scope a continue goes out again
+        # (below), TRANSIENT_RETRIES times for one refused before any event of it, as the
+        # dashboard re-sends such a continue turn, and as many for one that streamed first.
         # PARITY NOTE: this ladder and chat_runner's are two copies with
         # intentionally identical semantics — a fix to either's activity
         # predicate or budget rules must be mirrored in the other.
         post_activity_attempts = 0
+        _continue_waits = [0, 0]  # continues sent again: [refused before any event, streamed]
+        # Logged where that rule ends the run, whose error names only the provider's refusal.
+        _rule_end = (
+            "Subagent %s: the post-activity continue rule ends the run (continues sent again "
+            "after a wait: %d refused before any event, %d after streaming): %s"
+        )
         # Throttle-exhaustion fallback chain (agent.fallback_model):
         # engaged only once the zero-activity budget above is spent, same
         # trigger as stream_and_collect's Case 2.75 and the dashboard's
@@ -797,7 +800,7 @@ async def _run_inner_impl(
         # Every replay of the original prompt goes out through this, so a fallback
         # swap below is stated in its [ACTIVE MODEL] line rather than the model the
         # prompt was built on. A continuation prompt carries no such line.
-        from kiro_crew.llm_helpers import ActiveModelLine
+        from kiro_crew.llm_helpers import ActiveModelLine, _discard_failed_prompt
         from kiro_crew.messaging.alternation_echo import drop_echo
         from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -805,6 +808,15 @@ async def _run_inner_impl(
         msg = full_message
         # Whether a native sub-agent of this session reported in: it may have acted.
         _child_activity = False
+
+        async def _counted(events: Any, seen: list[int]) -> Any:
+            # Counted ahead of ``drop_echo``, which holds a chunk that may be the
+            # placeholder and drops it when the stream raises.
+            async for _ev in events:
+                if not _ev.runtime_global:
+                    seen[0] += 1
+                yield _ev
+
         while True:
             usage.begin(client)
             # A new prompt starts with nothing in flight. A call the last
@@ -814,6 +826,7 @@ async def _run_inner_impl(
             _refused_call.clear()
             _person_rejected[0] = False
             _refusal_answered[0] = False
+            _prompt_events = [0]  # events this prompt's stream sent this session
             try:
                 if not use_session_sharing:
                     # Publish the live dedicated PID before every prompt,
@@ -861,9 +874,14 @@ async def _run_inner_impl(
                 _prompt_text_start = len(result_text)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
                 stream = drop_echo(
-                    client.stream(_prompt)
-                    if prompt_timeout is None
-                    else client.stream(_prompt, timeout=prompt_timeout)
+                    _counted(
+                        (
+                            client.stream(_prompt)
+                            if prompt_timeout is None
+                            else client.stream(_prompt, timeout=prompt_timeout)
+                        ),
+                        _prompt_events,
+                    )
                 )
                 async for _ev in stream:
                     if not _ev.runtime_global:
@@ -1033,7 +1051,8 @@ async def _run_inner_impl(
                 usage.settle()
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
-                    raise
+                    msg = await _park(self, info, exc, client, result_text or turns, full_message)
+                    continue
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1059,13 +1078,28 @@ async def _run_inner_impl(
                 # below (event, audit record), never the coordinator: this error's scope
                 # is the primary's, which the session has just left.
                 _swapped = _had_activity and post_activity_attempts >= 1
+                _rewait = False
                 if _swapped:
-                    if not await advance_fallback_after_activity(
+                    if await advance_fallback_after_activity(
                         client, _fb_state, exc, surface="subagent", log_suffix=f", id={info.id}"
                     ):
+                        post_activity_attempts = 0
+                        await _record_fallback_model()
+                    # A continue a throttle or capacity error ended, no fallback taking it: on the
+                    # primary it waits on the scope and goes out again, counted by its events.
+                    elif (
+                        msg == _TRANSIENT_CONTINUE_MSG
+                        and not _fb_state.walked
+                        and _continue_waits[_prompt_events[0] > 0] < TRANSIENT_RETRIES
+                        and (
+                            acp_error_is_throttle(exc)
+                            or getattr(exc, "model_unavailable", False) is True
+                        )
+                    ):
+                        _rewait = True
+                    else:
+                        logger.warning(_rule_end, info.id, *_continue_waits, exc)
                         raise
-                    post_activity_attempts = 0
-                    await _record_fallback_model()
                 # A failure an adapter recognises as a DEPENDENCY condition
                 # (provider throttle, 5xx, connection loss: taskq.dependency)
                 # is not retried here: the run reports it to the per-scope
@@ -1077,18 +1111,36 @@ async def _run_inner_impl(
                 # durable queue, and for a coordinator that cannot hold the
                 # run (``None``). A row another owner holds, a row that ended,
                 # or a store that cannot say stops the run (``False``).
-                _signal = classify_exception(exc) if _dep_coordinator and not _swapped else None
+                _signal = (
+                    classify_exception(exc)
+                    if _dep_coordinator and (_rewait or not _swapped)
+                    else None
+                )
                 if _signal is not None and not _signal.terminal:
                     _parked = await self._manager._yield_for_dependency(info, _signal)
                     if _parked is False:
                         raise
                     if _parked:
+                        if _rewait:
+                            _continue_waits[_prompt_events[0] > 0] += 1
+                            logger.info(
+                                "Subagent %s: sending a continue again after a throttle or capacity "
+                                "error (%d refused before any event, %d streamed; at most %d each)",
+                                info.id,
+                                *_continue_waits,
+                                TRANSIENT_RETRIES,
+                            )
                         if _had_activity:
                             post_activity_attempts += 1
                             msg = _TRANSIENT_CONTINUE_MSG
                         else:
+                            await _discard_failed_prompt(client, f"Subagent {info.id}")
                             msg = full_message
                         continue
+                if _rewait:
+                    # Nothing held the run, so the continue it already spent stands.
+                    logger.warning(_rule_end, info.id, *_continue_waits, exc)
+                    raise
                 if _had_activity:
                     post_activity_attempts += 1
                 elif attempts >= TRANSIENT_RETRIES:
@@ -1139,6 +1191,7 @@ async def _run_inner_impl(
                     except Exception:
                         logger.debug("SEL audit for fallback retry failed", exc_info=True)
                     await asyncio.sleep(_fb_delay)
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                     # Zero activity by construction on this arm — replay
                     # the original prompt, never a continuation.
                     msg = full_message
@@ -1170,6 +1223,8 @@ async def _run_inner_impl(
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
                 await asyncio.sleep(delay)
+                if not _had_activity:
+                    await _discard_failed_prompt(client, f"Subagent {info.id}")
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
 
     _complete_event: LLMEvent | None = None
@@ -1189,6 +1244,7 @@ async def _run_inner_impl(
     )
 
     _refused_text = ""  # what a refusal hop dropped, until a model answers after it
+    _served_read = False  # the first text chunk's read of the served model is done
 
     # The harness the run is on: opencode names a Crew tool only in its title.
     _harness = getattr(getattr(client, "client", None), "backend", None)
@@ -1305,15 +1361,20 @@ async def _run_inner_impl(
             await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
-            # backend answers the first turn — by the first text chunk that
-            # has happened, so refresh here. Runs once (guarded on a still-
-            # empty value) and stays cheap: covers every downstream exit
-            # path (normal, turn_limit, child-escalation, cancel) without
-            # threading the live client through each. Never overwrites a good
-            # spawn-time read with "".
-            if not info.resolved_model:
-                _live_model = _resolved_model_of(client)
-                if _live_model:
+            # backend answers the first turn, and a KAS start that went on
+            # before its pin was answered reads the engine default at spawn
+            # until the late answer lands (``kas_start_pin``). By the first
+            # text chunk the backend has answered, so the spawn-time read is
+            # checked once here, and again on each chunk while it is still
+            # unknown: covers every downstream exit path (normal,
+            # turn_limit, child-escalation, cancel) without threading the
+            # live client through each. An engine move is left to its own
+            # notice below: the session's field still names the pin after a
+            # turn-scoped hop. Never overwrites a good spawn-time read with "".
+            if not _served_read or not info.resolved_model:
+                _served_read = True
+                _live_model = "" if engine_served_model(client) else _resolved_model_of(client)
+                if _live_model and _live_model != info.resolved_model:
                     info.resolved_model = _live_model
                     # Persist the CC-path refinement so a restart after the
                     # first turn still recovers the served model. Off-loop
@@ -1375,6 +1436,7 @@ async def _run_inner_impl(
                 )
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
+            keep_post_tool_input(_pending_tool_inputs, event, permission_request=True)
             _ask = tool_permission.Ask(event, _wire, session_key)
             # A run that is being stopped bails every request as ``stopped``
             # before any grant or person is consulted: audited, and rejected
@@ -1401,6 +1463,9 @@ async def _run_inner_impl(
                 # backend may surface it ONLY as this request), so the
                 # final segment starts again after it.
                 _final_segment = ""
+                from kiro_crew.subagent_manager.limit_bail import warn_near_turn_limit
+
+                await warn_near_turn_limit(client, turns, turn_limit, log=logger, run_id=info.id)
             else:
                 # Child escalation: counted toward its own volume bound
                 # here; side-effect activity (tool_count) is counted at
@@ -1591,6 +1656,7 @@ async def _run_inner_impl(
                     _pending_tool_ids.pop(event.tool_call_id, None)
                 else:
                     _pending_tool_ids[event.tool_call_id] = _named
+                keep_post_tool_input(_pending_tool_inputs, event)
             # A gated turn runs PreToolUse hooks on the permission request
             # instead (see hooks.permission_pre_tool_block); firing here too
             # would run each twice.
@@ -1631,12 +1697,8 @@ async def _run_inner_impl(
                 # command that has already returned. A non-final progress frame
                 # is not the end of the tool — the gate is in _note_tool_result.
                 self._manager._note_tool_result(info, event)
-            # Fire PostToolUse hooks (parity with chat_runner). Until this
-            # branch existed, hooks registered for subagent-spawned tools
-            # received PreToolUse but never PostToolUse — losing the
-            # tool_response payload.
-            # Once per call, on its terminal result: a progress frame carrying
-            # partial output is not the finished call.
+            # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
+            # result (a progress frame carrying partial output is not the finished call).
             _terminal = bool(getattr(event, "tool_final", False)) or (
                 getattr(event, "tool_status", None) in TERMINAL_TOOL_STATUSES
             )
@@ -1654,6 +1716,7 @@ async def _run_inner_impl(
                     await self._manager.hook_store.fire(
                         HOOK_EVENT_POST_TOOL_USE,
                         tool_name=_tool_name,
+                        tool_input=_pending_tool_inputs.pop(event.tool_call_id, None),
                         tool_response=bounded_hook_output(_post_output),
                         extra_hooks_tool_response=spec_hook_output(
                             _spec_output, event.hook_tool_output_cut
@@ -1678,6 +1741,7 @@ async def _run_inner_impl(
                             if _named is not None and _spec.hooks
                             else None
                         ),
+                        extra_hooks_tool_id=_named.tool_id if _named is not None else None,
                         acp_session_id=_sid if isinstance(_sid, str) and _sid else None,
                     )
                 except Exception:

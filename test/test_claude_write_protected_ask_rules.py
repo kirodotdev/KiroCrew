@@ -40,6 +40,10 @@ from kiro_crew.acp.client_claude_file_asks import (
 from kiro_crew.agent_sdk import native_allow_stores
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_TOOLS, *_GATE_ASKS]
 _CREDENTIAL_ASKS = [
     "Read(//fake-home/.aws)",
     "Read(//fake-home/.aws/**)",
@@ -154,20 +158,21 @@ class TestWriteProtectedAskRules:
     def test_every_seed_carries_them_after_the_credential_asks(self, tmp_path, mode):
         client = _client(tmp_path, permission_mode=mode)
         _seeded(client)
+        crew_asks = _SCHEDULER_TOOLS if mode == "auto" else _CREW_ASKS
 
         assert _seed(tmp_path)["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *crew_asks,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
-        assert _envelope_ask(client) == _SCHEDULER_TOOLS
+        assert _envelope_ask(client) == crew_asks
 
     def test_an_ungoverned_session_carries_them_in_its_envelope(self, tmp_path):
         client = _declined(tmp_path)
         _seeded(client)
 
         assert client._claude_settings_authored is False
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS]
 
     def test_the_exclusion_path_carries_them_inline(self, tmp_path):
         client = _excluded(tmp_path)
@@ -175,7 +180,7 @@ class TestWriteProtectedAskRules:
 
         assert client._claude_local_settings_excluded is True
         assert _envelope_ask(client) == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
             "Bash(git push:*)",
@@ -186,15 +191,15 @@ class TestWriteProtectedAskRules:
     ):
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
         )
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
             ask = _envelope_ask(client)
 
-        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert ask == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
 
@@ -203,15 +208,15 @@ class TestWriteProtectedAskRules:
     ):
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS, "Bash(git push:*)"],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS, "Bash(git push:*)"],
         )
         client = _excluded(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
 
@@ -223,8 +228,8 @@ class TestWriteProtectedAskRules:
             _seeded(declined)
             _seeded(excluded)
 
-        assert _envelope_ask(declined) == _SCHEDULER_TOOLS
-        assert _envelope_ask(excluded) == [*_SCHEDULER_TOOLS, "Bash(git push:*)"]
+        assert _envelope_ask(declined) == _CREW_ASKS
+        assert _envelope_ask(excluded) == [*_CREW_ASKS, "Bash(git push:*)"]
         # One warning per session: the credential-path one.
         assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 2
         assert not _logged(caplog, _WRITE_BUDGET_WARNING)
@@ -241,7 +246,7 @@ class TestWriteProtectedAskRules:
             _seeded(client)
 
         assert client._claude_write_asks == ()
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         assert len(_logged(caplog, _WRITE_BUILD_WARNING)) == 1
         assert not _logged(caplog, _CREDENTIAL_BUILD_WARNING)
 
@@ -258,7 +263,7 @@ class TestWriteProtectedAskRules:
             ask = _envelope_ask(client)
 
         assert client._claude_credential_asks == ()
-        assert ask == [*_SCHEDULER_TOOLS, *_WRITE_ASKS]
+        assert ask == [*_CREW_ASKS, *_WRITE_ASKS]
         assert len(_logged(caplog, _CREDENTIAL_BUILD_WARNING)) == 1
         assert not _logged(caplog, _WRITE_BUILD_WARNING)
 
@@ -272,7 +277,7 @@ class TestWriteProtectedAskRules:
 
         # The same seed as a sibling session's, so the two can share one file.
         assert _seed(tmp_path / "side")["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
@@ -295,14 +300,14 @@ class TestWriteProtectedAskRules:
         owner = _client(tmp_path, permission_mode="default")
         _seeded(owner)
         assert _seed(tmp_path)["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             *_CREDENTIAL_ASKS,
             *_WRITE_ASKS,
         ]
         _budget_between(
             monkeypatch,
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS],
-            [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS],
+            [*_CREW_ASKS, *_CREDENTIAL_ASKS, *_WRITE_ASKS],
         )
         sibling = _client(tmp_path, permission_mode="auto")
         sibling._claude_adapter_disk_version = "0.84.0"
@@ -311,7 +316,9 @@ class TestWriteProtectedAskRules:
             ask = _envelope_ask(sibling)
 
         assert sibling._claude_local_settings_excluded is True
-        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        # The requested-auto sibling carries no gate asks of its own; the owner's
+        # seed it leaves out does, so they ride inline as that file's rules.
+        assert ask == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, *_GATE_ASKS]
         assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
         # The pre-prompt re-read reads the sibling's seed the same way, so it does
         # not stop the session for the rules the budget left out.

@@ -26,7 +26,11 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText, continue_timed
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_account_check import session_after_account_check
-from kiro_crew.channel_shell_base import _offerable_base_binary
+from kiro_crew.channel_departed import record_departure, restore_departed
+from kiro_crew.channel_dispatch_verbs import (  # noqa: F401 - re-exported
+    CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS,
+)
+from kiro_crew.channel_shell_base import _match_trusted_channel_command, _offerable_base_binary
 from kiro_crew.channel_spec_hooks import pre_tool_refusal, turn_spec
 from kiro_crew.config import KiroCrewConfig, live
 from kiro_crew.config.fields import _safe_int
@@ -84,47 +88,8 @@ _MAX_A2A_EXCHANGES = 3
 # guaranteeing subscribe() can never park indefinitely.
 _INBOX_POLL_SECS = 1.0
 
-# The dispatch verbs: a channel agent may not START work that outlives its own
-# confined turn.  Every verb here creates or drives an execution context the
-# channel agent does not itself occupy, and that context is NOT confined -- a
-# spawned descendant's session key is ``subagent:<id>``, so a containment check
-# keyed on a ``channel:`` identity does not recognise the descendant, and the
-# descendant holds the full default toolset including every name in the list
-# below.  The verbs are therefore refused at the channel agent's OWN hop, where
-# its ``channel:`` identity is the one thing already verified.
-#
-# Per verb: ``spawn_run`` and ``spawn_sub_agents`` create a descendant outright;
-# ``spawn_continue`` dispatches a fresh task into an existing run's
-# conversation; ``spawn_steer`` injects text a running descendant executes as
-# part of its turn; ``workflow_run`` and ``workflow_rerun_subtree`` run an
-# orchestration of agents, and ``workflow_author`` exists only to feed them;
-# ``task_run`` starts the autonomous task runner; ``register_hook`` opens a
-# dedicated session an external POST drives; ``pod_up`` boots a preview gateway;
-# the restart, API and provision verbs restart it, drive it and build it.
-#
-# The observe-and-tear-down verbs are deliberately ABSENT, and their absence is
-# the qualifier this invariant needs rather than an omission: ``spawn_list``,
-# ``spawn_status``, ``spawn_release``, ``workflow_status``, ``workflow_result``,
-# ``workflow_list``, ``workflow_cancel``, ``workflow_library_list``,
-# ``pod_ls``, ``pod_status``, ``pod_provision_status`` and ``pod_down`` read or
-# end a context that already exists and start no turn.  ``spawn_status`` returns
-# a retained transcript, so how widely that read is scoped is a question about
-# read scope and not about this boundary.
-CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS: tuple[str, ...] = (
-    "spawn_run",
-    "spawn_sub_agents",
-    "spawn_continue",
-    "spawn_steer",
-    "workflow_run",
-    "workflow_author",
-    "workflow_rerun_subtree",
-    "task_run",
-    "register_hook",
-    "pod_up",
-    "pod_restart",
-    "pod_api",
-    "pod_provision_start",
-)
+# The dispatch verbs live in ``channel_dispatch_verbs`` (a leaf the core server's
+# containment gate reads without this module); re-exported here.
 
 # Direct-to-user messaging tools a channel agent may never invoke — channel
 # agents communicate exclusively through channel posts.  send_notification
@@ -290,33 +255,6 @@ _MCP_SEPARATOR_RE = re.compile(r"_{2,}")
 _CREW_MCP_SERVER_PREFIX_RE = re.compile(r"(?<![\w.\-/])kirocrew-[A-Za-z0-9-]+_")
 
 
-def _match_trusted_channel_command(cmd: str, agent: "ChannelAgent") -> str | None:
-    """Match a pending shell command against the agent's trust grants.
-
-    Two literal forms only, both case-sensitive (on POSIX ``./Deploy.sh`` and
-    ``./deploy.sh`` are different executables):
-
-    - exact: the whole command text equals a granted command, OR
-    - base: the command is a SIMPLE invocation (see ``_shell_base_binary``)
-      whose binary equals a granted base.
-
-    Compound commands never match a base grant and only match an exact grant
-    granted for that identical compound; there is no pattern language and no
-    per-segment matching, so a grant can never cover text the user did not
-    read. The base is derived with ``_offerable_base_binary``, the same rule the
-    card offers from: a first token holding a backslash has no base, because
-    POSIX tokenizing drops the backslash and ``n\\pm`` would otherwise match a
-    ``npm`` grant while Windows runs a different file. Returns an audit label
-    or None.
-    """
-    if cmd in agent._trusted_commands:
-        return f"command:{cmd}"
-    base = _offerable_base_binary(cmd)
-    if base is not None and base in agent._trusted_bases:
-        return f"base:{base}"
-    return None
-
-
 def _blocked_tool_named(rendered: str) -> bool:
     """True when a blocked messaging tool is named (as a tool) in *rendered*."""
     normalized = _CREW_MCP_SERVER_PREFIX_RE.sub(" ", _MCP_SEPARATOR_RE.sub(" ", rendered))
@@ -444,6 +382,7 @@ class Channel:
     topic: str
     orchestrator_id: str | None = None
     members: dict[str, ChannelAgent] = field(default_factory=dict)
+    departed: dict[str, dict[str, str]] = field(default_factory=dict)  # see channel_departed
     messages: list[ChannelMessage] = field(default_factory=list)
     _msg_index: dict[str, ChannelMessage] = field(default_factory=dict)
     exchange_counts: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -498,7 +437,7 @@ class Channel:
         )
         self.members[agent_id] = agent
         if is_orchestrator:
-            self.orchestrator_id = agent_id
+            self._make_sole_orchestrator(agent_id)
         self._broadcast(
             "channel_agent_joined",
             {
@@ -509,11 +448,36 @@ class Channel:
         self._save()
         return agent
 
+    def _make_sole_orchestrator(self, agent_id: str) -> None:
+        # Routing hands every top-level human post to each seat whose flag is set, so a
+        # second flagged seat answers every post a second time.
+        for member in self.members.values():
+            member.is_orchestrator = member.id == agent_id
+        self.orchestrator_id = agent_id
+
+    def _hand_orchestrator_to_earliest_seat(self, named: str | None = None) -> None:
+        # Only the orchestrator receives an unmentioned top-level human post, so a room left
+        # without one silently drops every such post. The earliest-joined seat still running
+        # takes over, since routing skips a finished or failed one. A restored room has every
+        # seat finished, so the seat its file names takes over, else its earliest seat.
+        seats = list(self.members.values())
+        running = [s for s in seats if s.state not in ("done", "failed")]
+        named_seat = self.members.get(named) if isinstance(named, str) else None
+        successor = named_seat or next(iter(running + seats), None)
+        if successor is None:
+            self.orchestrator_id = None
+            return
+        successor.listen_mode = ListenMode.ALL
+        self._make_sole_orchestrator(successor.id)
+
     def remove_agent(self, agent_id: str, reason: str = "dismissed") -> bool:
         agent = self.members.pop(agent_id, None)
         if not agent:
             return False
+        if self.orchestrator_id == agent_id:
+            self._hand_orchestrator_to_earliest_seat()
         agent.state = "done"
+        record_departure(self.departed, agent.id, agent.role, agent.agent_name)
         # Stop its loop as ``ChannelManager.close`` does. Left running, a working
         # member wrote "listening" back over "done", kept consuming, and held its
         # session until the gateway exited; close cannot reach it either, since it
@@ -749,6 +713,7 @@ class Channel:
             "topic": self.topic,
             "orchestrator_id": self.orchestrator_id,
             "members": {k: v.to_dict() for k, v in self.members.items()},
+            "departed": list(self.departed.values()),
             "message_count": len(self.messages),
             "created_at": self.created_at,
         }
@@ -761,6 +726,7 @@ class Channel:
             "orchestrator_id": self.orchestrator_id,
             "created_at": self.created_at,
             "members": {k: v.to_dict() for k, v in self.members.items()},
+            "departed": list(self.departed.values()),
             "messages": [m.to_dict() for m in self.messages],
             "exchange_counts": {f"{a}:{b}": c for (a, b), c in self.exchange_counts.items()},
             "trusted": self.trusted,
@@ -793,6 +759,15 @@ class Channel:
                 ),
             )
             ch.members[aid] = agent
+        ch.departed = restore_departed(data.get("departed"), ch.members)
+        # Routing reads the flag, so a flagged seat wins; orchestrator_id picks among them.
+        flagged = [aid for aid, member in ch.members.items() if member.is_orchestrator]
+        if flagged:
+            ch._make_sole_orchestrator(
+                ch.orchestrator_id if ch.orchestrator_id in flagged else flagged[0]
+            )
+        else:
+            ch._hand_orchestrator_to_earliest_seat(ch.orchestrator_id)
         for md in data.get("messages", []):
             msg = ChannelMessage(
                 id=md["id"],
@@ -1539,7 +1514,8 @@ async def _stream_task(
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(await person_ask.held_phrases(event))
+                _web_phrases = await person_ask.held_phrases(event, soft_confirm=not _yolo)
+                _web_held = bool(_web_phrases)
                 _held = (
                     bool(
                         await asyncio.to_thread(
@@ -1782,6 +1758,9 @@ async def _stream_task(
                 if _ng_refusal is not None:
                     # ``log_text`` is a constant; ``detail`` is built from the unredacted command.
                     _prose += f"\nAsking again even though this is trusted: {_ng_refusal.log_text}."
+                _soft_line = await person_ask.soft_card_line(_web_phrases, event)
+                if _soft_line:
+                    _prose += f"\n{_soft_line}"
                 loop = asyncio.get_running_loop()
                 # Bind-target for a per-command trust decision on THIS
                 # approval: the canonical shell command ("" for non-shell

@@ -4,7 +4,8 @@ Raised only by ``propose_hook`` (``dashboard.handlers.request_hook``), never by
 ``propose_change``: the gateway, not the agent, fills which bot and which folder the
 card offers as the hook's scope. The card shows the hook's matcher, one plain sentence
 the agent wrote about what the hook does (``does``, for a person who will not read the
-command), and the whole command; the person ticks where it runs (the bot, the folder, both, or every
+command), the line the agent reads when the hook stops a call (``block_message``, which
+must appear word for word in the command), and the whole command; the person ticks where it runs (the bot, the folder, both, or every
 chat when neither is ticked) and presses Create. Each tick re-previews the card, so
 the plan the press runs is the scope the boxes show.
 
@@ -50,6 +51,8 @@ COMMAND_FIELD = "hook_command"
 MATCHER_FIELD = "hook_matcher"
 #: The change row whose value is the agent's one plain sentence of what the hook does.
 DOES_FIELD = "hook_does"
+#: The change row whose value is the line the command prints when it stops a call.
+BLOCK_MESSAGE_FIELD = "hook_block_message"
 #: The change row the SYSTEM writes from the hook's event, never from agent text:
 #: what happens when the hook matches. Its value names the event's effect; the
 #: frontend words it.
@@ -75,6 +78,9 @@ def params_schema() -> dict[str, Any]:
             "matcher": {"type": "string", "maxLength": _MATCHER_MAX},
             "command": {"type": "string", "maxLength": _COMMAND_MAX},
             "does": {"type": "string", "maxLength": _DOES_MAX},
+            # Optional here so a card raised before the field existed still
+            # previews; the request route requires it of every new card.
+            "block_message": {"type": "string", "maxLength": _COMMAND_MAX},
             PARAM_SCOPE_BOT: {"type": "string"},
             PARAM_SCOPE_FOLDER: {"type": "string"},
             PARAM_OFFER_BOT: {"type": "string"},
@@ -114,6 +120,41 @@ def _does_line(p: dict[str, Any]) -> str:
             "repeat its name; e.g. 'Stops the agent from switching or resetting branches in /work/app'",
         )
     return does
+
+
+def block_message_required(value: Any) -> None:
+    """Refuse a hook request with no ``block_message``. Raises ``CardCatalogError``."""
+    from kiro_crew.change_card_catalog_kinds import _fail
+
+    if not isinstance(value, str) or not value.strip():
+        raise _fail(
+            "invalid_param",
+            "'block_message' is required: the line the agent reads when this hook stops "
+            "a call, what was stopped and what to do instead",
+        )
+
+
+def _block_message_line(p: dict[str, Any], command: str) -> str:
+    """The card's row of what the agent reads when the hook stops a call.
+
+    Only its shape is checked: one line, no hidden characters, and present word for
+    word in *command*, so the card never shows a line the command does not hold.
+    That the command prints it first on stderr, and that it says what to do
+    instead, is asked of the agent in ``propose_hook``'s description: a command is
+    not run before the person presses Create. Raises ``CardCatalogError``.
+    """
+    from kiro_crew.change_card_catalog_kinds import _fail
+
+    line = _text(p, "block_message", max_len=_COMMAND_MAX, required=True).strip()
+    if "\n" in line or "\t" in line:
+        raise _fail("invalid_param", "'block_message' is one line")
+    if line not in command:
+        raise _fail(
+            "invalid_param",
+            "'block_message' is not in 'command' word for word; print it to stderr "
+            "before exit 2, inside double quotes",
+        )
+    return line
 
 
 _REASON_MAX = 500
@@ -238,6 +279,8 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
         "command": _text(p, "command", max_len=_COMMAND_MAX, required=True),
         "does": _does_line(p),
     }
+    if "block_message" in p:
+        out["block_message"] = _block_message_line(p, out["command"])
     for key in (PARAM_OFFER_BOT, PARAM_OFFER_FOLDER, PARAM_SCOPE_BOT, PARAM_SCOPE_FOLDER):
         value = p.get(key, "")
         if not isinstance(value, str):
@@ -288,11 +331,19 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     if p[PARAM_OFFER_BOT] and not bot_name:
         raise _fail("bot_deleted", "the bot on the card was deleted")
     label = str(bot_name or "")
+    block = p.get("block_message", "")
+    block_row = {
+        "field": BLOCK_MESSAGE_FIELD,
+        "label": "The agent reads this when a step is stopped",
+        "after": block,
+    }
     out["title"] = f"Add hook “{p['name']}” · runs in {scope_words(p, label)}"
     out["changes"] = [
         {"field": MATCHER_FIELD, "label": "Runs before", "after": p["matcher"]},
         {"field": DOES_FIELD, "label": "Does", "after": p["does"]},
         {"field": EFFECT_FIELD, "label": "What it does", "after": EFFECT_CAN_STOP},
+        # A card raised before the field existed has no such row.
+        *([block_row] if block_row["after"] else []),
         {"field": COMMAND_FIELD, "label": "Command", "after": p["command"]},
         {
             "field": SCOPE_OFFER_FIELD,

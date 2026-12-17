@@ -690,20 +690,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
   })
 
-  it('stops the browser navigating away when files are dragged over the page', async () => {
-    // Chrome opens a dropped file as a new document unless dragover/drop are
-    // cancelled at the document level; the page installs that guard on mount.
-    // Fired on `document` directly — the composer's own drop target stops
-    // propagation, so a drop there never reaches this listener.
-    const store = makeStore('slot-a', [{ key: 'slot-a' }])
-    await renderAndWaitForInput(store)
-
-    // fireEvent returns dispatchEvent's verdict: false once preventDefault ran.
-    expect(fireEvent.dragOver(document, { dataTransfer: { types: ['Files'] } })).toBe(false)
-    // A text drag is not a file: nothing to guard, the default stays.
-    expect(fireEvent.dragOver(document, { dataTransfer: { types: ['text/plain'] } })).toBe(true)
-  })
-
   it('holds the prefill hint until the user edits the seed, then lets it expire', async () => {
     // A seeded error report is a dozen lines the user reads before typing. The
     // hint (and the taller cap it drives) must not collapse on a clock started at

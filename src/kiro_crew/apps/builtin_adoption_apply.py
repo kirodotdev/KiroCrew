@@ -34,7 +34,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.apps.builtin_adoption_baseline import no_copy_baseline, no_copy_limit_input
+from kiro_crew.apps.builtin_adoption_baseline import (
+    GrantBaseline,
+    no_copy_baseline,
+    no_copy_limit_input,
+)
 from kiro_crew.apps.builtin_adoption_checks import (
     NEVER_RETRIED_CODES,
     RECHECKED_CODES,
@@ -268,7 +272,7 @@ def _recheck_refusal(pin: AdoptionPin, tree: Path, manifest: Any) -> str | None:
     """The checks APPLY runs before its trust write, without writing. Blocking."""
     from kiro_crew.dashboard.handlers.security_trusted_apps import _overlay_owned_trust_settings
 
-    refusal = _tree_checks(pin, tree) or _config_refusals(pin, manifest)
+    refusal = _tree_checks(pin, tree) or _config_refusals(pin, manifest, no_copy_baseline(pin))
     if refusal is not None:
         return refusal
     plan = plan_grant(pin.name, pin)
@@ -454,16 +458,16 @@ def _prepare_tree(pin: AdoptionPin, staged: StagedArtifact) -> tuple[Path, Path,
     return tmp, tree, _load_manifest(tree)
 
 
-def _config_refusals(pin: AdoptionPin, manifest: Any) -> str | None:
+def _config_refusals(pin: AdoptionPin, manifest: Any, baseline: GrantBaseline | None) -> str | None:
     """E3, E5, E4 and E9, in that order, re-run every boot. Blocking.
 
-    E9 compares with the pin row's frozen copy once the wheel copy is gone, as the
-    swap does (:func:`_apply_verified`).
+    E9 compares with *baseline*, the pin row's frozen copy once the wheel copy is gone
+    (``no_copy_baseline``), which :func:`_apply_verified` then hands the swap.
     """
     return (
         host_refusal(pin, manifest)
         or admission_refusal(pin.name, manifest)
-        or permission_refusal(pin.name, manifest, no_copy_baseline(pin))
+        or permission_refusal(pin.name, manifest, baseline)
     )
 
 
@@ -566,8 +570,10 @@ async def _apply_verified(
     from kiro_crew.apps.manager import adopt_builtin_record, invalidate_orphan_cache
 
     name = pin.name
+    # Read once, so E9 and the swap compare with one baseline and one stored set.
+    baseline = await asyncio.to_thread(no_copy_baseline, pin)
     refusal = await asyncio.to_thread(_tree_checks, pin, tree) or await asyncio.to_thread(
-        _config_refusals, pin, manifest
+        _config_refusals, pin, manifest, baseline
     )
     plan: GrantPlan | str | None = None
     if refusal is None and reused is None:
@@ -591,7 +597,6 @@ async def _apply_verified(
             if code is None:
                 raise
             return await _block(ledger, pin, code, kind)
-    baseline = await asyncio.to_thread(no_copy_baseline, pin)
     result = await asyncio.to_thread(
         adopt_builtin_record,
         name,

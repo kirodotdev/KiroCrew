@@ -38,7 +38,7 @@ are exposed to the dashboard.
 | Value | Behaviour |
 |---|---|
 | `allowlist` | Only user IDs in `weixin.allowed_user_ids` (**default**) |
-| `open` | Anyone who messages the agent. A sender not in `allowed_user_ids` can chat but gets no tools; add your own id to keep yours. Only the default `kiro-cli` backend and `kas` can run such a turn; on any other `agent.acp_backend` that sender is answered "This account cannot answer you on its current setup. Ask its owner." |
+| `open` | Anyone who messages the agent. A sender not in `allowed_user_ids` can chat but gets no tools; add your own id to keep yours. Only the `kiro` (Kiro CLI) backend and the default `kas` backend can run such a turn; on any other `agent.acp_backend` that sender is answered "This account cannot answer you on its current setup. Ask its owner." |
 | `disabled` | All messages ignored |
 
 The default is **`allowlist` with an empty list, which authorizes nobody** — a
@@ -66,6 +66,7 @@ Dashboard delivery uses `target_id` values `user:<user-id>`. Destinations includ
 | `/new`, `新对话`, `清空` | Start a fresh session |
 | `/compact` | Compact the session context in place |
 | `/stop`, `/cancel`, `停止` | Stop the reply that is currently generating |
+| `/dashboard` | Get a dashboard login link to open within 5 minutes; the session it opens lasts 1 hour. Only senders in `allowed_user_ids` get one. The link opens your own dashboard session, chat included, only when your ID is `owner_user_id`; anyone else's link opens a session under their own ID |
 | `/help`, `帮助` | List the commands |
 
 Context length is managed automatically: at `weixin.soft_threshold_pct` (80%) the
@@ -115,6 +116,7 @@ Set under `weixin` in `config.json` (or via the Settings panel):
 | `base_url` | `https://ilinkai.weixin.qq.com` | iLink API base URL |
 | `dm_policy` | `allowlist` | `allowlist` / `open` / `disabled` (default denies until an id is added) |
 | `allowed_user_ids` | `[]` | Permitted user IDs when `allowlist` |
+| `owner_user_id` | `""` | Your own user ID; your `/dashboard` link then opens your own dashboard session. Must also be in `allowed_user_ids` |
 | `soft_threshold_pct` | `80` | Suggest compaction past this usage |
 | `hard_threshold_pct` | `95` | Force compaction past this usage |
 | `session_folder` | `""` | Folder that Weixin sessions are filed under |
@@ -132,7 +134,7 @@ credential store) and overrides `weixin.token`.
 | Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed by their iLink id (see [Access control](#access-control)), not their WeChat handle |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
-| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set; the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
+| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set (`NO_PROXY` alone still uses it); the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
 | Startup error about `aiohttp` | `aiohttp` is a core dependency, so the environment is broken; reinstall Kiro Crew |
 
 ## Related docs

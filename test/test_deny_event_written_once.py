@@ -13,11 +13,11 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import security
-from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 from kiro_crew.security import deny_gate
@@ -114,7 +114,7 @@ async def test_a_regex_denied_permission_request_writes_one_deny_event(
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            HookManager(),
+            manager_with_builtins_on(),
         )
     assert approved is False
     assert provider.rejected == ["r1"]
@@ -153,7 +153,7 @@ async def test_a_refusal_an_unbuildable_log_forces_keeps_its_always_deny_label(
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            HookManager(),
+            manager_with_builtins_on(),
         )
     assert approved is False
     assert provider.rejected == ["r1"]

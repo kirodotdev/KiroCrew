@@ -386,7 +386,7 @@ class TestGatewayLockRefusalExit:
             patch("kiro_crew.cli.asyncio.run") as mock_run,
             # The gateway path arms faulthandler on the real stderr descriptor,
             # which a capsys-replaced stream does not have.
-            patch("kiro_crew.cli.faulthandler.enable"),
+            patch("faulthandler.enable"),
         ):
             from kiro_crew.cli import main
 
@@ -748,7 +748,7 @@ class TestGatewayLogRotatesOnlyUnderTheLock:
             patch("kiro_crew.cli.GatewayLock", lock_cls),
             patch("kiro_crew.cli_server._gateway"),
             patch("kiro_crew.cli.asyncio.run"),
-            patch("kiro_crew.cli.faulthandler.enable"),
+            patch("faulthandler.enable"),
         ):
             from kiro_crew.cli import main
 

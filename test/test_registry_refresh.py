@@ -31,6 +31,7 @@ import pytest
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import official_category_order as oco
 from kiro_crew.apps import official_editorial as oe
+from kiro_crew.apps import official_usage_scores as ous
 from kiro_crew.apps import routes
 
 # ---------------------------------------------------------------------------
@@ -38,7 +39,9 @@ from kiro_crew.apps import routes
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mod", [oc, oco, oe], ids=["catalog", "category-order", "editorial"])
+@pytest.mark.parametrize(
+    "mod", [oc, oco, oe, ous], ids=["catalog", "category-order", "editorial", "usage-scores"]
+)
 class TestForgetCache:
     def test_drops_a_cached_document(self, mod, monkeypatch, tmp_path):
         path = tmp_path / "doc.json"
@@ -112,6 +115,7 @@ def _stubbed_lists(monkeypatch):
     monkeypatch.setattr(routes, "list_catalog_apps", _no_catalog)
     monkeypatch.setattr(routes, "load_category_order", lambda: [])
     monkeypatch.setattr(routes, "load_sections", lambda: [])
+    monkeypatch.setattr(routes, "load_usage_scores", lambda: {})
     monkeypatch.setattr(routes, "get_server_platform", lambda: {"os": "linux", "arch": "x86_64"})
 
 
@@ -121,6 +125,7 @@ def _forget_counter(monkeypatch):
     monkeypatch.setattr(routes.official_catalog, "forget_cache", lambda: calls.append("catalog"))
     monkeypatch.setattr(routes, "forget_category_order_cache", lambda: calls.append("order"))
     monkeypatch.setattr(routes, "forget_editorial_cache", lambda: calls.append("editorial"))
+    monkeypatch.setattr(routes, "forget_usage_scores_cache", lambda: calls.append("scores"))
     return calls
 
 
@@ -134,11 +139,11 @@ def _body(resp: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 class TestRegistryRefreshEndpoint:
-    async def test_refresh_drops_all_three_document_caches(self, _forget_counter):
+    async def test_refresh_drops_every_document_cache(self, _forget_counter):
         resp = await routes.handle_registry_refresh(_OwnerRequest())  # type: ignore[arg-type]
         assert resp.status == 200
         assert _body(resp) == {"ok": True}
-        assert sorted(_forget_counter) == ["catalog", "editorial", "order"]
+        assert sorted(_forget_counter) == ["catalog", "editorial", "order", "scores"]
 
     async def test_the_listing_says_when_it_is_the_offline_fallback(
         self, _stubbed_lists, monkeypatch

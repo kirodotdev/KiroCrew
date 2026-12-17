@@ -15,6 +15,7 @@ import { createSlice, createAsyncThunk, isDraft, original, type PayloadAction } 
 import { streamFlush, type StreamFlushPayload } from './streamFlush'
 import { jsonEqual } from '../utils/structuralEqual'
 import { whenScrollQuiet } from '../lib/scrollQuiet'
+import { withDeadline } from '../lib/withDeadline'
 import { nextActiveAfterClose } from '../lib/sessionTabs'
 import { api } from '../api/client'
 import { abortPendingSends, settleCancelledSends } from '../chat-core/transport/sendTurn'
@@ -33,7 +34,8 @@ import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
-import { OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
+import { olderPageDeadlines } from '../lib/olderPageDeadlines'
+import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
 import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
 import { pruneDeliveredAttempts } from './chat/sendAttempts'
@@ -64,6 +66,7 @@ import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -849,7 +852,10 @@ export const loadOlderMessages = createAsyncThunk(
       const isNarrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         && window.matchMedia('(max-width: 640px)').matches
       const walkLimit = isNarrow ? OLDER_PAGE_LIMIT : OLDER_WALK_PAGE_LIMIT
-      const d = await api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, controller.signal)
+      // Bounded: a read that never answers is a failed page, not one still loading.
+      // A reconnect sends the read again and starts the count over.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, controller.signal,
+        signal => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal), olderPageDeadlines)
       // LANDING BUFFER: the fetch overlaps the reader's gesture, but the
       // MUTATION must not -- splicing rows mid-glide races the pre-paint
       // anchor machinery against the gesture's own pixel-addressed window
@@ -898,7 +904,8 @@ export const loadOlderSlotMessages = createAsyncThunk(
     const state = (getState() as { chat: ChatState }).chat
     const before = state.slotPaneNextBefore?.[safeKey(slot)] ?? 0
     try {
-      const d = await api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before)
+      // The same bound as the active walk: a stuck read leaves the pane's bar loading for good.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal), olderPageDeadlines)
       return { slot, before, nextBefore: d.next_before || 0, messages: filterMessages(d.messages || []), hasMore: d.has_more || false }
     } catch {
       return rejectWithValue({ slot })
@@ -1128,13 +1135,23 @@ const chatSlice = createSlice({
           // Merge paste state into the older messages first, then prepend so
           // historical pastes re-tokenize from localStorage instead of showing
           // as fully-expanded text.
-          const merged = mergePreservedPastes(state.messages, action.payload.messages)
+          // The loaded view as plain store rows. Read through the Immer draft,
+          // each row would become a draft of its own, and the duplicate check
+          // below scanned the whole view once per page row, so every press
+          // cost more than the last as history piled up.
+          const view = isDraft(state.messages) ? original(state.messages) ?? [] : state.messages
+          const merged = mergePreservedPastes(view, action.payload.messages)
           // Invariant, not the fix: virtualKeyFor derives a row key from the
           // message ts, so an overlapping page would reach React as a duplicate
           // key. Identity is meta.mid only -- see isRedeliveredMessage on why a
           // ts tuple cannot express this without dropping legitimate rows.
-          const fresh = merged.filter(m => !isRedeliveredMessage(state.messages, m.meta))
-          state.messages = [...fresh, ...state.messages]
+          const loadedMids = new Set<unknown>()
+          for (const m of view) {
+            const mid = m.meta?.mid
+            if (typeof mid === 'string' && mid) loadedMids.add(mid)
+          }
+          const fresh = merged.filter(m => !loadedMids.has(m.meta?.mid))
+          state.messages = [...fresh, ...view]
           // Paging older is exactly when a parked block's anchor becomes loaded.
           const parked = (state.thinkingOrphans ??= {})
           const key = safeKey(action.payload.slot)
@@ -1346,6 +1363,14 @@ export const awaitSideRestore = createAsyncThunk<'restored' | 'failed' | 'timeou
 
 /** The newest socket-open re-read sent per slot. */
 const latestSideResyncRead = new Map<string, object>()
+/** Test seam: no spawn inventory or Side Chat read in flight, as at load. */
+function __resetChatReadsForTests(): void {
+  spawnInventoryRead = null
+  sideRestoreReads.clear()
+  retiredSideRestoreReads.clear()
+  latestSideResyncRead.clear()
+}
+registerModuleStateReset(__resetChatReadsForTests)
 
 /**
  * Side Chat frames reach only the sockets connected when they are sent. While
@@ -1388,9 +1413,9 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, string | un
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
 export { hydrateQueuedBubbles } from './chat/queue'
-export { endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
+export { deduplicateByMid, endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {
   OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, SLOT_DETAIL_MAX_LIMIT, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING,
   slotSwitchFetchLimit, slotCoverageShortfall, countMatchedFetchLimit, isSupersededPagingRejection,
@@ -1419,5 +1444,6 @@ export { wireTurnIdentity } from './chat/runState'
 export { WINDOW_WALK_MAX_PAGES } from './chat/windowWalk'
 export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, type ForkOrigin } from './chat/lifecycle'
 export { openCreatedSlot } from './chat/openCreatedSlot'
+export { isBootChat, primeBootChat } from './chat/bootChat'
 
 export default withRefreshRevision(chatSlice.reducer)

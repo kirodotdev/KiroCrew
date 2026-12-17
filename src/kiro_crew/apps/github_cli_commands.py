@@ -7,7 +7,9 @@ through its shell (the stale pending review it deletes and the pending review it
 creates), and the matcher that holds a call to it. Nothing here names an app: a command is a shape (``GET repos/{owner}/{repo}/pulls/{number}``),
 and an app declares the shapes it runs in ``permissions.githubCli``. A shape the
 catalog does not hold cannot be declared, so a new one is a change here, reviewed like
-any other widening.
+any other widening. Three writes on an app's own pull requests (open one, mark it ready,
+re-request review) do not come from the copies; they run only after the check in
+:mod:`kiro_crew.apps.github_cli_ownership` against the branch prefix the app declares.
 
 A command fixes, for one ``gh`` invocation:
 
@@ -16,7 +18,8 @@ A command fixes, for one ``gh`` invocation:
   matched whole against the shape's pattern: every placeholder is one path segment of
   GitHub's own characters (a login, a repository, a number), never ``.`` or ``..`` once
   the path is fully decoded and split, and never a ``{`` that ``gh`` would fill from the working directory's repository, and the
-  query string is the literal the copy built, with only its own variable parts open;
+  query string is the literal the copy built, with only its own variable parts open
+  (and the one ``labels=`` filter below);
 * every flag the copy passes, each at most once unless the copy repeats it, and the
   exact values each may carry. A ``--jq`` filter is one of the copy's own literals,
   never free text (``gh``'s jq can read the environment), ``--input`` is only ``-``
@@ -26,6 +29,10 @@ A command fixes, for one ``gh`` invocation:
 ``--hostname`` is accepted where the copy passed it, matched and returned lowercased;
 the host it names is checked by the caller against the operator's list (``github_cli_sdk``), not here. Any other token,
 a flag spelled ``--flag=value``, a second endpoint or a ``--`` matches nothing.
+
+One query part does not come from the copies: the issue list
+(``GET repos/{owner}/{repo}/issues``) may end in a ``labels=`` filter, label names
+percent-encoded and joined by commas, which only narrows the list the read returns.
 """
 
 from __future__ import annotations
@@ -227,16 +234,35 @@ def match(args: Sequence[str], allowed: Iterable[str]) -> GhMatch | None:
     return None
 
 
-def declared_commands(value: Any) -> list[str]:
-    """The catalog ids in a raw ``permissions.githubCli`` value, each once, in catalog order.
+#: The one ``permissions.githubCli`` entry that is not a command: ``branches <prefix>*``,
+#: the branch prefix the app owns, which the pull request writes are held to
+#: (``github_cli_ownership``). One to four lowercase segments of letters, digits, ``_``
+#: and ``-``, each ending in ``/``, so the prefix holds no ``.`` and no case to fold.
+#: A first segment naming a git ref folder (``refs/``, ``heads/``, ``tags/``) is refused,
+#: so a prefix can never stand for a full ref name.
+_BRANCH_PREFIX_ENTRY = re.compile(
+    r"branches ((?!(?:refs|heads|tags)/)(?:[a-z0-9][a-z0-9_-]{0,62}/){1,4})\*"
+)
 
-    Anything but a list declares nothing, and an unknown entry is dropped, so a malformed
-    value grants less, never more.
+
+def branch_prefix_of(entry: object) -> str:
+    """The prefix a ``branches <prefix>*`` entry names, ``""`` for any other value."""
+    found = _BRANCH_PREFIX_ENTRY.fullmatch(entry) if isinstance(entry, str) else None
+    return found.group(1) if found else ""
+
+
+def declared_commands(value: Any) -> list[str]:
+    """The entries a raw ``permissions.githubCli`` value declares.
+
+    The catalog ids, each once, in catalog order, then the branch prefix entry when the
+    value names exactly one; two or more name none. Anything but a list declares nothing,
+    and an unknown entry is dropped, so a malformed value grants less, never more.
     """
     if not isinstance(value, list):
         return []
     wanted = {e for e in value if isinstance(e, str)}
-    return [c for c in COMMAND_IDS if c in wanted]
+    prefixes = sorted(e for e in wanted if branch_prefix_of(e))
+    return [c for c in COMMAND_IDS if c in wanted] + (prefixes if len(prefixes) == 1 else [])
 
 
 def _declared(permissions: Any) -> list[str]:
@@ -288,6 +314,9 @@ _HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 #: A GraphQL cursor or node id, as GitHub returns them (base64-shaped). Never ``@``.
 _OPAQUE = r"[A-Za-z0-9+/=_-]{1,200}"
 _PAGE_SIZE = r"(?:[1-9][0-9]?|100)"
+#: The issue list's ``labels=`` value: label names percent-encoded and joined by
+#: commas, so never a raw ``:`` (``gh`` fills ``:owner``), ``{``, ``&``, ``=`` or ``;``.
+_LABELS = r"(?:[A-Za-z0-9._~,-]|%[0-9A-F]{2}){1,2000}"
 _STDIN = frozenset({"-"})
 
 # The literal ``--jq`` filters and GraphQL documents of the former built-in copies,
@@ -424,6 +453,10 @@ _ENABLE_AUTO_MERGE = (
 _DISABLE_AUTO_MERGE = (
     "mutation($pr:ID!){ disablePullRequestAutoMerge(input:{pullRequestId:$pr}){  "
     "pullRequest{ number autoMergeRequest{ enabledAt } } } }"
+)
+_MARK_READY = (
+    "mutation($pr:ID!){ markPullRequestReadyForReview(input:{pullRequestId:$pr}){  "
+    "pullRequest{ number isDraft } } }"
 )
 _RECENT_RUN_JQ = (
     '.workflow_runs[] | {id: .id, name: (.name // .display_title // "workflow"), status: '
@@ -611,6 +644,7 @@ _CATALOG: tuple[GhCommand, ...] = (
         query=(
             "(?:state=(?:open|closed)&sort=updated&direction=desc&per_page=100"
             f"|state=open&sort=created&direction=desc&per_page={_PAGE_SIZE})"
+            f"(?:&labels={_LABELS})?"
         ),
         jq={_ISSUE_LIST_JQ, _ISSUE_POLL_JQ},
         paginate=True,
@@ -773,6 +807,16 @@ _CATALOG: tuple[GhCommand, ...] = (
         typed=f"pr={_OPAQUE}",
         writes=True,
     ),
+    # Writes on the app's own pull requests only: the gateway checks each call against
+    # the app's declared branch prefix before it runs (``github_cli_ownership``).
+    _api_write("repos/{owner}/{repo}/pulls", "POST", stdin=True),
+    _graphql(
+        "mutation markPullRequestReadyForReview",
+        raw="query=" + re.escape(_MARK_READY),
+        typed=f"pr={_OPAQUE}",
+        writes=True,
+    ),
+    _api_write("repos/{owner}/{repo}/pulls/{number}/requested_reviewers", "POST", stdin=True),
 )
 
 #: Every command, by id.
@@ -790,6 +834,7 @@ __all__ = [
     "MAX_ARG_CHARS",
     "GhCommand",
     "GhMatch",
+    "branch_prefix_of",
     "declared_commands",
     "github_cli_grant_entries",
     "github_cli_grant_row",

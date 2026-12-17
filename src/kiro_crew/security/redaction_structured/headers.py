@@ -38,7 +38,7 @@ from contextvars import ContextVar
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import ALNUM, ascii_lower
+from .charsets import ALNUM, ascii_lower, fold_wide
 from .checks import (
     _SHORTCUT_MIN,
     MASK_CHARS,
@@ -213,6 +213,10 @@ def _header(
                 k = _skip(text, k, "\r\n")
                 k = _skip(text, k, _BLANKS)
             if k == j:
+                # The next character decides scheme or longer word. Holding keeps the name in
+                # the stream when a blank run before the scheme outgrows its look-behind.
+                if j == len(text) and not final:
+                    raise _Open
                 return None
             i = k
         elif i + len(row.scheme) >= len(text) and not final:
@@ -965,4 +969,12 @@ def detect_headers(
                 except _Open:
                     opens.append(at)
                 at = low.find(name, at + 1)
-    return hits, opens
+    if text.isascii() or (wide := fold_wide(text)) == text:
+        return hits, opens
+    # A header written in full-width forms (``Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ``, a
+    # full-width value) is read again through the fold, one index for one, as
+    # ``known_key`` reads a full-width label. That read only adds hits and holds.
+    header_rows = tuple(row for row in rows if row.reader == "header")
+    more, more_opens = detect_headers(wide, header_rows, final, ascii_lower(wide))
+    seen = {(hit.start, hit.end) for hit in hits}
+    return hits + [hit for hit in more if (hit.start, hit.end) not in seen], opens + more_opens

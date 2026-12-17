@@ -70,6 +70,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.delivery_containment",
     "kiro_crew.dashboard.session_control_parts.app_reach",
     "kiro_crew.dashboard.session_control_parts.code_channel_exemption",
+    "kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause",
     "kiro_crew.dashboard.session_control_parts.target_authorization",
     "kiro_crew.dashboard.session_control_parts.turn_control",
     "kiro_crew.dashboard.session_control_parts.model_switch",
@@ -79,6 +80,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
+    "kiro_crew.dashboard.session_control_parts.session_create_guards",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -143,6 +145,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _sel_off_loop,
         _slots_sharing_identity,
         _store_is_member_owned,
+        _store_s_crewmate,
         caller_slot_key,
         code_channel_binding_of,
         code_channel_root,
@@ -205,6 +208,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         judge_code_channel,
         note_channel_sender,
         note_thread_conductor_start,
+        others_wrote,
         published_goal,
         published_item_fields,
         published_state,
@@ -303,12 +307,18 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _record_spawn,
         _refuse_if_crew_paused,
         _register_spawn_pending_edge,
-        _store_s_crewmate,
         create_session,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
         folder_project_for_create,
         inherited_project_folder,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_guards import (  # noqa: F401
+        GuardLine,
+        _judge,
+        _unnamed_backend,
+        judge_create_backend,
+        say_create_line,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _inherited_pin_foreign_to_child,
@@ -375,6 +385,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.dashboard.session_control_parts.session_status import (  # noqa: F401
         _FINISHED_CLOSE_REASONS,
+        _SELF_CLOSE_CANCELLED_TURNS,
         DEFAULT_READ_MESSAGES,
         MAX_PENDING_APPROVAL_TOOL_CHARS,
         MAX_READ_CONTENT_CHARS,
@@ -445,10 +456,17 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         fork_session,
         release_target,
     )
+    from kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause import (  # noqa: F401
+        NOT_VERIFIED,
+        _slack_mark_valid,
+        is_slack_thread,
+        slack_owner_dm_refusal,
+    )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (  # noqa: F401
         _DENY_CODE_CHANNEL,
         _DENY_OPERATION,
         _DENY_TARGET,
+        MIRROR_ELSEWHERE_REFUSAL,
         MIRROR_PEER_NOT_ON_RECORD,
         NOT_THE_SOLE_OWNER,
         ORIGIN_NOT_ON_RECORD,
@@ -463,6 +481,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _deny_operation,
         _live_target_refusal,
         _not_creator_reason,
+        _not_open_reason,
         _owner_dm_clauses,
         _refuse_ineligible_creator,
         _refuse_moved_caller_identity,
@@ -526,9 +545,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.chat_delivery import start_queue_persist  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _folder_declared_project  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _resolve_folder_project_dir  # noqa: F401
+    from kiro_crew.dashboard.chat_folders import _resolve_project_dir  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _unhide_folder  # noqa: F401
-    from kiro_crew.dashboard.chat_folders import _validate_project_dir  # noqa: F401
     from kiro_crew.dashboard.chat_folders import note_folder_filed  # noqa: F401
     from kiro_crew.dashboard.chat_fork import _FORK_DIRECTION_HEAD  # noqa: F401
     from kiro_crew.dashboard.chat_fork import ForkResult  # noqa: F401
@@ -554,6 +573,8 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.create_rate_limit import allow_create  # noqa: F401
     from kiro_crew.dashboard.create_rate_limit import has_create_budget  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _scrub_text  # noqa: F401
+    from kiro_crew.dashboard.ready_worker import edge_waits_for_take  # noqa: F401
+    from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers  # noqa: F401
     from kiro_crew.dashboard.relay_archive import RELAY_ARCHIVE_CODE  # noqa: F401
     from kiro_crew.dashboard.relay_archive import RELAY_ARCHIVE_ERROR  # noqa: F401
     from kiro_crew.dashboard.relay_archive import is_relay_archive  # noqa: F401
@@ -586,6 +607,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.execution_context import revouch_at_verified_admission  # noqa: F401
     from kiro_crew.history import metadata_now_iso  # noqa: F401
     from kiro_crew.history import transcript_stem  # noqa: F401
+    from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.llm_helpers import slot_switch_session_lock  # noqa: F401
     from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal  # noqa: F401
     from kiro_crew.mate_worker_conducts import holds_conducting_kit  # noqa: F401
@@ -593,10 +615,12 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.members import select_provider_backend  # noqa: F401
     from kiro_crew.memory_stores import named_store_or_empty  # noqa: F401
     from kiro_crew.messaging.link import CHAT_TYPE_DIRECT  # noqa: F401
+    from kiro_crew.messaging.link import SLACK_NAMESPACE  # noqa: F401
     from kiro_crew.messaging.link import ChannelLink  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.link import parse_session_key  # noqa: F401
     from kiro_crew.messaging.transport import DM_TARGET_PREFIX  # noqa: F401
+    from kiro_crew.messaging.transport import owner_direct_target  # noqa: F401
     from kiro_crew.messaging.transport import sole_direct_target  # noqa: F401
     from kiro_crew.metrics.sessions import END_REASON_REMOVED  # noqa: F401
     from kiro_crew.metrics.turns import turn_outcome  # noqa: F401
@@ -615,5 +639,6 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.validation import MAX_SESSION_STATUS_ROWS  # noqa: F401
     from kiro_crew.validation import MAX_SESSION_STATUS_TITLE_CHARS  # noqa: F401
     from kiro_crew.validation import MAX_SHORT_STRING  # noqa: F401
+    from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE  # noqa: F401
     from kiro_crew.validation import SESSION_COLOR_CHOICES  # noqa: F401
     from kiro_crew.validation import SESSION_PALETTE_SIZE  # noqa: F401

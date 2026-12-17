@@ -536,6 +536,71 @@ class TestMessageHooksBelowHookRun:
         assert rc == 0, f"stdout: {stdout}\nstderr: {stderr}"
         assert record.read_text().strip() == "commit-msg"
 
+    @pytest.mark.parametrize("version", RUNNER_PARAMS)
+    def test_a_bare_name_hook_with_no_interpreter_line_never_runs_a_later_path_entry(
+        self, repo_pair, guard_child, tmp_path, version
+    ):
+        """With ``core.hooksPath=.`` and an empty PATH entry, git finds the hook at the top
+        and, when it has no ``#!`` line, runs that same file with the shell. A file of the
+        hook's name on a later PATH entry never runs in its place."""
+        clone_dir, _ = repo_pair
+        _feature(clone_dir)
+        at_top, later = tmp_path / "top-ran", tmp_path / "later-ran"
+        top_hook = Path(clone_dir, "commit-msg")
+        top_hook.write_text(f"echo ran > {shlex.quote(str(at_top))}\n", newline="\n")
+        top_hook.chmod(0o755)
+        later_dir = tmp_path / "later"
+        later_dir.mkdir()
+        later_hook = later_dir / "commit-msg"
+        later_hook.write_text(f"#!/bin/sh\necho ran > {shlex.quote(str(later))}\n", newline="\n")
+        later_hook.chmod(0o755)
+        _git(clone_dir, "config", "core.hooksPath", ".")
+        _write_message(clone_dir)
+        path = os.pathsep.join(["", _owned_path(tmp_path), str(later_dir)])
+        rc, stdout, stderr = guard_child.run(
+            ["--base", "main", "--squash"],
+            cwd=clone_dir,
+            env={**os.environ, "PATH": path},
+            stdin=b"",
+            version=list(version) if version is not None else None,
+            files=tmp_path,
+        )
+        assert rc == 0, f"stdout: {stdout}\nstderr: {stderr}"
+        assert at_top.exists() and not later.exists()
+
+    @pytest.mark.parametrize("version", RUNNER_PARAMS)
+    def test_a_bare_name_hook_that_cannot_start_is_refused_not_found_further_along_path(
+        self, repo_pair, guard_child, tmp_path, version
+    ):
+        """A hook git finds by its bare name whose ``#!`` interpreter does not exist cannot
+        start, so the squash is refused; a file of that name on a later PATH entry never
+        runs instead."""
+        clone_dir, _ = repo_pair
+        head = _feature(clone_dir)
+        later = tmp_path / "later-ran"
+        top_hook = Path(clone_dir, "commit-msg")
+        top_hook.write_text(f"#!{tmp_path / 'no-such-shell'}\nexit 0\n", newline="\n")
+        top_hook.chmod(0o755)
+        later_dir = tmp_path / "later"
+        later_dir.mkdir()
+        later_hook = later_dir / "commit-msg"
+        later_hook.write_text(f"#!/bin/sh\necho ran > {shlex.quote(str(later))}\n", newline="\n")
+        later_hook.chmod(0o755)
+        _git(clone_dir, "config", "core.hooksPath", ".")
+        _write_message(clone_dir)
+        path = os.pathsep.join(["", _owned_path(tmp_path), str(later_dir)])
+        rc, _, stderr = guard_child.run(
+            ["--base", "main", "--squash"],
+            cwd=clone_dir,
+            env={**os.environ, "PATH": path},
+            stdin=b"",
+            version=list(version) if version is not None else None,
+            files=tmp_path,
+        )
+        assert rc == 40 and "commit-msg hook rejected the squash message" in stderr, stderr
+        assert not later.exists()
+        assert _rev(clone_dir, "HEAD") == head
+
     def test_a_hook_stopped_at_its_bound_refuses_and_its_background_child_outlives_it(
         self, repo_pair, tmp_path, monkeypatch
     ):

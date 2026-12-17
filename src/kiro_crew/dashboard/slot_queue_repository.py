@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
@@ -39,13 +41,23 @@ MAX_LIVE_QUEUE_ENTRIES = 50
 #: first: an over-cap queue keeps the entries closest to delivery.
 MAX_DURABLE_QUEUE_ENTRIES = 32
 
-#: Byte budget for the whole serialized ``queued_prompts`` value. The metadata
-#: line is ONE json line every reader of the session parses, so an unbounded
-#: set of long prompts would make it expensive for every reader rather than
-#: only for the queue. Entries are admitted front-first until the budget is
-#: spent; a prompt is never truncated, because a shortened prompt replayed as
-#: the user's own words is worse than one reported as not carried.
-MAX_DURABLE_QUEUE_BYTES = 256_000
+#: Byte budget for the whole serialized ``queued_prompts`` value. It rides the
+#: ONE metadata line, which export, pins and ``/note`` read only up to
+#: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
+#: keeps the queue alone under that ceiling with 16 KiB left for the line's other
+#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
+#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: is spent; a prompt is never truncated, because a shortened prompt replayed as the
+#: user's own words is worse than one reported as not carried.
+MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
+
+#: Bytes of queued prompts a restore admits (:func:`sanitize_restored_queue`). Wider
+#: than the writer's budget because a line can carry a queue saved under a larger
+#: one: an entry the writer would not keep still comes back live, its card marked as
+#: not surviving a restart (:func:`refused_durable_ids`), and the restore leaves the
+#: slot owing the save that keeps what fits (:func:`restored_queue_signature`). It is
+#: the bound on what one line can make the process retain.
+MAX_RESTORED_QUEUE_BYTES = 256_000
 
 #: How many raw entries a restore INSPECTS, as distinct from how many it keeps.
 #: A retention cap bounds this gateway's own writes; it does not bound a line
@@ -98,6 +110,15 @@ SOURCE_CHANNELS_KEY = "_directive_source_channels"
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
+#: How many put-back entries share one row: it is theirs only when they drain together.
+SHARED_ROW_KEY = "_signout_shared_row"
+#: The durable spelling of a put-back entry's group and the ``meta.mid`` of the row
+#: it went back under, kept only for an entry with that row to itself: a restored
+#: card is sent on its own, so a merged group's cards could never reuse their row.
+#: It only names a row the transcript already holds, so a restored entry reuses that
+#: row instead of writing its words twice; it grants nothing, and the restored entry
+#: still waits for a person.
+DURABLE_PUT_BACK_KEY = "put_back"
 
 #: The durable spelling of :data:`SOURCE_CHANNELS_KEY` on a persisted entry.
 DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
@@ -300,6 +321,9 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         channels = source_channels_of(item)
         if channels:
             entry[DURABLE_SOURCE_CHANNELS_KEY] = list(channels)
+        put_back = _durable_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         cost = len(json.dumps(entry))
         if cost > budget:
             continue
@@ -413,6 +437,21 @@ def queue_persist_signature(entries: list[dict[str, Any]]) -> str:
 EMPTY_QUEUE_SIGNATURE = queue_persist_signature([])
 
 
+def restored_queue_signature(source: list[dict[str, Any]]) -> str:
+    """The queue witness a restore stamps for a slot whose durable source is *source*.
+
+    ``""`` when the writer keeps fewer of *source*'s entries than it counts as
+    candidates, which is a line carrying a queue saved under a larger budget than
+    the writer's: ``""`` never equals a queue's signature, so
+    ``queue_persist_pending`` is true and the first flush rewrites the line with the
+    part that fits. Otherwise the signature of what the writer keeps, so the restore
+    owes no write and the first flush re-persists only a queue that changed. Both
+    halves come from one read of *source* (:func:`durable_queue_view`).
+    """
+    kept, candidates = durable_queue_view(source)
+    return "" if len(kept) < candidates else queue_persist_signature(kept)
+
+
 def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     """The source-channel restriction of a persisted entry.
 
@@ -431,6 +470,32 @@ def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     ):
         return (UNREADABLE_SOURCE_CHANNEL,)
     return tuple(raw)
+
+
+def _durable_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """The :data:`DURABLE_PUT_BACK_KEY` value of a put-back entry with a row to itself."""
+    if isinstance(pending := item.get(DURABLE_PUT_BACK_KEY), dict):
+        # Restored and not yet put back under its row: the window has not loaded.
+        return dict(pending)
+    row = item.get("_responsive_row")
+    mid = (row.get("meta") or {}).get("mid") if isinstance(row, dict) else None
+    group = item.get(PUT_BACK_KEY)
+    if item.get(SHARED_ROW_KEY, 1) != 1:
+        return None
+    if not (isinstance(group, str) and group and isinstance(mid, str) and mid):
+        return None
+    return {"group": group, "row": mid}
+
+
+def _restored_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A persisted entry's :data:`DURABLE_PUT_BACK_KEY` value, when well formed."""
+    raw = item.get(DURABLE_PUT_BACK_KEY)
+    if not isinstance(raw, dict):
+        return None
+    group, row = raw.get("group"), raw.get("row")
+    if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (group, row)):
+        return None
+    return {"group": group, "row": row}
 
 
 def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
@@ -466,17 +531,17 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     for. The rest of ``meta`` rides along, because it carries the sender's own
     plumbing (``sendId``, attachments) that decides nothing about audience.
 
-    Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries and
-    :data:`MAX_DURABLE_QUEUE_BYTES` of serialized content, the SAME two ceilings
-    the persist path admits, costed against the SAME key projection — because the
-    writer's bounds only bound what this gateway wrote, and the line it reads back
-    can have been edited or corrupted to carry more. Whatever is admitted here is
-    retained in the live slot, re-projected to every websocket client and
-    re-serialized by every later save, so an unbounded read would let one
-    hand-edited line cost the process memory and work forever, not just once at
-    parse time. An entry that does not fit is dropped whole: a truncated prompt
-    handed back as the user's own words is worse than one reported as not
-    carried.
+    Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
+    persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
+    content, a byte ceiling at least the writer's, costed against the SAME key
+    projection — because the writer's bounds only bound what this gateway wrote,
+    and the line it reads back can have been edited or corrupted to carry more.
+    Whatever is admitted here is retained in the live slot, re-projected to every
+    websocket client and re-serialized by every later save, so an unbounded read
+    would let one hand-edited line cost the process memory and work forever, not
+    just once at parse time. An entry that does not fit is dropped whole: a
+    truncated prompt handed back as the user's own words is worse than one
+    reported as not carried.
 
     A third ceiling, :data:`MAX_DURABLE_QUEUE_SCAN`, bounds how much of the raw
     value is INSPECTED at all: the caller that applies a restored session runs on
@@ -499,7 +564,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     )
 
     entries: list[dict[str, Any]] = []
-    budget = MAX_DURABLE_QUEUE_BYTES
+    budget = MAX_RESTORED_QUEUE_BYTES
     skipped = 0
     # Bound the READ, not only the retention: see MAX_DURABLE_QUEUE_SCAN. The
     # unscanned tail is counted as skipped rather than dropped quietly, so the
@@ -541,6 +606,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         restriction = _restored_source_channels(item)
         if restriction:
             entry[SOURCE_CHANNELS_KEY] = restriction
+        # Put back under its row once the window loads (:func:`relink_restored_put_backs`).
+        put_back = _restored_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         meta = item.get("meta")
         if isinstance(meta, dict):
             # The admission-time containment snapshot is stripped for the same
@@ -614,7 +683,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             # (:data:`_DURABLE_QUEUE_KEYS`, which has no ``kind``), not against
             # the entry handed back. Charging the reader for a key the writer
             # never emitted makes the reader's budget the smaller of the two, and
-            # a queue persisted just under the ceiling would then drop its tail
+            # a queue persisted just under this ceiling would then drop its tail
             # on the way back in — losing a prompt that WAS durably written,
             # which is the one outcome this whole value exists to prevent.
             cost = len(json.dumps({k: v for k, v in entry.items() if k in _DURABLE_QUEUE_KEYS}))
@@ -635,6 +704,29 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             len(entries),
         )
     return entries
+
+
+def relink_restored_put_backs(slot: Any) -> None:
+    """Put each restored put-back entry back under the row it persisted, once the
+    window is loaded. An entry whose row the window does not hold stays a plain
+    restored card."""
+    pending = [item for item in slot._queue if DURABLE_PUT_BACK_KEY in item]
+    if not pending:
+        return
+    # circular import: responsive_chat imports this module.
+    from kiro_crew.dashboard.responsive_chat import remember_row
+
+    rows = {
+        (row.get("meta") or {}).get("mid"): row
+        for row in slot.messages
+        if isinstance(row, dict) and row.get("role") == "user"
+    }
+    for item in pending:
+        link = item.pop(DURABLE_PUT_BACK_KEY)
+        row = rows.get(link["row"])
+        if row is not None:
+            item[PUT_BACK_KEY] = link["group"]
+            remember_row(slot, item, row)
 
 
 async def drain_restored_parked_sends(state: Any) -> None:
@@ -1100,11 +1192,13 @@ class SlotQueueRepository:
             # (`isNonInteractiveQueued`).
             from kiro_crew.dashboard.chat_delivery import (
                 EXPANSIONS_OFF_META_KEY,
+                MIRROR_REPLY_ONLY_META_KEY,
                 SOUND_AUTOMATION_META_KEY,
             )
             from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
+                CARRIED_USER_SEGMENT_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
@@ -1162,6 +1256,9 @@ class SlotQueueRepository:
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
+                item["meta"].pop(SENDER_META_KEY, None)
+                # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
+                item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
                 item["meta"].pop(PROMPT_ON_CHANNEL_META_KEY, None)
                 # Nor did any prompt hook see them: the edited entry is a new prompt.
@@ -1171,6 +1268,7 @@ class SlotQueueRepository:
                 # And they are the editor's own, so a picture they name attaches.
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
+                item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

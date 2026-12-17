@@ -2,7 +2,7 @@ import { savePrefExplicitly } from '../lib/uiPrefs'
 import { newerTs } from '../lib/slotReadRelay'
 import { jsonEqual } from '../utils/structuralEqual'
 import { slotSurfaceKey } from './slotIdentity'
-import { createSlice, createAsyncThunk, createSelector, type PayloadAction } from '@reduxjs/toolkit'
+import { createSlice, createAsyncThunk, createSelector, current as currentPlain, isDraft, type PayloadAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
 import { streamFlush } from './streamFlush'
 import { ApiError } from '../api/apiError'
@@ -14,7 +14,7 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
-import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
+import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
 
 /** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
@@ -32,7 +32,7 @@ export const muteFlagErrorKey = (flag: MuteFlag, slotKey: string) => `${flag}:${
 export type { DashboardState } from './dashboard/state'
 
 const safeGet = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
-export { MANUAL_UNREAD, restoreUnreadBadges, restoreUnreadSince } from './dashboard/unread'
+export { MANUAL_UNREAD, restoreUnreadBadges, restoreUnreadFrom, restoreUnreadSince } from './dashboard/unread'
 
 const initialState: DashboardState = {
   status: null,
@@ -66,7 +66,7 @@ const initialState: DashboardState = {
   liveRefreshTrigger: 0,
   catalogRefreshTrigger: 0,
   cronRefreshTrigger: 0,
-  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since } })(),
+  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since, unreadFrom: restoreUnreadFrom(since) } })(),
   unreadDrainHeld: true,
   slotsListPartial: false,
   slotsHeldKeys: [],
@@ -732,6 +732,10 @@ const paintOrder = (
 const gatePinOrder = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] =>
   ORDER_GATES.reduce((gated, gate) => gateOrder(state, gated, gate), rows)
 
+/** *rows* as plain objects: the base row for every row no reducer in this
+ *  update touched, a plain copy for one it did (see `applySlots`). */
+const plainSlots = (rows: ChatSlot[]): ChatSlot[] => (isDraft(rows) ? currentPlain(rows) : rows)
+
 const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
   const incomingRows = gatePinOrder(state, rawRows)
   // `durablyRemoved` is the durable fast path for browser-history rewrites: a
@@ -794,14 +798,20 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     }
     if (held.size) next = incomingRows.filter(s => !held.has(s.key))
   }
-  const prev = state.slots ?? []
+  // Compare plain values, never drafts. `state.slots` is an Immer draft, and so
+  // are rows a reducer read out of it (the removal path passes them back in).
+  // Walking a draft row field by field goes through a proxy trap for every key
+  // and mints a child draft for every nested object, which made this compare
+  // the most expensive step of a slot update. Immer's `current` hands back the base
+  // object for every row nothing in this reducer touched (and a plain copy of
+  // one it did), so the compare reads plain objects and an untouched row still
+  // keeps its identity.
+  const prev = plainSlots(state.slots ?? [])
   const byKey = new Map(prev.map(s => [s.key, s]))
   let changed = prev.length !== next.length
-  const merged = next.map((incoming, i) => {
+  const merged = next.map((rawIncoming, i) => {
+    const incoming = isDraft(rawIncoming) ? currentPlain(rawIncoming) : rawIncoming
     const existing = byKey.get(incoming.key)
-    // Reusing a draft row inside a freshly assigned array is fine: Immer
-    // finalizes drafts found in the assigned value within the same scope, so an
-    // untouched row resolves back to its base object and keeps its identity.
     // CONTRACT (leaned on cross-slice): a row keeps its object identity iff
     // it is jsonEqual to the incoming one; any changed or replaced row gets a
     // fresh object. chatSlice's switchSlot 404 eviction captures a row at
@@ -1140,6 +1150,25 @@ const dashboardSlice = createSlice({
     confirmCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
       confirmHold(state, action.payload.key, action.payload.requestId)
     },
+    /** A close of ours is in flight through another request than the row's DELETE
+     *  (the folder cleanup's bulk close): arm the same in-flight hold
+     *  `deleteSlot.pending` arms, then `confirmCloseHold` or `releaseCloseHold`
+     *  it with the same `requestId` when the server answers. */
+    armInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      if (isUnsafeKey(key)) return
+      if (!state.closingSlots) state.closingSlots = {}
+      state.closingSlots[key] = { requestId, inFlightUntil: Date.now() + CLOSE_IN_FLIGHT_MAX_MS, graceFrames: CLOSE_CONFIRMED_GRACE_FRAMES, awaitingFetches: [], confirmedUntil: null }
+    },
+    /** Push out the in-flight deadline of a hold `armInFlightCloseHold` armed,
+     *  while its request still runs: a long bulk close outlasts one deadline.
+     *  A hold another close took over (another `requestId`) is left alone. */
+    extendInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      const hold = isUnsafeKey(key) ? undefined : state.closingSlots?.[key]
+      if (!hold || hold.requestId !== requestId || hold.inFlightUntil === null) return
+      hold.inFlightUntil = Date.now() + CLOSE_IN_FLIGHT_MAX_MS
+    },
     /** A removal the server already confirmed (no DELETE of ours in flight): arm
      *  the tombstone straight in its confirmed phase so a pre-pop straggler list cannot re-add the row. */
     armConfirmedCloseHold(state, action: PayloadAction<string>) {
@@ -1154,6 +1183,7 @@ const dashboardSlice = createSlice({
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       persistSharedUnread({}, [action.payload])
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
@@ -1382,12 +1412,29 @@ const dashboardSlice = createSlice({
       // arrival is what lights the chip again. A standalone window skips it.
       relayUnreadCount(state)
     },
+    /** Mark as unread on ONE reply: the manual reminder of `markSlotUnread`'s
+     *  string form, plus which reply it points at. A chat holds one marked
+     *  reply, so a second mark replaces the first. Per-tab like the reminder:
+     *  nothing reaches the shared record or another window. */
+    markSlotUnreadFrom(state, action: PayloadAction<{ slot: string; ts: string; mid?: string }>) {
+      const { slot, ts, mid } = action.payload
+      if (!ts) return  // a reply with no stored ts cannot be found again
+      if (!state.unreadSlots.includes(slot)) state.unreadSlots.push(slot)
+      if (!state.unreadSince) state.unreadSince = {}  // partial preloaded state
+      if (!state.unreadFrom) state.unreadFrom = {}
+      state.unreadSince[slot] = MANUAL_UNREAD
+      persistManualSentinels(state.unreadSince)
+      state.unreadFrom[slot] = mid ? { ts, mid } : { ts }
+      persistUnreadFrom(state.unreadFrom)
+      relayUnreadCount(state)
+    },
     markSlotRead(state, action: PayloadAction<string>) {
       if (state.unreadSince?.[action.payload] !== undefined) {
         const wasManual = state.unreadSince[action.payload] === MANUAL_UNREAD
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       // No-op guard: relayed slot_read frames fan in from every window (own
       // echo included); skipping absent keys keeps echo fan-in from
       // multiplying localStorage writes.
@@ -1729,7 +1776,7 @@ const dashboardSlice = createSlice({
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
   setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
@@ -1825,7 +1872,7 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
 export default dashboardSlice.reducer
 
 /** True when the local bundled gateway's policy provider governs this install.
- * Shared by `usePolicyGovernedNotification`, `UpdateFoundModal`, `AboutPanel`. */
+ * Shared by `usePolicyGovernedNotification` and `AboutPanel`. */
 export function selectPolicyGoverned(s: { dashboard: DashboardState }): boolean {
   const st = s.dashboard.status
   return st?.update_bundled_by_app === true && st?.update_managed_by === 'command' && st?.update_can_apply === true

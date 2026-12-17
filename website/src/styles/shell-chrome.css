@@ -233,6 +233,15 @@
    applies to it unchanged; keeping it out of flow at 0x0 means it can never
    consume the budget those rungs are measured against. */
 .tb-metrics-probe{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
+/* Probe for the capsule's fold, read by shell/topbar/capsuleFold.tsx: a capsule
+   child after the connection dot, so the three rules above and below that hide
+   the readouts (`.tb-capsule > .tb-capsule-keep ~ *`) hide it too. Out of flow
+   at 0x0 for the same reason as the metrics probe. */
+.tb-capsule-fold-probe{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
+/* The fold popover is portalled outside the actions group, so no container rung
+   picks the metrics control's form there: it shows the readings, never the
+   narrow-band icon beside them. */
+.tb-capsule-fold-popover .tb-narrow-only{display:none}
 @container (min-width:531px){ .tb-narrow-only{display:none} }
 @media (min-width:640px){
   @container (min-width:531px) and (max-width:738px){ .tb-has-update .tb-narrow-only{display:block} }

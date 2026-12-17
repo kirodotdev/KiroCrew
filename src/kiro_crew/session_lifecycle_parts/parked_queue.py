@@ -12,7 +12,7 @@ is rebuilt with. A new way a stop or reset keeps queued work goes here.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -49,7 +49,7 @@ async def force_stop_keeping_others(
         if _has_session(sessions, key):
             sessions.restore_queue(key, taken)
         elif taken:
-            _park_queue(sessions, key, taken)
+            _park_queue(sessions, key, taken, ahead=True)
         raise
     mine = tuple(e for e in taken if owned_by(e[2]))
     others = tuple(e for e in taken if not owned_by(e[2]))
@@ -135,7 +135,18 @@ def _entry_within_bounds(entry: Any) -> bool:
         return False
 
 
-def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...]) -> None:
+def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...], *, ahead: bool = False) -> None:
+    """Park *entries* for *key*'s successor, behind what is parked, or *ahead* of it.
+
+    ``ahead`` is for entries detached at a Stop's press, which were queued before
+    what the stop parked meanwhile (``stop_turn``'s late admissions), so they keep
+    the order a successor that starts gets from ``restore_queue``. Either way the
+    bounds below evict from the head, the oldest entry.
+    shortcut: ``ahead`` takes everything already parked for the key as newer, which
+    holds for one Stop; two forced Stops on one key whose successors both fail can
+    park out of arrival order. Upgrade to an arrival sequence on the entries if a
+    shared key sees overlapping forced Stops.
+    """
     # Under the REGISTRY key: adoption happens where a session is registered,
     # which is under the folded spelling, whatever spelling the channel passed.
     key = _folded(sessions, key)
@@ -153,7 +164,10 @@ def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...]) -> None:
         return
     parked = _parked_queue.setdefault(key, [])
     _parked_queue.move_to_end(key)
-    parked.extend(admitted)
+    if ahead:
+        parked[:0] = admitted
+    else:
+        parked.extend(admitted)
     while len(parked) > PARKED_QUEUE_MAX:
         _drop_parked(sessions, key, parked.pop(0), "evicted: past the per-key bound")
     while _parked_total() > PARKED_QUEUE_TOTAL_MAX:
@@ -179,6 +193,33 @@ def _folded(sessions: Any, key: str) -> str:
 
 def _parked_for(sessions: Any, key: str) -> bool:
     return bool(_parked_queue.get(_folded(sessions, key)))
+
+
+async def respawn_while_parked(
+    sessions: Any,
+    key: str,
+    entries: tuple[Any, ...],
+    respawn: Callable[[str, dict[str, Any]], Awaitable[Any]],
+    identity: Callable[[], dict[str, Any]],
+) -> None:
+    """Start *key*'s successor only while one of *entries* is still parked for it.
+
+    *entries* are what the caller's teardown parked; the check is by object, so
+    entries parked for the key by anyone else do not count. When none of them is
+    parked any more, a registration already adopted them and its own claim drains
+    them, or a ``destroy`` ended the conversation and dropped them, so a later
+    conversation's follow-ups never start under the popped session's *identity*.
+    A registration that adopted them and was reset again parks the same objects,
+    so both resets' respawns may run for that one conversation; the first to
+    register wins and the other claims that session as it is. Checked once,
+    before the start: a ``remove`` or ``destroy`` that lands while the start is in
+    flight is handled by the *respawn* callable (``_respawn_as``), which ends the
+    successor it registered.
+    """
+    mine = {id(entry) for entry in entries}
+    if not any(id(entry) in mine for entry in _parked_queue.get(_folded(sessions, key), ())):
+        return
+    await respawn(key, identity())
 
 
 def take_parked_queue(key: str) -> tuple[Any, ...]:
@@ -268,7 +309,7 @@ async def hand_queue_to_successor(sessions: Any, key: str, entries: tuple[Any, .
         # and the entries are other people's messages either way -- parked, then
         # the cancellation is re-raised so the caller still unwinds.
         if pending:
-            _park_queue(sessions, key, pending)
+            _park_queue(sessions, key, pending, ahead=True)
         _logger.warning(
             "no successor for %s yet: %d queue entr(y/ies) parked for its next start",
             key,

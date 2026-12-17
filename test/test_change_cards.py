@@ -87,6 +87,8 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
                 ("browser.choice", "auto", "headless", "tighten"),
                 ("browser.live.mask_passwords", True, False, "widen"),
+                ("browser.local_network_access", False, True, "widen"),
+                ("browser.local_network_access", True, False, "tighten"),
                 ("browser.credentials.enabled", False, True, "widen"),
                 ("browser.credentials.enabled", True, False, "tighten"),
                 ("browser.live.max_fps", 60, 15, "normal"),
@@ -1030,6 +1032,59 @@ def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     with pytest.raises(CardError) as exc:
         asyncio.run(store.flush(strict=True))
     assert (exc.value.status, exc.value.code) == (503, cards.CODE_CHECKPOINT_FAILED)
+
+
+def test_a_change_saved_by_a_save_already_running_is_not_saved_again(tmp_path, monkeypatch):
+    """A cancel made while another save reads its key is written by that save.
+
+    Its own strict save must find it saved: writing again could fail, and the route
+    would then put the card back while the file holds the cancel.
+    """
+    import threading
+
+    from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+
+    path = tmp_path / "c.json"
+    key = b"k" * 32
+    reading, release = threading.Event(), threading.Event()
+
+    def held_key() -> bytes:
+        reading.set()
+        release.wait(default_timeout())
+        return key
+
+    store = CardStore(path, clock=Clock(), key=held_key)
+    rec = _propose(store)
+    real_write = cards._write_locked
+    writes: list[str] = []
+
+    def only_the_first_write_lands(target, payload):
+        if writes:
+            raise OSError("disk full")
+        writes.append(payload)
+        real_write(target, payload)
+
+    monkeypatch.setattr(cards, "_write_locked", only_the_first_write_lands)
+
+    async def go():
+        running = asyncio.ensure_future(store.flush())
+        try:
+            await async_wait_until(reading.is_set)
+            store.cancel(rec, rec["revision"])
+            own = asyncio.ensure_future(store.flush(strict=True))
+        finally:
+            release.set()
+        await finished(running, "the running save")
+        try:
+            await finished(own, "the cancel's own save")
+        except CardError as exc:
+            return exc.code
+        return None
+
+    assert asyncio.run(go()) is None
+    again = CardStore(path, clock=Clock(), key=lambda: key)
+    asyncio.run(again.warm())
+    assert again.get(rec["id"])["status"] == store.get(rec["id"])["status"] == "cancelled"
 
 
 # ── agent free text is refused when an output redactor would change it ──

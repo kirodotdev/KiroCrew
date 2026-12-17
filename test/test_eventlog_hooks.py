@@ -11,6 +11,7 @@ import pytest
 
 import kiro_crew.eventlog.service as svc_mod
 from kiro_crew import eventlog_hooks
+from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.members import member_slot_key, slug_for_name
 
 
@@ -385,6 +386,75 @@ class TestThisProcessDoesNotRetainAMemberLogsWriteLease:
 
         svc.history("probe-member", before=None, limit=None)
         assert not lease._held, "a read took a lease at all"
+
+    @pytest.mark.parametrize(
+        ("payload", "raised"),
+        [
+            pytest.param({"ts": "x" * (70 * 1024)}, CrewLogError, id="over-the-size-ceiling"),
+            pytest.param({"ts": b"not json"}, ValueError, id="not-json-serializable"),
+        ],
+    )
+    def test_a_refused_append_does_not_keep_the_lease(self, payload, raised):
+        # The store claims the lease before it serializes the entry, so these two
+        # refusals land after the claim; the handle stays cached on the way out.
+        from kiro_crew.crew_log import lease
+        from kiro_crew.eventlog.service import get_service
+        from kiro_crew.eventlog.types import ACTIVITY_RECORD
+
+        svc = get_service()
+        svc.ensure("probe-member", "Probe Member")
+        with pytest.raises(raised):
+            svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", **payload})
+        assert not lease._held, "a refused append left a lease held"
+        assert svc.history("probe-member", before=None, limit=None) == []
+
+        # The cached handle still writes: the next append claims afresh.
+        svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "z"})
+        assert not lease._held, "the append after a refusal left a lease held"
+        assert [e["data"]["ts"] for e in svc.history("probe-member", limit=None)] == ["z"]
+
+    @pytest.mark.parametrize(
+        "rollback_fails", [False, True], ids=["write-failed", "rollback-failed"]
+    )
+    def test_a_failed_write_does_not_keep_the_lease(self, monkeypatch, rollback_fails):
+        # The write itself fails after the claim: the fsync raises, and the rollback
+        # either cuts the bytes back (the original OSError leaves) or fails too
+        # (IndeterminateAppend). Neither exit reloads, so the handle must let go.
+        import os
+
+        from kiro_crew.crew_log import lease, store
+        from kiro_crew.crew_log.errors import IndeterminateAppend
+        from kiro_crew.eventlog.service import get_service
+        from kiro_crew.eventlog.types import ACTIVITY_RECORD
+
+        svc = get_service()
+        svc.ensure("probe-member", "Probe Member")
+
+        real_fsync = os.fsync
+        fails = [True]
+
+        def _fsync_fails(fd):
+            # Only the append's own sync fails; the rollback's must be able to run.
+            if fails[0]:
+                fails[0] = False
+                raise OSError(28, "No space left on device")
+            real_fsync(fd)
+
+        def _rollback_fails(_path, _size):
+            raise OSError(5, "Input/output error")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(os, "fsync", _fsync_fails)
+            if rollback_fails:
+                broken.setattr(store, "_rollback_append", _rollback_fails)
+            with pytest.raises(IndeterminateAppend if rollback_fails else OSError):
+                svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "x"})
+        assert not lease._held, "a failed write left a lease held"
+
+        # With the fault gone the next append lands, and a torn tail is repaired.
+        svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "z"})
+        assert not lease._held, "the append after a failed write left a lease held"
+        assert [e["data"]["ts"] for e in svc.history("probe-member", limit=None)][-1] == "z"
 
     def test_the_lease_module_can_report_a_holder_at_all(self):
         # CONTROL. Asserting an EMPTY holder table proves nothing unless that table

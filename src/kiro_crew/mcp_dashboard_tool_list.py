@@ -1236,7 +1236,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "work_dispatch",
-        "description": "Dispatch ONE work item in one call: work_ledger_record action=create, "
+        "description": "Dispatch one work item per call (several go in one block): "
+        "work_ledger_record action=create, "
         "then session_create, then work_ledger_record action=bind, then "
         "session_send the seed. The seed is sent only after the bind succeeded, "
         "and only to the session this call opened, so no id is carried between "
@@ -1303,6 +1304,16 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 "skills": {
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
+                },
+                "guidance": {
+                    "type": "string",
+                    "description": (
+                        "A worker guidance name from your turn's list, whose description "
+                        "fits this item's work, for agent=kirocrew-worker with agent_kind "
+                        "omitted or template only: the worker gets that file's text after "
+                        "its prompt. Omitted: the item runs with no guidance. A name with "
+                        "no usable file is refused and nothing is created."
+                    ),
                 },
             },
             "required": ["title", "acceptance", "agent", "seed"],
@@ -1624,7 +1635,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, and the crew's agent and model names. "
+        "open hub workers), its tags, the crew's agent and model names, and the "
+        "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
         "and follow it.",
@@ -1638,7 +1650,15 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "expired or unknown), as requires.logins reads them. Slower: "
                         "each crew checks its logins first."
                     ),
-                }
+                },
+                "mcp": {
+                    "type": "boolean",
+                    "description": (
+                        "Also show whether each crew's MCP servers connect (connected, "
+                        "failed or unknown). Slower: a crew whose last check is over "
+                        "10 minutes old checks again first."
+                    ),
+                },
             },
         },
     },
@@ -1742,8 +1762,10 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
+    ``conductor_worker_guidance`` preview is on.
     """
+    from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled
     from kiro_crew.session_harness_preview import session_harness_enabled, with_backend_schema
 
@@ -1751,7 +1773,8 @@ def _list_tools() -> list[dict[str, Any]]:
     tools = with_crew_list(
         with_crew_schema(with_titles(SERVER_NAME, _tool_definitions()), crew), crew
     )
-    return with_backend_schema(tools, session_harness_enabled())
+    tools = with_backend_schema(tools, session_harness_enabled())
+    return worker_guidance.with_guidance_schema(tools, worker_guidance.enabled())
 
 
 def _redeem_pickup() -> None:

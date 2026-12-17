@@ -1199,7 +1199,11 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
           must read differently at a glance, not only from the panel header. */}
       {/* `data-side-chat-slot` is a test / capture-harness hook naming the slot
           this composer belongs to (nothing in production reads it). */}
-      <div ref={composerWrapRef} data-side-chat-input="" data-side-chat-slot={slot} className="border-t border-accent/30 bg-accent/5 p-2 shrink-0">
+      {/* The band owns the file drag, as the main pane's root does: the hook
+          counts each dragenter here against the composer's dragleaves, so
+          crossing the composer's children neither ends the drag nor forgets
+          an Escape that cancelled it. */}
+      <div ref={composerWrapRef} data-side-chat-input="" data-side-chat-slot={slot} className="border-t border-accent/30 bg-accent/5 p-2 shrink-0" {...dropTargetProps}>
         {/* The band says what it is IN WORDS: the blind read of the tint alone
             was "two filled-in boxes that look almost identical". Same icon as
             the toolbar's Ask, so the seeded composer is recognisably where

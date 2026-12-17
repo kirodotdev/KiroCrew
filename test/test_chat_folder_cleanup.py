@@ -7,18 +7,25 @@ which rows it takes, which it spares, and that only the person may call it.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import store_unlistable
 
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_folder_cleanup import api_chat_folders_cleanup, removable_folder_ids
 from kiro_crew.dashboard.folder_repository import FolderRepository
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.history import ConversationLog
 from kiro_crew.loop_lock import LoopBoundLock
+
+OWNER = "U0OWNER"
+#: The subject a channel allowlist link puts in its token: not the owner.
+NON_OWNER = "U0NONOWNER"
 
 
 def _f(fid: str, parent: str = "", order: int = 0, **extra: Any) -> dict[str, Any]:
@@ -142,13 +149,14 @@ def _state(
     job_folders: set[str] | None = None,
 ) -> DashboardState:
     state = MagicMock(spec=DashboardState)
+    state.owner_id = OWNER
     state.crons = MagicMock()
     state.crons.chat_folder_ids_async = AsyncMock(return_value=set(job_folders or ()))
     state._folders = _tree()
     state._slots = {s.key: s for s in slots}
     state.push_slots_update = MagicMock()
     state.conversation_log = MagicMock()
-    state.conversation_log.list_sessions_indexed.return_value = archived or []
+    state.conversation_log.list_sessions_status.return_value = (archived or [], True)
     repo = FolderRepository(lambda: MagicMock())
     lock = LoopBoundLock()
 
@@ -172,13 +180,16 @@ def _state(
     return state
 
 
-def _app(state: DashboardState, *, app_scope: str = "", member: str = "") -> web.Application:
+def _app(
+    state: DashboardState, *, app_scope: str = "", member: str = "", user: str = OWNER
+) -> web.Application:
     app = web.Application()
     app["state"] = state
 
     @web.middleware
     async def _scope(request: web.Request, handler: Any) -> Any:
         request["app"] = app_scope
+        request["user"] = user
         if member:
             request["member_chat_principal"] = member
         return await handler(request)
@@ -513,6 +524,304 @@ class TestCleanupRoute:
         assert _ids(state) == before
 
 
+def _closer(
+    state: DashboardState,
+    refuse: frozenset[str] = frozenset(),
+    workers: dict[str, list[str]] | None = None,
+    failed_workers: dict[str, list[str]] | None = None,
+) -> Any:
+    """A stand-in for the person's ✕ close: pops the slot, or raises for *refuse*.
+
+    *failed_workers* names, per key, the workers whose cascading close failed.
+    """
+    calls: list[str] = []
+
+    async def _close(_state: Any, slot: Any, key: str, **_kw: Any) -> tuple[list[str], list[str]]:
+        calls.append(key)
+        if key in refuse:
+            raise RuntimeError("history write running")
+        state._slots.pop(key, None)
+        return list((workers or {}).get(key, ())), list((failed_workers or {}).get(key, ()))
+
+    _close.calls = calls  # type: ignore[attr-defined]
+    return _close
+
+
+class TestRootClosesItsSessions:
+    """The server closes the tree's sessions itself: the panel sends their keys."""
+
+    @pytest.mark.asyncio
+    async def test_closes_the_previewed_sessions_then_deletes_the_tree(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A Bot's session is hidden from the sidebar but is still a live slot in
+        # the tree; the server closes it like any other, so its folder goes too.
+        state = _state(
+            _slot("chat-1-1", "lead"), _slot("bot-worker", "worker"), _slot("other", "travel")
+        )
+        close = _closer(state, workers={"chat-1-1": ["w-1"]})
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        everything = ["work", "goal", "worker", "busy", "lead", "repo"]
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={
+                        "root": "work",
+                        "ids": everything,
+                        "close": ["chat-1-1", "bot-worker", "other"],
+                    },
+                )
+            ).json()
+        # "other" is outside the tree, so it is left open.
+        assert close.calls == ["chat-1-1", "bot-worker"]
+        assert body["closed"] == ["chat-1-1", "w-1", "bot-worker"]
+        assert body["stayed_open"] == []
+        assert body["deleted"] == everything
+        assert "other" in state._slots
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_stays_open_is_named_and_keeps_its_folders(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = _state(_slot("chat-1-1", "lead"), _slot("bot-worker", "worker"))
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers.close_as_person",
+            _closer(state, refuse=frozenset({"bot-worker"})),
+        )
+        everything = ["work", "goal", "worker", "busy", "lead", "repo"]
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={"root": "work", "ids": everything, "close": ["chat-1-1", "bot-worker"]},
+                )
+            ).json()
+        assert body["stayed_open"] == ["bot-worker"]
+        assert body["deleted"] == ["busy", "lead", "repo"]
+
+    @pytest.mark.asyncio
+    async def test_a_worker_that_failed_with_its_conductor_then_closed_is_not_reported_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The conductor's cascade fails on the worker; the worker's own close,
+        # later in the list, succeeds. It must not be in both lists.
+        state = _state(_slot("cond", "lead"), _slot("w-1", "worker"))
+        close = _closer(state, failed_workers={"cond": ["w-1"]})
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        everything = ["work", "goal", "worker", "busy", "lead", "repo"]
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={"root": "work", "ids": everything, "close": ["cond", "w-1"]},
+                )
+            ).json()
+        assert close.calls == ["cond", "w-1"]
+        assert body["closed"] == ["cond", "w-1"]
+        assert body["stayed_open"] == []
+        assert body["deleted"] == everything
+
+    @pytest.mark.asyncio
+    async def test_a_session_replaced_under_the_same_key_is_left_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Another window closed and resumed it: same key, new incarnation.
+        replaced = _slot("chat-1-1", "lead")
+        replaced._dashboard_card_identity = "inc-new"
+        kept = _slot("chat-2-2", "lead")
+        kept._dashboard_card_identity = "inc-2"
+        state = _state(replaced, kept)
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={
+                        "root": "work",
+                        "close_only": True,
+                        "close": ["chat-1-1", "chat-2-2"],
+                        "incarnations": {"chat-1-1": "inc-old", "chat-2-2": "inc-2"},
+                    },
+                )
+            ).json()
+        assert close.calls == ["chat-2-2"]
+        assert body["closed"] == ["chat-2-2"]
+        assert body["stayed_open"] == []
+        assert "chat-1-1" in state._slots
+
+    @pytest.mark.asyncio
+    async def test_a_session_filed_after_the_preview_is_not_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = _state(_slot("chat-1-1", "lead"), _slot("late", "worker"))
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={"root": "work", "ids": ["work", "goal", "worker"], "close": ["chat-1-1"]},
+                )
+            ).json()
+        assert close.calls == ["chat-1-1"]
+        assert "late" in state._slots
+        assert body["deleted"] == []
+
+    @pytest.mark.asyncio
+    async def test_close_only_closes_and_deletes_no_folder(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = _state(_slot("chat-1-1", "lead"))
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", _closer(state))
+        before = _ids(state)
+        async with TestClient(TestServer(_app(state))) as client:
+            body = await (
+                await client.post(
+                    "/api/chat/folders/cleanup",
+                    json={"root": "work", "close_only": True, "close": ["chat-1-1"]},
+                )
+            ).json()
+        assert body["closed"] == ["chat-1-1"]
+        assert body["deleted"] == []
+        assert _ids(state) == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "code"),
+        [
+            ({"close": ["chat-1-1"], "ids": []}, "invalid_root"),
+            ({"close_only": True}, "invalid_root"),
+            ({"root": "work", "close": "chat-1-1", "ids": []}, "invalid_close"),
+            ({"root": "work", "close": [5], "ids": []}, "invalid_close"),
+            (
+                {"root": "work", "close": ["chat-1-1"], "incarnations": [], "ids": []},
+                "invalid_close",
+            ),
+        ],
+        ids=[
+            "close-without-root",
+            "close-only-without-root",
+            "close-not-a-list",
+            "close-not-keys",
+            "incarnations-not-a-map",
+        ],
+    )
+    async def test_a_malformed_close_is_refused_and_closes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], code: str
+    ) -> None:
+        state = _state(_slot("chat-1-1", "lead"))
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.post("/api/chat/folders/cleanup", json=payload)
+            assert resp.status == 400
+            assert (await resp.json())["code"] == code
+        assert close.calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"root": "work", "close_only": True, "close": ["chat-1-1"]},
+            {"root": "work", "ids": ["work"], "close": ["chat-1-1"]},
+        ],
+        ids=["close-only", "close-and-delete"],
+    )
+    async def test_a_caller_that_is_not_the_persons_browser_closes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+    ) -> None:
+        # An agent tool, a sandboxed process or a script cron carries the internal
+        # secret: it must use DELETE /api/chat/slots/{slot}, whose fences apply.
+        state = _state(_slot("chat-1-1", "lead"))
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_folder_cleanup.is_person_browser", lambda *_a: False
+        )
+        before = _ids(state)
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.post("/api/chat/folders/cleanup", json=payload)
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "close_forbidden"
+        assert close.calls == []
+        assert "chat-1-1" in state._slots
+        assert _ids(state) == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"root": "work", "close_only": True, "close": ["chat-1-1"]},
+            {"root": "work", "ids": ["work"], "close": ["chat-1-1"]},
+        ],
+        ids=["close-only", "close-and-delete"],
+    )
+    async def test_a_dashboard_session_that_is_not_the_owner_closes_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+    ) -> None:
+        # A channel allowlist link has the owner's empty app claim but another
+        # subject: it gets owner_only here, as on DELETE /api/chat/slots/{slot}.
+        state = _state(_slot("chat-1-1", "lead"))
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        before = _ids(state)
+        async with TestClient(TestServer(_app(state, user=NON_OWNER))) as client:
+            resp = await client.post("/api/chat/folders/cleanup", json=payload)
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "owner_only"
+        assert close.calls == []
+        assert "chat-1-1" in state._slots
+        assert _ids(state) == before
+
+    @pytest.mark.asyncio
+    async def test_the_owner_still_closes_and_deletes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = _state(_slot("chat-1-1", "lead"))
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        async with TestClient(TestServer(_app(state, user=OWNER))) as client:
+            resp = await client.post(
+                "/api/chat/folders/cleanup",
+                json={"root": "busy", "ids": ["busy", "lead"], "close": ["chat-1-1"]},
+            )
+            assert resp.status == 200
+            body = await resp.json()
+        assert close.calls == ["chat-1-1"]
+        assert body["closed"] == ["chat-1-1"]
+        assert body["deleted"] == ["busy", "lead"]
+
+    @pytest.mark.asyncio
+    async def test_a_non_owner_session_may_still_delete_empty_folders(self) -> None:
+        # The owner gate covers closing only; an empty-folder delete stays as on main.
+        state = _state(_slot("chat-1-1", "lead"))
+        async with TestClient(TestServer(_app(state, user=NON_OWNER))) as client:
+            resp = await client.post("/api/chat/folders/cleanup", json={"ids": ["goal", "worker"]})
+            assert resp.status == 200
+            assert (await resp.json())["deleted"] == ["goal", "worker"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("root", ["sub", "radar"])
+    async def test_a_root_inside_a_bot_home_closes_none_of_its_sessions(
+        self, monkeypatch: pytest.MonkeyPatch, root: str
+    ) -> None:
+        state = _bot_state()
+        state._slots = {"bot-w": _slot("bot-w", "sub")}
+        close = _closer(state)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_as_person", close)
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/folders/cleanup",
+                json={"root": root, "close_only": True, "close": ["bot-w"]},
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "bot_home_tree"
+        assert close.calls == []
+        assert "bot-w" in state._slots
+
+
 class TestCronChatFolderIds:
     @pytest.mark.asyncio
     async def test_reads_every_job_folder_and_fails_closed_on_a_bad_store(
@@ -665,7 +974,10 @@ class TestCleanupOfBotSubfolders:
                 await client.post("/api/chat/folders/cleanup", json={"dry_run": True})
             ).json()
             assert dry["ids"] == ["sub"]
-            state.conversation_log.list_sessions_indexed.return_value = [{"folder_id": "sub"}]
+            state.conversation_log.list_sessions_status.return_value = (
+                [{"folder_id": "sub"}],
+                True,
+            )
             real = await (
                 await client.post("/api/chat/folders/cleanup", json={"ids": ["sub"]})
             ).json()
@@ -690,3 +1002,47 @@ class TestCleanupOfBotSubfolders:
         assert dry["ids"] == []
         assert real["deleted"] == []
         assert "sub" in _ids(state)
+
+
+async def _bot_state_with_a_closed_chat(tmp_path: Any) -> DashboardState:
+    """The Bot's sub-folder holds one closed chat, read by a fresh log (as after a restart)."""
+    state = _bot_state()
+    log = ConversationLog(base_dir=tmp_path)
+    await asyncio.to_thread(
+        log.update_metadata,
+        "dashboard:chat-9-900",
+        {"title": "Review #12", "folder_id": "sub", "closed": True},
+    )
+    state.conversation_log = ConversationLog(base_dir=tmp_path)
+    return state
+
+
+class TestAStoreThatCannotBeListedDeletesNothing:
+    """While the session store cannot be listed in full, the closed chats that keep
+    a folder inside a Bot's home are unknown, so the cleanup deletes nothing and
+    says why (503 ``history_unreadable``), as for an unreadable cron store."""
+
+    @pytest.mark.asyncio
+    async def test_a_listed_store_keeps_the_folder_its_closed_chat_names(
+        self, tmp_path: Any
+    ) -> None:
+        state = await _bot_state_with_a_closed_chat(tmp_path)
+        async with TestClient(TestServer(_app(state))) as client:
+            dry = await (
+                await client.post("/api/chat/folders/cleanup", json={"dry_run": True})
+            ).json()
+        assert dry["ids"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{"dry_run": True}, {"ids": ["sub"]}])
+    async def test_the_folder_and_its_chats_stay(self, tmp_path: Any, body: dict) -> None:
+        state = await _bot_state_with_a_closed_chat(tmp_path)
+        async with TestClient(TestServer(_app(state))) as client:
+            with store_unlistable(state.conversation_log) as refused:
+                resp = await client.post("/api/chat/folders/cleanup", json=body)
+                answer = (resp.status, (await resp.json())["code"])
+        assert refused, "the cleanup never listed the session store"
+        assert answer == (503, "history_unreadable")
+        assert {"radar", "sub"} <= _ids(state)
+        filed = [r["folder_id"] for r in state.conversation_log.list_sessions_indexed()]
+        assert filed == ["sub"]

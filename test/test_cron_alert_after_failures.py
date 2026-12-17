@@ -265,7 +265,35 @@ async def test_the_failure_reaching_the_threshold_alerts_with_an_identical_reaso
     assert "boom" in orch.slack.post_message.await_args.args[1]
     assert job.last_failure_hash != ""
     assert job.consecutive_failures == 2
-    assert _bell_titles(orch)[-1] == "Cron: watcher"
+    assert _bell_titles(orch)[-1] == "Cron: watcher (failure 2 of 2, alert sent)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [_script_failure, _agent_failure])
+async def test_an_alert_from_before_a_resume_does_not_mute_the_new_streak(fail, tmp_path) -> None:
+    """A job that alerted, paused itself and was resumed alerts at its new threshold."""
+    orch = _orchestrator()
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="watcher", message="m", every_secs=600)
+    while not job.auto_paused:
+        await fail(orch, job, "boom")
+    svc._merge_job_result(job)
+    assert job.last_failure_hash != ""
+    svc.update_job(job.id, alert_after_failures=3)
+    assert svc.enable_job(job.id, True) is True
+    job = svc.get_job(job.id)
+    assert (job.last_failure_hash, job.last_failure_at) == ("", 0.0)
+    orch.slack.post_message.reset_mock()
+    orch.dashboard_state.reset_mock()
+    for _ in range(3):
+        await fail(orch, job, "boom")
+    orch.slack.post_message.assert_awaited_once()
+    assert _bell(orch) == [
+        ("Cron: watcher (failure 1 of 3)", "no_sound"),
+        ("Cron: watcher (failure 2 of 3)", "no_sound"),
+        ("Cron: watcher (failure 3 of 3, alert sent)", "sounds"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -418,7 +446,7 @@ async def test_a_held_failure_lands_in_the_bell_without_a_sound(fail) -> None:
     await fail(orch, job, "boom")
     assert _bell(orch) == [
         ("Cron: watcher (failure 1 of 2)", "no_sound"),
-        ("Cron: watcher", "sounds"),
+        ("Cron: watcher (failure 2 of 2, alert sent)", "sounds"),
     ]
 
 

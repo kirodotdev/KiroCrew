@@ -156,27 +156,35 @@ describe('path deep link /settings/channels/slack — cold open', () => {
   })
 })
 
-// A Usage drill-in (Usage, WakaTime) draws its own "‹ Usage" back row and
-// title, so the tab's "Usage" title, its subtitle and the mobile
-// "‹ Account & Settings" bar must not stack above it.
+// The WakaTime drill-in draws its own "‹ Usage" back row and title, so the
+// tab's "Usage" title, its subtitle and the mobile "‹ Account & Settings" bar
+// must not stack above it. `?view=usage` is the Usage page itself.
 describe('Usage drill-in owns the header', () => {
-  for (const view of ['usage', 'wakatime']) {
-    it(`mobile: ?view=${view} shows no Usage title or second back bar`, async () => {
-      mobile = true
-      mockWidth = 390
-      renderAt(`/settings/usage?view=${view}`)
-      expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
-      expect(screen.queryByTestId('mobile-detail-header')).toBeNull()
-      expect(screen.queryByRole('button', { name: /Account & Settings/ })).toBeNull()
-    })
-  }
+  it('mobile: ?view=wakatime shows no Usage title or second back bar', async () => {
+    mobile = true
+    mockWidth = 390
+    renderAt('/settings/usage?view=wakatime')
+    expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-detail-header')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Account & Settings/ })).toBeNull()
+  })
 
-  it('wide: ?view=usage shows no Usage title above the drill-in', async () => {
+  it('wide: ?view=wakatime shows no Usage title above the drill-in', async () => {
     mobile = false
     mockWidth = 1000
-    renderAt('/settings/usage?view=usage')
+    renderAt('/settings/usage?view=wakatime')
     expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
     expect(screen.queryByTestId('side-panel-header')).toBeNull()
+  })
+
+  // The old usage drill-in address is the Usage page, so it keeps the page's
+  // own title and back bar like the root does.
+  it.each([[390, true], [1000, false]] as const)('width %i: ?view=usage keeps the Usage title', async (width, isMobile) => {
+    mobile = isMobile
+    mockWidth = width
+    renderAt('/settings/usage?view=usage')
+    expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
+    expect(screen.getByTestId(isMobile ? 'mobile-detail-header' : 'side-panel-header')).toBeInTheDocument()
   })
 
   it('the Usage root keeps its title', async () => {

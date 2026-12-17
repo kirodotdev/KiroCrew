@@ -445,53 +445,57 @@ def _working_set(directory: PurePosixPath | Path, v2: bool, usage: int) -> int:
 
 
 def _cgroup_memory_roots() -> list[tuple[PurePosixPath, PurePosixPath, bool]]:
-    """Return (process directory, mount boundary, v2) for visible memory mounts."""
+    """Return (process directory, mount boundary, v2) for visible memory mounts.
+
+    Both tables are read as bytes and split only at LF, and mountinfo's fields only at
+    one space: the kernel prints a group's path raw, writes a space, tab, newline or
+    backslash in a mount path as a backslash and three octal digits, and prints every
+    other byte, a CR or a no-break space included, as it is.
+    """
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as handle:
-            memberships = handle.read().splitlines()
-        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
-            mounts = handle.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+        with open("/proc/self/cgroup", "rb") as handle:
+            memberships = handle.read().split(b"\n")
+        with open("/proc/self/mountinfo", "rb") as handle:
+            mounts = handle.read().split(b"\n")
+    except OSError:
         memberships, mounts = [], []
 
     groups: dict[bool, PurePosixPath] = {}
     for line in memberships:
-        fields = line.split(":", 2)
+        fields = line.split(b":", 2)
         if len(fields) != 3:
             continue
-        if fields[0] == "0" and not fields[1]:
+        if fields[0] == b"0" and not fields[1]:
             v2 = True
-        elif "memory" in fields[1].split(","):
+        elif b"memory" in fields[1].split(b","):
             v2 = False
         else:
             continue
-        membership = PurePosixPath(fields[2])
+        membership = PurePosixPath(os.fsdecode(fields[2]))
         if membership.is_absolute() and ".." not in membership.parts:
             groups[v2] = membership
 
     roots = []
     for line in mounts:
-        before, separator, after = line.partition(" - ")
-        fields, fs = before.split(), after.split()
+        before, separator, after = line.partition(b" - ")
+        fields, fs = before.split(b" "), after.split(b" ")
         if not separator or len(fields) < 6 or len(fs) < 3:
             continue
-        v2 = fs[0] == "cgroup2"
-        if not v2 and not (fs[0] == "cgroup" and "memory" in fs[2].split(",")):
+        v2 = fs[0] == b"cgroup2"
+        if not v2 and not (fs[0] == b"cgroup" and b"memory" in fs[2].split(b",")):
             continue
         group = groups.get(v2)
         if group is None:
             continue
-        # mountinfo escapes whitespace and backslashes in its path fields.
-        paths = [
-            PurePosixPath(
-                field.replace(r"\040", " ")
-                .replace(r"\011", "\t")
-                .replace(r"\012", "\n")
-                .replace(r"\134", "\\")
-            )
-            for field in fields[3:5]
-        ]
-        root, mount = paths
+        paths = fields[3:5]
+        if b"\\" in before:
+            # Every escape starts with a backslash, and the kernel escapes a backslash
+            # itself, so a line without one has nothing to decode. Imported only then,
+            # so the common read does not load the launcher program and its parts.
+            from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
+            paths = [_unescape_mount_point(field) for field in paths]
+        root, mount = (PurePosixPath(os.fsdecode(field)) for field in paths)
         if not root.is_absolute() or not mount.is_absolute():
             continue
         try:
@@ -710,7 +714,7 @@ def _agents_slice_available_gb() -> float:
 
     The slice carries two ceilings: ``memory.high`` (past it the kernel
     throttles-and-reclaims the whole subtree) and ``memory.max`` (past it the
-    kernel OOM-kills a scope). The lower one binds, so headroom is
+    kernel OOM-kills a process). The lower one binds, so headroom is
     ``min(high, max) - working set``, floored at zero: usage can sit ABOVE
     ``memory.high`` while the kernel reclaims, and a negative figure would
     mislead every threshold comparison downstream. The working set is

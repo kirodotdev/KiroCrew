@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _build_context_card,
         _read_knowledge_config,
         add_agent_document_route,
+        ranked_results,
         remote_search,
         search_for_context,
     )
@@ -103,6 +104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _added_instant  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _added_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _attach_file_paths  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _encodable  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_items_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_list_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _is_day  # noqa: F401
@@ -161,6 +163,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _LocalUriProbe  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _pause_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _resolved_filter  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _run_folder_dialog  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401

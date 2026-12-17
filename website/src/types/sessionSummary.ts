@@ -138,3 +138,20 @@ export function formatRanges(ranges: [number, number][]): string {
 export function resumptionCount(intent: SessionIntent): number {
   return Math.max(0, intent.ranges.length - 1)
 }
+
+/** The recap: the newest live intent's goal and what is true now. Falls back to
+ *  the session's last reply line when there is no summary (the feature is off,
+ *  or the session is too short), and to nothing when there is neither. */
+export function pickRecap(summary: SessionSummary | undefined, lastMessage: string | undefined): { text: string; fromSummary: boolean } | null {
+  const intents = (summary?.enabled ? summary.intents : []) ?? []
+  const live = [...intents]
+    .filter(i => i.state !== 'dropped')
+    .sort((a, b) => b.last_touched_turn - a.last_touched_turn)[0]
+  if (live) {
+    const progress = (live.progress ?? []).filter(Boolean).join(' ')
+    const text = [live.title, progress].filter(Boolean).join('. ')
+    if (text) return { text, fromSummary: true }
+  }
+  const last = (lastMessage ?? '').trim()
+  return last ? { text: last, fromSummary: false } : null
+}

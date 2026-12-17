@@ -78,7 +78,9 @@ export function fileDownloadUrl(filePath: string): string {
  *
  * A file over `IN_MEMORY_DOWNLOAD_MAX_BYTES` is not buffered in the page: the
  * fetch only reads its status and length, then the browser downloads the same
- * URL to disk itself, so a multi-GB file never sits in memory.
+ * URL to disk itself, so a multi-GB file never sits in memory. The length comes
+ * from the gateway's `X-File-Size` header first, because a proxy that re-frames
+ * the body, such as an HTTP/2 tunnel, drops `Content-Length` but keeps it.
  */
 export async function downloadFileToDisk(
   filePath: string,
@@ -88,7 +90,7 @@ export async function downloadFileToDisk(
   const controller = new AbortController()
   try {
     const res = await fetch(url, { signal: controller.signal })
-    const length = Number(res.headers?.get('content-length') ?? 0)
+    const length = Number(res.headers?.get('x-file-size') ?? res.headers?.get('content-length') ?? 0)
     // An Android in-app browser drops a blob: download, so there the browser
     // downloads this same attachment URL itself, whatever the size.
     if (res.ok && (length > IN_MEMORY_DOWNLOAD_MAX_BYTES || isAndroidWebView())) {
@@ -170,6 +172,14 @@ export function fileOfficePreviewUrl(filePath: string, format?: 'blocks'): strin
  * `src/kiro_crew/dashboard/handlers/office_slides.py`. */
 export function fileOfficeSlidesUrl(filePath: string): string {
   return fileDownloadUrl(filePath).replace('/api/file-download', '/api/file-office-slides')
+}
+
+/** Build the /api/file-office-deck URL — a .pptx / .ppt's bytes, served only
+ * after the deck's text passed the credential and exfiltration-URL screens, for
+ * the panel to draw in the browser. 403 `content_redacted` when a screen would
+ * change the text; see `src/kiro_crew/dashboard/handlers/office_deck.py`. */
+export function fileOfficeDeckUrl(filePath: string): string {
+  return fileDownloadUrl(filePath).replace('/api/file-download', '/api/file-office-deck')
 }
 
 /** Build the /api/file-office-slide URL — one rendered slide (PNG), 1-based.

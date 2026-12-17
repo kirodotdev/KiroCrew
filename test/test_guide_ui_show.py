@@ -20,6 +20,8 @@ from kiro_crew.dashboard.guide_runs import GuideError, GuideStore
 
 _REPO = Path(__file__).resolve().parents[1]
 _PLANS_TS = _REPO / "website" / "src" / "uiLocations" / "guidePlans.gen.ts"
+#: The index facts the first load reads, generated beside the plans.
+_INDEX_TS = _REPO / "website" / "src" / "uiLocations" / "guideIndex.gen.ts"
 
 #: The generator's caution list (``GUIDE_CAUTION_IDS``): destructive or
 #: data-replacing controls a guide may point at, with a caution on its last
@@ -377,7 +379,7 @@ def _ts_const(text: str, name: str) -> Any:
 
 
 def test_the_browser_module_and_the_index_carry_one_build_digest() -> None:
-    text = _PLANS_TS.read_text(encoding="utf-8")
+    text = _INDEX_TS.read_text(encoding="utf-8")
     raw = _index()
     manifest = guide_catalog.ui_build_manifest()
     assert _ts_const(text, "GUIDE_BUILD_DIGEST") == raw["build_digest"] == manifest.build_digest

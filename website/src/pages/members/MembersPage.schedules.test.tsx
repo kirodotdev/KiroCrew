@@ -6,6 +6,7 @@ import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
 import { browserStageStore } from '../../hooks/useBrowserLive.stage'
+import { MotionGlobalConfig } from 'framer-motion'
 
 /* The crewmate's schedules, on the Profile card (crewmate-panel IA).
  *
@@ -156,6 +157,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 
 import { api } from '../../api/client'
 import MembersPage, { CREW_SCHEDULES_TAB_ID } from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 import { wakesCrew } from '../../components/crew/wakesCrew'
 
 /** Wide enough to dock the panel beside the thread — see `panelSitsBeside`. */
@@ -244,6 +248,13 @@ async function answer(choice: 'Cancel' | 'Discard') {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 }
 
+/** The floating card unmounts only after its exit fade (`FACE_FLIGHT_SECS`), which can
+ *  outlast waitFor's 1 s on a loaded runner. A case that waits for the card to close skips it. */
+function skipCardFade() {
+  MotionGlobalConfig.skipAnimations = true
+  onTestFinished(() => { MotionGlobalConfig.skipAnimations = false })
+}
+
 const rows = () => screen.getAllByTestId('crew-schedule-row')
 const strip = () =>
   within(screen.getByTestId('side-panel-leading-tabs')).getAllByRole('tab').map((t) => t.getAttribute('aria-label'))
@@ -295,7 +306,8 @@ beforeEach(() => {
 describe('MembersPage Profile card Schedules tab', () => {
   it('the side panel carries no Schedules chip and no count badge — the strip is Dashboard and Sessions', async () => {
     await openCrewmate()
-    await waitFor(() => expect(strip()).toEqual(['Dashboard', 'Sessions']))
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    await waitFor(() => expect(strip()).toEqual(['Dashboard', 'Sessions']), { timeout: 5000 })
     expect(screen.queryByTestId(`side-panel-leading-tab-${CREW_SCHEDULES_TAB_ID}`)).toBeNull()
     expect(screen.queryByTestId('member-schedules-count')).toBeNull()
     // Nor is the editor's pane mounted anywhere before the card asks for it.
@@ -536,6 +548,7 @@ describe('MembersPage Profile card — New schedule', () => {
 
 describe('MembersPage Profile card — unsaved schedule draft', () => {
   it('asks before the card\'s close control discards a draft, and keeps the draft on Cancel', async () => {
+    skipCardFade()
     await openDraft()
     fireEvent.click(screen.getByTestId('crew-profile-close'))
     await answer('Cancel')
@@ -567,6 +580,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('the identity pill closes an open card through the same question instead of remounting it over a draft', async () => {
+    skipCardFade()
     // The pill is `aria-expanded` and a press on it while the card is open is a
     // CLOSE. Re-opening set the card's tab back to Profile, and the tab is part of
     // its React key, so a card opened on another tab (the quiet-chat Sessions link)
@@ -605,6 +619,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('asks before a click beside the card or the identity pill drops typed Export lessons', async () => {
+    skipCardFade()
     await openCrewmate()
     fireEvent.click(screen.getByTestId('member-identity-pill'))
     const card = await screen.findByTestId('crew-profile-panel')
@@ -766,7 +781,8 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
 
   it('panel-only actions keep a dirty Profile draft mounted without asking to discard it', async () => {
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
 
     // The desktop panel chord hides only the side panel.
     act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
@@ -944,7 +960,8 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // nothing unmounts, so there is no draft to ask about. The old code asked
     // anyway, and "keep my draft" then blocked Files for a draft never at risk.
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByTestId('crew-profile-modal')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-profile-docked')).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Profile', hidden: true }))
@@ -1199,6 +1216,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
   })
 
   it.each(['dispatched', 'queued', 'refused', 'unknown', 'response-late', 'transport-error'] as const)('handles a %s receipt without silently losing or resending the request', async status => {
+    skipCardFade()
     if (status === 'transport-error' || status === 'response-late') {
       vi.mocked(api.sendChat).mockRejectedValue(status === 'response-late' ? new DOMException('deadline', 'AbortError') : new TypeError('connection lost'))
     } else {

@@ -15,6 +15,7 @@ a plain ``web_fetch.trusted`` URL, or by name when no blocked entry can reach it
 from __future__ import annotations
 
 import ipaddress
+import ntpath
 import os
 import re
 import string
@@ -22,6 +23,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, unquote_plus
 
+from kiro_crew import platform_compat
 from kiro_crew.platform import allowed_commands, allowed_paths
 from kiro_crew.platform.tool_paths import edit_target_candidates, is_edit_call
 
@@ -44,17 +46,30 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     resolved through a link. A relative target with no session directory, or a
     resolution that stalls or fails, is unknown. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
-    for both (:func:`paths_resolver._fold_same_file_alias`).
+    for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
+    verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
+    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`). On
+    Windows a name that differs from a deny only in the case of a non-ASCII letter
+    is covered too, as NTFS opens one file for both (:func:`allowed_paths.deny_covered`).
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
         _resolved_forms_bounded,
+        _trim_windows_name_ends,
     )
 
     expanded = os.path.expanduser(target)
     plain = _fold_same_file_alias(expanded)
     if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+        return True
+    normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it trims
+    trimmed = _trim_windows_name_ends(normal)
+    if (
+        trimmed != normal
+        and not expanded.startswith(("\\\\?\\", "\\??"))
+        and _path_denied(trimmed, patterns, cwd) is True
+    ):
         return True
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
@@ -82,7 +97,7 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
             twin = allowed_paths.anchor(allowed_paths.join(real, rest) if rest else real, "", "")
             if twin is not None:
                 every.append(twin)
-    return any(allowed_paths.covered(every, form) for form in forms)
+    return any(allowed_paths.deny_covered(every, form) for form in forms)
 
 
 def _write_denied(call: ToolCall, grant: SpecDeniedGrant) -> bool | None:
@@ -103,20 +118,160 @@ def _is_write(call: ToolCall, names: tuple[str, ...]) -> bool:
 def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool | None:
     """The refusal row's shell judgement: match, definite no-match, or unknown.
 
-    A redirect or unsplittable command is unknown. A ``#`` or ``[[`` in a chain
-    can change which pieces execute, so those chains are unknown too. A match
+    The plain redirects the grant check takes off come off here first
+    (``allowed_commands.split_redirects``, as ``chain_matches_all`` applies it),
+    so ``yes > out.log 2>&1`` is judged as ``yes``; what a redirect opens is not
+    judged here (``platform.redirect_floor`` does that). A command a redirect came
+    off is never a definite no-match: kiro-cli reads a deny against the whole line,
+    redirect included, so ``.*touch [a-z]+.*`` names ``mkdir folder > touch file``
+    though no word left after the redirect does. Any other redirect, or a command
+    that does not split into plain commands, is unknown. A ``#`` or ``[[`` in a
+    chain can change which pieces execute, so those chains are unknown too. A match
     wins over an unknown piece, preserving the ordinary session's refusal.
     """
-    pieces = allowed_commands.chain_commands(command) or ()
+    split = allowed_commands.split_redirects(command)
+    if split is None:
+        return None
+    rest = split[0]
+    pieces = allowed_commands.chain_commands(rest)
     if not pieces or (len(pieces) > 1 and ("#" in str(command) or "[[" in str(command))):
         return None
-    unknown = False
+    unknown = rest != command
     for piece in pieces:
-        answer = allowed_commands.denied_match(patterns, piece, word_bounded=True)
+        answer = spec_denied_match(patterns, piece, word_bounded=True)
         if answer is True:
             return True
         unknown = unknown or answer is None
     return None if unknown else False
+
+
+def spec_denied_match(
+    patterns: Sequence[str], command: object, *, word_bounded: bool = False
+) -> bool | None:
+    """``allowed_commands.denied_match`` over every :func:`deny_readings` of
+    *command*, all on one match budget and, on Windows, each reading's first word
+    matched without ASCII case: True when a reading that is not doubtful matches,
+    else unknown when one is unknown (the shared budget spent included) or a
+    doubtful one matches."""
+    budget, unknown = allowed_commands.match_budget(), False
+    readings, doubtful = _readings(command)
+    for reading in readings:
+        answer = allowed_commands.denied_match(
+            patterns,
+            reading,
+            word_bounded=word_bounded,
+            budget=budget,
+            fold_first_word=platform_compat.IS_WINDOWS,
+        )
+        if answer and reading not in doubtful:
+            return True
+        unknown = unknown or answer is not False
+    return None if unknown else False
+
+
+#: ``cmd /c`` lines :func:`deny_readings` reads one inside another; each costs the
+#: deny check further readings of the command (two for a quoted line, each read on).
+_MAX_CMD_LINES = 3
+
+#: The quotes :func:`deny_readings` takes off a ``cmd`` line or a program word:
+#: PowerShell hands a single-quoted argument to ``cmd`` in double quotes.
+_QUOTES = ('"', "'")
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def deny_readings(command: object) -> tuple[object, ...]:
+    """*command* as written, and on Windows the spellings of it a ``deniedCommands``
+    entry is also read against: its first word (:func:`_first_word`) cut to its
+    file name and ASCII lower-cased, read without an ``.exe``, ``.cmd`` or ``.bat``
+    suffix and with it (``C:\\Git\\cmd\\Git.EXE push`` reads ``git push`` and
+    ``git.exe push``; an empty file name, as in ``cd\\``, adds none), and for a ``cmd``
+    with ``/c`` or ``/k`` the line it runs as written, read the same way. A line
+    that opens with a double or single quote is also read with that quote and its
+    last one taken off and the spaces after it skipped, as ``cmd`` does
+    (``cmd /c "Git.EXE push"`` and ``cmd /c ' Git.EXE push'`` read ``git push``).
+    Arguments stay as written, and the reading as written always comes first. A
+    ``cmd`` line deeper than :data:`_MAX_CMD_LINES` adds ``None``, a reading no
+    check can judge, so the answer is unknown and the command is never granted.
+    A text quoted whole with a space in it is also read as one program path with
+    nothing after it (``"C:\\Program Files\\Git\\cmd\\git.exe"`` reads ``git`` and
+    ``git.exe``) when its file name holds no space; ``cmd`` may run it as a line
+    instead, so that reading is doubtful: its match leaves the answer unknown."""
+    return _readings(command)[0]
+
+
+def _readings(command: object) -> tuple[tuple[object, ...], frozenset[object]]:
+    """:func:`deny_readings` of *command*, and those of them only a doubtful
+    program-path reading gave."""
+    if not platform_compat.IS_WINDOWS or not isinstance(command, str):
+        return (command,), frozenset()
+    from kiro_crew.security.argv_rules import _cmd_line_args
+
+    readings: list[object] = [command]
+    doubtful: list[str] = []
+    todo = [(command, 0)]
+    while todo:
+        text, depth = todo.pop()
+        word, rest = _first_word(text)
+        names = _program_names(word)
+        readings.extend(each + rest for each in names)
+        path = _quoted_whole(text)
+        if path is not None and " " not in ntpath.basename(path):
+            doubtful.extend(_program_names(path))
+        words = rest.split()
+        line = _cmd_line_args(words) if names[:1] == ("cmd",) else None
+        if not line:
+            continue
+        if depth == _MAX_CMD_LINES:
+            readings.append(None)
+            continue
+        end = 0
+        for each in words[: len(words) - len(line) + 1]:
+            end = rest.index(each, end) + len(each)
+        runs = [rest[end - len(line[0]) :]]
+        quote = runs[0][:1]
+        if quote in _QUOTES:
+            last = runs[0].rfind(quote)
+            unquoted = (runs[0][1:last] + runs[0][last + 1 :]).lstrip(" ")
+            runs += [unquoted] if unquoted else []
+        readings.extend(runs)
+        todo.extend((run, depth + 1) for run in runs)
+    return tuple(dict.fromkeys(readings + doubtful)), frozenset(doubtful).difference(readings)
+
+
+def _program_names(word: str) -> tuple[str, ...]:
+    """*word*'s file name, ASCII lower-cased, without an ``.exe``, ``.cmd`` or
+    ``.bat`` suffix and with it; none for an empty file name."""
+    from kiro_crew.security.shell_normalizer import _strip_win_program_suffix
+
+    file_name = ntpath.basename(word).translate(_ASCII_LOWER)
+    name = _strip_win_program_suffix(file_name)
+    return tuple(each for each in dict.fromkeys((name, file_name)) if each)
+
+
+def _quoted_whole(text: str) -> str | None:
+    """The inside of *text* when it is quoted whole (its first closing quote is its
+    last character) with a space in it, else ``None``."""
+    quote = text[:1]
+    if quote in _QUOTES and text.find(quote, 1) == len(text) - 1 and " " in text:
+        return text[1:-1]
+    return None
+
+
+def _first_word(text: str) -> tuple[str, str]:
+    """*text*'s first word and the rest after it: a first word in double or single
+    quotes (a quoted program path) without its quotes when a space follows them, or
+    when they close the text and hold no space. A text quoted whole with a space in
+    it is never one program path here; :func:`deny_readings` also reads it with its
+    quotes off as a ``cmd`` line, and as a doubtful program path."""
+    quote = text[:1]
+    if quote in _QUOTES:
+        end = text.find(quote, 1)
+        after = text[end + 1 : end + 2]
+        if end > 0 and (after == " " or not after and " " not in text[1:end]):
+            return text[1:end], text[end + 1 :]
+    word, space, rest = text.partition(" ")
+    return word, space + rest
 
 
 def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
@@ -124,10 +279,12 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
     refusal is the spec's state, as for ``spec-shell-allowlist``.
 
-    A chain is judged one command at a time (``allowed_commands.chain_commands``)
+    A chain is judged one command at a time (``allowed_commands.chain_commands``),
+    its plain redirects taken off first (``allowed_commands.split_redirects``),
     and refused when a deny names any of them. A command that does not split there
     (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
-    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
+    ``[[`` in a chain, any other redirect, ``$(...)``, a backtick) is not refused
+    here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None
@@ -478,6 +635,26 @@ def _canonical_prefix_holds(literal: str, canonical: str, collapse: str = "") ->
     return form is not None and canonical.startswith(form)
 
 
+def _asked_may_cover(grant: SpecDeniedGrant, command: object) -> bool:
+    """Whether a scoped shell rule *grant* lifted may cover *command*: one of its
+    ``match`` patterns may match it (``denied_match``; unknown counts) and, for a
+    rule with an ``exclude``, none of those patterns matches the plain command whole.
+    A command that is not plain may be covered by any of them."""
+    rules = grant.asked_rules
+    if grant.asked_commands:
+        rules = ((grant.asked_commands, ()), *rules)
+    for match, exclude in rules:
+        if allowed_commands.denied_match(match, command) is False:
+            continue
+        if not (
+            isinstance(command, str)
+            and allowed_commands.plain_command(command)
+            and allowed_commands.matches_any(exclude, command)
+        ):
+            return True
+    return False
+
+
 def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     """Whether *call*'s ``spec_denied_grant`` grants it: a name it lifted (or a
     command one of its ``allowedCommands`` matches), and every deny that applies to
@@ -506,14 +683,12 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     if _SHELL_NAMES.intersection(names) and not shell:
         return False
     if shell and grant.denied_commands:
-        if allowed_commands.denied_match(grant.denied_commands, call.command) is not False:
+        if spec_denied_match(grant.denied_commands, call.command) is not False:
             return False
-    if shell and grant.asked_commands:
+    if shell and (grant.asked_commands or grant.asked_rules):
         # A scoped shell ask: only a command KAS matched to no rule on this request,
-        # and none of the asked globs may match, is answered; the rest keep the prompt.
-        if call.command != grant.kas_unmatched or (
-            allowed_commands.denied_match(grant.asked_commands, call.command) is not False
-        ):
+        # and none of the asked rules may cover, is answered; the rest keep the prompt.
+        if call.command != grant.kas_unmatched or _asked_may_cover(grant, call.command):
             return False
     if _is_write(call, names) and grant.denied_write_paths:
         if _write_denied(call, grant) is not False:

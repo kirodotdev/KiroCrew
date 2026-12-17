@@ -256,15 +256,23 @@ def current_user_sid() -> str | None:
     return sid
 
 
-def make_owner_only_dir(path: str | os.PathLike) -> None:
-    """Create *path* (with parents) and make it readable only by this user.
+def make_owner_only_dir(
+    path: str | os.PathLike, *, parents: bool = True, exist_ok: bool = True
+) -> None:
+    """Create *path* and make it readable only by this user.
+
+    *parents* and *exist_ok* mean what they mean to ``Path.mkdir``: a caller
+    that claims a fresh name passes ``exist_ok=False`` and still gets the
+    ``FileExistsError``, raised before anything is tightened.
 
     ``mkdir(mode=...)`` alone is not enough on either platform: POSIX masks the
     mode with the umask and ignores it entirely for a directory that already
-    exists, and Windows derives access from the DACL rather than the mode bits,
-    so the mode argument is inert there. Both cases matter for the same reason --
-    a directory created before the owner-only guarantee existed, or created on
-    Windows at all, would silently stay readable.
+    exists, and on Windows ``mode=0o700`` gives a protected list of SYSTEM,
+    Administrators and OWNER RIGHTS with no entry for the user, so a folder an
+    elevated process made is closed to the same user's normal processes. Both
+    cases matter for the same reason -- a directory created before the
+    owner-only guarantee existed, or created on Windows at all, would not get
+    the access list this helper gives.
 
     ``0o700`` and not :func:`restrict_to_owner` on POSIX: that helper applies
     ``0o600``, correct for a secret-bearing file and wrong for a directory,
@@ -283,7 +291,7 @@ def make_owner_only_dir(path: str | os.PathLike) -> None:
     caller decides whether an un-tightened directory is fatal.
     """
     p = Path(path)
-    p.mkdir(parents=True, exist_ok=True, mode=0o700)
+    p.mkdir(parents=parents, exist_ok=exist_ok, mode=0o700)
     try:
         restrict_dir_to_owner(p)
     except OSError:
@@ -559,10 +567,17 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     grants *Bypass Traverse Checking* to Everyone by default, so a permissive
     pre-existing file stays reachable through a tightened parent. Repairing an
     existing install needs a per-file pass over the known names; this helper is
-    the guarantee for new files, not a retrofit.
+    the guarantee for new files, not a retrofit. ``ensure_data_home`` runs that
+    pass for the data home's trust-root files (``data_home_owner``).
 
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.
+
+    On POSIX the mode is written only when the directory is not already ``0o700``
+    and owned by this user. A process the agent sandbox confines can stat the data
+    home but not chmod it (the macOS Seatbelt profile write-denies the home's own
+    entry), so writing the unchanged mode there raises ``EPERM``. A stat that fails
+    falls back to the write.
 
     On Windows the DACL is applied only when the directory's own descriptor does
     not already match, because that write is an O(descendants) propagation (see
@@ -581,6 +596,17 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     from kiro_crew.platform_compat import IS_POSIX
 
     if IS_POSIX:
+        # Exact equality and this user's ownership, so the skip covers only a write
+        # that would change nothing: any other mode (0o500, a sticky bit) or another
+        # account's directory still takes the chmod, and its error still reaches the
+        # caller. A stat that raises answers "write", as the DACL probe's does.
+        try:
+            st = os.stat(path)
+            already_locked = stat.S_IMODE(st.st_mode) == 0o700 and stat_owned_by_current_user(st)
+        except OSError:
+            already_locked = False
+        if already_locked:
+            return
         # Semgrep's insecure-file-permissions rule reads 0o700 as "widely
         # permissive" and recommends 0o644, which is backwards for a DIRECTORY
         # holding secrets: 0o644 drops owner-execute (making the directory

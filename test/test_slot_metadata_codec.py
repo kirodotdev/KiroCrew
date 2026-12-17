@@ -68,6 +68,7 @@ _POPULATED: dict = {
     "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
+    "reply_language": "zh",
     "session_title_notice": {"app": "ws-app", "item_id": "new-workspace", "project_dir": "/srv/p"},
     "project": "/srv/p",
     "_project_picked": True,

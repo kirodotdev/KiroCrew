@@ -14,13 +14,19 @@ import pytest
 from named_cases_helpers import named_cases
 from redaction_structured_cases import assert_linear_work
 
-from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_structured import charsets, encoded, known_key
 from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
 from kiro_crew.security.redaction_structured.engine import redact_hits
+from kiro_crew.security.redaction_structured.stream import CONTEXT
+from kiro_crew.security.redaction_structured.stream import StreamRedactor as StructuredStream
 from kiro_crew.security.redaction_structured.table import TABLE
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import (
+    SAMPLE_AWS_SECRET,
+    SAMPLE_SLACK_BOT_TOKEN,
+    github_classic,
+    synth,
+)
 
 TAG = "[REDACTED: credential]"
 PW = "Zq8vLm2Kd9pRt4"
@@ -170,6 +176,138 @@ def test_a_full_width_quoted_value_holding_another_label_is_masked_whole(text: s
     assert out.count(TAG) == 1
     r = StreamRedactor()
     assert "".join(r.feed(ch) for ch in text) + r.flush() == out
+
+
+_WIDE_PW = "Ｚｑ８ｖＬｍ２Ｋｄ９ｐＲｔ４"
+_WIDE_BASIC = "ＺＧＶｗｂＧ９５ＯｌｐｘＯＨＺＭｂＴＪＬＺＤｌｗＵｎＱ０"
+
+
+# A header name, scheme or value in full-width forms reads as its ASCII form, in the
+# whole text and in a stream alike; a placeholder and prose naming the header stay.
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (f"Authorization: Bearer {_WIDE_PW}", f"Authorization: Bearer {TAG}"),
+        (f"Authorization: Bearer abcd{_WIDE_PW}", f"Authorization: Bearer {TAG}"),
+        (
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ：　Ｂｅａｒｅｒ　{_WIDE_PW}",
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ：　Ｂｅａｒｅｒ　{TAG}",
+        ),
+        (f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer {PW}", f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer {TAG}"),
+        ('{"Authorization": "Bearer ' + _WIDE_PW + '"}', '{"Authorization": "Bearer ' + TAG + '"}'),
+        (f"ｘ－ａｐｉ－ｋｅｙ：{_WIDE_PW}", f"ｘ－ａｐｉ－ｋｅｙ：{TAG}"),
+        (
+            f"日志：Authorization: Bearer {_WIDE_PW}，完成",
+            f"日志：Authorization: Bearer {TAG}，完成",
+        ),
+        (f"Authorization: Basic {_WIDE_BASIC}", f"Authorization: Basic {TAG}"),
+        (
+            f'curl -H "Authorization: Bearer {_WIDE_PW}" https://example.invalid',
+            f'curl -H "Authorization: Bearer {TAG}" https://example.invalid',
+        ),
+        (
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer\n{_WIDE_PW}",
+            f"Ａｕｔｈｏｒｉｚａｔｉｏｎ: Bearer\n{TAG}",
+        ),
+        ("Authorization: Bearer ＹＯＵＲ＿ＴＯＫＥＮ＿ＨＥＲＥ",) * 2,
+        ("请在Authorization：Ｂｅａｒｅｒ 后面填写令牌，不要提交。",) * 2,
+    ],
+)
+def test_a_full_width_header_is_read(text: str, want: str) -> None:
+    assert redact(text) == want
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == want
+
+
+# A blank run longer than the stream's look-behind between the header name and its
+# scheme: a window that ends on the scheme waits, so the stream keeps the name.
+@pytest.mark.parametrize("size", [1, 3, 7])
+@pytest.mark.parametrize(
+    ("name", "blank", "rest"),
+    [
+        ("Ａｕｔｈｏｒｉｚａｔｉｏｎ：", "　", f"Ｂｅａｒｅｒ　{_WIDE_PW}"),
+        ("Ａｕｔｈｏｒｉｚａｔｉｏｎ:", " ", f"Bearer {PW}"),
+        ("Authorization:", " ", f"Bearer {PW}"),
+    ],
+)
+def test_a_long_gap_before_the_scheme_streams_as_the_whole_text(
+    name: str, blank: str, rest: str, size: int
+) -> None:
+    text = name + blank * (CONTEXT + 6) + rest
+    want = text[: -len(PW)] + TAG
+    assert redact(text) == want
+    for stream in (StreamRedactor(), StructuredStream()):
+        chunks = (text[i : i + size] for i in range(0, len(text), size))
+        assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
+
+
+def _wide(text: str) -> str:
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+def _bold(text: str) -> str:
+    """Lowercase letters as math-bold small letters, which NFKC reads as ASCII."""
+    return "".join(chr(0x1D41A + ord(c) - 97) if "a" <= c <= "z" else c for c in text)
+
+
+_GITHUB_PAT = "github_pat_" + synth(22, seed=4) + "_" + synth(59, seed=5)
+_STRIPE = "sk_live_" + synth(24, seed=6)
+_GITLAB = "glpat-" + synth(20, seed=7)
+_KEYS = [github_classic(), _GITHUB_PAT, SAMPLE_SLACK_BOT_TOKEN, _STRIPE, _GITLAB]
+
+
+# A published token format in full-width or other compatibility characters reads as its
+# ASCII spelling, in the whole text and in a stream alike: masked where that spelling is.
+@pytest.mark.parametrize("size", [1, 3, 7, 64])
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        *((_wide(key), TAG) for key in _KEYS),
+        *((f"令牌：{_wide(key)}，完成", f"令牌：{TAG}，完成") for key in _KEYS),
+        (f"key {_STRIPE[:8]}{_wide(_STRIPE[8:])} end", f"key {TAG} end"),
+        (f"key {_bold(_GITLAB)} end", f"key {TAG} end"),
+    ],
+)
+def test_a_full_width_token_format_is_read(text: str, want: str, size: int) -> None:
+    for key in _KEYS:
+        assert redact(key) == TAG
+    assert redact(text) == want
+    # The credential plan's readings, NFKC among them, run in the production stream;
+    # the table-level ``StructuredStream`` reads the text as written.
+    stream = StreamRedactor()
+    chunks = (text[i : i + size] for i in range(0, len(text), size))
+    assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
+
+
+# A placeholder or prose in full-width forms, and a run shorter than any token format,
+# stay as written.
+@pytest.mark.parametrize(
+    "text",
+    [
+        _wide("YOUR_SLACK_TOKEN_HERE"),
+        _wide("xoxb-") + "令牌",
+        _wide("sk_live_") + "，请在设置页面里填写",
+        "Ｈｅｌｌｏ　ｗｏｒｌｄ，ｔｈｉｓ　ｉｓ　ｐｒｏｓｅ。" * 20,
+        _wide("glpat-abc"),
+    ],
+)
+def test_full_width_prose_and_placeholders_stay(text: str) -> None:
+    assert redact(text) == text
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == text
+
+
+def test_the_nfkc_reading_folds_runs_as_short_as_the_shortest_token_format() -> None:
+    from kiro_crew.security.redaction_structured.readings import _MIN_RUN
+
+    def shortest(row) -> int:
+        body = sum(
+            min(map(len, p.literals)) if p.literals else min(p.lengths or (p.min,))
+            for p in row.parts
+        )
+        return min(map(len, row.prefixes)) + body
+
+    assert _MIN_RUN <= min(shortest(row) for row in TABLE.formats)
 
 
 _LABEL_SHAPES = (
@@ -327,37 +465,51 @@ def test_the_encoded_runs_outside_ascii_are_the_split_loop_s(
         ("好", True, True),
         ("，", True, True),
         ("：", True, True),
-        ("ｐ", False, True),
-        ("０", False, True),
+        ("ｐ", False, False),
+        ("０", False, False),
         ("\u017f", False, False),
     ],
 )
-def test_a_full_width_letter_stays_inside_a_key_word_but_ends_a_stream_word(
+def test_a_full_width_letter_stays_inside_a_key_word_and_a_stream_word(
     ch: str, breaks: bool, ends: bool
 ) -> None:
     assert charsets.breaks_word(ch) is breaks
     assert ends_word(ch) is ends
 
 
-def _ends_word_on_main(c: str) -> bool:
-    """The stream's word-end rule as main has it: a blank, or a non-ASCII character
-    that is not default-ignorable and that no ASCII-folding reader maps onto ASCII."""
-    if c.isspace():
-        return True
-    if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
-        return False
-    folds = (charsets.ascii_lower(c), c.casefold(), c.lower(), c.upper())
-    return not any(f.isascii() for f in folds)
-
-
-def test_the_stream_word_end_rule_is_main_s_for_every_sampled_character() -> None:
-    chars = [chr(c) for c in range(0xFF01, 0xFF5F)]
-    chars += [chr(c) for c in range(0x3000, 0x3040)]
-    chars += [chr(c) for c in range(0x4E00, 0x4E00 + 512)]
-    chars += [chr(c) for c in range(0x3040, 0x3100)]
-    chars += [chr(c) for c in range(0x00A0, 0x0100)]
-    chars += ["\u017f", "\u212a", "\u200b", "\ufeff", "\u00ad", "\ufb01"]
-    assert [c for c in chars if ends_word(c) is not _ends_word_on_main(c)] == []
+@pytest.mark.parametrize(
+    ("ch", "ends"),
+    [
+        ("a", False),
+        ("7", False),
+        (" ", True),
+        ("\u3000", True),
+        ("好", True),
+        ("あ", True),
+        ("\u00e9", True),
+        ("ｐ", False),
+        ("\U0001d41a", False),
+        ("\u212a", False),
+        ("\u200b", False),
+        ("\u00ad", False),
+    ],
+    ids=[
+        "ascii-letter",
+        "ascii-digit",
+        "blank",
+        "ideographic-blank",
+        "cjk-ideograph",
+        "hiragana",
+        "latin-accented",
+        "full-width-letter",
+        "math-bold-letter",
+        "kelvin-sign",
+        "zero-width-space",
+        "soft-hyphen",
+    ],
+)
+def test_which_characters_end_a_stream_word(ch: str, ends: bool) -> None:
+    assert ends_word(ch) is ends
 
 
 _LONG_RUN = 1024

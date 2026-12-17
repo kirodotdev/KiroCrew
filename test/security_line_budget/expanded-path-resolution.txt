@@ -1,0 +1,2 @@
++28
+The sensitive-path gate in paths_targets.py resolves an expanded spelling of a pre-resolved path inline, which adds the lines of that branch and its comment.

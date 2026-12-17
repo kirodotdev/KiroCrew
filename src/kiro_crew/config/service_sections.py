@@ -1,6 +1,6 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``,
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
 ``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
@@ -119,6 +119,8 @@ class MessagingConfig:
             "DM Daily Reset Hour",
             "Local-time hour (0-23) at which the next DM starts a fresh session "
             "generation once per day. -1 (default) disables daily reset.",
+            min=-1,
+            max=23,
         ),
     )
     queue_mode: str = field(
@@ -146,6 +148,22 @@ class MessagingConfig:
         self.idle_reset_minutes = max(0, self.idle_reset_minutes)
         if not 0 <= self.daily_reset_hour <= 23:
             self.daily_reset_hour = -1
+
+
+@dataclass
+class CronConfig:
+    sign_in_notice: bool = field(
+        default=True,
+        metadata=_meta(
+            "Sign-in notice for held runs",
+            "Tell the job's owner when a scheduled run is not started because this host's own "
+            "sign-in has expired: the dashboard bell, the job's conversation or channel, or a "
+            "direct message, once per wait. Off tells nobody, for every job on this gateway, "
+            "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
+            "page still shows the held run as an error with the sign-in remedy. Only an edition "
+            "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
 
 
 @dataclass
@@ -474,6 +492,8 @@ class WorkLedgerConfig:
             "is 27), so raise it only where concurrency is already capped per level. "
             "Lowering it does not touch ledgers already open: new ledgers and new items "
             "at the levels it removes are refused.",
+            min=WORK_MAX_DEPTH_MIN,
+            max=WORK_MAX_DEPTH_MAX,
         ),
     )
     remote_dispatch: bool = field(

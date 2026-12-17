@@ -20,6 +20,7 @@
  */
 import type { ComponentType } from 'react'
 import { reportSeamCollision } from '../../apps/seamCollision'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The document a tab sits beside. */
 export type DocumentPanelTarget =
@@ -77,3 +78,4 @@ export function getDocumentPanelTabs(): readonly DocumentPanelTab[] {
 export function resetDocumentPanelTabsForTests(): void {
   TABS.length = 0
 }
+registerModuleStateReset(resetDocumentPanelTabsForTests)

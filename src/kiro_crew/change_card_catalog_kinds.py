@@ -37,6 +37,7 @@ from kiro_crew.config.sections import (
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
     MEMBER_APPROVAL_MODES,
+    TASK_KINDS,
 )
 from kiro_crew.terminal_safe import _is_invisible
 
@@ -258,6 +259,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "browser.isolation": ("per_session", "shared"),
     # Off, password boxes show in the live picture.
     "browser.live.mask_passwords": (True, False),
+    # On, every page in Kiro's Chromium may reach private-network addresses.
+    "browser.local_network_access": (False, True),
     # On, Kiro's Chromium starts signed in to the edition's sites.
     "browser.credentials.enabled": (False, True),
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
@@ -304,9 +307,14 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
+        # The task-kind roles: a value only changes which model a kind runs on,
+        # never what an agent may reach.
+        *(f"agent.role_models.subagent_{_kind}" for _kind in TASK_KINDS),
+        *(f"agent.role_efforts.subagent_{_kind}" for _kind in TASK_KINDS),
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",
+        "overnight_update",
         # A list, so no card reaches it (see ``skills.extra_paths``). Adding a
         # domain can widen where the edition's sign-in is used, so if cards ever
         # carry list values this moves to a widening class.
@@ -481,6 +489,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
+        # The user's own providers: each entry names a vault secret and the base
+        # URL that secret is sent to.
+        "agent.strands_providers",
     }
 )
 
@@ -596,8 +607,7 @@ KINDS: dict[str, KindDef] = {
         KindDef(
             KIND_CREWMATE_UPDATE,
             "Change one Bot's description, display name, model, effort or the "
-            "approval mode of its own chat (normal, trust_reads, trust), or let it "
-            "request tools for its worker itself (dynamic_capabilities).",
+            "approval mode of its own chat (normal, trust_reads, trust).",
             _obj(
                 {
                     "name": _STR,
@@ -608,7 +618,6 @@ KINDS: dict[str, KindDef] = {
                             "model": _STR,
                             "reasoning_effort": _STR,
                             "approval_mode": _STR,
-                            "dynamic_capabilities": _BOOL,
                         },
                         [],
                     ),
@@ -821,7 +830,10 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_CONNECTION_CONNECT,
-            "Connect an account (OAuth) from the Connections registry by slug.",
+            "Connect an account (OAuth) from the Connections registry by slug. Propose it "
+            "in the turn the user asks for something in a service that is not connected "
+            "yet, before answering: the card takes the sign-in, and the provider's OAuth "
+            "app when it needs one, in the chat.",
             _obj({"slug": _STR}, ["slug"]),
             (),
         ),
@@ -937,19 +949,34 @@ KINDS: dict[str, KindDef] = {
 
 
 def list_kinds() -> list[dict[str, Any]]:
-    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out."""
-    return [
-        {
-            "id": k.id,
-            "summary": k.summary,
-            "params_schema": copy.deepcopy(k.params_schema),
-            "editable": list(k.editable),
-        }
-        for k in KINDS.values()
-        if k.id not in APP_ONLY_KINDS
-        and k.id not in SELF_ONLY_KINDS
-        and k.id not in GATEWAY_RESOLVED_KINDS
-    ]
+    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out.
+
+    A ``connection.connect`` slug is listed as the providers the gallery shows, so
+    the agent names one that has a card instead of guessing a spelling.
+    """
+    kinds: list[dict[str, Any]] = []
+    for k in KINDS.values():
+        if k.id in APP_ONLY_KINDS or k.id in SELF_ONLY_KINDS or k.id in GATEWAY_RESOLVED_KINDS:
+            continue
+        schema: dict[str, Any] = copy.deepcopy(k.params_schema)
+        if k.id == KIND_CONNECTION_CONNECT:
+            schema["properties"]["slug"]["enum"] = _connectable_slugs()
+        kinds.append(
+            {
+                "id": k.id,
+                "summary": k.summary,
+                "params_schema": schema,
+                "editable": list(k.editable),
+            }
+        )
+    return kinds
+
+
+def _connectable_slugs() -> list[str]:
+    """Slugs a ``connection.connect`` card can name: the gallery's providers."""
+    from kiro_crew.connections.registry import get_visible_providers
+
+    return sorted(str(p["slug"]) for p in get_visible_providers())
 
 
 #: Where a ``crewmate.check_ins`` snapshot keeps the Heartbeat's active hours:
@@ -1560,17 +1587,11 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "model",
                 "reasoning_effort",
                 "approval_mode",
-                "dynamic_capabilities",
             },
             "fields",
         )
         f = {}
         for key in fields:
-            if key == "dynamic_capabilities":
-                # The crewmate's own Dynamic capabilities preview
-                # (``kiro_crew.crewmate_dynamic_capabilities``), a flag.
-                f[key] = _clean_bool(fields, key)
-                continue
             f[key] = _clean_str(
                 fields, key, max_len=_TEXT_MAX if key == "description" else 64, allow_empty=True
             )

@@ -200,6 +200,8 @@ async def test_a_cron_sets_trust_on_the_slot_it_created(state, override, audit, 
     assert (status, body) == (200, {"ok": True, "mode": "trust"})
     assert slot._trust is True
     assert slot._trust_reads is False
+    # A cron's Trust never stands in for the owner's override click.
+    assert slot._trust_owner_set is False
     state.sessions.set_approval_policy.assert_any_call(f"dashboard:{slot.key}", "auto")
     (event,) = _mode_changes(audit)
     assert event["caller"] == _CRON_KEY
@@ -536,3 +538,14 @@ async def test_the_owner_still_arms_yolo(state, override, audit, attested):
     assert (status, body) == (200, {"ok": True, "mode": "yolo"})
     assert override.activate_calls == ["dashboard"]
     assert _denials(audit) == []
+
+
+@pytest.mark.asyncio
+async def test_the_owners_own_trust_carries_the_owner_marker(state, override, audit):
+    slot = _owner_slot(state)
+
+    status, body = await _as_owner(state, {"slot": slot.key, "mode": "trust"})
+
+    assert (status, body) == (200, {"ok": True, "mode": "trust"})
+    assert slot._trust is True
+    assert slot._trust_owner_set is True

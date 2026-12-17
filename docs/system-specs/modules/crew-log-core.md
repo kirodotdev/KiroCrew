@@ -220,7 +220,7 @@ its types render.
 | Type | `data` | Emitter |
 |---|---|---|
 | `session/opened` | header echo + `resumed`; `model_requested` when a tier resolved one; `session_key`, the key the session's turns run under, when the opener states it; `previous {sid}` on a crew log created while its slot already had one; `parent {slot, sid?}` on a session another session made through `session_create`; `class {memory, app?, channel?, workspace?}` | yes |
-| `session/closed` | `{reason}` | yes |
+| `session/closed` | `{reason, successor?, by?}` — `by: self` only on a `removed` close the session made of its own tab | yes |
 | `session/adopted` | `{parent, previous_parent?}` — the session was adopted under a new parent, replacing the `session/opened` parent edge | yes |
 | `session/released` | `{previous_parent?}` — the session was released from its parent, retracting the edge | yes |
 | `session/class` | `{memory, app?, channel?, workspace?}` — the session's class changed after its log was opened; written only when it differs from the last one recorded | yes |

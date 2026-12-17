@@ -654,7 +654,14 @@ async def handle(request: Any) -> Any:
             headers[name] = request.headers[name]
 
     timeout = aiohttp.ClientTimeout(total=None, sock_read=_VENDOR_TIMEOUT_SECS)
-    proxy = await asyncio.to_thread(resolve_proxy, bridge.mcp_url)
+    try:
+        proxy = await asyncio.to_thread(resolve_proxy, bridge.mcp_url)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return _refuse(
+            502,
+            f"the provider could not be reached ({type(exc).__name__})",
+            "provider_unreachable",
+        )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         upstream = None
         for force in (False, True):

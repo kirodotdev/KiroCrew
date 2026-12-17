@@ -36,6 +36,7 @@ import {
   FEATURE_REQUEST_PROMPT_FALLBACK,
   FEATURE_REQUEST_URL,
 } from './prompts/featureRequest'
+import { registerModuleStateReset } from './lib/moduleStateReset'
 
 export interface FeedbackTracker {
   /**
@@ -79,6 +80,13 @@ let tracker: FeedbackTracker = PUBLIC_TRACKER
 // not others, depending on which component rendered first, so it is refused
 // the same way a late `setProductName` is.
 let read = false
+
+/** Test seam: the public tracker, not read yet, as at load. */
+function __resetFeedbackTrackerForTests(): void {
+  tracker = PUBLIC_TRACKER
+  read = false
+}
+registerModuleStateReset(__resetFeedbackTrackerForTests)
 
 /** Only an absolute http(s) URL reaches a tracker; anything else is a typo or
  *  a `javascript:` smuggle, and the stock target is safer than either. */

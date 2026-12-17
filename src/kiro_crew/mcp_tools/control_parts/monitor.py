@@ -241,8 +241,7 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # still fail to form a valid monitor, so a second evaluation could claim a
     # gate the loop never got -- and a disclosure that can be wrong is worse than
     # none. Without any disclosure the ack promises a plain re-injection "every
-    # {interval}s", which for a gated loop is untrue, and this whole change
-    # exists because a cadence change nobody could see had no effect.
+    # {interval}s", which for a gated loop is untrue.
     return _emit_directive(
         "monitor_start",
         payload,
@@ -342,7 +341,8 @@ def _arming_preflight_refusal(
 
     The retained-stop half covers the STRUCTURED record, the only one the endpoint
     reports an outcome for. A paused legacy timer loop reads as ``autonudge_loop`` with no outcome
-    and is left to the existing create-only refusal.
+    and is left to the existing create-only refusal, except one the gateway loaded held
+    (``unverified_row``), which an arm is certain to be refused on.
 
     *also_wake_on* marks a ``monitor_update`` carrying that field, which the same
     reading refuses on a plain loop or on a watch of another kind.
@@ -386,6 +386,29 @@ def _arming_preflight_refusal(
             return f"monitor_update: NOT applied — {ALSO_WAKE_KIND_REFUSAL}."
     if reading.get("active"):
         return ""
+    loop = reading.get("autonudge_loop")
+    gate_state = (loop.get("watch") if isinstance(loop, dict) else None) or {}
+    gate_outcome = gate_state.get("outcome") if isinstance(gate_state, dict) else None
+    if (
+        tool_name != "monitor_update"
+        and reading.get("monitor") is None
+        and isinstance(loop, dict)
+        and not loop.get("active")
+        and loop.get("stopped_reason") == autonudge.UNVERIFIED_ROW_REASON
+        and (
+            not gate_outcome
+            or retained_outcome_blocks_rearm(gate_outcome, gate_state.get("stopped_reason"))
+        )
+    ):
+        # The turn boundary refuses to replace this held loop (``_stopped_row_is_replaceable``)
+        # unless its gate recorded a re-armable outcome, which it judges the row by instead.
+        return (
+            f"{tool_name}: NOT applied — this session's loop is held stopped "
+            f"({autonudge.UNVERIFIED_ROW_REASON}): {autonudge.UNVERIFIED_ROW_HOLD_DETAIL}. "
+            "Only the session's "
+            "owner can do that, so tell the user that is the one step needed, and do NOT "
+            "report monitoring as started."
+        )
     if tool_name == "monitor_update":
         finished = _finished_watch(reading)
         if finished:

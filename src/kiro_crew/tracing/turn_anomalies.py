@@ -5,11 +5,19 @@ event stream through :func:`watched`. It times the turn from Crew's side:
 
     start -> first event -> first model output -> ... -> end
 
+It skips a frame the shared runtime fanned out to every session on one process
+(``runtime_global``). Such a frame names no owner, so no recipient reads it as its
+own, not even the session it came from. An MCP registration frame
+(:data:`_MCP_REGISTRATION_KINDS`) is read whatever that flag says.
+
 A normal turn writes nothing. A turn logs one WARNING line, tagged
 :data:`TAG` and carrying a JSON object, when any of these holds:
 
 - the first model output (text, thought or tool call) took longer than
   :data:`FIRST_OUTPUT_SLOW_SECS`, or never came on a turn that ran that long;
+- the first output came in time but the first visible one (text that is not
+  only whitespace, or a tool call; a thought is not shown as a reply) took
+  longer than that, or never came on a turn that ran that long;
 - the longest silence while the model, not a tool or the user, held the turn
   was longer than :data:`MODEL_GAP_SLOW_SECS`;
 - the execution layer reported a retry wait, a model fallback or an MCP server
@@ -38,6 +46,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.tracing.turns import _MAX_KEY_LEN, _chain_attr
@@ -62,6 +71,13 @@ _TOOL_TERMINAL = frozenset({"completed", "failed", "cancelled", "canceled", "ref
 _TOOL_EVENT_KINDS = frozenset({"tool_result", "tool_call_update"})
 _USER_ASK_KINDS = frozenset({"permission_request", "elicitation_request", "mcp_oauth_request"})
 _ASK_ENDING_KINDS = frozenset({"complete", "mcp_server_initialized", "mcp_server_init_failure"})
+#: MCP registration frames. Their ``runtime_global`` comes from a stricter owner test
+#: that a lone session's own sessionless frame also fails, so it does not mark them
+#: as another session's, and they open and end the sign-in wait. Spelled out like
+#: :data:`_TOOL_TERMINAL`; ``test_turn_anomalies`` pins them to the ACP names.
+_MCP_REGISTRATION_KINDS = frozenset(
+    {"mcp_oauth_request", "mcp_server_initialized", "mcp_server_init_failure"}
+)
 _BAD_STOPS = frozenset({"timeout", "stale_recover"})
 
 
@@ -74,8 +90,18 @@ def _now() -> float:
 
 
 _lock = threading.Lock()
-# session key -> (window start, lines written in it, lines suppressed since last write)
-_rate: dict[str, list[float]] = {}
+
+
+@dataclass(slots=True)
+class _RateWindow:
+    """One session's rate-limit window."""
+
+    started: float
+    written: int = 0
+    suppressed_since_write: int = 0
+
+
+_rate: dict[str, _RateWindow] = {}
 
 
 def _admit(session_key: str, now: float) -> tuple[bool, int]:
@@ -83,14 +109,14 @@ def _admit(session_key: str, now: float) -> tuple[bool, int]:
     with _lock:
         if session_key not in _rate and len(_rate) >= _MAX_TRACKED_SESSIONS:
             _rate.clear()
-        entry = _rate.setdefault(session_key, [now, 0.0, 0.0])
-        if now - entry[0] >= RATE_LIMIT_WINDOW_SECS:
-            entry[0], entry[1] = now, 0.0
-        if entry[1] >= RATE_LIMIT_LINES:
-            entry[2] += 1
+        entry = _rate.setdefault(session_key, _RateWindow(started=now))
+        if now - entry.started >= RATE_LIMIT_WINDOW_SECS:
+            entry.started, entry.written = now, 0
+        if entry.written >= RATE_LIMIT_LINES:
+            entry.suppressed_since_write += 1
             return False, 0
-        entry[1] += 1
-        suppressed, entry[2] = int(entry[2]), 0.0
+        entry.written += 1
+        suppressed, entry.suppressed_since_write = entry.suppressed_since_write, 0
         return True, suppressed
 
 
@@ -103,6 +129,19 @@ def write(record: dict[str, Any]) -> bool:
         record = {**record, "suppressed": suppressed}
     logger.warning("%s %s", TAG, json.dumps(record, sort_keys=True, default=str))
     return True
+
+
+def is_visible_output(event: Any) -> bool:
+    """Whether *event* is output the person sees as the reply.
+
+    A text chunk with more than whitespace, or a tool call. A thought is not:
+    the transcript does not show it as the reply, so a turn that thinks for
+    minutes before it writes has made the person wait that long.
+    """
+    kind = getattr(event, "kind", "")
+    if kind == "tool_call":
+        return True
+    return kind == "text_chunk" and bool(str(getattr(event, "text", "") or "").strip())
 
 
 def _closed(exc: BaseException) -> bool:
@@ -122,6 +161,7 @@ class TurnTimer:
         self.start = _now()
         self.first_event: float | None = None
         self.first_output: float | None = None
+        self.first_visible: float | None = None
         self._last = self.start
         self.max_model_gap = 0.0
         self._open_tools: set[str] = set()
@@ -140,12 +180,16 @@ class TurnTimer:
         self._last = now
 
     def observe(self, event: Any) -> None:
+        kind = getattr(event, "kind", "")
+        if getattr(event, "runtime_global", False) and kind not in _MCP_REGISTRATION_KINDS:
+            # Fanned out to every session on a shared runtime with no owner named,
+            # so it neither ends this turn's silence nor counts as its event.
+            return
         now = _now()
         self._note_gap(now)
         self.events += 1
         if self.first_event is None:
             self.first_event = now
-        kind = getattr(event, "kind", "")
         if kind in _USER_ASK_KINDS:
             self._user_ask = True
         elif kind in _OUTPUT_KINDS or kind in _TOOL_EVENT_KINDS or kind in _ASK_ENDING_KINDS:
@@ -155,6 +199,8 @@ class TurnTimer:
             self._user_ask = False
         if kind in _OUTPUT_KINDS and self.first_output is None:
             self.first_output = now
+        if self.first_visible is None and is_visible_output(event):
+            self.first_visible = now
         call_id = getattr(event, "tool_call_id", "") or ""
         if kind == "tool_call":
             self.tool_calls += 1
@@ -187,8 +233,13 @@ class TurnTimer:
         end = _now()
         out: list[str] = []
         if self.first_output is not None:
+            visible_at = end if self.first_visible is None else self.first_visible
             if self.first_output - self.start > FIRST_OUTPUT_SLOW_SECS:
                 out.append("slow_first_output")
+            elif visible_at - self.start > FIRST_OUTPUT_SLOW_SECS:
+                # The first output came in time, but it was thought: the person
+                # still waited for the first thing they see.
+                out.append("slow_first_visible")
         elif end - self.start > FIRST_OUTPUT_SLOW_SECS:
             out.append("no_output")
         if self.max_model_gap > MODEL_GAP_SLOW_SECS:
@@ -207,6 +258,7 @@ class TurnTimer:
         end = _now()
         first_event = None if self.first_event is None else self.first_event - self.start
         first_output = None if self.first_output is None else self.first_output - self.start
+        first_visible = None if self.first_visible is None else self.first_visible - self.start
         return {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "session_key": _chain_attr(self._source, ("_session_key",))[:256],
@@ -215,6 +267,7 @@ class TurnTimer:
             "reasons": reasons,
             "first_event_s": _round(first_event),
             "first_output_s": _round(first_output),
+            "first_visible_s": _round(first_visible),
             "max_model_gap_s": _round(self.max_model_gap),
             "total_s": _round(end - self.start),
             "events": self.events,

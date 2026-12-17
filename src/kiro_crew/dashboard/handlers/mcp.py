@@ -537,6 +537,16 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     )
 
 
+def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
+    """One security event for a server whose ``disabled`` flag *path* now holds."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation=operation,
+        outcome="ok",
+        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
+    )
+
+
 async def api_mcp_toggle(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle — enable or disable an MCP server globally.
 
@@ -607,6 +617,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # exist -- is left exactly as it was.
         store_action = "absent"
         if key is None:
+            store_was_on = not await asyncio.to_thread(_kirocrew_entry_is_muted, name)
             try:
                 store_action = await _offload_config_write(
                     _set_kirocrew_entry, name, enabled=enabled, existing_only=True
@@ -615,6 +626,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 raise
             except Exception:
                 return _mcp_write_failed("mcp toggle")
+            if store_action in ("enabled", "disabled"):
+                _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), store_was_on, enabled)
         if store_action == "ambiguous":
             return web.json_response(
                 {"error": f"{name!r} is ambiguous", "code": "mcp_server_name_ambiguous"},
@@ -656,6 +669,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                     servers[key] = spec = {"command": spec}
                 else:
                     return _mcp_spec_invalid(name, spec)
+            was_on = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
@@ -665,17 +679,20 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 await _offload_config_write(_write_mcp_json, data)
             except Exception:
                 return _mcp_write_failed("mcp toggle")
+            _audit_flag_write("mcp_toggle", name, _global_mcp_json(), was_on, enabled)
             if lift_store:
                 # A store it cannot read or resolve is left as it is: the
                 # global write above is the toggle's answer, as it always was.
                 try:
-                    await _offload_config_write(
+                    lifted = await _offload_config_write(
                         _set_kirocrew_entry, name, enabled=True, existing_only=True
                     )
                 except McpConfigHasComments:
                     raise
                 except Exception:
                     return _mcp_write_failed("mcp toggle")
+                if lifted == "enabled":
+                    _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), False, True)
 
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -699,7 +716,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
 async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle-tool — enable or disable a specific tool in an MCP server.
 
-    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``.
+    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``. A data home that does
+    not own the shared agent specs is refused with 409 ``agent_home_not_owned``.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -728,6 +746,11 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
             {"error": "server and tool are required", "code": "server_and_tool_required"},
             status=400,
         )
+
+    # Ownership BEFORE the write, as /toggle does: the owning home's sessions read this list.
+    not_owned = await asyncio.to_thread(_agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
 
     async with _get_mcp_lock():
         try:
@@ -835,27 +858,29 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             return _mcp_config_corrupt()
 
         servers = data.get("mcpServers", {})
-        toggled: list[str] = []
+        toggled: dict[str, bool] = {}  # name -> enabled before this write
         for name, spec in servers.items():
             if not isinstance(spec, dict) or skip(name):
                 continue
+            toggled[name] = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
                 spec["disabled"] = True
-            toggled.append(name)
 
         try:
             await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
+        for name, was_on in toggled.items():
+            _audit_flag_write("mcp_toggle_all", name, _global_mcp_json(), was_on, enabled)
 
         # Batch sync: single read-modify-write of kirocrew.json
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, toggled, enabled)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(toggled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
@@ -1314,6 +1339,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MCP_PROBE_CACHE_SECS,
         _agent_mcp_server_names,
         _annotate_agent_drops,
+        _annotate_crew_sign_in_card,
         _annotate_harness_sign_in,
         _annotate_kas_chat_sign_in,
         _annotate_owner_sign_in,
@@ -1342,6 +1368,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_global_mcps,
         _recheck_routed,
         _record_probe_verdicts,
+        _rows_for_config_key,
         _run_mcp_probe,
         _sign_in_rows,
         _stamp_config_state,
@@ -1405,6 +1432,9 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
             }
           ]
         }
+
+    An omitted ``kiroGlobal`` or ``<id>Global`` key leaves that file as it is;
+    ``false`` removes the server from it.
 
     Each change is processed in the order MC → Kiro → CC, with a
     preservation step first: if the user is removing the server from its
@@ -1684,13 +1714,17 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
                 # ── Scope toggles: compute desired + apply preservation ──
                 desired_mc = bool(change.get("kirocrew", True))
-                desired_kiro = bool(change.get("kiroGlobal", False))
+                # An omitted ``kiroGlobal`` or ``f"{id}Global"`` field leaves that
+                # global file as it is, the entry and its ``disabled`` flag (a direct
+                # caller, or the OSS frontend for a companion scope it does not know,
+                # leaves keys out). Only an explicit value changes a scope; an omitted
+                # one counts as its current presence for preservation and the audit.
+                desired_kiro = (
+                    bool(change["kiroGlobal"])
+                    if "kiroGlobal" in change
+                    else await asyncio.to_thread(_scope_has_entry, name, _global_mcp_json())
+                )
                 extra_scopes = _extra_mcp_scopes()
-                # An omitted ``f"{id}Global"`` field means "preserve current presence"
-                # — the OSS frontend never sends it, so defaulting to False would
-                # delete a companion-contributed scope's entry on any unrelated apply
-                # (a Kiro/MC toggle or a tool-override change). Only an explicit value
-                # from an edition frontend changes a contributed scope.
                 desired_extra = {
                     s.id: bool(change.get(f"{s.id}Global", _scope_has_entry(name, s.global_json)))
                     for s in extra_scopes
@@ -1726,22 +1760,30 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 # spec, and the CC add would get "missing_spec" even though
                 # the user clearly intended it to move over.
                 resolved_spec = _find_server_spec_anywhere(name)
-                outcome["actions"]["kiroGlobal"] = await _offload_config_write(
-                    _set_scope_entry,
-                    _global_mcp_json(),
-                    name,
-                    enabled=desired_kiro,
-                    spec=resolved_spec,
-                    preferred=keys.get(SCOPE_KIRO_GLOBAL),
+                outcome["actions"]["kiroGlobal"] = (
+                    await _offload_config_write(
+                        _set_scope_entry,
+                        _global_mcp_json(),
+                        name,
+                        enabled=desired_kiro,
+                        spec=resolved_spec,
+                        preferred=keys.get(SCOPE_KIRO_GLOBAL),
+                    )
+                    if "kiroGlobal" in change
+                    else "noop"
                 )
                 for scope in extra_scopes:
-                    outcome["actions"][f"{scope.id}Global"] = await _offload_config_write(
-                        _set_scope_entry,
-                        scope.global_json,
-                        name,
-                        enabled=desired_extra[scope.id],
-                        spec=resolved_spec,
-                        preferred=keys.get(f"{scope.id}Global"),
+                    outcome["actions"][f"{scope.id}Global"] = (
+                        await _offload_config_write(
+                            _set_scope_entry,
+                            scope.global_json,
+                            name,
+                            enabled=desired_extra[scope.id],
+                            spec=resolved_spec,
+                            preferred=keys.get(f"{scope.id}Global"),
+                        )
+                        if f"{scope.id}Global" in change
+                        else "noop"
                     )
                 if "unreadable" in outcome["actions"].values():
                     unreadable = True
@@ -1788,16 +1830,20 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 # controls which MCP servers (and therefore tools) are
                 # reachable from KiroCrew sessions — a permission-shaping
                 # event that belongs in the SEL log alongside uninstalls.
+                # Each scope also records what its write did (``added``,
+                # ``removed``, ``noop`` ...), so the row shows the prior state.
+                acts = outcome["actions"]
                 sel().log_api_access(
                     caller="dashboard",
                     operation="mcp_scope_apply",
                     outcome="ok",
                     resources=(
                         f"{name} "
-                        f"mc={'on' if desired_mc else 'off'} "
-                        f"kiro={'on' if desired_kiro else 'off'}"
+                        f"mc={'on' if desired_mc else 'off'}({acts['kirocrew']}) "
+                        f"kiro={'on' if desired_kiro else 'off'}({acts['kiroGlobal']})"
                         + "".join(
-                            f" {sid}={'on' if on else 'off'}" for sid, on in desired_extra.items()
+                            f" {sid}={'on' if on else 'off'}({acts[f'{sid}Global']})"
+                            for sid, on in desired_extra.items()
                         )
                     ),
                 )

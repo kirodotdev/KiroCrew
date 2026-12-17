@@ -133,7 +133,7 @@ def test_worktrees_print_one_line_each_and_a_failed_lookup_exits_1(
     agents_dir.mkdir()
     _seed(agents_dir)
     monkeypatch.setattr(
-        crewmate_worktree, "remove_for_member", lambda *_a: (["/ws/done"], ["/ws/dirty"])
+        crewmate_worktree, "remove_for_member", lambda *_a, **_k: (["/ws/done"], ["/ws/dirty"])
     )
 
     _delete(agents_dir)
@@ -145,7 +145,7 @@ def test_worktrees_print_one_line_each_and_a_failed_lookup_exits_1(
     cfg = KiroCrewConfig.load()
     cfg.agents[CREW] = KiroCrewAgentConfig(kiro_agent="kirocrew")
     cfg.save()
-    monkeypatch.setattr(crewmate_worktree, "remove_for_member", lambda *_a: None)
+    monkeypatch.setattr(crewmate_worktree, "remove_for_member", lambda *_a, **_k: None)
     with pytest.raises(SystemExit) as exc:
         _delete(agents_dir)
     assert exc.value.code == 1

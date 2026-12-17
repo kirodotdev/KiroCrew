@@ -1,4 +1,4 @@
-"""``kirocrew update`` keeps going when a step around the reset cannot run.
+"""``kirocrew update`` around its reset: the reset itself, and the steps after it.
 
 Real git against a local origin; only the steps after the reset (frontend build,
 release install, node, the memory snapshot) are stubbed.
@@ -114,3 +114,24 @@ def test_a_dirty_tree_with_no_terminal_keeps_the_changes_and_says_so(
     assert "Aborted. Your changes were kept; nothing was updated." in capsys.readouterr().out
     assert _git(checkout, "rev-parse", "HEAD") == before
     assert (checkout / "a.txt").read_text(encoding="utf-8") == "edited\n"
+
+
+def test_the_reset_has_no_timeout_and_moves_the_tree(checkout, installed, monkeypatch) -> None:
+    """A timeout's kill lands mid-checkout: old files gone, new ones unwritten, HEAD unmoved."""
+    monkeypatch.setattr("kiro_crew.crewmate_harness.kiro_cli_runs_anywhere", lambda cfg: False)
+    real_run = subprocess.run
+    resets: list[dict[str, object]] = []
+
+    def _recording_run(argv, *args, **kwargs):
+        if list(argv[:3]) == ["git", "reset", "--hard"]:
+            resets.append(kwargs)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _recording_run)
+
+    cli_server._update()
+
+    assert len(resets) == 1
+    assert resets[0].get("timeout") is None
+    assert (checkout / "b.txt").read_text(encoding="utf-8") == "b\n"
+    assert installed, "the install after the moved checkout was skipped"

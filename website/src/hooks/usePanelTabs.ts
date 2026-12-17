@@ -23,7 +23,7 @@ export function fileTabId(path: string): string {
 }
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
-export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers'
+export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers' | 'background'
 /** All tab kinds: singleton views + on-demand document/terminal tabs. */
 /** `app` hosts an MCP App (a sandboxed iframe with a live JSON-RPC bridge).
  *  It is deliberately a TabKind and NOT a ViewKind: SidePanel unmounts
@@ -108,6 +108,8 @@ export const VIEW_DATA_SOURCE: Record<ViewKind, 'slot' | 'chat-transcript'> = {
   files: 'slot',
   artifacts: 'slot',
   subagents: 'slot',
+  // Its own per-slot read (`BackgroundTasksPanel`).
+  background: 'slot',
   workflows: 'slot',
   logs: 'slot',
   crewlog: 'slot',
@@ -234,6 +236,7 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   links: 'hooks.usePanelTabs.links',
   artifacts: 'hooks.usePanelTabs.artifacts',
   subagents: 'hooks.usePanelTabs.subagents',
+  background: 'pages.chat.backgroundTasks.title',
   workflows: 'hooks.usePanelTabs.workflows',
   logs: 'hooks.usePanelTabs.logs',
   crewlog: 'hooks.usePanelTabs.crewlog',
@@ -517,16 +520,32 @@ function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: stri
   syncUnloadGuard()
 }
 
+/** Whether a tab is a file whose buffer holds edits it never saved: the panel's own
+ *  close rule (`content !== savedContent` on a `file` tab). */
+const holdsUnsavedEdits = (t: PanelTab): boolean => t.kind === 'file' && t.content !== t.savedContent
+
+/** Whether chat `slot`'s side panel holds unsaved edits for the file at `path`. A
+ *  file link's "Pop out to window" reads it (with `subscribePanelTabs`) to stay
+ *  disabled while the panel's own row is: the window reads the file from disk,
+ *  not that buffer. */
+export function panelFileUnsaved(slot: string | null, path: string): boolean {
+  const tab = store[bucketKey(slot)]?.tabs.find(t => t.id === fileTabId(path))
+  return !!tab && holdsUnsavedEdits(tab)
+}
+
+/** Subscribe to every change of the panel tab store, for a reader outside it. */
+export const subscribePanelTabs = (onChange: () => void): (() => void) => subscribe(onChange)
+
 /** A file tab's unsaved buffer lives in memory only: `serializeBucket` strips it, so a
  *  reload or a closed browser tab restores a bare path and the edit is gone. While any
  *  slot holds one, ask before the document unloads, as `RemoteFilesPanel` and the file
- *  pop-out do. Dirty is the panel's own close rule (`content !== savedContent` on a
- *  `file` tab). Re-checked on every store change, so a clean store holds no listener. */
+ *  pop-out do. Dirty is `holdsUnsavedEdits`. Re-checked on every store change, so a
+ *  clean store holds no listener. */
 const warnUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
 let unloadArmed = false
 function syncUnloadGuard(): void {
   if (typeof window === 'undefined') return
-  const dirty = Object.values(store).some(b => b.tabs.some(t => t.kind === 'file' && t.content !== t.savedContent))
+  const dirty = Object.values(store).some(b => b.tabs.some(holdsUnsavedEdits))
   if (dirty === unloadArmed) return
   unloadArmed = dirty
   if (dirty) window.addEventListener('beforeunload', warnUnload)

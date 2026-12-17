@@ -101,6 +101,12 @@ CI_PENDING_PROVIDERS = frozenset(
 # a dropped ``ciPending`` would silently claim the run had finished.
 CI_STATUS_FIELDS = ("ci", CI_PENDING_KEY)
 
+# Chip-read marker for a round whose lifecycle read worked but whose CI read
+# alone failed. The chip refresh pops it before caching and keeps the ``ci``
+# glyph an earlier read knew; a successful read with no checks carries no
+# marker and clears the glyph.
+CI_UNAVAILABLE_KEY = "ciUnavailable"
+
 
 def _record_merge_state(result: dict[str, str], mergeable: str, merge_state: str) -> None:
     """Add the merge fields to a chip-status entry, each only once it is real.

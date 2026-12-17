@@ -15,14 +15,13 @@ import contextlib
 import errno
 import json
 import os
-import shutil
 import stat
 import sys
 import time
 import urllib.parse
 from pathlib import Path
 
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew import seed as seed_mod
 from kiro_crew import user_json
 from kiro_crew.atomic_write import atomic_write_at
@@ -1449,15 +1448,22 @@ def resolved_pod_home(cfg: PodConfig, name: str) -> Path:
         return runtime.pod_home(cfg, name)
 
 
-def orphan_homes(cfg: PodConfig) -> list[str]:
-    """Pod HOMEs left on disk with no live pod and no installed definition.
+def left_behind_homes(
+    cfg: PodConfig, *, live: set[str] | None = None, strict: bool = False
+) -> list[Path]:
+    """Pod HOMEs left on disk with no live pod and no installed definition, in use or not.
 
     Reachable on BOTH platforms, because neither reclaims from a post-stop service
-    hook any more (see :func:`stop_pod`): a pod that goes away without an explicit
-    ``down`` — a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a
-    host reboot — leaves its isolated HOME behind. Reported rather than deleted so
-    the operator decides, and so the delete still routes through
-    :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    hook (see :func:`stop_pod`): a pod that goes away without an explicit ``down``
+    (a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a host
+    reboot) leaves its isolated HOME behind. :func:`orphan_homes` keeps the ones
+    nothing is seen using; ``pod ls --json --orphans`` reports every one with that
+    verdict, so a caller also learns which home something still uses.
+
+    *live* is the set of running pod names when the caller has already read it, so one
+    listing judges its pods and its homes from a single read. A pod root that cannot be
+    listed has no homes, unless *strict*: then only a missing root has none, and any
+    other listing error raises :class:`OSError`, so "none" and "could not look" differ.
     """
     try:
         # never follow a link: a link under pod_root can point at a LIVE
@@ -1474,9 +1480,14 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         # link whose target is a UNC share turns that stat into an outbound
         # SMB connection that authenticates as this process.
         entries = [p for p in cfg.pod_root.iterdir() if not is_link_or_junction(p) and p.is_dir()]
-    except OSError:
+    except FileNotFoundError:
         return []
-    live = runtime.active_names(cfg)
+    except OSError:
+        if strict:
+            raise
+        return []
+    if live is None:
+        live = runtime.active_names(cfg)
     out = []
     for p in entries:
         if p.name.startswith("."):
@@ -1492,7 +1503,16 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         if runtime.IS_WINDOWS and win_backend.task_script_path(cfg, p.name).exists():
             continue
         out.append(p)
-    return sorted(p.name for p in home_liveness.unused(out))
+    return out
+
+
+def orphan_homes(cfg: PodConfig) -> list[str]:
+    """The names of the :func:`left_behind_homes` nothing is seen using.
+
+    Reported rather than deleted so the operator decides, and so the delete still
+    routes through :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    """
+    return sorted(p.name for p in home_liveness.unused(left_behind_homes(cfg)))
 
 
 #: How many times :func:`cleanup_home` re-attempts the removal, and how long it
@@ -1517,9 +1537,13 @@ def _rmtree_bounded(unresolved: Path) -> bool:
     the reason the caller documents (a swap to a symlink mid-delete must make
     ``rmtree`` refuse rather than follow), and re-checks with ``lexists`` so an
     entry swapped to a dangling link is not mistaken for a clean reclaim.
+
+    Through :func:`platform_compat.rmtree_force`: a HOME holds the git clones its
+    gateway adopts apps from (``app-sources``), and Windows refuses to unlink git's
+    read-only packs.
     """
     for attempt in range(_HOME_RECLAIM_ATTEMPTS):
-        shutil.rmtree(unresolved, ignore_errors=True)
+        platform_compat.rmtree_force(unresolved, failures=[])
         if not os.path.lexists(unresolved):
             return True
         if is_link_or_junction(unresolved):
@@ -1545,9 +1569,9 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
     name and confirm the target is a direct child of pod_root before deleting, so
     teardown can never escape to ``$HOME`` or a parent.
 
-    Returns 0 only when the directory is gone afterwards. ``rmtree`` runs with
-    ``ignore_errors`` — it has to, since a partially-removed tree is still progress
-    — so the removal itself is silent, and it is RETRIED within a bounded window
+    Returns 0 only when the directory is gone afterwards. The removal never raises
+    — it must not, since a partially-removed tree is still progress — so it is
+    silent, and it is RETRIED within a bounded window
     because on Windows the handles of a process that has already exited are
     released asynchronously: the delete that runs immediately after a gateway goes
     away can fail on a tree nothing is using. A tree that survives the whole window
@@ -1596,7 +1620,7 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
         return 0
     # Verify by the ENTRY itself, never the resolved target: an entry swapped
     # to a DANGLING symlink during the delete makes rmtree refuse silently
-    # (suppressed by ignore_errors), and the resolved target of a dangling
+    # (rmtree_force never raises), and the resolved target of a dangling
     # link does not exist — so a target-existence check would report a clean
     # reclaim while the link remains as residue that orphan_homes (which
     # skips symlinks) can never surface again.

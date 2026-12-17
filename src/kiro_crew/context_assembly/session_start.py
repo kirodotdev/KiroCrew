@@ -247,7 +247,9 @@ def build_session_context(
         parts.append("\n")
         # Minimal runs still render tool-call pills in the dashboard, so the
         # UI-language contract (chrome, not style) is kept; empty on "auto".
-        _min_cfg = ctx.KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         parts.append(
             ctx._build_ui_language_section(
                 _min_cfg,
@@ -256,7 +258,7 @@ def build_session_context(
         )
         # A minimal run still calls Kiro Crew's tools, so it gets the same
         # naming and loading rule for its harness.
-        parts.append(_tool_names.tool_names_block(provider_type))
+        parts.append(_tool_names.tool_names_block(provider_type, agent))
         # A cron run can be asked which model it is too; nothing when no id came.
         parts.append(_sections.active_model_block(served_model))
         logger.debug(
@@ -330,7 +332,7 @@ def build_session_context(
     # How this harness names and loads an MCP tool; prompts and skills point
     # here instead of naming a loader. Required, not budgeted: without it a
     # worker's first ``work_brief`` call can fail and it never reports.
-    tool_names = _tool_names.tool_names_block(provider_type)
+    tool_names = _tool_names.tool_names_block(provider_type, agent)
     if tool_names and _session_head.holds(held, _session_head.TOOL_NAMES_KEY, tool_names):
         blocks.charge_held(tool_names)
     elif tool_names:
@@ -346,10 +348,11 @@ def build_session_context(
     # Crew-member operating mode: only for a member's pinned DM session, and
     # only where the backend can mount the session_* tools the block teaches.
     # circular import: this file sits below kiro_crew.members in the layering.
+    from kiro_crew.config import load_memo
     from kiro_crew.members import DM_SLOT_MODE as _member_mode
 
     # One config read per build, shared by every gate below.
-    _cfg = ctx.KiroCrewConfig.load()
+    _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # Config toggles (memory.inject_memory / memory.inject_lessons, under
     # memory.persistence_enabled) are applied here, the one method every

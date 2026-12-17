@@ -13,7 +13,7 @@ import { copyToClipboard } from '../../../utils/clipboard'
 import ShareCard, { CARD_W } from './ShareCard'
 import {
   SHARE_REPO_URL, X_POST_LIMIT, buildIntentUrl, clampExcerpt, copyImageWithText,
-  readShareSites, scanSensitive, type SensitiveKind, type ShareSite,
+  readShareSites, scanSensitive, type IntentSite, type SensitiveKind, type ShareSite,
 } from './shareSupport'
 
 /**
@@ -102,7 +102,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
   // first read is in flight: both buttons are drawn disabled, so the row keeps
   // its shape and nothing can be pressed before the server has answered.
   const [sites, setSites] = useState<readonly ShareSite[] | null>(null)
-  const siteShown = (site: ShareSite) => sites === null || sites.includes(site)
+  const siteShown = (site: IntentSite) => sites === null || sites.includes(site)
   const [sitesError, setSitesError] = useState<string | null>(null)
   const applySites = (read: { sites: ShareSite[]; failed: boolean }) => {
     setSites(read.sites)
@@ -218,7 +218,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
    *  navigation), its opener severed, and it is pointed at the composer once
    *  the export has settled. A blocker that still refuses leaves the copy
    *  done and the composer one click away — never data. */
-  const openIntent = async (platform: ShareSite) => {
+  const openIntent = async (platform: IntentSite) => {
     const url = buildIntentUrl(platform, caption)
     const tab = window.open('', '_blank')
     if (tab) tab.opener = null

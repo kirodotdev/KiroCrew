@@ -122,9 +122,13 @@ _TAIL_CLS_BOUND = 1024
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
 #: through ``nothing_to_do`` reads as interrupted until the window loads, and a
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
-#: row an earlier release wrote with no ``kind``. Each is kept only as a short
-#: scalar; every other key (tool payloads, variants, records) is left out of the
-#: tail.
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person. Each is kept only as a short scalar;
+#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
+#: ``True``, since the summary reads it as a flag and a session key can run past
+#: the bound. Every other key (tool payloads, variants, records) is left out of
+#: the tail.
 _TAIL_META_KEYS = (
     "kind",
     "injectKind",
@@ -133,6 +137,7 @@ _TAIL_META_KEYS = (
     "mcp_server",
     "ends_turn",
     "approval_mode",
+    "optionAction",
 )
 _TAIL_SCALAR_BOUND = 128
 
@@ -184,6 +189,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
@@ -289,7 +296,8 @@ def _open_slot_restore_plan(
     visible beside it, then the rest newest first. Newest is the transcript's
     mtime, which advances on every message, so the tabs the restore budget keeps
     are the ones most recently used. The second value is the set of slot keys an
-    armed auto-nudge loop drives (always restored), or ``None`` when the loop
+    armed auto-nudge loop drives or a restart record names (always restored),
+    or ``None`` when the loop
     store cannot be read; the restore then applies no budget rather than leave a
     loop's tab unbuilt, which ends the loop.
     """
@@ -314,7 +322,14 @@ def _open_slot_restore_plan(
             return (0, float(rank[name]))
         return (1, -_mtime(raw))
 
-    return sorted(keys, key=_order), _loop_slot_keys()
+    looped = _loop_slot_keys()
+    if looped is not None:
+        # A chat a restart record names is built like a looped one: the resume
+        # acts only on built tabs, so one left in History would never resume.
+        from kiro_crew.dashboard.restart_resume import recorded_slot_names
+
+        looped = looped | recorded_slot_names()
+    return sorted(keys, key=_order), looped
 
 
 def _restore_queue(state: DashboardState, keys: list[object]) -> "Iterator[tuple[int, object]]":
@@ -428,8 +443,8 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     preserve_remote_only = _transcripts_may_be_remote_only()
     # Built once and shared across every tab — it is identical per slot.
     kiro_model_map = _build_kiro_model_map()
-    # main's restore budget plan, kept: past the budget only a pinned or crew-bound
-    # tab is still built. The rest stay in history, out of the reopen seed.
+    # Past the budget only a pinned or crew-bound tab is still built. The rest
+    # stay in history, out of the reopen seed.
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A

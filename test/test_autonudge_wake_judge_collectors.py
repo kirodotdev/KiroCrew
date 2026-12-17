@@ -933,6 +933,48 @@ class TestTheBriefsOwnTargetListDecidesTheWatchedSubject:
         monitor = self._monitor()
         assert (monitor.kind, monitor.target) == ("gh-pr", self.SUBJECT)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Babysit PR #13936 until every check is green and it merges.",
+            "Babysit pull request #13936 until every check is green and it merges.",
+        ],
+    )
+    async def test_a_hashed_number_takes_its_repository_from_the_brief(
+        self, tmp_path, message: str
+    ) -> None:
+        """A hashed bare number names no repository; the brief's one URL supplies it.
+
+        The session log names no repository here, which is a fresh chat. Without the
+        brief the loop arms with no monitor and spends a turn every interval. A stored
+        loop's tick re-derives the subject from its monitor and must name the same pull
+        request, or it fires instead of observing; a retarget to the same brief must
+        land on the same host, or it spends a config generation.
+        """
+        svc = AutoNudgeService(base_dir=tmp_path)
+        loop = await svc.add(
+            slot_key="chat-1-123",
+            message=message,
+            idle_secs=300,
+            judge=self._spec(),
+            gate=True,
+        )
+        svc._cancel_timer(loop.id)
+        assert loop.monitor is not None, f"{message!r} armed with no monitor"
+        assert (loop.monitor.kind, loop.monitor.target) == ("gh-pr", self.SUBJECT)
+        tick = loop_subject(loop)
+        assert tick is not None and tick.subject == self.SUBJECT
+        before = loop.config_generation
+        updated = await svc.update(loop.id, judge=self._spec())
+        svc._cancel_timer(loop.id)
+        assert updated.config_generation == before, "arm and stored loop name one subject"
+
+    def test_the_brief_never_picks_between_two_hashed_numbers(self) -> None:
+        """The brief supplies a repository for ONE number; two stay unresolved."""
+        message = "Babysit PR #13936 after PR #14017 merges."
+        assert infer_subject(message, self._spec()) is None
+
     def test_a_source_location_is_not_a_pull_request(self) -> None:
         """A cited line number must not read as a second subject and strip the gate."""
         message = "Babysit PR 13936; the site is src/kiro_crew/autonudge.py#1751."

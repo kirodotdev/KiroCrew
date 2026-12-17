@@ -30,6 +30,7 @@
  */
 import { createContext, useContext, type ReactNode } from 'react'
 import React from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Provenance of an identity claim, as the gateway reports it.
@@ -68,6 +69,12 @@ export function useAppIdentity(): AppIdentity | null {
 
 /** appIds already reported as refused, so the console stays useful across remounts. */
 const refusedNamespaceLogged = new Set<string>()
+
+/** Test seam: no refusal logged yet, as at load. */
+function __resetRefusedNamespaceLogForTests(): void {
+  refusedNamespaceLogged.clear()
+}
+registerModuleStateReset(__resetRefusedNamespaceLogForTests)
 
 /**
  * The appId when the host may namespace persisted state and cached data to it,

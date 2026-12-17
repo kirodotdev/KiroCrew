@@ -15,11 +15,13 @@ app caller (owner app only), and the dashboard's own auth admits the person.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard.chat_history_search import (
     SCAN_PAGE_ROWS,
     _bad,
@@ -34,7 +36,8 @@ from kiro_crew.dashboard.display_floor import clip_to_floor
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS
 from kiro_crew.dashboard.slot_ownership import is_member_thread
 from kiro_crew.dashboard.system_notices import is_speech_row
-from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.history import TranscriptWithheld
+from kiro_crew.history_projection import TranscriptPage, TranscriptRevisionChanged
 
 logger = logging.getLogger(__name__)
 
@@ -104,13 +107,82 @@ def read_prompts(
     """*key*'s last *limit* user prompts, oldest first; blocking file IO, off the loop.
 
     Consecutive identical prompts are one entry, with the oldest row's id and
-    pastes, as ``promptHistoryFromMessages`` collapses them. Reads at most
-    ``PROMPT_ABOVE_SCAN_ROWS`` rows, and nothing behind a cron tab's display
+    pastes, as ``promptHistoryFromMessages`` collapses them. Looks no further
+    back than ``PROMPT_ABOVE_SCAN_ROWS`` rows, nor behind a cron tab's display
     *floor*. *speech_only* keeps only the user rows a bot chat draws.
+
+    The walk reads the live files first, and walks again over the corpus slot detail pages
+    (each member's archived rows, then its live rows), read through the derivation seam,
+    when the live rows may not hold the answer (:func:`_rotated_corpus`), so every prompt
+    the chat shows can be recalled. A chat whose transcript withholds derivation recalls
+    its live rows' prompts.
+    """
+    walk = functools.partial(
+        _walk, key=key, limit=limit, floor=floor, workspace=workspace, speech_only=speech_only
+    )
+    newest_first, open_head = walk(log)
+    # *limit* entries are not settled: the oldest one's run of identical
+    # prompts can go on into the archive, and its id is that run's oldest.
+    corpus = _rotated_corpus(log, key, short=open_head and len(newest_first) <= limit)
+    if corpus is not None:
+        newest_first, _ = walk(_CorpusPages(corpus))
+    return list(reversed(newest_first[:limit]))
+
+
+class _CorpusPages:
+    """``read_messages_chained_page`` over a corpus already read into memory."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self._rows = rows
+
+    def read_messages_chained_page(
+        self, key: str, *, limit: int, before: int | None = None
+    ) -> TranscriptPage:
+        total = len(self._rows)
+        end = total if before is None else max(0, min(before, total))
+        start = max(0, end - limit)
+        return TranscriptPage(self._rows[start:end], total, start, start > 0, ())
+
+
+def _rotated_corpus(log: Any, key: str, *, short: bool) -> list[dict] | None:
+    """*key*'s slot detail paging corpus, through the derivation seam, when the live rows'
+    prompts may not be the answer: the live walk came up *short* at their first row with
+    archived rows above it, or a later chain member rotated, whose archived rows sit
+    between live files. ``None`` otherwise, and when the seam withholds the transcript or
+    the archive cannot be read: the live rows' prompts are then the answer.
+    """
+    try:
+        if not (short or log.chain_mid_rotation(key)) or archived_prefix.count(log, key) == 0:
+            return None
+        rows: list[dict]
+        rows, _chain = log.derive_messages_chained_full_with_keys(key)
+    except TranscriptWithheld:
+        logger.debug("prompt history for %s recalls the live rows: derivation withheld", key)
+        return None
+    except OSError:
+        logger.warning("prompt history for %s could not read the archive", key, exc_info=True)
+        return None
+    return rows
+
+
+def _walk(
+    log: Any,
+    key: str,
+    *,
+    limit: int,
+    floor: str,
+    workspace: str | None,
+    speech_only: bool,
+) -> tuple[list[dict], bool]:
+    """The newest-first entries :func:`read_prompts` keeps from *log*'s pages.
+
+    Also whether the walk read back to the first row with budget left and no
+    display floor met: older rows, had the pages held any, would have been read.
     """
     cursor = log.read_messages_chained_page(key, limit=0).total
     budget = PROMPT_ABOVE_SCAN_ROWS
     scanned = 0
+    floor_reached = False
     newest_first: list[dict] = []
     # One entry past *limit*: the oldest kept entry's run of identical prompts
     # is then known to have ended, so it carries that run's oldest id.
@@ -143,7 +215,7 @@ def read_prompts(
             scanned,
             len(newest_first),
         )
-    return list(reversed(newest_first[:limit]))
+    return newest_first, cursor == 0 and not floor_reached and scanned < budget
 
 
 async def api_chat_slot_history_prompts(request: web.Request) -> web.Response:

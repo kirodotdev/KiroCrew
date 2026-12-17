@@ -77,7 +77,7 @@ class TestSmallHelpers:
         sched = CronSchedule(kind="every", every_secs=300)
         with patch("kiro_crew.cli_commands.format_schedule", return_value="every 5m") as fmt:
             assert cc._format_schedule(sched) == "every 5m"
-        fmt.assert_called_once_with(sched)
+        fmt.assert_called_once_with(sched, name_zone=True)
 
 
 class TestWorkspaceDirGuard:

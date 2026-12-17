@@ -34,6 +34,9 @@ kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code \
 `--suite tasks` reads `evals/tasks` under the current directory; a path to a
 suite directory works too. `--repeat N` sets runs per case (default: the tier's
 k, 5 / 3 / 2 / 1 for simple / medium / complex / long). `--case ID` picks cases. `--json` prints the summary as JSON.
+Every arm runs one model at one effort, so the arms compare: `--crew-model`
+(default `claude-opus-5.5`) for the Crew arms, `--claude-model` (default
+`claude-opus-5-5`) for Claude Code, `--effort` (default `xhigh`) for all. `auto` is refused as a pin.
 
 | harness | runs | sign-in it needs |
 |---|---|---|
@@ -48,6 +51,14 @@ It first checks `kiro-cli whoami` and `claude -p "say ok"` and stops
 if either fails. The agents can then reach your credentials; the CLI says so before
 it starts and every run record carries `credentials`. Each run still gets its own
 work directory and Crew data home.
+
+`--keep-run-logs` (off by default) keeps more of each run beside its result, under
+`runs/<run>/run-logs/`: kiro-cli's own `logs/` and `sessions/` from the run's
+`KIRO_HOME` (per-call duration, first-token time, credits, retries), and the Crew
+data home's usage rows and gateway log, so they can be joined on `acp_session_id`.
+Only text files are kept, each redacted for credentials and written owner-only; a
+link, a hard-linked file, a binary file or one over 64 MB is left out and named in
+the run record's `kept_logs`. The sessions still hold whole prompts and tool output.
 
 Exit codes: 0 every scored run passed, 1 a run failed or none was scored, 2
 usage, 3 preflight refused.
@@ -96,7 +107,9 @@ session's running total across `--resume`, so its run cost is the last round's.
 
 A run is **VOID** (rerun, never counted) when the harness could not start (for a
 Crew arm, also an error before the agent ever answered), the
-arm is not built, or its output names this suite's path. Otherwise it is
+arm is not built, its output names this suite's path, it served another model
+than its pin (`auto`, a turn with no model, a fallback), or, for a Crew arm, it
+logged that its config on disk was not in effect. Otherwise it is
 **FAILED** on any ask of a person, on passing the wall or spend cap, on any
 other non-done ending, or when the hidden check fails; else **PASSED**. Each run
 writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, the
@@ -117,7 +130,9 @@ cases/<tier>/<ID>-<slug>/
   case.json        id, version, kind (code | report), tier, seed ({repo} placeholder),
                    outputs (report only: repo-relative files the check reads), rounds and
                    followups [{seed, prepare}] (default 1, none), timeout_minutes,
-                   spend_cap {credits, usd}, expected_wall_minutes, tools, check_parts,
+                   spend_cap {credits, usd}, caps_override (optional, default false: true lets the
+                   timeout and spend caps stand above the tier's; without it they are refused),
+                   expected_wall_minutes, tools, check_parts,
                    provenance (source PRs, issues, month merged, or synthetic), canary
   CASE.md          where it comes from, how it is built, the traps
   build.sh         build.sh REPO ORIGIN: the base as one commit on `trunk`, with a local bare origin

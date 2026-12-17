@@ -9,7 +9,7 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_last_activity``, ``_next_id``, ``_pending_requests``,
-``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``.
+``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``, ``_workflow_sink``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_harness_pin``,
 ``_launch_agent``, ``_native_skill_projection``,
@@ -41,6 +41,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     ACP_BACKENDS_SERIAL_SESSION_STARTS,
+    METHOD_KAS_SESSION_DELETE,
     METHOD_PROMPT,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
@@ -51,6 +52,7 @@ from kiro_crew.acp.types import (
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.workflow_sink import WorkflowFrameSink
 
 #: The runtime's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.runtime")
@@ -94,6 +96,19 @@ class _PendingRequests(dict):
 # message behind it waits too, including the next session start. A start sent
 # behind one therefore spends its own budget on the earlier request.
 _ONE_AT_A_TIME_METHODS = frozenset({METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SET_MODE})
+
+# Requests whose answer still settles the caller's state after the caller stopped
+# waiting. KAS scans its whole session store before it deletes one record, so with a
+# few thousand sessions on disk its delete answer often lands a second or two after
+# the teardown wait ends. The timed-out request stays registered and the caller reads
+# the late answer off the timeout's ``late_answer`` (``runtime_session_registry``).
+_LATE_ANSWER_METHODS = frozenset({METHOD_KAS_SESSION_DELETE})
+
+
+def _retrieve_failure(answer: "asyncio.Future[Any]") -> None:
+    """Mark a late answer's failure retrieved, so a death nobody reads is not logged."""
+    if not answer.cancelled():
+        answer.exception()
 
 
 class AcpRuntimeStdinStalled(AcpRuntimeDead):
@@ -453,6 +468,7 @@ async def send_request_for_answer(
     method: str,
     params: dict[str, Any],
     on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+    on_answered: "Callable[[], None] | None" = None,
 ) -> "asyncio.Future[dict[str, Any]]":
     """Write a request and return a future for its answer, off the session queue.
 
@@ -475,6 +491,11 @@ async def send_request_for_answer(
     ``drain()`` can suspend: the reader may resolve the future during that
     suspension, so a caller that must see the answer in order with the frames
     after it has to hold the future by then.
+
+    ``on_answered`` is called by the reader right after it resolves the future
+    with a result, before it reads the next stdout line, so whatever it puts on a
+    session queue lands between the frames read before the answer and those read
+    after it. It is not called for an error answer, a death or a forgotten request.
     """
     if not self._process or not self._process.stdin:
         raise AcpRuntimeDead("process not running")
@@ -491,6 +512,12 @@ async def send_request_for_answer(
 
     future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
     self._pending_requests[req_id] = future
+    if on_answered is not None:
+        hooks = answer_read_hooks(self)
+        # Drop the hook of each request that left _pending_requests unanswered.
+        for stale in [rid for rid in hooks if rid not in self._pending_requests]:
+            del hooks[stale]
+        hooks[req_id] = on_answered
     if on_registered is not None:
         on_registered(future)
     try:
@@ -523,6 +550,17 @@ async def send_request_for_answer(
 
     self._last_activity = time.monotonic()
     return future
+
+
+def answer_read_hooks(runtime: object) -> "dict[int, Callable[[], None]]":
+    """The ``on_answered`` hook of each pending :meth:`send_request_for_answer`
+    request, by request id. Created on first use so a runtime built without
+    ``__init__`` (test doubles) has one."""
+    hooks = getattr(runtime, "_answer_read_hooks", None)
+    if hooks is None:
+        hooks = {}
+        setattr(runtime, "_answer_read_hooks", hooks)
+    return hooks
 
 
 def forget_request(self: AcpRuntime, future: "asyncio.Future[dict[str, Any]]") -> None:
@@ -698,8 +736,33 @@ async def _send_and_await(
         METHOD_SET_MODE: "set_mode",
     }.get(method)
     started = time.monotonic()
+    late_answer = method in _LATE_ANSWER_METHODS
+    if late_answer:
+        # Shielded below, so the deadline cancels only this wait and the request stays
+        # registered under its id: the answer is never read against a cancelled
+        # future. Its failure is retrieved, as nobody may read a death or a late error.
+        future.add_done_callback(_retrieve_failure)
+    # Shielded too: a session/new answer names a session the host created, so its
+    # future stays the registered one the reader resolves past the deadline (the
+    # adopted future below).
+    shielded = late_answer or method == METHOD_SESSION_NEW
     try:
-        result = await asyncio.wait_for(future, timeout=timeout)
+        try:
+            result = await asyncio.wait_for(
+                asyncio.shield(future) if shielded else future, timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            if not future.done() or future.cancelled():
+                raise
+            # The reader delivered the answer in the loop step the deadline fired:
+            # it is this request's answer (an error answer raises into the arm below).
+            result = future.result()
+        except asyncio.CancelledError:
+            # The caller left. An unshielded wait cancelled its future already; a
+            # late-answer method keeps listening; session/new is cancelled as before.
+            if method == METHOD_SESSION_NEW and not future.done():
+                future.cancel()
+            raise
     except AcpRuntimeError as exc:
         # The error answer to a session start. kiro-cli's own sandbox stops Crew's
         # MCP servers starting, and its error names only the server; the hint names
@@ -719,19 +782,24 @@ async def _send_and_await(
             raise
         raise AcpRuntimeError(f"{exc}. {hint}") from exc
     except asyncio.TimeoutError:
+        late: asyncio.Future[dict[str, Any]] | None = None
         if method == METHOD_SESSION_NEW:
             # The answer may still come, and it names a session the runtime
             # has CREATED, so keep the future registered for the reader loop
             # and hand ownership to the caller's StartCollector via ``adopt``
             # (RFC §4.4) instead of leaving an unowned session in the shared
-            # process. ``wait_for`` cancelled the future; register a fresh one
-            # bound to the same id. Every other method is popped: a future
-            # left registered with no reader is failed by the cleanup kill's
-            # ``_mark_dead`` and logged as an exception nobody retrieved.
-            fresh: asyncio.Future[dict[str, Any]] = loop.create_future()
-            self._pending_requests[req_id] = fresh
+            # process. The wait was shielded, so this is still the registered,
+            # pending future the reader resolves. Any other method is popped unless it is in
+            # ``_LATE_ANSWER_METHODS``: a future left registered with no reader
+            # is failed by the cleanup kill's ``_mark_dead`` and logged as an
+            # exception nobody retrieved.
             adopt = getattr(self._pending_requests, "adopt", None)
-            adopted = adopt(req_id) if adopt is not None else fresh
+            adopted = adopt(req_id) if adopt is not None else future
+        elif method in _LATE_ANSWER_METHODS:
+            # Still registered (shielded above) until the answer or the runtime's
+            # death; the reader resolves it instead of logging the answer as unmatched.
+            late = future
+            adopted = None
         else:
             self._pending_requests.pop(req_id, None)
             adopted = None
@@ -770,6 +838,8 @@ async def _send_and_await(
             # What create_session needs to build the collector.
             setattr(timeout_exc, "req_id", req_id)
             setattr(timeout_exc, "adopted_future", adopted)
+        if late is not None:
+            setattr(timeout_exc, "late_answer", late)
         raise timeout_exc
     if stage is not None:
         active_starts, queued_starts = _cold_start_counts()
@@ -784,3 +854,25 @@ async def _send_and_await(
             queued_starts,
         )
     return result
+
+
+def set_workflow_sink(self: AcpRuntime, sink: WorkflowFrameSink | None) -> None:
+    """Replace (or remove) the owner of this runtime's native workflow frames.
+
+    Construction installs the router's sink; this exists for tests and for a
+    caller that must detach it. See :mod:`kiro_crew.acp.workflow_sink` for
+    the contract the reader loop holds it to.
+    """
+    self._workflow_sink = sink
+
+
+async def extension_request(
+    self: AcpRuntime, method: str, params: dict[str, Any], *, timeout: float = _REQUEST_TIMEOUT
+) -> dict[str, Any]:
+    """Send a connection-level extension request and await its answer.
+
+    For a harness method that answers immediately and whose response belongs
+    to the caller, not to a session's turn (``_kiro/workflow/*``). Params are
+    sent untranslated: none of them name a skill the projection renames.
+    """
+    return await self._send_and_await(method, params, timeout=timeout, translate=False)

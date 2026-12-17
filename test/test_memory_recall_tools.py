@@ -230,8 +230,8 @@ def test_words_lists_only_the_rows_holding_every_word_when_one_does(either_way):
     every = tools.run(store, "words", "alpha beta", None, _keep)
     assert every["ids"] == ["key:project.both"]
     assert tools.NOTE_NO_WORDS not in every["context"]
-    # `latest` still lists nothing when no row holds every word.
-    assert tools.run(store, "latest", "alpha beta gamma", None, _keep)["ids"] == []
+    # `latest` lists only the rows holding every word when one does, too.
+    assert tools.run(store, "latest", "alpha beta", None, _keep)["ids"] == ["key:project.both"]
 
 
 # ---- "none" only after every visible row was looked at -------------------------------
@@ -1192,3 +1192,94 @@ def test_a_long_row_is_cut_at_a_non_latin_sentence_end(sentence: str, rest: str)
 def test_a_long_row_is_cut_at_a_half_width_cjk_full_stop() -> None:
     text = "完了しました｡" * 100 + "回滚" * 400
     assert tools.cut_text(text) == "完了しました｡" * 100 + " … [cut]"
+
+
+# ---- `latest` when no row holds every word -------------------------------------------
+
+
+def test_latest_lists_the_rows_holding_the_most_words_when_none_holds_all(
+    store, monkeypatch  # noqa: F811
+):
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [
+            ("01", "project.both_old", "alpha beta, written first"),
+            ("03", "project.one", "alpha only"),
+            ("02", "project.both_new", "beta and alpha, written later"),
+            ("04", "project.zero", "nothing asked for"),
+        ],
+    )
+    reply = tools.run(store, "latest", "alpha beta gamma", None, _keep)
+    # Most words first, newest first among rows holding as many.
+    assert reply["ids"] == ["key:project.both_new", "key:project.both_old", "key:project.one"]
+    context = reply["context"]
+    assert tools.NOTE_NO_WORDS in context and tools.NOTE_CLOSEST.format(2, 3) in context
+    # The list is ordered by words first, so it does not say "newest first".
+    assert tools.NOTE_LATEST not in context
+    # More to see only when a row left out holds as many words as the last one
+    # listed; and that row may be newer, so the line never says "older".
+    monkeypatch.setattr(tools, "ROW_LIMIT", 1)
+    tied = tools.run(store, "latest", "alpha beta gamma", None, _keep)
+    assert tools.NOTE_MORE_OLDER not in tied["context"] and tools.NOTE_MORE in tied["context"]
+    monkeypatch.setattr(tools, "ROW_LIMIT", 2)
+    fewer = tools.run(store, "latest", "alpha beta gamma", None, _keep)
+    assert tools.NOTE_MORE not in fewer["context"]
+
+
+def test_a_word_of_punctuation_alone_is_not_looked_for(store):  # noqa: F811
+    _fact(store, "project.dated", "written 2026-01-02, no topic")
+    _fact(store, "project.alpha", "alpha")
+    for mode in ("words", "latest"):
+        assert tools.run(store, mode, "alpha - ?", None, _keep)["ids"] == ["key:project.alpha"]
+
+
+# ---- `words` and `latest` read Chinese written without spaces ------------------------
+
+
+@pytest.mark.parametrize("mode", ["words", "latest"])
+def test_a_chinese_question_without_spaces_finds_a_row_by_its_pairs(store, mode):  # noqa: F811
+    _fact(store, "project.live", "线上包换成了 1210-c")
+    _fact(store, "project.other", "记忆图的亮度")
+    # The whole question is in no row, but three of its five pairs are in one.
+    reply = tools.run(store, mode, "线上包换了吗", None, _keep)
+    assert reply["ids"] == ["key:project.live"]
+    assert tools.NOTE_CLOSEST.format(3, 5) in reply["context"]
+
+
+def test_words_names_the_chinese_pairs_no_row_holds(store):  # noqa: F811
+    _fact(store, "project.live", "线上包换成了")
+    reply = tools.run(store, "words", "线上包换了吗", None, _keep)
+    assert tools.NOTE_ABSENT_WORDS.format("换了 了吗") in reply["context"]
+    assert tools.NOTE_ABSENT_WORDS_HIDDEN not in reply["context"]
+
+
+@pytest.mark.parametrize(
+    ("words", "split"),
+    [
+        (["检查redis缓存"], ["检查", "redis", "缓存"]),
+        (["线上，包"], ["线上", "包"]),
+        (["v1.2", "部署"], ["v1.2", "部署"]),
+        (["吗"], ["吗"]),
+    ],
+    ids=["mixed", "punctuation-between-runs", "latin-kept", "one-character"],
+)
+def test_split_cjk_splits_runs_as_recall_terms_do(words, split):
+    from kiro_crew import memory_v2
+
+    assert memory_v2.split_cjk(words) == split
+
+
+# ---- `exact` finds an experience by its own id ---------------------------------------
+
+
+def test_exact_finds_an_experience_by_its_id(store):  # noqa: F811
+    assert store.write_episodic("Swapped the live package to the new build.")
+    (episode_id,) = tools.run(store, "words", "swapped", None, _keep)["ids"]
+    reply = tools.run(store, "exact", episode_id, None, _keep)
+    assert reply["ids"] == [episode_id]
+    assert tools.NOTE_NOT_MENTIONED.split("{}")[0] not in reply["context"]
+    # The id is one identifier, not a hex id and a number read out of it.
+    (ident,) = tools.identifier_tokens(f"open {episode_id} please")
+    assert ident.needle == episode_id

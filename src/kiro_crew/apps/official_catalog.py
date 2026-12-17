@@ -45,11 +45,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.apps.browser_sdk import GRANT_FAMILY as BROWSER_KEY
 from kiro_crew.apps.browser_sdk import declared_verbs as declared_browser_verbs
+from kiro_crew.apps.builtin_adoption_pins import AdoptionPin, adoption_pin
 from kiro_crew.apps.chat_launch import MANIFEST_KEY as CHAT_LAUNCH_KEY
 from kiro_crew.apps.chat_launch import parse_chat_launch
 from kiro_crew.apps.desktop_capabilities import GRANT_FAMILY as DESKTOP_CAPABILITIES_KEY
@@ -560,6 +562,8 @@ _DISCLOSED_PERMISSIONS = (
     "members",
     "unattended",
     "slack",
+    "pods",
+    "pullRequests",
 )
 
 
@@ -570,9 +574,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
-    commands (``apps/github_cli_commands.py``) and ``workflows`` a list of the valid
-    workflow ids (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
+    (``apps/kiro_operations.py``), ``harnessRequirements`` a list of the guarantee
+    names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
+    commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
+    (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
+    (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -602,11 +608,21 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.harness_requirements import GRANT_KEY as HARNESS_REQUIREMENTS_KEY
+    from kiro_crew.apps.harness_requirements import declared_requirements
+
+    if requirements := declared_requirements(permissions.get(HARNESS_REQUIREMENTS_KEY)):
+        disclosed[HARNESS_REQUIREMENTS_KEY] = requirements
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
     from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
     if gh_commands := github_cli_commands(permissions.get(GITHUB_CLI_KEY)):
         disclosed[GITHUB_CLI_KEY] = gh_commands
+    from kiro_crew.apps.crew_api_grant import GRANT_FAMILY as CREW_API_KEY
+    from kiro_crew.apps.crew_api_grant import declared_scopes as crew_api_scopes
+
+    if crew_scopes := crew_api_scopes(permissions.get(CREW_API_KEY)):
+        disclosed[CREW_API_KEY] = crew_scopes
     from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY
     from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 
@@ -688,6 +704,27 @@ def _curated_stars(entry: dict[str, Any]) -> int | None:
     return stars
 
 
+#: The publisher's ``updatedAt`` spelling: UTC, whole seconds (``2026-10-27T21:33:03Z``).
+_UPDATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def valid_updated_at(value: Any) -> bool:
+    """Whether *value* is a well-formed ``updatedAt`` timestamp.
+
+    Display-ordering data only (the store's "Recently updated" sort), never a
+    trust cue. The shape is pinned so a hostile or garbled value cannot reach
+    the browser; the browser still parses defensively and sorts an unparseable
+    value as undated.
+    """
+    if not isinstance(value, str) or not _UPDATED_AT_RE.match(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
 #: A git object name as the published document must spell it: sha1 (40 hex) or
 #: sha256 (64 hex). Defined here rather than imported from ``registry`` because
 #: that module imports THIS one; the duplication is one regex against a circular
@@ -748,6 +785,63 @@ def _coordinates(source: Any) -> dict[str, str] | None:
         if not isinstance(subdir, str) or not _SUBDIR_RE.match(subdir):
             return None
     return {"url": url, "commit": commit, "subdirectory": subdir or ""}
+
+
+def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | None:
+    """This build's adoption pin for *name* when it is newer than the catalog row, else None.
+
+    The catalog lists what the newest STABLE release pins: its gate refuses a ref
+    whose ``app.json`` needs a newer Kiro Crew. So on a newer build the row can name
+    an older version than the pin this wheel ships, and installing or updating from
+    the row would put that older version back. The pin is a constant of this build,
+    so it is trusted as far as the wheel is. It applies only to the same repository
+    at its root, and only when this build's App Kit level meets the pin's minimum.
+    The install still reads the pinned commit's own ``minKiroCrewVersion`` before it
+    builds anything. A row with no readable ``version`` never takes the pin
+    (``_version_newer`` answers False), which keeps the catalog's commit.
+
+    Only a pin that carries its ``disclosure`` is taken. The row's trust card then
+    shows that disclosure (:func:`pinned_manifest`) instead of the catalog's, which
+    describes the older version, so the card lists what the install approves.
+    """
+    pinned = adoption_pin(name)
+    if pinned is None or not pinned.disclosure:
+        return None
+    if not isinstance(source, dict) or source.get("subdir"):
+        return None
+    if source.get("url") != pinned.repository:
+        return None
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+    from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+    if pinned.min_app_sdk_level > APP_SDK_LEVEL or not _version_newer(pinned.version, version):
+        return None
+    return pinned
+
+
+def pin_disclosure(app_json: dict[str, Any]) -> dict[str, Any]:
+    """What a pin row's ``disclosure`` holds for the pinned *app_json*.
+
+    The catalog's own projection (:func:`_disclosed_permissions_manifest`), so the card
+    reads a pinned row exactly as it reads a catalog row; ``{}`` when it discloses
+    nothing. ``scripts/adoption_pin.py`` writes and verifies it from the pinned tree.
+    """
+    return _disclosed_permissions_manifest(app_json) or {}
+
+
+def pinned_manifest(pinned: AdoptionPin) -> dict[str, Any] | None:
+    """The row ``manifest`` for a store row that took *pinned*, or None when it discloses nothing."""
+    disclosure = json.loads(pinned.disclosure)
+    return disclosure or None
+
+
+def _take_pin(row: dict[str, Any], pinned: AdoptionPin) -> None:
+    """Point *row* at *pinned*'s version and disclosure, in place."""
+    row["version"] = pinned.version
+    if manifest := pinned_manifest(pinned):
+        row["manifest"] = manifest
+    else:
+        row.pop("manifest", None)
 
 
 def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -824,6 +918,7 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["subdirectory"] = coords["subdirectory"]
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        pinned = newer_adoption_pin(name, entry.get("source"), row.get("version", ""))
         if display := _curated_str(entry.get("displayName")):
             row["displayName"] = display
         if summary := _curated_str(entry.get("summary")):
@@ -832,6 +927,9 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned:
+            row["commit"] = pinned.commit
+            _take_pin(row, pinned)
         # `author` is deliberately NOT set here even though the catalog states one.
         # `list_registry` snapshots `_index_author = entry["author"]`
         # unconditionally, and `_apply_trust_fields` derives the first-party
@@ -853,6 +951,11 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["links"] = links
         if (stars := _curated_stars(entry)) is not None:
             row["stargazersCount"] = stars
+        # Every row here is git-sourced (`_coordinates` drops the rest). Absence
+        # means unknown: the store's "Recently updated" sort lists it last.
+        updated = entry.get("updatedAt")
+        if valid_updated_at(updated):
+            row["updatedAt"] = updated
         seen.add(name)
         rows.append(row)
     return rows
@@ -1157,6 +1260,11 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            # The catalog's floor is the older version's. The install reads the
+            # pinned commit's own floor before it builds anything.
+            row.pop("minKiroCrewVersion", None)
+            _take_pin(row, pinned)
         author = entry.get("author")
         if isinstance(author, dict) and (author_name := _curated_str(author.get("name"))):
             row["author"] = author_name
@@ -1181,6 +1289,10 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             stype = _curated_str(source.get("type"))
             if stype in ("builtin", "git"):
                 row["source"] = {"type": stype}
+        # ``updatedAt`` only orders the "Recently updated" sort, so a poisoned
+        # cache can at worst reorder rows. Git entries only, like ``inventory``.
+        if row.get("source", {}).get("type") == "git" and valid_updated_at(entry.get("updatedAt")):
+            row["updatedAt"] = entry["updatedAt"]
         # ``stargazersCount`` is deliberately NOT projected here: this function
         # reads ``load_official_catalog()``, which serves the agent-writable
         # CACHE — display copy degrading from a poisoned cache is survivable,

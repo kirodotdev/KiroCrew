@@ -308,13 +308,16 @@ class TestAnswerOnlyBlock:
         assert "A picture is payload, not prose" in block
         assert "it replaces the words, never repeats them" in block
 
-    def test_a_picture_holds_labels_not_sentences(self):
-        """A widget that is a table of prose is text in a box -- the reported
-        failure once pictures did appear. The check caps what goes inside.
+    def test_a_table_holds_labels_not_sentences(self):
+        """A table of prose is text in a box -- the reported failure once
+        pictures did appear. The cap binds table cells; a widget may name its
+        own parts (an arrow, a step), because a three-word cap on a drawing
+        leaves arrows unlabeled and steps unexplained.
         """
         block = self._block()
-        assert "labels of one to three words and numbers, never a sentence" in block
-        assert "it goes under the picture, once" in block
+        assert "A table cell holds one to three words or a number, never a sentence" in block
+        assert "A widget may name its parts; prose goes under it, once" in block
+        assert "A picture holds labels of one to three words" not in block
 
     def test_word_check_caps_sentence_length_and_vocabulary(self):
         """Age 5 as a named register was read as style advice and ignored;

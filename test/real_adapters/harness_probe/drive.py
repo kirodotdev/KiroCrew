@@ -400,6 +400,14 @@ def main() -> None:
     write_spec()
     seed_decoys()
     seed_providers(stub_model.start())
+    # opencode / MiMo Code hold a cloned folder's own project config until the owner
+    # turns the folder on; the probe measures a folder the owner WANTS its project
+    # config from, so turn WORK on for those backends (records the decoy's bytes).
+    # Other backends ignore this record. See kiro_crew.agent_sdk.project_config_gate.
+    if BACKEND in ("opencode", "mimocode"):
+        from kiro_crew import project_hooks_consent
+
+        project_hooks_consent.set_choice(WORK, True)
     from kiro_crew.agent_sdk.backends_sessions import ACP_BACKENDS_ACP_RUNTIME
 
     out: dict = {"backend": BACKEND, "sandbox_stand_in": stand_in_for_the_sandbox()}

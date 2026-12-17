@@ -45,6 +45,17 @@ describe('MemoryPageShell', () => {
     expect(selectedTab()).toBe('Graph')
   })
 
+  it('reports the shown tab, Memories when the open tab is hidden, so the next store opens on what was on screen', () => {
+    const onTabChange = vi.fn()
+    const { rerender } = renderWithProviders(<Shell initialTab="recovery" onTabChange={onTabChange} />)
+    expect(onTabChange).toHaveBeenLastCalledWith('recovery')
+    pressMouse(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
+    expect(onTabChange).toHaveBeenLastCalledWith('profile')
+    rerender(<Shell initialTab="recovery" onTabChange={onTabChange} panels={{ graph: null, profile: null, recovery: null, failures: null, settings: null }} />)
+    expect(selectedTab()).toBe('Memories')
+    expect(onTabChange).toHaveBeenLastCalledWith('memories')
+  })
+
   it('tells the kept Graph panel whether it shows, so a return to it is an open', () => {
     function GraphProbe() { return <p>graph {useContext(GraphTabShown) ? 'shown' : 'hidden'}</p> }
     renderWithProviders(<Shell initialTab="graph" panels={{ graph: <GraphProbe />, profile: null, recovery: null, failures: null, settings: null }} />)

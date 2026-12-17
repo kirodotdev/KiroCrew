@@ -30,6 +30,7 @@ import errno
 import io
 import logging
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -40,6 +41,7 @@ import pytest
 from platform_compat_coverage_helpers import (
     _LINUX_ONLY,
     _POSIX_ONLY,
+    _code_units,
     _const,
     _fake_windows,
     _FakeMsvcrt,
@@ -1129,19 +1131,20 @@ class TestProcessCommandLine:
         assert pc.process_command_line(5) == ""
 
     def test_windows_queries_wmi_through_powershell(self, monkeypatch):
+        command_line = "C:\\Users\\Zo\u00eb\\python.exe -m kiro_crew \u5f35 \U0001f600"
         seen: dict[str, Any] = {}
 
         def _check_output(argv: Any, **kwargs: Any) -> str:
             seen["argv"] = argv
             seen["kwargs"] = kwargs
-            return "python.exe -m kiro_crew gateway\n"
+            return _code_units(command_line)
 
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.setattr(pc.sys, "platform", "win32")
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
         monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
 
-        assert pc.process_command_line(7) == "python.exe -m kiro_crew gateway"
+        assert pc.process_command_line(7) == command_line
         assert "-NoProfile" in seen["argv"]
         assert "ProcessId=7" in " ".join(seen["argv"])
         # A console-less parent must not flash a window per poll.
@@ -1166,6 +1169,98 @@ class TestProcessCommandLine:
         monkeypatch.setattr(pc.sys, "platform", "aix")
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
         assert pc.process_command_line(5) == ""
+
+
+class TestWindowsCommandLineUnreadLog:
+    """A Windows read that answers ``""`` says why, once per pid and reason."""
+
+    @pytest.fixture(autouse=True)
+    def _windows(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        _floor_monkeypatch.setattr(pc.sys, "platform", "win32")
+        _floor_monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+
+    @staticmethod
+    def _unread(caplog) -> list[logging.LogRecord]:
+        return [r for r in caplog.records if "command line unread" in r.getMessage()]
+
+    def _read_raising(self, monkeypatch, exc: BaseException) -> str:
+        def _raise(*_a: Any, **_k: Any) -> Any:
+            raise exc
+
+        monkeypatch.setattr(pc.subprocess, "check_output", _raise)
+        return pc.process_command_line(4120)
+
+    @pytest.mark.parametrize(
+        ("exc", "reason", "error"),
+        [
+            (subprocess.TimeoutExpired(["ps"], 10), "timeout", "TimeoutExpired"),
+            (subprocess.CalledProcessError(1, ["ps"]), "exit_nonzero", "CalledProcessError"),
+            (FileNotFoundError("ps"), "spawn_error", "FileNotFoundError"),
+            (
+                UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+                "decode_error",
+                "UnicodeDecodeError",
+            ),
+        ],
+    )
+    def test_a_failed_read_warns_with_its_reason(self, monkeypatch, caplog, exc, reason, error):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        assert self._read_raising(monkeypatch, exc) == ""
+        assert self._read_raising(monkeypatch, exc) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.WARNING
+        assert re.fullmatch(
+            rf"process command line unread: pid=4120 reason={reason} elapsed_ms=\d+ error={error}",
+            record.getMessage(),
+        )
+
+    def test_no_powershell_warns(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: None)
+        assert pc.process_command_line(4120) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.WARNING
+        assert "pid=4120 reason=no_powershell elapsed_ms=" in record.getMessage()
+
+    def test_a_gone_process_logs_one_debug_line(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(pc.subprocess, "check_output", lambda *_a, **_k: "\r\n")
+        assert pc.process_command_line(4120) == ""
+        assert pc.process_command_line(4120) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.DEBUG
+        assert "reason=empty_output" in record.getMessage()
+
+    def test_a_successful_read_logs_nothing(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(
+            pc.subprocess, "check_output", lambda *_a, **_k: _code_units("python.exe -m kiro_crew")
+        )
+        assert pc.process_command_line(4120) == "python.exe -m kiro_crew"
+        assert self._unread(caplog) == []
+
+    def test_each_reason_is_capped_on_its_own_and_reports_past_its_cap(self, monkeypatch, caplog):
+        from kiro_crew import process_command_line_log
+
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(process_command_line_log, "_LOGGED_MAX", 1)
+        monkeypatch.setattr(pc.subprocess, "check_output", lambda *_a, **_k: "")
+        for pid in (1, 2, 3, 4, 5, 1):  # gone processes fill empty_output's cap
+            pc.process_command_line(pid)
+        assert self._read_raising(monkeypatch, subprocess.TimeoutExpired(["ps"], 10)) == ""
+        messages = [r.getMessage() for r in self._unread(caplog)]
+        assert [m.split(" elapsed_ms=")[0] for m in messages] == [
+            "process command line unread: pid=1 reason=empty_output",
+            "process command line unread: pid=2 reason=empty_output",
+            "process command line unread: pid=3 reason=empty_output",
+            "process command line unread: pid=5 reason=empty_output",
+            "process command line unread: pid=4120 reason=timeout",
+        ]
+        assert messages[1].endswith(" unlogged_past_cap=1")
+        assert messages[2].endswith(" unlogged_past_cap=2")
+        assert messages[3].endswith(" unlogged_past_cap=4")
+        assert caplog.records[-1].levelno == logging.WARNING
 
 
 class TestProcessOwnerUid:

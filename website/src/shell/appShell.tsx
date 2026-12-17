@@ -49,6 +49,7 @@ import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
+import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
 import { useFirstRunChapters } from './boot/firstRun'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
@@ -70,12 +71,12 @@ import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
-import { useUpdateFlow } from './updates/updateFlow'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
-import { useUpdateRemindersMirror, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
+import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
+import { containerImageUpdateDue } from '../utils/releaseVersion'
 import { getBuiltinIcon } from '../apps/builtinIcons'
 import { useRequestFeature } from './topbar/requestFeature'
 import { useShellKeyboard } from './shortcuts/shellKeyboard'
@@ -94,6 +95,7 @@ import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
 import { appPathname } from '../lib/basePath'
+import { isDesktopAgentPanelPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
@@ -212,7 +214,12 @@ export function useAppShell() {
   // Deliberately a ref (not window.name-based): returnSelfToMain()'s deep-link
   // fallback does a full location.assign to the main view, which is a fresh
   // document load and correctly re-evaluates to false there.
-  const isPopout = useRef(appPathname().startsWith('/popout/')).current
+  // The desktop agent's panel window (`/desktop-agent`) is one more frame of
+  // this kind: a single chat with no dashboard chrome.
+  const isPopout = useRef(isFramedWindowPath(appPathname())).current
+  // That panel answers no dashboard chord: its window holds only the desktop
+  // chat, whose own keys are the panel's.
+  const isDesktopAgentPanel = useRef(isDesktopAgentPanelPath(appPathname())).current
   // The load-time popout URL: App's popout wildcard route re-pins any stray
   // in-window navigation back to this frame instead of escaping to '/'.
   const initialPopoutPath = useRef(appPathname() + window.location.search).current
@@ -242,6 +249,7 @@ export function useAppShell() {
   // never licenses an apply action -- see `canApplyUpdate`.
   const updateAvailable = useAppSelector(
     s => s.dashboard.status?.update_available === true || s.dashboard.desktopUpdateAvailable
+      || containerImageUpdateDue(s.dashboard.status)
   )
   // The same Settings nav dot while a settings file edited outside the dashboard
   // waits for the owner's review (Settings > Security); `settingsNavDotLabel`
@@ -531,8 +539,8 @@ export function useAppShell() {
   })
   // Decided once per document: the URL does not change under a mounted App.
   const lookPreviewFrame = isLookPreviewFrame()
-  // Capture Electron update lifecycle events app-wide so UpdateModal fires on
-  // any page, not just after the user has opened Settings > About.
+  // Capture Electron update lifecycle events app-wide so the update pill and
+  // nav dot light on any page, not just after the user has opened Settings > About.
   useUpdateSubscription()
   // Finish an agent update request's approved install wherever the user is
   // when its download lands, not only on Settings > About.
@@ -966,7 +974,7 @@ export function useAppShell() {
   const discoverInRail = !useAppNavHidden().has(BUILTIN_SURFACE_NAV.apps.navId)
 
   const { shortcutsOpen, setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice } = useShellKeyboard({
-    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut,
+    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut, chordsOff: isDesktopAgentPanel,
   })
 
   const { kiroUsageOpen, setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn } = useKiroUsageReadout()
@@ -994,13 +1002,12 @@ export function useAppShell() {
   // shell's own switch reads, so they join that `['kirocrewConfig']` request
   // and the boot order keeps its place for it.
   // Whether the top bar draws the update pill, and so makes room for it: an
-  // update exists and the switch has not hidden it. The nav dot and the update
-  // dialogs keep reading `updateAvailable`.
+  // update exists and the switch has not hidden it. The nav dot keeps reading
+  // `updateAvailable`.
   const updatePillShown = useUpdateRemindersShown() && updateAvailable
-  // Hand the desktop shell the switch, so its system notification follows it.
-  useUpdateRemindersMirror()
   const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
+  const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
   // it), the phone menu's scope, and whether this is the Sessions page (whose
@@ -1051,9 +1058,6 @@ export function useAppShell() {
   }, [dispatch])
   const { subscribeLogs, subscribeSubagents, forceReconnect } = useWebSocket()
   useDashboardHealthProbe(forceReconnect)
-
-  const updateFlow = useUpdateFlow()
-  const { updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError, setUpdateError } = updateFlow
 
   // Browser tab title badge — sums every built-in surface's badge (chat,
   // orchestrated, notifications, secretary, ...) plus the orthogonal
@@ -1177,9 +1181,8 @@ export function useAppShell() {
     toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
-    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,
-    subscribeLogs, subscribeSubagents, forceReconnect, updateFlow, updating, setUpdating, showUpdateModal,
-    setShowUpdateModal, showChangelog, updateError, setUpdateError, reportProblemOpen,
+    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold,
+    subscribeLogs, subscribeSubagents, forceReconnect, reportProblemOpen,
     setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, closeMobileNav, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
     membersBarPending, mobileNavOpen, topbarSearch,

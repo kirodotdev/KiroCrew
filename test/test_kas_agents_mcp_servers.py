@@ -1420,9 +1420,10 @@ class TestHoistManagedServers:
         # waits for Crew's own: a user server sorted ahead of them must not delay it.
         pooled = self._stubs("alpha", "beta", "gamma", "kirocrew-core", "kirocrew-cron", "zz")
         _, array = hoist_servers_for_session([self._projected()], "kirocrew", pooled)
+        # kirocrew-core, the longest list, starts last of Crew's own (_STARTED_LAST).
         assert [e["name"] for e in array] == [
-            "kirocrew-core",
             "kirocrew-cron",
+            "kirocrew-core",
             "alpha",
             "beta",
             "gamma",
@@ -1725,12 +1726,12 @@ class TestHoistManagedServers:
 
     def test_hoisted_elements_are_ordered_by_name(self):
         spec = _spec(
-            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-core": {"command": "c"}},
-            tools=["@kirocrew-core", "@kirocrew-work"],
+            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-cron": {"command": "c"}},
+            tools=["@kirocrew-cron", "@kirocrew-work"],
         )
         projected = to_client_custom_agent("kirocrew", spec, "p")
         _, array = hoist_servers_for_session([projected], "kirocrew", [])
-        assert [e["name"] for e in array] == ["kirocrew-core", "kirocrew-work"]
+        assert [e["name"] for e in array] == ["kirocrew-cron", "kirocrew-work"]
 
     def test_every_managed_element_is_pinned_to_legacy_negotiation(self):
         # Hoisted and caller-supplied managed elements alike, on both start paths
@@ -1793,6 +1794,21 @@ class TestHoistManagedServers:
             "secs": 150_000,
         }, "its own timeout (when it is at least a second), else the agent block's default"
         assert "_meta" not in slow, "the caller's entry is copied, never mutated"
+
+    def test_a_pooled_stub_is_pinned_to_legacy_negotiation(self):
+        # The gateway daemon answers a stub's server/discover with "method not
+        # found", so KAS's era probe on a stub only starts and kills a second copy.
+        from kiro_crew.mcp_gateway import STUB_MODULE
+
+        args = ["-m", STUB_MODULE, "--server", "pooled", "--agent", "kirocrew"]
+        stub = {"name": "pooled", "command": "/usr/bin/python3", "args": args, "env": []}
+        _, array = hoist_servers_for_session([self._projected()], "kirocrew", [stub])
+        (pooled,) = [e for e in array if e["name"] == "pooled"]
+        assert pooled["_meta"]["kiro"].get("versionNegotiation") == "legacy"
+
+        from kiro_crew.acp.kas_agents_session_hoist import is_moved_user_element
+
+        assert not is_moved_user_element(pooled), "a stub is not a moved user server"
 
     def test_the_non_kas_path_returns_its_array_unpinned(self):
         # The kiro backend sends no custom agents; its array must stay as built.

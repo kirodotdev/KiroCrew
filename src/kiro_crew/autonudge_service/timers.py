@@ -952,6 +952,11 @@ def notify_turn_complete(
         )
         self._arm_timer(loop, delay=0.0)
         return
+    if loop.id in self._pushed_running and self._timers.get(loop.id) in self._running_callbacks:
+        # A worker's pushed tick is reading the ledger: it fires into the slot this
+        # turn has freed, or re-arms itself. A deadline arm would cancel it and hold
+        # the report for the loop's whole cadence.
+        return
     self._arm_and_announce_deadline(loop)
 
 
@@ -1004,10 +1009,13 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
             loop.id,
         )
         return
-    self._cancel_timer(loop.id)
+    # Deferring is not cancelling the cycle: an owed wake keeps its claim and text.
+    self._cancel_timer(loop.id, drop_claims=False, owe_push=loop.active)
 
 
-def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True) -> None:
+def _cancel_timer(
+    self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True, owe_push: bool = False
+) -> None:
     """Retire one loop's timer task. The single cancellation policy.
 
     Three cases where a cancel is wrong, not just redundant:
@@ -1034,6 +1042,10 @@ def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = T
     self._boot_pacer.forget(loop_id)
     t = self._timers.pop(loop_id, None)
     if t is None or t.done():
+        if drop_claims:
+            # No live timer, yet the cycle ends: a claim a deferral kept goes too.
+            self._pending_monitor_wake.pop(loop_id, None)
+            self._pending_floor_tick.discard(loop_id)
         return
     # Closed-loop check FIRST: it needs no running loop of its own, so a dead timer is
     # retired even from a synchronous caller.
@@ -1048,6 +1060,15 @@ def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = T
     if t is current or t is _ACTING_TIMER.get() or t is self._admitted_transaction_owner.get():
         return
     t.cancel()
+    if owe_push and (
+        loop_id in self._pushed_ticks
+        or (loop_id in self._pushed_running and t in self._running_callbacks)
+    ):
+        # *owe_push*: a person's message or a settings update deferred a worker's push
+        # (armed, or mid-probe) that has not delivered. Owe it as a boot replay is
+        # owed: the next arm runs it at once (``_arm_from_deadline``). A replacing arm
+        # (``_arm_timer``) and a cycle that ends owe nothing.
+        self._boot_replays.add(loop_id)
     if not drop_claims:
         # Replacing a timer is not cancelling a cycle. ``_arm_timer`` cancels before
         # it creates, so every ordinary re-arm came through here -- including the
@@ -1122,7 +1143,8 @@ def _arm_from_deadline(
         )
         return
     if loop.id in self._boot_replays:
-        # A conductor's boot replay that has not ticked yet. Whatever re-arms it first
+        # A conductor's boot replay that has not ticked yet, or a worker's push a
+        # cancel retired (``_cancel_timer``). Whatever re-arms it first
         # (a turn's end, a settings update, a reconciler rescue) replays it now, as a
         # pushed tick, rather than at a deadline that may be an hour out. Marked after
         # arming, as ``start()`` marks it.
@@ -1135,6 +1157,11 @@ def _arm_from_deadline(
         if loop.monitor is not None:
             loop.monitor.next_probe_at = loop.next_due_ts
         self._persist_soon()
+    pending = self._timers.get(loop.id)
+    if loop.id in self._pushed_ticks and pending is not None and not pending.done():
+        # A worker's push armed this timer and its tick has not started. A deadline
+        # arm would replace it and hold the report for the loop's whole cadence.
+        return
     if _held_tick_rearms(loop) and not is_structured_monitor_loop(loop):
         # A held gated loop naming one pull request: its timer is its subject read
         # (``subject_reads.hold_tick``), one read interval out whatever its deadline,

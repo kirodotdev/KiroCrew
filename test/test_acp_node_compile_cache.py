@@ -441,7 +441,9 @@ def test_the_prewarm_runs_the_engine_with_no_input_and_no_inherited_env(
     assert call["argv"][1] == "--require", "the confinement bootstrap is injected"
     assert call["argv"][3:] == argv[1:], "the engine's own flags and script follow unchanged"
     assert call["stdin"] is subprocess.DEVNULL
-    assert set(call["env"]) == {"PATH", "HOME", NODE_COMPILE_CACHE_ENV}
+    assert set(call["env"]) == {"PATH", "HOME", NODE_COMPILE_CACHE_ENV} | set(
+        ncc._windows_startup_env(os.environ)
+    )
     # The engine writes into a scratch build dir, not the engines cache; the
     # gateway relocates the entries afterward.
     assert call["env"][NODE_COMPILE_CACHE_ENV] != cache
@@ -455,6 +457,24 @@ def test_the_prewarm_runs_the_engine_with_no_input_and_no_inherited_env(
 
     assert ncc.prewarm_engine_bundle_cache(argv) is True
     assert len(fake.calls) == 1, "a stamped build is not prewarmed again"
+
+
+def test_the_prewarm_carries_only_the_windows_startup_variables_on_windows(
+    monkeypatch, tmp_path, sandbox_passthrough
+) -> None:
+    fake = _FakeEngine()
+    monkeypatch.setattr("kiro_crew.sandbox.run_limited", fake, raising=True)
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True, raising=True)
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("WINDIR", r"C:\Windows")
+    monkeypatch.setenv("SOME_SECRET_TOKEN", "x")
+    argv = [str(tmp_path / "node"), str(tmp_path / "acp-server.js")]
+
+    assert ncc.prewarm_engine_bundle_cache(argv) is True
+
+    (call,) = fake.calls
+    assert set(call["env"]) == {"PATH", "HOME", NODE_COMPILE_CACHE_ENV, "SYSTEMROOT", "WINDIR"}
+    assert call["env"]["SYSTEMROOT"] == r"C:\Windows", "Node aborts on Windows without it"
 
 
 def test_a_failed_prewarm_leaves_no_stamp(monkeypatch, tmp_path, sandbox_passthrough) -> None:

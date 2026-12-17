@@ -1,10 +1,12 @@
-"""The pin and build facts ``pod status --json`` names, and the identity on ``pod ls --json`` rows.
+"""The facts ``pod status --json`` names, and the identity on each ``pod ls --json`` row.
 
 An app that drives the pod CLI must be able to refuse an action on a pod that is not
 pinned to the checkout it means without reading the pods directory itself, so the pin
 read is fail-closed: only a missing env file is ``absent``, and every file that cannot be
-read positively is ``unreadable``, names no checkout and writes one denial row. The
-fixtures come from ``pod_helpers.py``.
+read positively is ``unreadable``, names no checkout and writes one denial row. The same
+app must tell "no pod can start on this host" from "could not ask", so ``backend_present``
+is ``false`` only for the backend gate's proof of absence. The fixtures come from
+``pod_helpers.py``.
 """
 
 from __future__ import annotations
@@ -317,6 +319,108 @@ class TestBuild:
 
         monkeypatch.setattr(prov, "has_dist", _fail)
         assert read_json.build(plane, "demo", read_json.pin(plane, "demo")) is None
+
+
+class TestBackendPresent:
+    """``backend_present``: the backend gate's answer, read on every host by the JSON form."""
+
+    @pytest.mark.parametrize("host", ["linux", "macos", "windows"])
+    def test_a_gate_that_passes_is_present(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys, host: str
+    ) -> None:
+        asked: list[str] = []
+        monkeypatch.setattr(rt, "IS_LINUX", host == "linux")
+        monkeypatch.setattr(rt, "IS_MACOS", host == "macos")
+        monkeypatch.setattr(rt, "IS_WINDOWS", host == "windows")
+        monkeypatch.setattr(rt, "require_backend", lambda: asked.append("gate"))
+        row = _status(plane, capsys)
+        assert (row["backend_present"], row["status"]) == (True, "down")
+        assert asked == ["gate"]
+
+    @pytest.mark.parametrize("host", ["linux", "macos", "windows"])
+    def test_a_proven_absence_is_named_and_the_pod_still_asked(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys, host: str
+    ) -> None:
+        """An absence says no pod can start here; whether one runs is still read."""
+
+        def _absent() -> None:
+            raise rt.PodBackendAbsent("no user service manager on this host")
+
+        asked: list[str] = []
+        monkeypatch.setattr(rt, "IS_LINUX", host == "linux")
+        monkeypatch.setattr(rt, "IS_MACOS", host == "macos")
+        monkeypatch.setattr(rt, "IS_WINDOWS", host == "windows")
+        monkeypatch.setattr(rt, "require_backend", _absent)
+        monkeypatch.setattr(rt, "is_active", lambda cfg, n: bool(asked.append(n)))
+        monkeypatch.setattr(rt, "health", lambda *a: pytest.fail("probed a port"))
+        row = _status(plane, capsys)
+        assert (row["backend_present"], row["status"], row["health"]) == (False, "down", 0)
+        assert asked == ["demo"]
+        assert (row["name"], row["home"]) == ("demo", str(plane.home_dir("demo")))
+
+    def test_a_pod_running_past_a_refused_task_reads_up(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """Task Scheduler refusing a new task stops no pod it already runs."""
+
+        def _refused() -> None:
+            raise rt.PodBackendAbsent("Task Scheduler refused to create this user's task")
+
+        monkeypatch.setattr(rt, "IS_LINUX", False)
+        monkeypatch.setattr(rt, "IS_WINDOWS", True)
+        monkeypatch.setattr(rt, "require_backend", _refused)
+        monkeypatch.setattr(rt, "is_active", lambda cfg, n: True)
+        monkeypatch.setattr(rt, "health", lambda cfg, n, p: 200)
+        row = _status(plane, capsys)
+        assert (row["backend_present"], row["status"], row["health"]) == (False, "up", 200)
+
+    def test_a_liveness_read_that_needs_the_absent_backend_is_down(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """systemd's unit read needs the user bus, and with none no unit of it runs."""
+
+        def _absent(*_a: object) -> bool:
+            raise rt.PodBackendAbsent("no user session bus")
+
+        monkeypatch.setattr(rt, "require_backend", lambda: _absent())
+        monkeypatch.setattr(rt, "is_active", _absent)
+        monkeypatch.setattr(rt, "health", lambda *a: pytest.fail("probed a port"))
+        row = _status(plane, capsys)
+        assert (row["backend_present"], row["status"], row["health"]) == (False, "down", 0)
+        assert read_json.running(plane, "demo") is False
+
+    def test_any_other_refusal_is_still_a_refusal(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """A probe that did not answer proves nothing, so it never reads as absent."""
+
+        def _unanswered() -> None:
+            raise rt.PodError("the user manager did not answer")
+
+        monkeypatch.setattr(rt, "require_backend", _unanswered)
+        with pytest.raises(rt.PodError, match="did not answer"):
+            pod_cli._status(plane, argparse.Namespace(name="demo", json=True))
+        assert capsys.readouterr().out == ""
+
+    def test_the_helper_is_the_gates_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(rt, "require_backend", lambda: None)
+        assert read_json.backend_present() is True
+
+        def _absent() -> None:
+            raise rt.PodBackendAbsent("absent")
+
+        monkeypatch.setattr(rt, "require_backend", _absent)
+        assert read_json.backend_present() is False
+
+    def test_the_text_status_off_linux_asks_no_gate(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """The one-line form gates on Linux only; elsewhere it asks the unit directly."""
+        monkeypatch.setattr(rt, "IS_LINUX", False)
+        monkeypatch.setattr(rt, "IS_MACOS", True)
+        monkeypatch.setattr(rt, "require_backend", lambda: pytest.fail("text status gated"))
+        pod_cli._status(plane, argparse.Namespace(name="demo", json=False))
+        assert capsys.readouterr().out.startswith("demo: down")
 
 
 def test_the_text_status_reads_no_pin(

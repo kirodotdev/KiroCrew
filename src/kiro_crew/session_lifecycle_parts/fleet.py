@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Collection
 
 from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
@@ -99,6 +99,7 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = provider_factory
+            owner._factory_cfg = cfg
             # The warm pool's shape is config too: size, agent, cwd and TTL
             # are captured into WarmPoolState at construction, so a refresh
             # that rebuilt the factory but left them alone kept spawning the
@@ -164,6 +165,62 @@ async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, sessio
             return
 
 
+def _defer_reset(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
+    """Reset *session* under *key* once no turn holds it, unless that is already pending."""
+    owner = lifecycle._owner
+    pending = owner._deferred_resets.get(key)
+    if pending is not None and pending[0] is session and not pending[1].done():
+        return
+
+    def forget_deferred_reset(done: asyncio.Task[Any], key: str) -> None:
+        pending = owner._deferred_resets.get(key)
+        if pending is not None and pending[1] is done:
+            owner._deferred_resets.pop(key)
+
+    task = asyncio.create_task(_reset_after_turn(lifecycle, key, session))
+    owner._deferred_resets[key] = (session, task)
+    owner._background_tasks.add(task)
+    task.add_done_callback(owner._background_tasks.discard)
+    task.add_done_callback(functools.partial(forget_deferred_reset, key=key))
+
+
+async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*: a busy one when its turn ends, any other at once.
+
+    The per-session half of ``reload_provider_factory(defer_busy=True)``, for a
+    change that reaches only some sessions (an MCP server whose launch was swapped
+    in the running broker), with the same split: a session a turn holds is reset
+    when that turn ends, and every other one, a channel member holding its
+    lifetime lease included (``_turn_holds``), is retired now. Returns how many
+    sessions it reset or scheduled.
+    """
+    owner = self._owner
+    now: list[tuple[str, Any]] = []
+    count = 0
+    async with owner._lock:
+        for key in keys:
+            session = owner._sessions.get(key)
+            if session is None:
+                continue
+            count += 1
+            if _turn_holds(session):
+                _defer_reset(self, key, session)
+                continue
+            owner._advance_session_generation(key)
+            owner._sessions.pop(key, None)
+            now.append((key, session))
+        await record_sessions_ended([key for key, _ in now], end_reason=END_REASON_RETIRED)
+
+    async def _shutdown(key: str, sess: Any) -> None:
+        try:
+            await sess.provider.shutdown()
+        except Exception:
+            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
+
+    await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+    return count
+
+
 async def reload_provider_factory(
     self: SessionLifecycleService, cfg: Any = None, *, defer_busy: bool = False
 ) -> None:
@@ -188,6 +245,7 @@ async def reload_provider_factory(
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = self._deps.build_provider_factory(cfg)
+            owner._factory_cfg = cfg
             # The same four pool fields refresh_defaults adopts: a reset
             # handler that loads a disk-edited pool_ttl_secs must not evict
             # the warm pool at the stale TTL until the watcher's next cycle.
@@ -229,20 +287,8 @@ async def reload_provider_factory(
 
     await asyncio.gather(*(_shutdown(key, sess) for key, sess in stale))
 
-    def forget_deferred_reset(done: asyncio.Task[Any], key: str) -> None:
-        pending = owner._deferred_resets.get(key)
-        if pending is not None and pending[1] is done:
-            owner._deferred_resets.pop(key)
-
     for key, sess in deferred:
-        pending = owner._deferred_resets.get(key)
-        if pending is not None and pending[0] is sess and not pending[1].done():
-            continue
-        task = asyncio.create_task(_reset_after_turn(self, key, sess))
-        owner._deferred_resets[key] = (sess, task)
-        owner._background_tasks.add(task)
-        task.add_done_callback(owner._background_tasks.discard)
-        task.add_done_callback(functools.partial(forget_deferred_reset, key=key))
+        _defer_reset(self, key, sess)
     owner._pool_started = False
     if owner._pool_health_task and not owner._pool_health_task.done():
         owner._pool_health_task.cancel()
@@ -512,6 +558,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             owner._advance_session_generation(session_key)
         owner._sessions.clear()
         owner._compact_cooldown_until.clear()
+        owner._compact_timeout_backoff.clear()
         self._suppress_replay.clear()
         owner._compact_pending_verdict.clear()
         # Same lock hold as the clear: the whole drained set is accounted for

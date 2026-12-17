@@ -55,6 +55,7 @@ writes the effective cap, and the controller's own sampling is unchanged.
 | `adaptive/signals.py` | `Sample` (one observation), `Thresholds`, `SpawnGateStats` (typed `stats.admission.spawn_gate`), and the pure `classify(sample, thresholds) -> PressureReport`. |
 | `adaptive/policy.py` | `AdaptivePolicy` -- the deterministic AIMD state machine over two tracks (execution cap, spawn-gate capacity). `PolicyParams`, `Decision`, `params_from_config`. No clock, no I/O. |
 | `adaptive/controller.py` | `AdaptiveController` -- the gateway-loop task: samples the host off-loop, feeds the policy, applies decisions through `SubagentManager.set_effective_cap` and `GatewayManager.set_spawn_capacity`, exposes `state()`, and the process registry `register/current/current_state` that `resource_status` reads. |
+| `adaptive/busy.py` | `LoopBusySampler` -- the daemon thread the controller arms before each sleep; if the controller has not woken by that deadline, it reads the loop thread's frame once and names the code running there (see *Visibility*). |
 
 ## Signals
 
@@ -110,9 +111,19 @@ Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).
 Permission denials, invalid parameters, context-length errors, deny-rule
 refusals, turn limits and cancellations are `non_congestion` and never feed the
-controller (`classify_run_outcome`). Completions are inferred each tick by
-diffing `SubagentManager._agents` (`done` transitions), so the run loop needs no
-hook. `record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
+controller (`classify_run_outcome`). A person's Stop and a parent's end are
+cancellations too: a stop leaves `error` unset, so the record's `outcome`
+(`stopped`) names it, and a stop wins over any error text the run had. A Stop
+that joins a deadline reap already under way leaves the reap's failure in place
+(`stop_is_neutral`). Completions are inferred each tick by diffing
+`SubagentManager._agents` (`done` transitions), so the run loop needs no hook.
+Only a transition an enabled tick reads counts: building the controller, or
+turning `agent.adaptive_concurrency` back on, seeds that diff from the table as
+it stands, and the turn-on reads the runner lane and each run's activity afresh
+as a first reading does, so a run that ended before then is not read as a
+completion or timeout. A tick the setting turned off while it waited reads
+nothing.
+`record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
 (from the subagent run loop and chat-turn recovery) have production callers;
 `note_gate_outcome`, `record_completion` and the `on_provider_throttle` listener
 are seams with no in-tree caller, so `gate_failures` comes from the daemon

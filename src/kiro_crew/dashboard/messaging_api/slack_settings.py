@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -47,7 +48,13 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
     from slack_sdk.errors import SlackApiError
     from slack_sdk.web.async_client import AsyncWebClient
 
-    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT)
+    from kiro_crew.slack.web_api import proxy_kwargs
+
+    # The running channel's proxy rule, so a host that reaches Slack only through
+    # the system proxy verifies the token the way the channel will use it. Reading
+    # the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(proxy_kwargs)
+    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT, **proxy)
     try:
         if key == "SLACK_APP_TOKEN":
             await client.apps_connections_open(app_token=token)
@@ -173,7 +180,7 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
 
     caller = request.get("user", "dashboard")
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _sel().log_api_access(
             caller=caller,
             operation="slack.config.update",
@@ -181,7 +188,18 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
             source="dashboard",
             error=msg,
         )
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: like /reveal, config writes are accepted
     # only from the machine running the gateway, so a remote or tunneled
@@ -438,6 +456,11 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
                 await _cfg_write.commit()
             except ConfigReadError:
                 return _deny("config.json is corrupt", status=500)
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                logger.warning("slack config save: config.json write failed", exc_info=True)
+                return _deny("failed to write config file", status=500, code="config_write_failed")
             except TrackingListMalformed:
                 return _deny(
                     "slack.tracking_channels in config.json is not a list; fix it there first",
@@ -688,6 +711,13 @@ async def api_slack_reconnect(request: web.Request) -> web.Response:
             error=code,
         )
         return web.json_response({"error": msg, "code": code}, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.reconnect")
+    if owner_denied is not None:
+        return owner_denied
 
     if not is_direct_local_request(request):
         return _deny("read-only from remote sessions (local machine only)", "remote_read_only", 403)

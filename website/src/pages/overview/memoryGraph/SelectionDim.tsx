@@ -6,8 +6,12 @@ import { toScreen, type Size, type View } from './graphView'
 export type DimSink = { mark: (area: GraphBbox) => void; place: (view: View, size: Size) => void }
 export const NO_DIM: DimSink = { mark: () => {}, place: () => {} }
 
-/** The canvas's own colour over what is not selected, as strong as a search dims what it did not find (MIN_ALPHA). */
-const VEIL = 'absolute bg-[color-mix(in_srgb,var(--bg-elevated)_55%,transparent)]'
+/** How far what is not selected goes toward the canvas's own colour. The box
+ *  selection lays it as a veil; a clicked memory paints it into the marks and
+ *  links outside its kept set (clickFocus), so both dims look the same. */
+export const SELECTION_DIM_SHARE = 0.55
+/** The veil, as a class the build can see: its share is SELECTION_DIM_SHARE, pinned by a test. */
+export const VEIL = 'absolute bg-[color-mix(in_srgb,var(--bg-elevated)_55%,transparent)]'
 
 /**
  * While a box selection stands, everything outside the selected area is dimmed,

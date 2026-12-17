@@ -25,6 +25,7 @@ import pytest
 from test_app_frame import MINT, PID, _client, _mint  # noqa: F401  (shared fixtures)
 
 from kiro_crew.apps import app_frame as lp
+from kiro_crew.apps.frame_script_hashes import app_module_hash, script_hash
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # One worker for this module's node children, not several at once.
@@ -123,11 +124,13 @@ globalThis.window = {
 };
 globalThis.location = globalThis.LOCATION || { pathname: 'srcdoc', href: 'about:srcdoc' };
 globalThis.inlineRuns = [];
+globalThis.inlineTexts = [];
 globalThis.document = {
   activeElement: null,
   body: {},
   head: { appendChild: (s) => {
     globalThis.inlineRuns.push({ type: s.type, nonce: s.nonce });
+    globalThis.inlineTexts.push(s.textContent);
     import('data:text/javascript,' + encodeURIComponent(s.textContent)).catch((e) => (listeners.error || []).forEach((f) => f({ error: e })));
   } },
   createElement: () => ({}),
@@ -163,6 +166,7 @@ clearInterval(pump);
 console.log(JSON.stringify({
   posted: posted.map(({ answered, body, ...m }) => ({ ...m, body: typeof body === 'string' ? body : body ? '<bytes>' : null })),
   inlineRuns: globalThis.inlineRuns,
+  inlineTexts: globalThis.inlineTexts,
   activations: globalThis.activations || 0,
   fetched,
 }));
@@ -242,6 +246,10 @@ def test_a_registering_module_loads_through_the_relay_when_its_import_is_refused
     assert relay["nonce"] == "nonce-1"
     # Run as an inline module carrying the document's nonce.
     assert result["inlineRuns"] == [{"type": "module", "nonce": "N1"}]
+    # The module's bytes plus the fixed suffix, nothing per frame, so its hash is the
+    # one the gateway computes.
+    assert result["inlineTexts"] == [lp.inline_module_text(_REGISTERS)]
+    assert script_hash(result["inlineTexts"][0]) == app_module_hash(_REGISTERS.encode("utf-8"))
 
 
 def test_a_module_that_only_exports_activate_still_fails_behind_the_proxy() -> None:

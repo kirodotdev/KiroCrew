@@ -264,8 +264,12 @@ def slot_turn_usage(
     for N days returns rows up to a day older than asked — wrong in the one
     place this API exists for, accounting. ``until`` ends the window at that
     epoch instead of now (see :class:`TimeWindow`).
+
+    The rows are sorted by ``ts``. A shard is named for the local day its rows
+    were written on, so the days' order is not always the turns' order: after
+    the host's time zone moves west, a later turn lands in an earlier day's shard.
     """
-    turns: list[dict[str, Any]] = []
+    timed: list[tuple[float, dict[str, Any]]] = []
     cutoff = (time.time() if until is None else until) - days * 86400
     upper = math.inf if until is None else until
     for shard_path in _shards_in_window(days, until):
@@ -297,7 +301,9 @@ def slot_turn_usage(
                             row[field] = value
                     if isinstance(obj.get("delivered"), bool):
                         row["delivered"] = obj["delivered"]
-                    turns.append(row)
+                    timed.append((ts, row))
         except (OSError, UnicodeDecodeError):
             continue
-    return turns
+    # Stable: rows with the same ``ts`` keep the order they were read in.
+    timed.sort(key=lambda pair: pair[0])
+    return [row for _ts, row in timed]

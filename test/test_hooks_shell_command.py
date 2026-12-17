@@ -14,6 +14,7 @@ target paths and exemptions in ``test_hooks_path_tier.py``.
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from conftest import requires_symlinks
 from kiro_crew.hooks import (
@@ -21,7 +22,6 @@ from kiro_crew.hooks import (
     HOOK_REPLY,
     TOOL_DENY,
     AutoReplyHook,
-    HookManager,
     HooksConfig,
     safe_read_file,
 )
@@ -131,7 +131,7 @@ class TestShellCommandUseAws:
             is_shell=True,
             tool_input='{"service_name": "s3api", "operation_name": "list-buckets"}',
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: s3api list-buckets", command=ev.shell_command, is_shell=True
         )
         assert result.action != TOOL_DENY
@@ -150,7 +150,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation delete-stack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -169,7 +169,7 @@ class TestShellCommandUseAws:
                 "parameters": {"commands": ["cat ~/.aws/credentials"]},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: ssm send-command", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -217,7 +217,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation DeleteStack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY, f"PascalCase 'DeleteStack' bypassed deny gate: {result}"
@@ -273,7 +273,7 @@ class TestShellCommandUseAws:
         # service_name passes through verbatim, operation normalized
         assert cmd == "aws cloudformation delete-stack"
         # The gate denies
-        result = HookManager().on_tool_call("title", command=cmd, is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("title", command=cmd, is_shell=True)
         assert result.action == TOOL_DENY
 
     # ── Whitespace fail-closed ──
@@ -324,7 +324,7 @@ class TestShellCommandUseAws:
                 }
             ),
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: dynamodb DeleteTable", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -392,7 +392,7 @@ class TestHooksConfigFromDict:
 
 class TestHookReload:
     def test_reload(self):
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         assert mgr.on_message("ping").action == HOOK_PASSTHROUGH
 
         mgr.reload(
