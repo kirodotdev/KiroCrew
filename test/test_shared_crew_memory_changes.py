@@ -467,14 +467,12 @@ def test_an_unbound_relay_reads_as_shared_only_when_it_could_bind_as_a_team(
     """From boot until the first lease binds, and after a drop until the next, the
     config decides: a personal sign-in leases a personal Crew, a team key might not."""
     from kiro_crew.relay_client import provider as relay_provider
-    from kiro_crew.remote_control import hosting
     from kiro_crew.shared_crew import access, people
     from kiro_crew.shared_crew.identity import local_operator_principal
 
     monkeypatch.setattr(access, "setup_paths_dict", lambda: {})
     monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
-    monkeypatch.setattr(hosting, "personal_sign_in", lambda _tunnel: personal_sign_in)
-    ingress = MagicMock(enabled=enabled, binding=None)
+    ingress = MagicMock(enabled=enabled, binding=None, team_capable=not personal_sign_in)
     monkeypatch.setattr(relay_provider, "gateway_ingress", lambda: ingress)
     operator = local_operator_principal("owner")
     assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is shared

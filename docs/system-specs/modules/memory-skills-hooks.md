@@ -299,12 +299,15 @@ session has no channel dispatcher, Slack link (paused links included), outbound
 mirror or inbound-resume mirror. No app owns the session; the chat's privacy
 mode reads stored memory at all (`persistent` or `incognito`, never `temporary`); and nobody but the local
 operator can reach this Crew (`crew_reachable_by_others`: a network sharing path
-on, an unreadable tailnet login allowlist (`tailnet_identity_unknown` over the
-config's `degraded_sections`), a team on the Kiro relay that can or might reach it
+on, an unreadable tailnet login allowlist (`access.tailnet_identity_config_unreadable`,
+noted at gateway start with the Shared Crew preview on; without it no direct tailnet
+listener runs and token auth already refuses forwarded tailnet peers while the
+allowlist is unknown), a team on the Kiro relay that can or might reach it
 (`kiro_relay.caller.relay_team_may_reach`: a team binding, or the relay on with no
 binding yet, from boot until the first lease binds and after a dropped connection,
-when the lease config could bind as a team: a team key or a workload identity, not
-the Crew's own Kiro sign-in),
+when the lease settings the relay client started with could bind as a team: a team
+key or a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+set at gateway start); every check reads in-memory state, never the config files,
 or anyone else seen; it fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the

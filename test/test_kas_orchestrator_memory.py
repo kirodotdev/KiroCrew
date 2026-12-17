@@ -216,13 +216,10 @@ class TestCrewReachableByOthers:
         assert kas_memory.crew_reachable_by_others() is True
 
     def test_an_unreadable_tailnet_allowlist_counts_as_shared(self, monkeypatch):
-        # Given: the loader could not read dashboard.tailscale, so it admits any
-        # tailnet login, and no teammate has been seen yet.
-        from types import SimpleNamespace
-
-        degraded = SimpleNamespace(degraded_sections=frozenset({"dashboard.tailscale"}))
+        # Given: the gateway recorded at start that dashboard.tailscale could not be
+        # read, so the loader admits any tailnet login, and no teammate has been seen.
         monkeypatch.setattr(
-            "kiro_crew.config.loader.KiroCrewConfig", SimpleNamespace(load=lambda: degraded)
+            "kiro_crew.shared_crew.access.tailnet_identity_config_unreadable", lambda: True
         )
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When: chat recall asks whether anyone else can reach this Crew.
@@ -275,14 +272,33 @@ class TestCrewReachableByOthers:
         import sys
         from types import SimpleNamespace
 
-        from kiro_crew.remote_control import hosting
-
-        ingress = SimpleNamespace(enabled=enabled, binding=None)
+        ingress = SimpleNamespace(enabled=enabled, binding=None, team_capable=not personal_sign_in)
         fake = SimpleNamespace(gateway_ingress=lambda: ingress)
         monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
-        monkeypatch.setattr(hosting, "personal_sign_in", lambda _tunnel: personal_sign_in)
         monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
         # When/Then: only a config that could lease as a team reads as shared.
+        assert kas_memory.crew_reachable_by_others() is shared
+
+    @pytest.mark.parametrize(
+        "kwargs, shared",
+        [({}, True), ({"team_capable": True}, True), ({"team_capable": False}, False)],
+        ids=["default-fails-closed", "team-key", "own-sign-in"],
+    )
+    def test_the_real_ingress_answers_from_the_settings_it_started_with(
+        self, monkeypatch, kwargs, shared
+    ):
+        # Given: the real relay ingress, on and not bound yet, built the way the
+        # gateway builds it at start; nobody but the operator has been seen.
+        import sys
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
+
+        ingress = RelayIngress(enabled=True, **kwargs)
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: only a Crew whose start settings could lease as a team reads shared.
         assert kas_memory.crew_reachable_by_others() is shared
 
 

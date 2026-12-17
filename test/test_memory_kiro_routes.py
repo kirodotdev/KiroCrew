@@ -81,17 +81,13 @@ def gates(monkeypatch):
     from kiro_crew.acp import kas_memory, kas_route
     from kiro_crew.config import loader
 
-    values = {"switch": True, "shared": False, "lapsed": False, "reads": 0, "degraded": frozenset()}
+    values = {"switch": True, "shared": False, "lapsed": False, "reads": 0}
 
     class Cfg:
         @staticmethod
         def load():
             values["reads"] += 1
-            return SimpleNamespace(
-                agent=SimpleNamespace(orchestrator_memory=values["switch"]),
-                degraded_sections=values["degraded"],
-                tunnel=SimpleNamespace(),
-            )
+            return SimpleNamespace(agent=SimpleNamespace(orchestrator_memory=values["switch"]))
 
     monkeypatch.setattr(loader, "KiroCrewConfig", Cfg)
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: values["shared"])
@@ -509,14 +505,13 @@ async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
 
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", REAL_REACHABLE)
     if reach == "tailscale_unreadable":
-        gates["degraded"] = frozenset({"dashboard.tailscale"})
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.access.tailnet_identity_config_unreadable", lambda: True
+        )
     elif reach in ("team_relay", "relay_not_bound_yet", "relay_not_bound_personal_sign_in"):
-        from kiro_crew.remote_control import hosting
-
         personal = reach == "relay_not_bound_personal_sign_in"
-        monkeypatch.setattr(hosting, "personal_sign_in", lambda _tunnel: personal)
         binding = SimpleNamespace(crew_kind=CrewKind.TEAM) if reach == "team_relay" else None
-        ingress = SimpleNamespace(enabled=True, binding=binding)
+        ingress = SimpleNamespace(enabled=True, binding=binding, team_capable=not personal)
         fake = SimpleNamespace(gateway_ingress=lambda: ingress)
         monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
     status, body = await body_of(handler, owner_request(state, path, match))

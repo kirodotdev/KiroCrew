@@ -1367,8 +1367,9 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
    sharing path is on, the Crew is a team Crew on the Kiro relay, or the relay is on
-   and not bound yet with a lease config that could bind as a team (a team key or a
-   workload identity, not the Crew's own Kiro sign-in; `kiro_relay.caller.relay_team_may_reach`),
+   and not bound yet with start lease settings that could bind as a team (a team key or
+   a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+   read by `kiro_relay.caller.relay_team_may_reach`),
    or anyone but the operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator

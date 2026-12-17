@@ -107,8 +107,15 @@ class RelayIngress:
     loop; the binding is an immutable value swapped in one assignment.
     """
 
-    def __init__(self, *, enabled: bool, handle_email_domains: Iterable[str] = ()) -> None:
+    def __init__(
+        self, *, enabled: bool, handle_email_domains: Iterable[str] = (), team_capable: bool = True
+    ) -> None:
         self._enabled = bool(enabled)
+        # Whether the lease settings the relay client started with could bind this
+        # Crew as a team (a team key or a workload identity, not the Crew's own Kiro
+        # sign-in). Fixed at gateway start, as the client's settings are, so an
+        # unbound window answers from what the running client will lease as.
+        self._team_capable = team_capable is not False
         self._handover = secrets.token_urlsafe(32) if self._enabled else ""
         self._binding: HostBinding | None = None
         self._handle_email_domains = frozenset(handle_email_domains)
@@ -116,6 +123,10 @@ class RelayIngress:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def team_capable(self) -> bool:
+        return self._team_capable
 
     @property
     def handle_email_domains(self) -> frozenset[str]:
