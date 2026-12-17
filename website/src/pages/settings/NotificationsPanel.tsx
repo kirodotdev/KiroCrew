@@ -20,6 +20,8 @@ import { putSoundFile, getSoundFile, deleteSoundFile, newSoundFileKey } from '..
 import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
+import { LearnedRulesSection } from './NotificationsLearnedRules'
+import { channelLabel } from '../../components/notifications/notificationChannels'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
 import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
@@ -208,32 +210,6 @@ const minTurnLabel = (seconds: number): string => {
  *  visually identical, so both compose from this one string. */
 const TEST_BTN_CLASS = 'px-3 py-1.5 rounded-md border border-border text-[12px] font-medium cursor-pointer bg-transparent text-muted hover:text-text hover:border-border-strong disabled:opacity-40 disabled:cursor-not-allowed transition-all font-body'
 
-/** Channels whose bare id is not a word a user would look for. A crewmate's
- *  messages arrive on `system.member`, but the product calls them crewmates. */
-const CHANNEL_LABELS: Record<string, () => string> = {
-  'system.member': () => i18nT('pages.settings.notificationsPanel.channel_member'),
-  // The bare id is "apps", which reads as "every app's notifications" -- the
-  // opposite of what muting it does, which is silence only the gateway's
-  // "a newer version is published" notes.
-  'system.apps': () => i18nT('pages.settings.notificationsPanel.channel_apps'),
-  // The bare id "update" reads as a button; this channel carries the product's
-  // own update notices, from the gateway and from an agent asking to update.
-  'system.update': () => i18nT('pages.settings.notificationsPanel.channel_update'),
-  // The bare id is "turn", which reads as the "turn" sound category (conversation
-  // handoffs) and is jargon besides -- this channel carries the bell entry a chat
-  // raises when it STOPS with an error, so it is labelled in task language.
-  'system.turn': () => i18nT('pages.settings.notificationsPanel.channel_turn'),
-  // The bare id is "memory", which reads as memory in general; this channel
-  // carries only the opt-in weekly note that tool failures keep coming back.
-  'system.memory': () => i18nT('pages.settings.notificationsPanel.channel_memory'),
-  // The bare id is "relay", which names the transport; this channel carries only
-  // the note that a team Crew can now be opened, so it is named for that list.
-  'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
-  // The bare id is "crew_api", the API's name; this channel carries the notes apps
-  // connected through it send, so it is named for those apps.
-  'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
-}
-
 /** Catalog KEY for each system channel's "when does this fire?" tip, one entry
  *  per id in the backend's `SYSTEM_CHANNELS` (notifications/bus.py), pinned by
  *  test/test_notification_channel_tips.py. A channel with no entry (an app's,
@@ -260,14 +236,6 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.memory': 'pages.settings.notificationsPanel.channel_tip_memory',
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
   'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
-}
-
-/** Human label for a channel within its group (drop the source prefix apps
- *  and system channels share with their group header). */
-function channelLabel(c: NotificationChannel): string {
-  const named = CHANNEL_LABELS[c.channel]
-  if (named) return named()
-  return c.channel.startsWith(`${c.source}.`) ? c.channel.slice(c.source.length + 1) : c.channel
 }
 
 /** `bridge_transports`: the chat apps the bridge has a sink for, the only ones a
@@ -928,6 +896,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             <>
               <ChannelsSection patch={patchChannel} />
               <AppSessionMuteSection />
+              <LearnedRulesSection />
             </>
           )
 

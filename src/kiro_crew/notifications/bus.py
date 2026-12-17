@@ -189,6 +189,15 @@ _RESERVED_NOTE_KEYS = frozenset(
         # Set by the delivery sink on a note from or about an Incognito or
         # Temporary chat, so an export can leave it out; meta must not forge it.
         "restricted",
+        # The Bot a note can teach about, the owner's answer on it, the learned
+        # rule and rule instance that shaped it, and the hold that rule put on it:
+        # set only by the delivery sink and the answer route, so no caller can make
+        # a note look answerable, answered, raised or held (rfc-bots-learn-when-to-ping).
+        "learn_bot",
+        "feedback",
+        "learned_rule",
+        "learned_rule_id",
+        "held",
     }
 )
 

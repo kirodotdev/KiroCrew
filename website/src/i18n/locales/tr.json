@@ -6078,6 +6078,23 @@
         "retry": "Yeniden dene",
         "roster_load_failed": "Bot ayrıntıları yüklenemediği için gönderenin adı ve avatarı gösterilmiyor."
       },
+      "noteFeedback": {
+        "next_time": "Bir dahaki sefere",
+        "answer_group": "Bunun gibi bildirimlerin bundan sonra size nasıl ulaşacağı",
+        "sooner": "Daha erken",
+        "later": "Daha sonra",
+        "not_needed": "Gerek yok",
+        "rule_line_now": "Bundan sonra {{bot}} tarafından gönderilen {{source}} bildirimleri sesli gelecek.",
+        "rule_line_digest": "Bundan sonra {{bot}} tarafından gönderilen {{source}} bildirimleri sessizce gelecek.",
+        "rule_line_silent": "Bundan sonra {{bot}} tarafından gönderilen {{source}} bildirimleri sessize alınacak.",
+        "tag_now": "Kuralınızla öne çıkarıldı",
+        "tag_digest": "Kuralınızla sessiz geldi",
+        "tag_silent": "Kuralınızla sessize alındı",
+        "undo": "Geri al",
+        "answer_failed": "Yanıtınız kaydedilemedi. Yeniden deneyin.",
+        "undo_failed": "Kural geri alınamadı. Yeniden deneyin.",
+        "read_failed": "Bot bildirimlerinin yanıt düğmeleri yüklenemedi. Yeniden deneyin."
+      },
       "notifMeta": {
         "kind_agent": "Ajan",
         "kind_approval": "Onay",
@@ -19665,6 +19682,19 @@
         "volume": "Ses düzeyi",
         "channel_crew_api": "Crew API üzerinden uygulamalar",
         "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir."
+      },
+      "notificationsLearnedRules": {
+        "title": "Öğrenilen kurallar",
+        "toggle_label": "Yanıtlarımdan ne zaman bildirim gönderileceğini öğren",
+        "toggle_hint": "Bot bildirimlerine Daha erken, Daha sonra ve Gerek yok seçeneklerini ekler. Art arda iki kez aynı yanıt, o Bot ve kaynak için bir kural oluşturur.",
+        "rule_now": "Sesli gelir",
+        "rule_digest": "Sessizce gelir",
+        "rule_silent": "Sessize alınır",
+        "empty": "Kural oluşturmak için aynı Bot ve kaynaktan gelen iki bildirime aynı yanıtı verin.",
+        "load_failed": "Öğrenilen kurallarınız yüklenemedi. Yeniden deneyin.",
+        "save_failed": "Bu ayar kaydedilemedi. Yeniden deneyin.",
+        "switch_load_failed": "Bu ayar yüklenemedi. Yeniden deneyin.",
+        "owner_check_failed": "Bunun sizin ekibiniz olduğu doğrulanamadı. O zamana kadar Geri al gizli kalır."
       },
       "postureDisclosure": {
         "count_audit_surfaces_one": "{{count}} oturum anahtarı yüzeyi",

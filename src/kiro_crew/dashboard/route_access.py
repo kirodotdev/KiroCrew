@@ -766,6 +766,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # A Bot's note (messaging_api/notifications.py): the answer and the Undo take the
+    # machine owner alone, never a teammate, an app token, an internal caller or a
+    # relayed pane; the rule list takes the channel settings gate.
+    ("POST", "/api/notifications/feedback"): RouteAccess("notifications.feedback.record", UNSTABLE),
+    ("GET", "/api/notifications/bot-rules"): RouteAccess("notifications.bot_rules.read", UNSTABLE),
+    ("DELETE", "/api/notifications/bot-rules"): RouteAccess(
+        "notifications.bot_rules.remove", UNSTABLE
+    ),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),

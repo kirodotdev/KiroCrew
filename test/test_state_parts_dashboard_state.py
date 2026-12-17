@@ -799,6 +799,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, ws: 'web.WebSocketResponse', slots: 'object') -> 'frozenset[str]'",
     ),
+    "set_notification_feedback": (
+        "function",
+        True,
+        False,
+        "(self, ts: 'str', answer: 'str') -> 'bool | None'",
+    ),
     "slot_exists": ("function", False, False, "(self, name: 'str') -> 'bool'"),
     "session_still_loading": ("function", True, False, "(self, name: 'str') -> 'bool'"),
     "slot_list_held_keys": ("function", False, False, "(self) -> 'list[str]'"),

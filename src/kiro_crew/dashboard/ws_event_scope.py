@@ -424,6 +424,11 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
         # denial is audited as ``owner_only``, and a later literal broadcast of the
         # name cannot silently start reaching an app token.
         "kas_workflow_revision",
+        # The owner's answer on a Bot's note and a change to the rules answers made
+        # (``messaging_api/notifications.py``, ``broadcast_ws_owners``), classified
+        # for the reason ``dashboard_fields`` is.
+        "notification_feedback",
+        "notification_bot_rules",
     }
 )
 

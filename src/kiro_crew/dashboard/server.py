@@ -1637,6 +1637,10 @@ async def start_dashboard(
     _engine_task = asyncio.create_task(asyncio.to_thread(_kas_bundle.ensure_engine_at_startup))
     state._background_tasks.add(_engine_task)
     _engine_task.add_done_callback(state._background_tasks.discard)
+    # Post-bind, after the config watcher's prime: learned Bot note rules, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
 
     # Refresh config.json's meta stamp when an upgrade left it naming the
     # previous build. Post-bind and fire-and-forget (never awaited on

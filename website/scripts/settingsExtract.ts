@@ -369,6 +369,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The "Learn when to ping from my answers" switch and the learned-rules list
+  // NotificationsPanel's Sources page mounts.
+  'NotificationsLearnedRules.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.

@@ -4991,6 +4991,23 @@
         "roster_load_failed": "无法加载 Bot 信息，因此不显示发送者的名字和头像。",
         "retry": "重试"
       },
+      "noteFeedback": {
+        "next_time": "下次",
+        "answer_group": "此类通知下次的提醒方式",
+        "sooner": "早点",
+        "later": "晚点",
+        "not_needed": "不需要",
+        "rule_line_now": "从现在起，来自 {{bot}} 的 {{source}} 通知会响铃提醒。",
+        "rule_line_digest": "从现在起，来自 {{bot}} 的 {{source}} 通知会静默送达。",
+        "rule_line_silent": "从现在起，来自 {{bot}} 的 {{source}} 通知会保持静音。",
+        "tag_now": "已按你的规则响铃提醒",
+        "tag_digest": "已按你的规则静默送达",
+        "tag_silent": "已按你的规则静音",
+        "undo": "撤销",
+        "answer_failed": "未能保存回答，请重试。",
+        "undo_failed": "未能撤销规则，请重试。",
+        "read_failed": "无法加载 Bot 通知的回答按钮，请重试。"
+      },
       "notificationCard": {
         "from_app": "来自 {{name}}"
       }
@@ -17577,6 +17594,19 @@
         "dnd_on_manual": "开启，直到手动关闭",
         "channel_crew_api": "通过 Crew API 连接的应用",
         "channel_tip_crew_api": "当你连接到这个 {{productName}} 的应用给你发通知时。每条通知都会显示应用名称。"
+      },
+      "notificationsLearnedRules": {
+        "title": "学到的规则",
+        "toggle_label": "根据我的回答学习何时提醒",
+        "toggle_hint": "为 Bot 通知添加“早点”“晚点”和“不需要”。连续两次给出相同回答，就会为该 Bot 和来源设定规则。",
+        "rule_now": "响铃提醒",
+        "rule_digest": "静默送达",
+        "rule_silent": "保持静音",
+        "empty": "给同一 Bot 和来源的两条通知相同的回答，即可创建规则。",
+        "load_failed": "无法加载学到的规则，请重试。",
+        "save_failed": "未能保存此设置，请重试。",
+        "switch_load_failed": "无法加载此设置，请重试。",
+        "owner_check_failed": "无法确认这是你的 Crew。确认之前，撤销按钮保持隐藏。"
       },
       "privacyPanel": {
         "recordMetricsLabel": "记录指标",

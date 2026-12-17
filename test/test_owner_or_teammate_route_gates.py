@@ -1101,6 +1101,8 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # The machine owner alone: teammates are refused too.
     ("GET", "/api/security/credential-redaction"): "the machine owner alone",
     ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",
+    ("POST", "/api/notifications/feedback"): "the machine owner alone",
+    ("DELETE", "/api/notifications/bot-rules"): "the machine owner alone",
     # Callers that are not a dashboard session.
     ("GET", "/api/spawn/session-memory"): "internal callers only",
     ("POST", "/api/notifications/agent"): "internal callers only",

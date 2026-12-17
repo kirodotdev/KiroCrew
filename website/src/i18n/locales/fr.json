@@ -5169,6 +5169,23 @@
         "roster_load_failed": "Impossible de charger les infos du Bot : le nom et l'avatar de l'expéditeur ne sont pas affichés.",
         "retry": "Réessayer"
       },
+      "noteFeedback": {
+        "next_time": "La prochaine fois",
+        "answer_group": "Comment les prochaines notifications de ce type te parviennent",
+        "sooner": "Plus tôt",
+        "later": "Plus tard",
+        "not_needed": "Inutile",
+        "rule_line_now": "Désormais, les notifications {{source}} de {{bot}} sonneront.",
+        "rule_line_digest": "Désormais, les notifications {{source}} de {{bot}} arriveront discrètement.",
+        "rule_line_silent": "Désormais, les notifications {{source}} de {{bot}} resteront en sourdine.",
+        "tag_now": "Mise en avant par ta règle",
+        "tag_digest": "Rendue discrète par ta règle",
+        "tag_silent": "Mise en sourdine par ta règle",
+        "undo": "Annuler",
+        "answer_failed": "Impossible d’enregistrer ta réponse. Réessaie.",
+        "undo_failed": "Impossible d’annuler la règle. Réessaie.",
+        "read_failed": "Impossible de charger les boutons de réponse des notifications de Bot. Réessaie."
+      },
       "notificationCard": {
         "from_app": "De {{name}}"
       }
@@ -18465,6 +18482,19 @@
         "dnd_on_manual": "Activé jusqu'à ce que tu le désactives",
         "channel_crew_api": "Apps via la Crew API",
         "channel_tip_crew_api": "Quand une app que tu as connectée à ce {{productName}} t'envoie une notification. Chacune affiche le nom de l'app."
+      },
+      "notificationsLearnedRules": {
+        "title": "Règles apprises",
+        "toggle_label": "Apprendre quand me notifier à partir de mes réponses",
+        "toggle_hint": "Ajoute Plus tôt, Plus tard et Inutile aux notifications de Bot. La même réponse deux fois de suite crée une règle pour ce Bot et cette source.",
+        "rule_now": "Sonne",
+        "rule_digest": "Arrive discrètement",
+        "rule_silent": "Reste en sourdine",
+        "empty": "Donne la même réponse à deux notifications d’un même Bot et d’une même source pour créer une règle.",
+        "load_failed": "Impossible de charger tes règles apprises. Réessaie.",
+        "save_failed": "Impossible d’enregistrer ce réglage. Réessaie.",
+        "switch_load_failed": "Impossible de charger ce réglage. Réessaie.",
+        "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne. Annuler reste masqué d’ici là."
       },
       "privacyPanel": {
         "recordMetricsDescription": "Enregistrer les métriques de performance sur cette machine uniquement.",

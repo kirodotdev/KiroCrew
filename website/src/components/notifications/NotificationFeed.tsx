@@ -23,6 +23,8 @@ import {
 import NotificationPermissionHint from './NotificationPermissionHint'
 import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { NoteFeedbackReadError, NoteFeedbackRow } from './LazyNoteFeedback'
+import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
@@ -161,6 +163,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   const showsCrewmate = useMemo(() => filtered.some(n => noteMember(n)), [filtered])
   const detailReportsRoster = useMemo(
     () => !!selectedTs && items.some(n => n.ts === selectedTs && noteMember(n)),
+    [items, selectedTs],
+  )
+  // The same once-per-surface rule for the reads behind the answer control.
+  const showsLearnable = useMemo(() => filtered.some(n => noteLearnBot(n)), [filtered])
+  const detailReportsLearnable = useMemo(
+    () => !!selectedTs && items.some(n => n.ts === selectedTs && (noteLearnBot(n) || noteLearnedRule(n))),
     [items, selectedTs],
   )
 
@@ -612,6 +620,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a named group that delegates Up/Down from the rows' own buttons; the list itself is not a control */}
       <div ref={listRef} role="group" aria-label={i18nT('app.notifications')} tabIndex={-1} onKeyDown={stepSelectionWithArrowKeys} data-testid="notification-feed-list" className={`flex-1 overflow-y-auto focus:outline-none ${mac ? 'px-4 -mx-4 pb-2' : 'scroll-shadow'}`}>
         {showsCrewmate && !detailReportsRoster && <CrewmateRosterError className="mb-2 px-1" />}
+        {showsLearnable && !detailReportsLearnable && <NoteFeedbackReadError className="mb-2 px-1" />}
         {filtered.length === 0 ? (
           <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
         ) : (
@@ -772,6 +781,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     />
                   </div>
                 ) : null
+                // A Bot's note that can teach: Sooner / Later / Not needed and
+                // the rule its answer made, under the row's controls and outside
+                // its open control, in both variants (never on the banner).
+                const feedbackRow = noteLearnBot(n)
+                  ? <NoteFeedbackRow n={n} className={`mt-1.5 ${mac ? 'pl-[36px]' : 'pl-6'}`} />
+                  : null
                 // A read, retired or passive row recedes through its title and
                 // controls only. Its notice keeps full contrast (that sentence
                 // is the row's one remaining message), and so does a retired
@@ -890,7 +905,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         dismissLabel={dismissLabel}
                         actions={macActions}
                         body={approvalBody}
-                        footer={rowNotice ?? undefined}
+                        footer={feedbackRow || rowNotice ? <>{feedbackRow}{rowNotice}</> : undefined}
                         timeNote={editedLabel ?? undefined}
                         trailing={silenced ? (
                           <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
@@ -977,6 +992,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           )}
                         </div>
                       )}
+                      {feedbackRow}
                       {rowNotice}
                     </div>
                     )}

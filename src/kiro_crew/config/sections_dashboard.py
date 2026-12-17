@@ -1430,6 +1430,14 @@ class DashboardConfig:
             "below the minimum version) is shown either way.",
         ),
     )
+    note_feedback: bool = field(
+        default=False,
+        metadata=_meta(
+            "Learn when to ping from my answers",
+            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
+            "in a row of one kind make a rule for that Bot's later notes from that source.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(

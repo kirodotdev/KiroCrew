@@ -4991,6 +4991,23 @@
         "roster_load_failed": "Bot の情報を読み込めなかったため、送信者の名前とアバターは表示されません。",
         "retry": "再試行"
       },
+      "noteFeedback": {
+        "next_time": "次回",
+        "answer_group": "次回からこの種の通知を届ける方法",
+        "sooner": "早めに",
+        "later": "後で",
+        "not_needed": "不要",
+        "rule_line_now": "今後、{{bot}} からの {{source}} の通知は音で知らせます。",
+        "rule_line_digest": "今後、{{bot}} からの {{source}} の通知は控えめに届きます。",
+        "rule_line_silent": "今後、{{bot}} からの {{source}} の通知はミュートになります。",
+        "tag_now": "ルールにより音で通知",
+        "tag_digest": "ルールにより控えめに通知",
+        "tag_silent": "ルールによりミュート",
+        "undo": "取り消し",
+        "answer_failed": "回答を保存できませんでした。もう一度お試しください。",
+        "undo_failed": "ルールを取り消せませんでした。もう一度お試しください。",
+        "read_failed": "Bot の通知の回答ボタンを読み込めませんでした。もう一度お試しください。"
+      },
       "notificationCard": {
         "from_app": "{{name}} から"
       }
@@ -17577,6 +17594,19 @@
         "dnd_on_manual": "オフにするまでオン",
         "channel_crew_api": "Crew API 経由のアプリ",
         "channel_tip_crew_api": "この {{productName}} に接続したアプリから通知が届いたとき。各通知にアプリ名が表示されます。"
+      },
+      "notificationsLearnedRules": {
+        "title": "学習したルール",
+        "toggle_label": "回答から通知のタイミングを学習",
+        "toggle_hint": "Bot の通知に「早めに」「後で」「不要」を追加します。同じ回答が 2 回続くと、その Bot とソースのルールになります。",
+        "rule_now": "音で通知",
+        "rule_digest": "控えめに通知",
+        "rule_silent": "ミュート",
+        "empty": "同じ Bot とソースからの 2 件の通知に同じ回答をすると、ルールが作られます。",
+        "load_failed": "学習したルールを読み込めませんでした。もう一度お試しください。",
+        "save_failed": "この設定を保存できませんでした。もう一度お試しください。",
+        "switch_load_failed": "この設定を読み込めませんでした。もう一度お試しください。",
+        "owner_check_failed": "これがあなたの Crew か確認できませんでした。確認できるまで取り消しは表示されません。"
       },
       "privacyPanel": {
         "recordMetricsDescription": "このマシンだけでパフォーマンスメトリクスを記録します。",

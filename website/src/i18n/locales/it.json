@@ -5169,6 +5169,23 @@
         "roster_load_failed": "Impossibile caricare i dati del Bot, quindi il nome e l'avatar di chi l'ha inviata non sono mostrati.",
         "retry": "Riprova"
       },
+      "noteFeedback": {
+        "next_time": "La prossima volta",
+        "answer_group": "Come ti arriveranno le prossime notifiche come questa",
+        "sooner": "Prima",
+        "later": "Più tardi",
+        "not_needed": "Non serve",
+        "rule_line_now": "D’ora in poi, le notifiche {{source}} di {{bot}} suoneranno.",
+        "rule_line_digest": "D’ora in poi, le notifiche {{source}} di {{bot}} arriveranno senza avvisi.",
+        "rule_line_silent": "D’ora in poi, le notifiche {{source}} di {{bot}} resteranno silenziate.",
+        "tag_now": "In evidenza per la tua regola",
+        "tag_digest": "Senza avvisi per la tua regola",
+        "tag_silent": "Silenziata per la tua regola",
+        "undo": "Annulla",
+        "answer_failed": "Impossibile salvare la tua risposta. Riprova.",
+        "undo_failed": "Impossibile annullare la regola. Riprova.",
+        "read_failed": "Impossibile caricare i pulsanti di risposta per le notifiche dei Bot. Riprova."
+      },
       "notificationCard": {
         "from_app": "Da {{name}}"
       }
@@ -18465,6 +18482,19 @@
         "dnd_on_manual": "Attivo finché non lo disattivi",
         "channel_crew_api": "App tramite la Crew API",
         "channel_tip_crew_api": "Quando un'app che hai collegato a questo {{productName}} ti invia una notifica. Ognuna mostra il nome dell'app."
+      },
+      "notificationsLearnedRules": {
+        "title": "Regole apprese",
+        "toggle_label": "Impara quando avvisarmi dalle mie risposte",
+        "toggle_hint": "Aggiunge Prima, Più tardi e Non serve alle notifiche dei Bot. La stessa risposta due volte di seguito crea una regola per quel Bot e quell’origine.",
+        "rule_now": "Suona",
+        "rule_digest": "Arriva senza avvisi",
+        "rule_silent": "Resta silenziata",
+        "empty": "Dai la stessa risposta a due notifiche dello stesso Bot e della stessa origine per creare una regola.",
+        "load_failed": "Impossibile caricare le regole apprese. Riprova.",
+        "save_failed": "Impossibile salvare questa impostazione. Riprova.",
+        "switch_load_failed": "Impossibile caricare questa impostazione. Riprova.",
+        "owner_check_failed": "Impossibile confermare che questa Crew sia tua. Fino ad allora Annulla resta nascosto."
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registra le metriche",
