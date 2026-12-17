@@ -776,7 +776,7 @@ export function TailnetMobileCard() {
 
           {/* ── The QR itself ───────────────────────────────────────────── */}
           {qr && phoneSignedIn ? (
-            <p role="status" className="mt-4 border-t border-border pt-3 text-ok">
+            <p role="status" className="mt-4 flex items-center gap-1 border-t border-border pt-3 text-ok">
               <Check className="lucide-inline" />
               {i18nT('components.tailnetMobile.phone_signed_in')}
             </p>
