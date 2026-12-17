@@ -583,7 +583,9 @@ async def _create(request: web.Request) -> web.Response:
                 **asked,
             )
     except sc.SessionControlError as exc:
-        if runtime_fabric_on():
+        # The exemption is taken in ``create_session``, after the body parsed: a body
+        # that never did (``body`` unbound) took none, so there is nothing to give back.
+        if runtime_fabric_on() and "body" in locals():
             from kiro_crew import fabric_session_create as session_create_fabric
 
             session_create_fabric.release_ledger_exempt(

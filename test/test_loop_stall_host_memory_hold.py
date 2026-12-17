@@ -305,6 +305,20 @@ def test_the_gateway_wires_the_psi_reader_and_the_desktop_flag(
     assert built[0]["desktop_hosted"] is desktop
 
 
+def _windows_off_kwargs(monkeypatch, server, recorder) -> set[str]:
+    """The arguments main's Windows branch passes: the same build with the switch off."""
+    import asyncio
+
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    built: list[dict[str, object]] = []
+    monkeypatch.setattr(recorder, "__init__", lambda self, **kw: built.append(kw))
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    asyncio.run(server._open_loop_watchdog({}))
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    return set(built[0])
+
+
 @pytest.mark.parametrize("fabric", [False, True], ids=["fabric-off", "fabric-on"])
 def test_windows_takes_the_page_fault_reader_only_with_the_fabric_on(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, fabric: bool
@@ -341,8 +355,13 @@ def test_windows_takes_the_page_fault_reader_only_with_the_fabric_on(
     monkeypatch.setattr(server, "register_pre_exec_stop", lambda *_a: None)
     asyncio.run(server._open_loop_watchdog({}))
     if fabric:
+        off_kwargs = _windows_off_kwargs(monkeypatch, server, _Recording)
         assert built[0]["loop_major_faults"] is read_process_pagefaults_under_pressure
-        assert "host_stalled" not in built[0]
+        assert built[0]["host_stalled"] is host_memory_stalled
+        assert built[0]["desktop_hosted"] is False
+        assert callable(built[0]["reasons"])
+        assert "tree_hold" in built[0]
+        assert set(built[0]) == {*off_kwargs, "loop_major_faults"}
     else:
         assert "loop_major_faults" not in built[0]
         assert built[0]["host_stalled"] is host_memory_stalled

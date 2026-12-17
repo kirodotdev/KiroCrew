@@ -128,6 +128,10 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
             dump_file=_dump_file,
             exit_after=_exit_after,
             loop_major_faults=read_process_pagefaults_under_pressure,
+            desktop_hosted=desktop_hosted,
+            host_stalled=host_memory_stalled,
+            tree_hold=tree_hold,
+            reasons=_reasons,
         )
     else:
         watchdog = LoopStallWatchdog(
