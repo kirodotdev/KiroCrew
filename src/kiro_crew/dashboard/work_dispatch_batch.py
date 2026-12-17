@@ -214,47 +214,48 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
     def _size(shape: Counter[str], values: dict[str, Any]) -> int:  # nothing is built
         return sum(c * len(str(values[n])) if n else c for n, c in shape.items())
 
-    # An item missing a value counts 0: it is refused on its own, as it always has been.
-    needed = {name for shape in shapes.values() for name in shape if name}
-    plain = (
-        {k: v for k, v in r.items() if isinstance(v, (str, int))}
-        for r in items
-        if isinstance(r, dict)
-    )
-    # A row over one of its own field caps is refused on its own below: it adds nothing here.
-    given = [
-        values
-        for values in plain
-        if needed <= values.keys()
-        and all(_size(shape, values) <= caps[name] for name, shape in shapes.items())
-    ]
-    total = sum(_size(shape, values) for values in given for shape in shapes.values())
+    blank_seed = not _PLACEHOLDER.sub("", template["seed"]).strip()
+
+    def _check(raw: Any) -> dict[str, Any]:
+        """The item's values, or the item's own :class:`BatchError`; nothing is built."""
+        if not isinstance(raw, dict):
+            raise BatchError("an item must be an object of values")
+        values = {str(k): _value(v) for k, v in raw.items()}
+        missing = next((n for s in shapes.values() for n in s if n and n not in values), "")
+        if missing:  # render's own error, before it builds the whole leaves ahead of it
+            raise BatchError(f"no value for {{{{{missing}}}}}")
+        for name, shape in shapes.items():  # each field's size, before it is built
+            if _size(shape, values) > caps[name]:
+                raise BatchError(f"{name} would be over {caps[name]} characters")
+        if blank_seed and not any(str(values[n]).strip() for n in shapes["seed"] if n):
+            raise BatchError("seed is empty after its values are filled in")  # send refuses it
+        return values
+
+    # One answer per item, read by both the call bound and the render: an item refused
+    # on its own counts nothing toward the bound and keeps its own error.
+    checked: list[dict[str, Any] | str] = []
+    for index, raw in enumerate(items):
+        try:
+            checked.append(_check(raw))
+        except BatchError as exc:
+            checked.append(f"item {index}: {exc}")
+    accepted = [values for values in checked if not isinstance(values, str)]
+    total = sum(_size(shape, values) for values in accepted for shape in shapes.values())
     if total > MAX_BATCH_CHARS:
         raise BatchError(f"at most {MAX_BATCH_CHARS} characters rendered per call (got {total})")
     specs: list[dict[str, Any] | str] = []
-    for index, raw in enumerate(items):
-        try:
-            if not isinstance(raw, dict):
-                raise BatchError("an item must be an object of values")
-            values = {str(k): _value(v) for k, v in raw.items()}
-            missing = next((n for s in shapes.values() for n in s if n and n not in values), "")
-            if missing:  # render's own error, before it builds the whole leaves ahead of it
-                raise BatchError(f"no value for {{{{{missing}}}}}")
-            for name, shape in shapes.items():  # each field's size, before it is built
-                if _size(shape, values) > caps[name]:
-                    raise BatchError(f"{name} would be over {caps[name]} characters")
-            spec = {
-                "title": str(render(template["title"], values)),
-                "acceptance": render(template["acceptance"], values),
-                "seed": str(render(template["seed"], values)),
-            }
-            if not spec["seed"].strip():  # send_to_target refuses it after the worker is bound
-                raise BatchError("seed is empty after its values are filled in")
-            if template.get("session_title"):
-                spec["session_title"] = str(render(template["session_title"], values))
-            specs.append(spec)
-        except BatchError as exc:
-            specs.append(f"item {index}: {exc}")
+    for values in checked:
+        if isinstance(values, str):
+            specs.append(values)
+            continue
+        spec = {
+            "title": str(render(template["title"], values)),
+            "acceptance": render(template["acceptance"], values),
+            "seed": str(render(template["seed"], values)),
+        }
+        if template.get("session_title"):
+            spec["session_title"] = str(render(template["session_title"], values))
+        specs.append(spec)
     return template, specs
 
 
