@@ -265,7 +265,8 @@ describe('McpLoadingBar: the list', () => {
     act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS / 2) })
     update(report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } }))
     expect(finishing()).toBe('true')
-    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+    // The frame did not restart the timer: it ends at the first finish's time.
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS / 2) })
     expect(pill()).toBeNull()
   })
 
