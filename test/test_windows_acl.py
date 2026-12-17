@@ -351,6 +351,54 @@ class TestRemoteVolumesAreRefused:
         )
 
 
+# ── the provider walks reach the volume root ─────────────────────────────────
+
+
+class TestProviderWalksAtTheVolumeRoot:
+    """Every gh install sits under a drive root, and a secondary NTFS volume's
+    stock ACL grants Authenticated Users Modify on its root: ``DELETE`` but not
+    ``FILE_DELETE_CHILD``. The walks must judge that node, and only that node,
+    as a volume root."""
+
+    @pytest.mark.parametrize("grant_on", ["root", "install"])
+    @pytest.mark.parametrize("walk", ["executable", "directory"])
+    def test_a_delete_only_grant_passes_on_the_volume_root_alone(
+        self, monkeypatch, tmp_path, walk, grant_on
+    ) -> None:
+        install = tmp_path.resolve() / "GitHub CLI"
+        install.mkdir()
+        gh = install / "gh.exe"
+        gh.write_text("rem\n")
+        gh.chmod(0o755)
+        granted = _security(owner=SYSTEM, writers=(_writer(AUTHENTICATED_USERS, "DELETE"),))
+        clean = _security(owner=SYSTEM, writers=(_writer(SYSTEM), _writer(ADMINS)))
+        node = Path(install.anchor) if grant_on == "root" else install
+        monkeypatch.setattr(
+            windows_acl, "describe", lambda path: granted if path == node else clean
+        )
+        monkeypatch.delenv(runner.STRICT_PROVIDER_BIN_ENV, raising=False)
+        monkeypatch.setattr(runner.sys, "platform", "win32")
+        monkeypatch.setattr(runner.platform_compat, "current_user_sid", lambda: ME)
+        monkeypatch.setattr(runner, "agent_writable_roots", lambda: ())
+        validate, target = (
+            (runner.validate_provider_executable, gh)
+            if walk == "executable"
+            else (runner.validate_provider_directory, install)
+        )
+
+        if grant_on == "install":
+            # DELETE on a folder that is an entry of its parent lets the holder
+            # rename it aside and put another in its place.
+            with pytest.raises(ValueError, match="can be replaced by"):
+                validate(str(target))
+            return
+        try:
+            accepted = validate(str(target))
+        except ValueError as exc:
+            pytest.fail(f"a DELETE-only writer on the volume root refused the walk: {exc}")
+        assert accepted == str(target)
+
+
 # ── candidate discovery ──────────────────────────────────────────────────────
 
 
