@@ -744,14 +744,14 @@ def test_held_limits_that_cannot_be_recorded_are_reported_not_raised(ledger, mon
     from kiro_crew import mate_restriction_carry
 
     held = [{"text": "deny shell", "capability": "shell"}]
-    assert mate_restriction_carry._hold("zxc", held) is True
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is True
     assert json.loads(ledger.read_text())["held_rules"]["zxc"]["rules"] == held
 
     def refuse(*args, **kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr(mate_held_rules, "record_held", refuse)
-    assert mate_restriction_carry._hold("zxc", held) is False
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is False
 
 
 def test_undoing_a_hold_clears_only_the_identity_it_was_recorded_for(ledger):
@@ -781,6 +781,35 @@ def test_a_release_clears_only_the_bots_own_entry_and_its_hold_ends(ledger):
     assert json.loads(ledger.read_text())["held_rules"] == {"abc": other}
     assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc") == spec
     assert mate_held_rules.held_rules_of("zxc", "zxc") == []
+
+
+def test_a_release_or_an_undo_of_a_hold_keeps_the_bots_hook_names(ledger):
+    """The names a carry gave a Bot's hooks have their own key: a hold ending keeps them."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    row = {"name": "crew-zxc/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    held = {"zxc": {"member_id": "zxc", "rules": _SHELL}}
+    ledger.write_text(json.dumps({"held_rules": held, NAMES_KEY: {"zxc": [row]}}))
+
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is True
+    mate_held_rules.record_held("zxc", "zxc", _SHELL)
+    mate_held_rules.drop_held("zxc", "zxc")
+
+    after = json.loads(ledger.read_text())
+    assert "zxc" not in after["held_rules"] and after[NAMES_KEY] == {"zxc": [row]}
+
+
+def test_recording_hook_names_writes_nothing_over_a_damaged_names_key(ledger):
+    """Recording a Bot's names over a names key of another shape raises and writes nothing."""
+    from kiro_crew.mate_config_migration import LedgerUnreadable
+    from kiro_crew.mate_restriction_carry import NAMES_KEY, record_carry
+
+    ledger.write_text(json.dumps({NAMES_KEY: ["damaged"]}))
+    before = ledger.read_bytes()
+    row = {"name": "crew-zxc/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    with pytest.raises(LedgerUnreadable):
+        record_carry("zxc", "zxc", None, [row])
+    assert ledger.read_bytes() == before
 
 
 def test_a_release_of_a_list_that_changed_writes_nothing(ledger):
@@ -844,7 +873,7 @@ def test_a_repair_records_no_hold_for_a_bot_file_another_gateway_keeps(ledger):
     (ledger.parent / "owners.json").write_text(json.dumps({"zxc": "/other/data/home"}))
 
     held = [{"text": "deny shell", "capability": "shell"}]
-    assert mate_restriction_carry._hold("zxc", held) is False
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is False
     assert json.loads(ledger.read_text())["held_rules"]["zxc"] == theirs
 
 
@@ -857,8 +886,11 @@ def test_a_worker_backend_that_cannot_be_told_applies_no_restriction(monkeypatch
 
     monkeypatch.setattr(mate_worker, "crewmate_worker_backend", unknown)
     assert mate_restriction_carry.applies_restrictions(object(), "zxc") is False
-    out, held = mate_restriction_carry.carry_restrictions(object(), BASE, "zxc", _DENY, _FILE)
+    out, held, rows = mate_restriction_carry.carry_restrictions(
+        object(), BASE, "zxc", _DENY, _FILE, "a"
+    )
     assert "permissions" not in out and [h["capability"] for h in held] == ["web_fetch"]
+    assert rows == []
 
 
 def test_a_held_capability_in_a_full_policy_keeps_no_allow_and_still_asks():
@@ -884,6 +916,13 @@ def test_a_held_capability_in_a_full_policy_keeps_no_allow_and_still_asks():
 
 def _hold_b() -> None:
     mate_held_rules.record_held("b", "", [{"text": "deny shell", "capability": "shell"}])
+
+
+def _name_b() -> None:
+    from kiro_crew.mate_restriction_carry import record_carry
+
+    row = {"name": "o/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    record_carry("b", "b", None, [row])
 
 
 def _check_b() -> None:
@@ -946,6 +985,7 @@ def test_clearing_one_bots_hold_does_not_erase_a_write_made_meanwhile(ledger, ot
     "write",
     [
         _hold_b,
+        _name_b,
         _check_b,
         _move_b,
         lambda: mate_held_rules.drop_held("a", ""),
