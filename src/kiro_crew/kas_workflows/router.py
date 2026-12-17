@@ -819,8 +819,8 @@ class KasWorkflowRouter:
             return
         # The chat turn's identity and checks, once, before the request can be
         # granted, auto-approved or held: every allow path starts here, a plan
-        # handoff's included (router_gate). ``judged`` is the chat's mode read once
-        # after its hooks: the hold, the grant and the approval all follow it.
+        # handoff's included (router_gate).
+        # ``judged``, the chat's mode read once after its hooks, decides the rest.
         refusal, gate_held, gate_event, soft_held, judged = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
@@ -920,9 +920,8 @@ class KasWorkflowRouter:
     ) -> bool:
         """Answer a screened step under its chat's approval mode, if that mode allows it.
 
-        *judged* is the mode the request's judgement read once after its hooks
-        (``router_gate._step_refusal``), never read again here. True when the
-        request was answered here; False leaves it for a person.
+        *judged* is the mode read once after its hooks (``router_gate._step_refusal``).
+        True when the request was answered here; False leaves it for a person.
         Every doubt -- an unknown chat, a reader that raises, no allow-once
         option, a command the name-grant check refuses, a log write that fails
         -- lands on False, so the cost of a wrong guess is one more prompt.
