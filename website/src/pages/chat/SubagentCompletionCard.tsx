@@ -190,7 +190,7 @@ export function CompletionCardFrame({
   // A run a gateway restart cut off mid-turn: a fragment of its output is on
   // disk, so it warns rather than alarming (failure) or reassuring (success).
   const interrupted = parsed.kind === 'single' && parsed.outcome === 'interrupted'
-  // A completed run that ended without a closing reply (#54514) is not a plain
+  // A completed run that ended without a closing reply is not a plain
   // success: it warns, as an interrupted run does. A wave counts such members
   // apart from the succeeded ones.
   const partialRun = parsed.kind === 'single' && parsed.outcome === 'ok' && parsed.partial === true

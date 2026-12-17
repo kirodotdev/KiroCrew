@@ -3851,7 +3851,7 @@ read as before. The tally sentence of the digest still counts them under
 (`system_notices.py`) anchor on it; the sentence after it says how many of the
 completed runs ended partial. The card draws a partial run with the warning glyph
 and chip, and a wave's partial members in a chip of their own
-(`SubagentCompletionCard.tsx`, issue #54514).
+(`SubagentCompletionCard.tsx`).
 
 ## Completion Injection
 

@@ -380,7 +380,7 @@ async def test_a_wave_line_names_the_served_model_after_display_redaction(
 
 @pytest.mark.asyncio
 async def test_a_partial_member_is_counted_apart_from_the_succeeded_ones(done: _Done) -> None:
-    """#54514: a member that ended PARTIAL is not counted as succeeded in the
+    """A member that ended PARTIAL is not counted as succeeded in the
     card facts, and the tally sentence the card regexes read keeps its shape."""
     from kiro_crew.dashboard.system_notices import _SUBAGENT_WAVE_RE
     from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_AFTER_WORK
@@ -425,7 +425,7 @@ async def test_a_wave_with_no_partial_member_reads_as_before(done: _Done) -> Non
 
 @pytest.mark.asyncio
 async def test_a_lone_partial_run_is_flagged_partial_on_its_card(done: _Done) -> None:
-    """#54514: a single run that ended PARTIAL is not drawn as a plain success."""
+    """A single run that ended PARTIAL is not drawn as a plain success."""
     slot = _busy_tab(done)
     info = make_info()
     info.partial = True

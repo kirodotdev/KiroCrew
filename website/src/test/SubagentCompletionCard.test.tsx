@@ -944,7 +944,7 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
   })
 })
 
-describe('runs that ended without a closing reply (#54514)', () => {
+describe('runs that ended without a closing reply', () => {
   const store = () => createTestStore({ chat: {} as unknown as ChatState })
   const PARTIAL_WAVE = [
     '[Subagent batch completion event]',
