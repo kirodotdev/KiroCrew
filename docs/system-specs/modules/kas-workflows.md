@@ -287,6 +287,8 @@ Every run has a visible parent, the chat it belongs to:
   the router reads that report leaves the turn a person's.
   Replayed boundaries decide nothing. The two records are in memory, bounded like
   the run routes, and leave with the chat's session.
+  A call whose `toolCallId` is over `asks.MAX_ID_CHARS` keeps no record, as a call
+  with no id does.
   A call whose first frame (`tool_call`) was read
   while no card's turn ran, and no observe turn for a card run's end was pending
   on its session (`router_gate._card_end_unread`), stays that turn's: its run is

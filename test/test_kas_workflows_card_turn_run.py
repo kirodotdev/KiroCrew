@@ -17,7 +17,7 @@ from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew.dashboard import card_send
 from kiro_crew.dashboard.chat_runner import _kas_card_turn_reader
-from kiro_crew.kas_workflows import mirror, policy, wire
+from kiro_crew.kas_workflows import asks, mirror, policy, wire
 from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 from kiro_crew.kas_workflows.router_base import DashboardHooks
 from kiro_crew.testing.wait import async_wait_until
@@ -288,6 +288,45 @@ async def test_a_card_turns_call_with_the_id_of_a_persons_ended_call_is_the_card
         await _step_asks(router, rt, sink)
 
     # Then: the card's run is stopped and its step refused
+    assert (_cancels(rt), _sent(rt)) == ([wire.METHOD_CANCEL], ["no"])
+
+
+@pytest.mark.parametrize(
+    "call_id", [None, "t" * (asks.MAX_ID_CHARS + 1)], ids=["no-id", "over-cap-id"]
+)
+async def test_a_call_whose_id_is_over_the_id_cap_is_read_as_a_call_with_no_id(call_id):
+    # Given: chat-1's run_workflow call begun in a person's turn, with no toolCallId
+    # or one longer than an id is kept
+    router = _router([])
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    begun = {
+        "sessionUpdate": "tool_call",
+        "status": "in_progress",
+        "rawInput": {"inputs": {}, "workflowPath": "/notes/count-notes.workflow.json"},
+    }
+    completed = {
+        **begun,
+        "sessionUpdate": "tool_call_update",
+        "status": "completed",
+        "rawOutput": {"status": "running", "workflowId": "w0"},
+    }
+    if call_id is not None:
+        begun["toolCallId"] = completed["toolCallId"] = call_id
+    sink.on_watched_notification("session/update", {"sessionId": "acp-parent", "update": begun})
+    kept = dict(router._person_calls)
+
+    # When: its completion naming w0 and w0's run_start are read in a card's turn
+    with card_send.card_turn("dashboard:chat-1"):
+        sink.on_watched_notification(
+            "session/update", {"sessionId": "acp-parent", "update": completed}
+        )
+        sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+        await _step_asks(router, rt, sink)
+
+    # Then: the call kept no record of its person's turn, so the card's turn that
+    # completed it owns w0: the run is stopped and its step refused
+    assert kept == {}
     assert (_cancels(rt), _sent(rt)) == ([wire.METHOD_CANCEL], ["no"])
 
 
