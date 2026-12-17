@@ -573,7 +573,7 @@ export function splitMarkdownBlocks(blocks: ContentBlock[]): ContentBlock[] {
 /**
  * Extend a structural snapshot with text that streamed in after it was
  * parsed, WITHOUT re-parsing. This is what keeps the per-character smooth
- * reveal (useSmoothStream advances the visible text every animation frame)
+ * reveal (useSmoothStream advances the visible text about 30 times a second)
  * flowing between the ~100ms structural parses: block BOUNDARIES may be up
  * to a throttle window stale, but the visible text is always current.
  *
@@ -630,8 +630,8 @@ function extendTail(snap: ParseSnap, rawText: string): ContentBlock[] {
  *
  * Smoothness: the throttle bounds STRUCTURAL parsing only. Every render
  * between ticks extends the snapshot's tail block with the newly revealed
- * text (extendTail above, O(delta)), so the per-frame character reveal from
- * useSmoothStream reaches the DOM every frame instead of being quantized to
+ * text (extendTail above, O(delta)), so the character reveal from
+ * useSmoothStream reaches the DOM on each of its re-renders instead of being quantized to
  * one visible jump per throttle window — which is what made streamed text
  * lurch in ~10Hz chunks and only animate smoothly during the post-stream
  * drain, after the completion sound.

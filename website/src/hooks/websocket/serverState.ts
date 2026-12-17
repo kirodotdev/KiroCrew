@@ -157,6 +157,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // pane and count read the payload's contexts with an infinite stale time. Prefix
   // match on purpose: the page, the settings summary and the editor share it.
   { queryKey: ['webhooks'] },
+  // A Bot's Channels group (`BotChannelsSection`): its entries live in config.json,
+  // and whether its chat trusts all tools follows the Bot's approval mode and the
+  // chat's own grant, both changed by config writes and turns.
+  { queryKey: ['bot-channels'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -382,6 +386,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // and cancel old reads before refetching observed cards.
   queryClient.resetQueries({ queryKey: ['dashboard-card'] })
   queryClient.invalidateQueries({ queryKey: ['command-center'] })
+  // A gateway restart starts the channel host, which ends a Bot channel's
+  // "restart needed" state; nothing announces that to an open Channels group.
+  queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an
@@ -760,10 +767,10 @@ export function handleSourceStatus(dispatch: AppDispatch, queryClient: QueryClie
 /** A finished turn re-asks the session's app-contributed control statuses.
  *  The agent most often changes what a chip reports during a turn, and the
  *  probes otherwise re-ask only when a control's popover closes (#10909).
- *  Only probes of THIS session match. The composer shows the active chat
- *  only, so the ACTIVE slot refetches its mounted probes now; a background
- *  slot's are just marked stale, to be re-asked when the user switches to it
- *  (the same split `refreshPullRequestsAfterTurn` below makes). */
+ *  Only probes of THIS session match. A slot on screen (the active chat, or
+ *  a Bot thread the Bots page shows) refetches its mounted probes now; a
+ *  background slot's are just marked stale, to be re-asked when the user
+ *  switches to it (the same split `refreshPullRequestsAfterTurn` below makes). */
 export function refreshSessionControlStatusesAfterTurn(queryClient: QueryClient, slot: string, isActive: boolean): void {
   const sessionKey = dashboardSessionKey(slot)
   if (!sessionKey) return

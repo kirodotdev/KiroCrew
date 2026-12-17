@@ -140,7 +140,8 @@ def test_connect_raises_without_extra(monkeypatch):
     monkeypatch.setattr(wac, "neonize_available", lambda: False)
     c = WhatsAppClient("/tmp/none.db")
     # Matches the DISTRIBUTION name: the message names neonize rather than the
-    # `kirocrew[whatsapp]` extra, which pip cannot resolve from any index.
+    # `kirocrew[whatsapp]` extra: Kiro Crew is not on PyPI, so pip can fetch a
+    # different project for it.
     with pytest.raises(RuntimeError, match="neonize"):
         asyncio.run(c.connect())
     assert "neonize" in MISSING_EXTRA_HINT

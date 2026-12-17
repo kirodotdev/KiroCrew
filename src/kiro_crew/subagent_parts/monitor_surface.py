@@ -225,7 +225,7 @@ def _note_tool_dispatch(
     if getattr(event, "sub_session_id", ""):
         info._tool_tracker.dispatch("", state)
     else:
-        info._tool_tracker.dispatch(getattr(event, "tool_call_id", "") or "", state)
+        info._tool_tracker.dispatch(call_id, state)
     SubagentManager._retire_subagent_oracle(info)
 
 
@@ -249,8 +249,6 @@ def _note_tool_update(info: SubagentInfo, event: Any) -> None:
 def _note_tool_result(info: SubagentInfo, event: Any) -> None:
     """Retire a call's attribution when its TERMINAL result arrives.
 
-    The gate lives here rather than at the call site so the invariant is
-    directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
     The gate lives here rather than at the call site so the invariant is
     directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
     non-terminal progress updates, and treating one of those as the end of

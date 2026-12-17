@@ -7415,6 +7415,18 @@
       "conductor_mode_ms_hide_hint": "\"{{t}}\" এই তালিকা থেকে লুকাও",
       "conductor_mode_ms_hidden": "লুকানো: {{n}}",
       "conductor_mode_ms_restore": "আবার দেখাও",
+      "conductor_mode_ms_sort_label": "মাইলস্টোন সাজান",
+      "conductor_mode_ms_sort_auto": "খোলা শুরু অনুযায়ী, শেষ হওয়া শেষ অনুযায়ী",
+      "conductor_mode_ms_sort_started_oldest": "শুরু হয়েছে (সবচেয়ে পুরোনো)",
+      "conductor_mode_ms_sort_started_newest": "শুরু হয়েছে (সবচেয়ে নতুন)",
+      "conductor_mode_ms_sort_updated_newest": "আপডেট হয়েছে (সবচেয়ে নতুন)",
+      "conductor_mode_ms_sort_updated_oldest": "আপডেট হয়েছে (সবচেয়ে পুরোনো)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "মাইলস্টোন খুঁজুন",
+      "conductor_mode_ms_search_placeholder": "মাইলস্টোন খুঁজুন…",
+      "conductor_mode_ms_search_none": "কোনো মাইলস্টোন মেলেনি।",
+      "conductor_mode_ms_search_count": "মাইলস্টোন · {{total}}টির মধ্যে {{shown}}টি দেখানো হচ্ছে",
       "conductor_mode_recap_wait": "{{names}} তোমার অপেক্ষায়",
       "conductor_mode_recap_wait_one": "{{names}} তোমার অপেক্ষায়",
       "conductor_mode_recap_stuck_one": "{{names}} আটকে আছে",
@@ -8324,6 +8336,7 @@
       "default_colour": "ডিফল্ট রং",
       "delete": "মুছে ফেলো",
       "delete_connector": "সংযোগকারী মুছে ফেলো",
+      "delete_stroke": "স্ট্রোক মুছুন",
       "dismiss": "খারিজ করো",
       "edge_white": "সাদা (ডিফল্ট)",
       "shadow": "ছায়া",
@@ -8433,6 +8446,7 @@
       "tool_diamond": "হীরক",
       "tool_ellipse": "উপবৃত্ত",
       "tool_hand": "হাত",
+      "tool_pen": "কলম",
       "tool_rect": "আয়তক্ষেত্র",
       "tool_section": "বিভাগ",
       "tool_select": "নির্বাচন",
@@ -10501,7 +10515,11 @@
         "chip_stopped_one": "{{count}}টি এজেন্ট থামানো হয়েছে",
         "chip_stopped_other": "{{count}}টি এজেন্ট থামানো হয়েছে",
         "state_some_failed": "কিছু ব্যর্থ",
-        "state_partial": "আংশিক পৌঁছেছে"
+        "state_partial": "আংশিক পৌঁছেছে",
+        "no_final_reply": "চূড়ান্ত উত্তর নেই",
+        "chip_no_final_reply_one": "{{count}}টি এজেন্ট চূড়ান্ত উত্তর ছাড়াই শেষ হয়েছে",
+        "chip_no_final_reply_other": "{{count}}টি এজেন্ট চূড়ান্ত উত্তর ছাড়াই শেষ হয়েছে",
+        "state_some_no_final_reply": "কিছু চূড়ান্ত উত্তর ছাড়াই শেষ হয়েছে"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "সংযোগ অস্থির — আবার চেষ্টা করা হচ্ছে…",
@@ -10622,13 +10640,6 @@
         "not_counted": "গণনার বাইরে: {{n}}",
         "untracked": "কিছু সার্ভার ট্র্যাক করা হয়নি",
         "list_label": "এই সেশনের MCP সার্ভার"
-      },
-      "turnClock": {
-        "running_for": "{{elapsed}} ধরে চলছে",
-        "notify_offer": "শেষ হলে আমাকে জানাও",
-        "notify_offer_hint": "তুমি এই উইন্ডো থেকে দূরে থাকার সময় কোনো চ্যাট শেষ হলে ডেস্কটপ বিজ্ঞপ্তি দেখায়।",
-        "dismiss_offer": "আর দেখাবেন না",
-        "load_failed": "চলার সময় লোড হয়নি। গেটওয়ের সাথে সংযোগ পরীক্ষা করো, তারপর আবার চেষ্টা করো।"
       },
       "taskProgressBar": {
         "all_tasks_complete": "সব টাস্ক সম্পূর্ণ",
@@ -10965,7 +10976,9 @@
         "events_count_other": "{{n}}টি ইভেন্ট"
       },
       "unreadMark": {
-        "unread": "অপঠিত"
+        "unread": "অপঠিত",
+        "mark_unread_from_here": "এখান থেকে অপঠিত হিসেবে চিহ্নিত করো",
+        "only_in_this_tab": "শুধু এই ট্যাবে"
       },
       "pins": {
         "pinned_messages": "পিন করা বার্তা",
@@ -11864,7 +11877,6 @@
       "tool_status_loaded": "এই সেশনে লোডেড",
       "type_to_filter": "ফিল্টার করতে টাইপ করুন…",
       "unknown_error": "অজানা ত্রুটি",
-      "upload_failed_check_file_type_and_size_max_50_mb": "আপলোড ব্যর্থ — ফাইলের ধরন ও আকার দেখে নাও (সর্বোচ্চ 50 MB)",
       "upload_failed_error": "আপলোড ব্যর্থ: {{error}}",
       "what_can_i_do_for_you": "আপনার জন্য কী করতে পারি?",
       "worktree_creation_returned_no_path": "worktree তৈরি করে কোনো পাথ ফেরত আসেনি",
@@ -11948,7 +11960,11 @@
       "fork_point_forked_into": "এখানে ফর্ক করা হয়েছে",
       "fork_point_continued_in": "পরের বার্তাগুলো এখানে ফর্ক করা হয়েছে",
       "fork_point_show_all": "সব দেখাও",
-      "fork_point_open": "{{name}} খোলো"
+      "fork_point_open": "{{name}} খোলো",
+      "external_prefill_body": "এই প্রম্পটটি একটি বাইরের লিঙ্ক থেকে আগে থেকে পূরণ করা হয়েছে। জমা দেওয়ার আগে নিশ্চিত করো যে তুমি এর বিষয়বস্তু দেখে নিয়েছ।",
+      "external_prefill_close": "বন্ধ করো",
+      "external_prefill_submit": "জমা দাও",
+      "external_prefill_title": "এই প্রম্পট দেখে নাও"
     },
     "chatSidebar": {
       "sessions_settings": "সেশন সেটিংস…",
@@ -13250,9 +13266,12 @@
         "bot_chat_app_tools_desc": "তোমার অনুমতি দেওয়া অ্যাপ Bot-এর চ্যাটে তাদের টুল যোগ করে, আর প্রতিটি কল Bot-এর অনুমোদন সেটিং মেনে চলে। থামাতে অ্যাপের পেজে Bot-এর টিক তুলে দাও।",
         "crew_reply_status": "উত্তরের নিচে কর্মীদের অবস্থা",
         "crew_reply_status_desc": "conductor-এর সর্বশেষ উত্তরের নিচে এক লাইনে দেখায় তার কর্মীরা কী করছে। কর্মী খুলতে এতে ক্লিক করো।",
-        "crew_api_data": "Crew API দিয়ে পেজ পড়ো",
-        "crew_api_data_desc": "আর্টিফ্যাক্টের ভার্সন তালিকা Crew API দিয়ে পড়া হয়। এটি আগের মতোই একই ভার্সন দেখায়। বন্ধ থাকলে প্রতিটি পেজ আজকের মতোই পড়ে।",
+        "crew_api_data": "Crew API দিয়ে আর্টিফ্যাক্ট",
+        "crew_api_data_desc": "যা কভার করে: আর্টিফ্যাক্ট তালিকা, একটি আর্টিফ্যাক্টের ভার্সন তালিকা আর তার মন্তব্য। কোনো পেজ লোড না হলে এটি বন্ধ করো।",
         "kas_subagents_permissions": "সাব-এজেন্ট অনুমোদন ছাড়া শুধু তা-ই চালায়, যা তার চ্যাট অনুমোদন ছাড়া চালায়। শেল আগে থেকে অনুমোদিত থাকলেও denyByDefault তালিকা প্রযোজ্য থাকে।",
+        "kas_background_jobs": "KAS ব্যাকগ্রাউন্ড জব",
+        "kas_background_jobs_desc": "তোমার নিজের KAS চ্যাটে লম্বা কমান্ড ব্যাকগ্রাউন্ডে চলে যায়, চ্যাট চলতে থাকে। শেষ হলে এজেন্ট ফল পড়ে উত্তর দেয়।",
+        "kas_background_jobs_cost": "প্রতিটি জব শেষ হলে একটি টার্ন শুরু হয়, যাতে ক্রেডিট খরচ হয়।",
         "chat_runtime_sharing_harness_desc": "চালু থাকলে এই হারনেসের নতুন চ্যাট একটি ব্যাকগ্রাউন্ড প্রোগ্রাম ভাগ করে। বন্ধ থাকলে প্রতিটি চ্যাট নিজের প্রোগ্রাম চালায়।",
         "conductor_worker_guidance": "conductor চ্যাটের জন্য ওয়ার্কার নির্দেশনা",
         "conductor_worker_guidance_desc": "conductor চ্যাট {{rulesGlobal}} বা ওয়ার্কস্পেসের {{rulesProject}} ফোল্ডারের conductor.md মেনে চলে, আর {{global}} বা ওয়ার্কস্পেসের {{project}} ফোল্ডারের নোট ওয়ার্কারকে দিতে পারে। conductor বিবরণ দেখে প্রতিটি কাজের জন্য একটি বেছে নেয়। ফাইল শুধু নোট যোগ করে, টুল বা অ্যাক্সেস নয়।",
@@ -20355,6 +20374,37 @@
       "unassigned": "দায়িত্ব দেওয়া হয়নি"
     },
     "membersPage": {
+      "bot_channels_trust_holds": "এই Bot-এর চ্যাট সব টুল বিশ্বাস করলে Slack মেসেজ এর কাছে পৌঁছাবে না। মেসেজ আসতে দিতে সেটিংস-এ {{trust}} বন্ধ করো।",
+      "bot_channels_open_settings": "সেটিংস খোলো",
+      "bot_channels_create_app": "{{channel}} অ্যাপ তৈরি করো",
+      "bot_channels_create_app_body": "এই Bot-এর জন্য এখনও {{channel}} অ্যাপ নেই? দরকারি সেটিংস আগে থেকে ভরা অবস্থায় একটি তৈরি করো, তোমার ওয়ার্কস্পেসে ইনস্টল করো, তারপর নিচে এর দুটি টোকেন কপি করো।",
+      "bot_channels_title": "চ্যানেল",
+      "bot_channels_slack": "Slack",
+      "bot_channels_connect": "{{channel}} যুক্ত করো",
+      "bot_channels_restart_caption": "{{productName}} আবার চালু হলে পরিবর্তন কার্যকর হয়।",
+      "bot_channels_status_connected": "যুক্ত",
+      "bot_channels_status_restart": "যুক্ত করতে {{productName}} আবার চালু করো",
+      "bot_channels_status_denied": "তোমার প্রতিষ্ঠানের চ্যানেল নীতিতে বন্ধ",
+      "bot_channels_status_hand": "config.json-এ সেট করা",
+      "bot_channels_load_error": "এই Bot-এর চ্যানেল লোড করা যায়নি।",
+      "bot_channels_dialog_add": "{{name}}-কে {{channel}}-এ যুক্ত করো",
+      "bot_channels_dialog_edit": "{{channel}} সংযোগ",
+      "bot_channels_bot_token": "Bot টোকেন",
+      "bot_channels_app_token": "অ্যাপ-স্তরের টোকেন",
+      "bot_channels_token_kept": "সংরক্ষিত। রাখতে খালি রাখো।",
+      "bot_channels_senders": "এটি কার কথা শোনে",
+      "bot_channels_senders_hint": "Slack সদস্য ID, কমা দিয়ে আলাদা। শুধু তোমার কথা শোনাতে শুধু নিজের ID দাও। Slack-এ সদস্য ID কপি করতে, প্রোফাইল ছবিতে ক্লিক করো, Profile খোলো, তিন-বিন্দুর More মেনুতে ক্লিক করে Copy member ID বেছে নাও।",
+      "bot_channels_save": "সংরক্ষণ করো",
+      "bot_channels_cancel": "বাতিল",
+      "bot_channels_remove": "সংযোগ সরাও",
+      "bot_channels_remove_title": "{{channel}} সংযোগ সরাবে?",
+      "bot_channels_remove_body": "{{productName}} রিস্টার্ট হলে {{name}} আর {{channel}} শুনবে না। এর সেভ করা টোকেন {{settings}} > {{secrets}}-এ থেকে যায়, সেখান থেকে মুছতে পারো।",
+      "bot_channels_save_error": "সংযোগ সংরক্ষণ করা যায়নি",
+      "bot_channels_err_local": "যে কম্পিউটারে {{productName}} চলছে সেখানে এটি সেট করো।",
+      "bot_channels_err_bot_token": "Bot টোকেন xoxb- দিয়ে শুরু হয়।",
+      "bot_channels_err_app_token": "অ্যাপ-স্তরের টোকেন xapp- দিয়ে শুরু হয়।",
+      "bot_channels_err_senders": "অন্তত একটি Slack সদস্য ID যোগ করো, যেমন U0123ABC।",
+      "bot_channels_err_generic": "কিছু ভুল হয়েছে। আবার চেষ্টা করো।",
       "drawer_delegated_working": "অর্পিত কাজ চলছে",
       "details": "বিস্তারিত",
       "edit_member": "Bot সম্পাদনা করো",
@@ -21698,6 +21748,9 @@
       "too_many_pixels": "{{name}} এর আকার {{width}} × {{height}} পিক্সেল, যা এখানে HEIC ছবি রূপান্তরের {{max}} মেগাপিক্সেল সীমার বেশি। একটি ছোট JPEG এক্সপোর্ট করো এবং তার বদলে সেটি সংযুক্ত করো।",
       "convert_failed": "এই ব্রাউজার {{name}} কে JPEG-এ রূপান্তর করতে পারেনি। পেজটি রিলোড করে আবার চেষ্টা করো, অথবা এটি JPEG হিসেবে এক্সপোর্ট করে তার বদলে সেই ফাইলটি সংযুক্ত করো।",
       "cannot_fit": "{{name}} কে JPEG হিসেবে {{max}} এর নিচে ছোট করা যায়নি। একটি ছোট JPEG এক্সপোর্ট করো এবং তার বদলে সেটি সংযুক্ত করো।"
+    },
+    "composerUpload": {
+      "unreadable": "{{name}}-এর একটি কপি এই ডিভাইসে সেভ করো, তারপর আবার সংযুক্ত করো। ব্রাউজার এটি পড়তে পারেনি। অন্য প্রোফাইল বা অ্যাপের ফাইল, বা এখনও ডাউনলোড না হওয়া ক্লাউড ফাইলের ক্ষেত্রে এমন হয়।"
     },
     "tz": {
       "local_zone_caption": "স্থানীয় · {{zone}}"

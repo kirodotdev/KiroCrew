@@ -1609,6 +1609,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
         _forget_at_shutdown,
         _held_back_by,
         _kept_on_console,
@@ -1624,6 +1626,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_log_queue_listener,
         _under_kiro_crew,
         drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401

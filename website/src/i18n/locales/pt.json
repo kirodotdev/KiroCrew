@@ -7540,6 +7540,18 @@
       "conductor_mode_ms_hide_hint": "Ocultar \"{{t}}\" desta lista",
       "conductor_mode_ms_hidden": "Ocultos: {{n}}",
       "conductor_mode_ms_restore": "Mostrar novamente",
+      "conductor_mode_ms_sort_label": "Ordenar marcos",
+      "conductor_mode_ms_sort_auto": "Abertos por início, concluídos por fim",
+      "conductor_mode_ms_sort_started_oldest": "Início (mais antigos)",
+      "conductor_mode_ms_sort_started_newest": "Início (mais recentes)",
+      "conductor_mode_ms_sort_updated_newest": "Atualização (mais recentes)",
+      "conductor_mode_ms_sort_updated_oldest": "Atualização (mais antigos)",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "Pesquisar marcos",
+      "conductor_mode_ms_search_placeholder": "Pesquisar marcos…",
+      "conductor_mode_ms_search_none": "Nenhum marco corresponde.",
+      "conductor_mode_ms_search_count": "Marcos · {{shown}} de {{total}} exibidos",
       "conductor_mode_recap_wait": "{{names}} aguardam você",
       "conductor_mode_recap_wait_one": "{{names}} aguarda você",
       "conductor_mode_recap_stuck_one": "{{names}} está travado",
@@ -8485,6 +8497,7 @@
       "default_colour": "Cor padrão",
       "delete": "Excluir",
       "delete_connector": "Excluir conector",
+      "delete_stroke": "Excluir traço",
       "dismiss": "Dispensar",
       "edge_white": "Branco (padrão)",
       "shadow": "Sombra",
@@ -8594,6 +8607,7 @@
       "tool_diamond": "Losango",
       "tool_ellipse": "Elipse",
       "tool_hand": "Mão",
+      "tool_pen": "Caneta",
       "tool_rect": "Retângulo",
       "tool_section": "Seção",
       "tool_select": "Selecionar",
@@ -10706,7 +10720,12 @@
         "chip_stopped_many": "{{count}} agentes interrompidos",
         "chip_stopped_other": "{{count}} agentes interrompidos",
         "state_some_failed": "Algumas falharam",
-        "state_partial": "Entregue em parte"
+        "state_partial": "Entregue em parte",
+        "no_final_reply": "Sem resposta final",
+        "chip_no_final_reply_one": "{{count}} agente terminou sem resposta final",
+        "chip_no_final_reply_many": "{{count}} agentes terminaram sem resposta final",
+        "chip_no_final_reply_other": "{{count}} agentes terminaram sem resposta final",
+        "state_some_no_final_reply": "Algumas terminaram sem resposta final"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "conexão instável — tentando novamente…",
@@ -10853,13 +10872,6 @@
         "not_counted": "Fora da contagem: {{n}}",
         "untracked": "Alguns servidores não são acompanhados",
         "list_label": "Servidores MCP desta sessão"
-      },
-      "turnClock": {
-        "running_for": "Em andamento há {{elapsed}}",
-        "notify_offer": "Avisar-me quando terminar",
-        "notify_offer_hint": "Mostra uma notificação na área de trabalho quando um chat termina enquanto você está fora desta janela.",
-        "dismiss_offer": "Não oferecer de novo",
-        "load_failed": "Não foi possível carregar o tempo de execução. Verifique a conexão com o gateway e tente novamente."
       },
       "taskProgressBar": {
         "all_tasks_complete": "Todas as tarefas concluídas",
@@ -11209,7 +11221,9 @@
         "events_count_other": "{{n}} eventos"
       },
       "unreadMark": {
-        "unread": "Não lida"
+        "unread": "Não lida",
+        "mark_unread_from_here": "Marcar como não lida a partir daqui",
+        "only_in_this_tab": "Só nesta aba"
       },
       "pins": {
         "pinned_messages": "Mensagens fixadas",
@@ -12126,7 +12140,6 @@
       "tool_status_loaded": "Carregada nesta sessão",
       "type_to_filter": "Digite para filtrar…",
       "unknown_error": "erro desconhecido",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Falha no envio — verifique o tipo e o tamanho do arquivo (máx. 50 MB)",
       "upload_failed_error": "Falha no envio: {{error}}",
       "what_can_i_do_for_you": "O que posso fazer por você?",
       "worktree_creation_returned_no_path": "A criação da worktree não retornou nenhum caminho",
@@ -12213,7 +12226,11 @@
       "fork_point_forked_into": "Bifurcado em",
       "fork_point_continued_in": "Mensagens posteriores bifurcadas em",
       "fork_point_show_all": "Mostrar tudo",
-      "fork_point_open": "Abrir {{name}}"
+      "fork_point_open": "Abrir {{name}}",
+      "external_prefill_body": "Este prompt foi preenchido a partir de um link externo. Confirme que você revisou o conteúdo antes de enviar.",
+      "external_prefill_close": "Fechar",
+      "external_prefill_submit": "Enviar",
+      "external_prefill_title": "Revise este prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Configurações da sessão…",
@@ -13582,9 +13599,12 @@
         "bot_chat_app_tools_desc": "Apps que você autoriza adicionam suas ferramentas ao chat de um Bot, e cada chamada segue a configuração de aprovação do Bot. Desmarque um Bot na página do app para pará-lo.",
         "crew_reply_status": "Status dos trabalhadores sob a resposta",
         "crew_reply_status_desc": "Uma linha sob a resposta mais recente de um conductor diz o que os trabalhadores estão fazendo. Clique para abrir Trabalhadores.",
-        "crew_api_data": "Ler as páginas pela Crew API",
-        "crew_api_data_desc": "A lista de versões de um artefato é lida pela Crew API. Ela mostra as mesmas versões de antes. Desligado: cada página lê como hoje.",
+        "crew_api_data": "Artefatos pela Crew API",
+        "crew_api_data_desc": "Inclui: a lista de artefatos, a lista de versões de um artefato e seus comentários. Desligue se uma dessas páginas não carregar.",
         "kas_subagents_permissions": "Um subagente executa sem aprovação só o que o chat dele executa sem aprovação. Uma lista denyByDefault continua valendo mesmo quando o shell está pré-aprovado.",
+        "kas_background_jobs": "Tarefas em segundo plano do KAS",
+        "kas_background_jobs_desc": "Nos seus próprios chats do KAS, um comando longo vai para segundo plano e o chat continua. Quando termina, o agente lê o resultado e responde.",
+        "kas_background_jobs_cost": "Cada tarefa que termina inicia um turno, que usa créditos.",
         "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu.",
         "conductor_worker_guidance": "Orientações para workers em chats de conductor",
         "conductor_worker_guidance_desc": "Um chat de conductor segue o conductor.md em {{rulesGlobal}} ou {{rulesProject}} do espaço de trabalho, e pode dar a um worker notas de {{global}} ou {{project}} do espaço de trabalho. O conductor escolhe um por tarefa pela descrição. Os arquivos só acrescentam notas, nunca ferramentas nem acessos.",
@@ -20828,6 +20848,37 @@
       "unassigned": "Sem responsável"
     },
     "membersPage": {
+      "bot_channels_trust_holds": "As mensagens do Slack não chegarão a este Bot enquanto o chat dele confiar em todas as ferramentas. Desative {{trust}} nas configurações para deixá-las passar.",
+      "bot_channels_open_settings": "Abrir configurações",
+      "bot_channels_create_app": "Criar o app do {{channel}}",
+      "bot_channels_create_app_body": "Este Bot ainda não tem um app do {{channel}}? Crie um com as configurações necessárias já preenchidas, instale-o no seu workspace e depois copie abaixo os dois tokens dele.",
+      "bot_channels_title": "Canais",
+      "bot_channels_slack": "Slack",
+      "bot_channels_connect": "Conectar {{channel}}",
+      "bot_channels_restart_caption": "As alterações entram em vigor quando o {{productName}} reinicia.",
+      "bot_channels_status_connected": "Conectado",
+      "bot_channels_status_restart": "Reinicie o {{productName}} para conectar",
+      "bot_channels_status_denied": "Desativado pela política de canais da sua organização",
+      "bot_channels_status_hand": "Configurado no config.json",
+      "bot_channels_load_error": "Não foi possível carregar os canais deste Bot.",
+      "bot_channels_dialog_add": "Conectar {{name}} ao {{channel}}",
+      "bot_channels_dialog_edit": "Conexão do {{channel}}",
+      "bot_channels_bot_token": "Token do Bot",
+      "bot_channels_app_token": "Token do app",
+      "bot_channels_token_kept": "Salvo. Deixe vazio para mantê-lo.",
+      "bot_channels_senders": "Quem ele ouve",
+      "bot_channels_senders_hint": "IDs de membro do Slack, separados por vírgulas. Coloque só o seu ID para que ele ouça só você. Para copiar um ID de membro no Slack, clique numa foto de perfil, abra Profile, clique no menu de três pontos More e escolha Copy member ID.",
+      "bot_channels_save": "Salvar",
+      "bot_channels_cancel": "Cancelar",
+      "bot_channels_remove": "Remover conexão",
+      "bot_channels_remove_title": "Remover a conexão do {{channel}}?",
+      "bot_channels_remove_body": "{{name}} deixa de ouvir {{channel}} depois que o {{productName}} reinicia. Os tokens salvos ficam em {{settings}} > {{secrets}}, onde você pode excluí-los.",
+      "bot_channels_save_error": "Não foi possível salvar a conexão",
+      "bot_channels_err_local": "Configure isso no computador que executa o {{productName}}.",
+      "bot_channels_err_bot_token": "O token do bot começa com xoxb-.",
+      "bot_channels_err_app_token": "O token do app começa com xapp-.",
+      "bot_channels_err_senders": "Adicione pelo menos um ID de membro do Slack, como U0123ABC.",
+      "bot_channels_err_generic": "Algo deu errado. Tente de novo.",
       "drawer_delegated_working": "Tarefas delegadas em execução",
       "details": "Detalhes",
       "edit_member": "Editar Bot",
@@ -22210,6 +22261,9 @@
       "too_many_pixels": "{{name}} tem {{width}} × {{height}} pixels, acima do limite de {{max}} megapixels para converter uma foto HEIC aqui. Exporte um JPEG menor e anexe esse arquivo no lugar.",
       "convert_failed": "Este navegador não conseguiu converter {{name}} para JPEG. Recarregue a página e tente de novo, ou exporte-a como JPEG e anexe esse arquivo no lugar.",
       "cannot_fit": "Não foi possível reduzir {{name}} para menos de {{max}} como JPEG. Exporte um JPEG menor e anexe esse arquivo no lugar."
+    },
+    "composerUpload": {
+      "unreadable": "Salve uma cópia de {{name}} neste dispositivo e anexe-a de novo. O navegador não conseguiu lê-lo, como acontece com um arquivo de outro perfil ou app, ou um arquivo na nuvem ainda não baixado."
     },
     "tz": {
       "local_zone_caption": "Hora local · {{zone}}"

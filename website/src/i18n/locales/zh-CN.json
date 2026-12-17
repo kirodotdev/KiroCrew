@@ -7290,6 +7290,18 @@
       "conductor_mode_ms_hide_hint": "从此列表中隐藏“{{t}}”",
       "conductor_mode_ms_hidden": "已隐藏：{{n}}",
       "conductor_mode_ms_restore": "重新显示",
+      "conductor_mode_ms_sort_label": "排序里程碑",
+      "conductor_mode_ms_sort_auto": "未完成按开始，已完成按结束",
+      "conductor_mode_ms_sort_started_oldest": "开始时间（最早）",
+      "conductor_mode_ms_sort_started_newest": "开始时间（最新）",
+      "conductor_mode_ms_sort_updated_newest": "更新时间（最新）",
+      "conductor_mode_ms_sort_updated_oldest": "更新时间（最早）",
+      "conductor_mode_ms_sort_name_asc": "A → Z",
+      "conductor_mode_ms_sort_name_desc": "Z → A",
+      "conductor_mode_ms_search_label": "搜索里程碑",
+      "conductor_mode_ms_search_placeholder": "搜索里程碑…",
+      "conductor_mode_ms_search_none": "没有匹配的里程碑。",
+      "conductor_mode_ms_search_count": "里程碑 · 显示 {{shown}}/{{total}}",
       "conductor_mode_recap_wait": "{{names}}在等你",
       "conductor_mode_recap_wait_one": "{{names}}在等你",
       "conductor_mode_recap_stuck_one": "{{names}}卡住了",
@@ -8163,6 +8175,7 @@
       "default_colour": "默认颜色",
       "delete": "删除",
       "delete_connector": "删除连接线",
+      "delete_stroke": "删除笔画",
       "dismiss": "忽略",
       "edge_white": "白色（默认）",
       "shadow": "阴影",
@@ -8272,6 +8285,7 @@
       "tool_diamond": "菱形",
       "tool_ellipse": "椭圆",
       "tool_hand": "抓手",
+      "tool_pen": "画笔",
       "tool_rect": "矩形",
       "tool_section": "分区",
       "tool_select": "选择",
@@ -10296,7 +10310,10 @@
         "chip_failed_other": "{{count}} 个代理失败",
         "chip_stopped_other": "{{count}} 个代理已停止",
         "state_some_failed": "部分失败",
-        "state_partial": "部分已送达"
+        "state_partial": "部分已送达",
+        "no_final_reply": "无最终回复",
+        "chip_no_final_reply_other": "{{count}} 个代理未给出最终回复",
+        "state_some_no_final_reply": "部分未给出最终回复"
       },
       "subagentProgressBar": {
         "backend_hiccup_retrying": "连接不稳定 — 正在重试…",
@@ -10391,13 +10408,6 @@
         "not_counted": "未计入：{{n}}",
         "untracked": "部分服务器未跟踪",
         "list_label": "本会话的 MCP 服务器"
-      },
-      "turnClock": {
-        "running_for": "已运行 {{elapsed}}",
-        "notify_offer": "完成时通知我",
-        "notify_offer_hint": "当你不在此窗口时，聊天一完成就显示桌面通知。",
-        "dismiss_offer": "不再提示",
-        "load_failed": "运行时长加载失败。请检查与网关的连接，然后重试。"
       },
       "taskProgressBar": {
         "all_tasks_complete": "所有任务已完成",
@@ -10721,7 +10731,9 @@
         "events_count_other": "{{n}} 个事件"
       },
       "unreadMark": {
-        "unread": "未读"
+        "unread": "未读",
+        "mark_unread_from_here": "从此处标记为未读",
+        "only_in_this_tab": "仅在此标签页中"
       },
       "pins": {
         "pinned_messages": "已置顶消息",
@@ -11602,7 +11614,6 @@
       "tool_status_loaded": "本会话已加载",
       "type_to_filter": "输入以筛选…",
       "unknown_error": "未知错误",
-      "upload_failed_check_file_type_and_size_max_50_mb": "上传失败 — 检查文件类型和大小（最大 50 MB）",
       "upload_failed_error": "上传失败：{{error}}",
       "what_can_i_do_for_you": "我能帮你做什么？",
       "worktree_creation_returned_no_path": "创建工作树未返回路径",
@@ -11683,7 +11694,11 @@
       "fork_point_forked_into": "已分叉到",
       "fork_point_continued_in": "后续消息已分叉到",
       "fork_point_show_all": "显示全部",
-      "fork_point_open": "打开 {{name}}"
+      "fork_point_open": "打开 {{name}}",
+      "external_prefill_body": "此提示词由外部链接预先填入。提交前，请确认你已检查其内容。",
+      "external_prefill_close": "关闭",
+      "external_prefill_submit": "提交",
+      "external_prefill_title": "请检查此提示词"
     },
     "chatSidebar": {
       "sessions_settings": "会话设置…",
@@ -12918,9 +12933,12 @@
         "bot_chat_app_tools_desc": "你允许的应用会把工具加进 Bot 聊天，每次调用都按该 Bot 的批准设置处理。要停用某个 Bot，在应用页面取消勾选它。",
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
-        "crew_api_data": "通过 Crew API 读取页面",
-        "crew_api_data_desc": "产物的版本列表改为通过 Crew API 读取，显示的版本和以前一样。关闭时，每个页面都照旧读取。",
+        "crew_api_data": "通过 Crew API 读取产物",
+        "crew_api_data_desc": "包括：产物列表、产物的版本列表和评论。页面加载失败时，请关闭此项。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
+        "kas_background_jobs": "KAS 后台任务",
+        "kas_background_jobs_desc": "在你自己的 KAS 对话中，耗时长的命令会转到后台，对话继续。命令结束后，代理会读取结果并回复。",
+        "kas_background_jobs_cost": "每个结束的任务都会开启一轮对话，会消耗额度。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
         "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}} 或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}} 或工作区 {{project}} 下文件里的说明交给 worker。conductor 按说明为每个任务挑一个。文件只添加说明，不给工具或权限。",
@@ -19882,6 +19900,37 @@
       "unassigned": "未指派"
     },
     "membersPage": {
+      "bot_channels_trust_holds": "这个 Bot 的聊天信任所有工具时，Slack 消息不会送到它这里。在设置里关掉 {{trust}}，消息才能进来。",
+      "bot_channels_open_settings": "打开设置",
+      "bot_channels_create_app": "创建 {{channel}} 应用",
+      "bot_channels_create_app_body": "这个 Bot 还没有 {{channel}} 应用？点按钮创建一个，所需设置已经填好。装到你的工作区后，把它的两个令牌复制到下面。",
+      "bot_channels_title": "频道",
+      "bot_channels_slack": "Slack",
+      "bot_channels_connect": "连接 {{channel}}",
+      "bot_channels_restart_caption": "更改在 {{productName}} 重启后生效。",
+      "bot_channels_status_connected": "已连接",
+      "bot_channels_status_restart": "重启 {{productName}} 以完成连接",
+      "bot_channels_status_denied": "已被你所在组织的频道策略关闭",
+      "bot_channels_status_hand": "在 config.json 中设置",
+      "bot_channels_load_error": "无法加载这个 Bot 的频道。",
+      "bot_channels_dialog_add": "将 {{name}} 连接到 {{channel}}",
+      "bot_channels_dialog_edit": "{{channel}} 连接",
+      "bot_channels_bot_token": "Bot 令牌",
+      "bot_channels_app_token": "应用级令牌",
+      "bot_channels_token_kept": "已保存。留空则保持不变。",
+      "bot_channels_senders": "它听谁的消息",
+      "bot_channels_senders_hint": "Slack 成员 ID，用逗号分隔。只填你自己的 ID，就只听你的。在 Slack 里复制成员 ID：点击头像，打开 Profile，点击三个点的 More 菜单，选择 Copy member ID。",
+      "bot_channels_save": "保存",
+      "bot_channels_cancel": "取消",
+      "bot_channels_remove": "移除连接",
+      "bot_channels_remove_title": "移除 {{channel}} 连接？",
+      "bot_channels_remove_body": "{{productName}} 重启后，{{name}} 不再接收 {{channel}} 的消息。保存的令牌会留在 {{settings}} > {{secrets}} 里，你可以在那里删除。",
+      "bot_channels_save_error": "无法保存连接",
+      "bot_channels_err_local": "请在运行 {{productName}} 的电脑上设置。",
+      "bot_channels_err_bot_token": "Bot 令牌以 xoxb- 开头。",
+      "bot_channels_err_app_token": "应用级令牌以 xapp- 开头。",
+      "bot_channels_err_senders": "至少添加一个 Slack 成员 ID，例如 U0123ABC。",
+      "bot_channels_err_generic": "出了点问题，请重试。",
       "drawer_delegated_working": "委派的任务正在运行",
       "details": "详情",
       "edit_member": "编辑 Bot",
@@ -21186,6 +21235,9 @@
       "too_many_pixels": "{{name}} 为 {{width}} × {{height}} 像素，超过了此处转换 HEIC 照片的 {{max}} 百万像素上限。请导出较小的 JPEG，然后改为附加该文件。",
       "convert_failed": "此浏览器无法将 {{name}} 转换为 JPEG。请重新加载页面后重试，或将其导出为 JPEG，然后改为附加该文件。",
       "cannot_fit": "无法将 {{name}} 作为 JPEG 压缩到 {{max}} 以下。请导出较小的 JPEG，然后改为附加该文件。"
+    },
+    "composerUpload": {
+      "unreadable": "请将 {{name}} 另存一份到此设备，然后重新附加。浏览器无法读取该文件，来自其他配置文件或应用的文件，或尚未下载的云端文件可能会这样。"
     },
     "tz": {
       "local_zone_caption": "本地 · {{zone}}"

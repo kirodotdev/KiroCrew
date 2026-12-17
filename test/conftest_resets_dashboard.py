@@ -202,17 +202,24 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
     install would call into an earlier test's dashboard state. ``runtime_death._listeners``
     holds the crash listener that install subscribes, so a death a later test announces
-    would schedule a reconnect for an earlier test's chats. Each module is only reset when
-    it is loaded, so the floor imports nothing.
+    would schedule a reconnect for an earlier test's chats. The background-task hooks
+    are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
+    undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
+    KAS and Claude adapters write), so no test inherits another's tasks or listeners.
+    Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
         ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
         ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
         ("kiro_crew.runtime_death", "_listeners"),
+        ("kiro_crew.dashboard.background_tasks", "_UNINSTALL"),
     ):
         module = sys.modules.get(name)
         if module is not None:
             _floor_monkeypatch.setattr(module, attr, [])
+    store = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
+    if store is not None:
+        _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
 
 
 _DASH = "kiro_crew.dashboard."
@@ -227,6 +234,9 @@ _CLEARED_IN_PLACE = {
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # The tool calls YOLO alone approved, which a timed grant's end stops, and the
+    # calls put to a card, which a YOLO switched on may answer.
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }

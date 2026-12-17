@@ -31,6 +31,8 @@ from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
 from kiro_crew.acp import client_claude_session as _client_claude_session
+from kiro_crew.acp import client_claude_session_reissue as _client_claude_session_reissue
+from kiro_crew.acp import client_claude_starting_mode as _client_claude_starting_mode
 from kiro_crew.acp import client_claude_turn as _client_claude_turn
 from kiro_crew.acp import client_new_conversation as _client_new_conversation
 from kiro_crew.acp import client_seed_ownership as _client_seed_ownership
@@ -459,16 +461,18 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _prepare_claude_side_read_denies = _client_claude_session._prepare_claude_side_read_denies
     _prepare_claude_held_asks = _client_claude_session._prepare_claude_held_asks
     _claude_session_meta = _client_claude_session._claude_session_meta
-    _claude_session_excludes_local = _client_claude_session._claude_session_excludes_local
-    _claude_set_mode = _client_claude_session._claude_set_mode
-    _claude_stop_session = _client_claude_session._claude_stop_session
+    _claude_session_excludes_local = _client_claude_starting_mode._claude_session_excludes_local
+    _claude_set_mode = _client_claude_starting_mode._claude_set_mode
+    _claude_stop_session = _client_claude_starting_mode._claude_stop_session
     _verify_claude_project_denies_unchanged = (
-        _client_claude_session._verify_claude_project_denies_unchanged
+        _client_claude_starting_mode._verify_claude_project_denies_unchanged
     )
-    _pin_claude_starting_mode = _client_claude_session._pin_claude_starting_mode
-    _reassert_adapter_resolved_model = _client_claude_session._reassert_adapter_resolved_model
+    _pin_claude_starting_mode = _client_claude_starting_mode._pin_claude_starting_mode
+    _reassert_adapter_resolved_model = (
+        _client_claude_session_reissue._reassert_adapter_resolved_model
+    )
     _claude_session_mcp_servers = _client_claude_session._claude_session_mcp_servers
-    _fork_session = _client_claude_session._fork_session
+    _fork_session = _client_claude_session_reissue._fork_session
 
     # Apply a requested ``auto`` and follow the session's mode reports:
     # ``kiro_crew.acp.client_claude_mode``.
@@ -488,11 +492,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _ends_background_only_turns = True
     _harness_session_mcp_servers = _client_claude_session._harness_session_mcp_servers
     _harness_session_meta = _client_claude_session._harness_session_meta
-    _retry_after_model_substitution = _client_claude_session._retry_after_model_substitution
-    _reissue_naming_model = _client_claude_session._reissue_naming_model
+    _retry_after_model_substitution = _client_claude_session_reissue._retry_after_model_substitution
+    _reissue_naming_model = _client_claude_session_reissue._reissue_naming_model
     _local_settings_exclusion = _client_claude_session._local_settings_exclusion
     _note_worker_builtin_tools = _client_claude_session._note_worker_builtin_tools
-    _ensure_served_default = _client_claude_session._ensure_served_default
+    _ensure_served_default = _client_claude_session_reissue._ensure_served_default
     _note_harness_adapter_version = _client_claude_session._note_harness_adapter_version
     _pin_starting_mode = _client_claude_session._pin_starting_mode
     _forget_confirmed_mode = _client_claude_mode_seams._forget_confirmed_mode

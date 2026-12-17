@@ -619,8 +619,8 @@ async def _local_checkout(
     The transfer ran ``clone --no-checkout`` so the working tree is empty; this
     materialises it and runs the Git LFS smudge and any filter driver, which
     resolve from the operator's config because this step keeps *clone_env* rather
-    than the isolated transfer env. The LFS endpoint pin keeps a smudge on
-    *git_url*'s own host. Returns ``(exit_code, loggable_output)``.
+    than the isolated transfer env. The LFS endpoint pin keeps the smudge's API
+    request on *git_url*'s host. Returns ``(exit_code, loggable_output)``.
     """
     checkout_cmd = [
         git_bin,

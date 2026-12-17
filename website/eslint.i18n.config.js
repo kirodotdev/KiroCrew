@@ -1575,6 +1575,18 @@ export default [
     },
   },
 
+  // SLACK APP MANIFEST ONLY: the scopes, events and settings Slack reads from the
+  // Bots page's "Create the Slack app" link, matched by value on Slack's side, so a
+  // translated one makes Slack refuse the manifest. Its lists are pinned against
+  // the Slack server by test/channel_slack/test_app_manifest_scopes.py. See the
+  // module's own header.
+  {
+    files: ['src/pages/members/slackChannelManifest.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
   // SEARCH-KEYWORD SYNONYMS ONLY: a manual overlay of extra query terms merged
   // into the Settings search corpus so a query like "dark mode" finds a setting
   // whose label does not contain those words. Every value is a term matched

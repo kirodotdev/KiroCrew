@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 #: refusal's PROSE is advisory and free to be reworded (RFC 9457 3.1.3); this is
 #: the contract ``spawn_run`` switches on, and here is the only place the literal
 #: appears: ``mcp_tools.spawn`` imports it, under the same single-definition rule
-#: as the reserved pair above, because a respelled literal is exactly the drift a
+#: as ``UNADVERTISED_AGENTS``, because a respelled literal is exactly the drift a
 #: code exists to remove.
 AGENT_NOT_FOUND_CODE = "agent_not_found"
 

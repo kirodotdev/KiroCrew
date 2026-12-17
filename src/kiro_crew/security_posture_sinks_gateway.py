@@ -1374,4 +1374,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the body is the remote's own read, not model output carrying a link; binary "
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
+    (
+        "Background-task rows",
+        "agent_sdk/background_tasks.py",
+        "A background job's description and notice, as the engine reported them, on "
+        "their way to the chat's `background_task_update` frames and its notice rows. "
+        "Each string becomes one printable line and passes the credential and "
+        "exfiltration-URL redactors before it is stored in the record.",
+    ),
 )

@@ -140,6 +140,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
+    # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
+    # a Bot's chat app connections, behind the channel_servers preview.
+    ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
+    ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when
@@ -249,11 +256,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): RouteAccess(
         "crew_api.grants.resume", PREVIEW
     ),
-    # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twin of
-    # GET /api/artifacts/{slug}/versions, same handler.
+    # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twins of
+    # GET /api/artifacts, GET /api/artifacts/{slug}/versions and
+    # GET /api/artifacts/{slug}/comments, same handlers.
     # Contract test: test_crew_api_owner_artifacts.py.
+    ("GET", "/v1/crew/owner/artifacts"): RouteAccess("crew_api.owner_artifacts.list", PREVIEW),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): RouteAccess(
         "crew_api.owner_artifacts.versions.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.owner_artifacts.comments.list", PREVIEW
     ),
     # Managed-environment lane (managed_env/routes.py): owner dashboard, 403 for a
     # teammate (teammate_access), 404 while the crew_client preview is off. The list
@@ -522,6 +534,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.
     ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
+    # The machine owner, and an app credential that holds responses:write
+    # (crew_api_scopes judges it); each caller deletes only its own files. Contract
+    # test: test_crew_api_files.py.
+    ("POST", "/v1/files"): RouteAccess("crew_api.files.create", PREVIEW),
+    ("DELETE", "/v1/files/{file_id}"): RouteAccess("crew_api.files.delete", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.cron_script_mcp import KeptMcpServers
+from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolError
 from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.loopback_http import loopback_urlopen
@@ -407,6 +407,8 @@ class ScriptContext:
             scanned = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
             result = self._kept_servers.call_tool(server, tool, scanned)
         except Exception as exc:
+            if isinstance(exc, McpToolError) and exc.returned:
+                _keep_returned(self._returned, server, exc.returned)
             self._audit_tool_call(server, tool, "error", str(exc))
             raise
         _keep_returned(self._returned, server, result)
@@ -588,6 +590,9 @@ _RETURNED_KEPT_CHARS = 1 << 20
 
 def _keep_returned(returned: dict[str, str], server: str, result: str) -> None:
     """Add *result*, which *server* just returned, to *returned*, keeping its latest text.
+
+    *result* is a call's result, or the text of an error the server sent
+    (:attr:`McpToolError.returned`), which a server can hand a confirm token in.
 
     The scan reads it back (:func:`_refusal_reason`), so a value that server returned can
     be sent back to it. A refusal says when the kept text is at its bound
