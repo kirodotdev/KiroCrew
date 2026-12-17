@@ -260,15 +260,19 @@ def parse_tasks(text: str) -> list[Task]:
 
     tasks: list[Task] = []
     for i, item in enumerate(data, 1):
-        # A null title is a step with no title, left out as when the key is absent.
-        if isinstance(item, dict) and item.get("title") is not None:
+        if isinstance(item, dict) and "title" in item:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
             valid_deps = dep_indices(deps, i)
-            title = str(item["title"])
-            # A null description reads as the title, as when the key is absent.
             raw_description = item.get("description")
+            if item["title"] is None:
+                # A null title is named from the description, else by position, so the
+                # step stays in the plan and the steps that depend on it keep it.
+                title = ("" if raw_description is None else str(raw_description)) or f"Step {i}"
+            else:
+                title = str(item["title"])
+            # A null description reads as the title, as when the key is absent.
             tasks.append(
                 Task(
                     index=i,

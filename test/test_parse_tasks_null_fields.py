@@ -2,8 +2,8 @@
 
 ``parse_tasks`` reads the decomposition reply, and a model that has nothing to add to a step
 often writes ``"description": null``. The step then carries the title as its description, the
-same as when the key is absent, and a step with a null title is left out, the same as one
-with no title.
+same as when the key is absent, and a step with a null title is named from its description,
+or by its position, so the steps that depend on it keep their prerequisite.
 """
 
 from __future__ import annotations
@@ -47,16 +47,38 @@ def test_a_null_description_does_not_put_none_in_the_workers_prompt(tmp_path: Pa
     assert "\n\nNone\n" not in prompt
 
 
-def test_a_null_title_leaves_the_step_out_and_keeps_the_others_numbered() -> None:
+def test_a_null_title_is_named_from_the_description_and_the_step_stays() -> None:
+    tasks = parse_tasks(
+        _reply(
+            {"title": "Prepare", "description": "set up"},
+            {"title": None, "description": "Generate inputs"},
+            {"title": "Use inputs", "description": "run", "depends_on": [2]},
+            {"title": None, "description": 7},
+        )
+    )
+    assert [(t.index, t.title) for t in tasks] == [
+        (1, "Prepare"),
+        (2, "Generate inputs"),
+        (3, "Use inputs"),
+        (4, "7"),
+    ]
+    assert 2 in tasks[2].depends_on
+
+
+def test_a_null_title_with_no_description_is_named_by_its_position() -> None:
     tasks = parse_tasks(
         _reply(
             {"title": "First", "description": "do first"},
-            {"title": None, "description": "orphan"},
-            {"title": "Third", "description": "do third", "depends_on": [1]},
+            {"title": None},
+            {"title": None, "description": None},
+            {"title": None, "description": ""},
         )
     )
-    assert [(t.index, t.title) for t in tasks] == [(1, "First"), (3, "Third")]
-    assert tasks[1].depends_on == [1]
+    assert [(t.index, t.title, t.description) for t in tasks[1:]] == [
+        (2, "Step 2", "Step 2"),
+        (3, "Step 3", "Step 3"),
+        (4, "Step 4", ""),
+    ]
 
 
 def test_a_given_description_and_a_number_are_kept_as_before() -> None:
