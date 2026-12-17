@@ -159,9 +159,14 @@ def shape_warnings(package: Mapping[str, Any]) -> list[str]:
 FOLD_SHADOW_WARNING: Final[str] = (
     "{field} is written with dashboard_write, so it changes only when you take a turn "
     "and goes stale between turns. If it shows {what}, bind "
-    '{{"fold": "{fold}", "path": "{path}"}} instead: that field updates by itself. '
-    "Outside data such as CI or tickets belongs in custom.latest.<type>, written by "
-    "a script cron bound to you."
+    '{{"fold": "{fold}", "path": "{path}"}} instead: that field updates by itself.'
+)
+
+#: The same for a hand-written field whose name says it holds outside data.
+OUTSIDE_DATA_WARNING: Final[str] = (
+    "{field} is written with dashboard_write, so it changes only when you take a turn. "
+    "If it shows {what}, add a refresh entry for it (dashboard_save's refresh) and bind "
+    "custom.latest.<type>: the script keeps it current with no turn."
 )
 
 #: A word in a field name -> (what it likely shows, fold, path) a fold already records.
@@ -185,19 +190,39 @@ _FOLD_WORDS: Final[dict[str, tuple[str, str, str]]] = {
     "approvals": ("approvals waiting", "approvals", "pending_requests"),
 }
 
+#: A word in a field name -> the outside data it likely shows, which no fold records.
+#: shortcut: the same name heuristic as :data:`_FOLD_WORDS`.
+_OUTSIDE_WORDS: Final[dict[str, str]] = {
+    "ci": "CI results",
+    "build": "build results",
+    "builds": "build results",
+    "checks": "CI checks",
+    "pipeline": "pipeline runs",
+    "pipelines": "pipeline runs",
+    "deploy": "deployments",
+    "deploys": "deployments",
+    "deployments": "deployments",
+    "tickets": "tickets",
+    "issues": "issues",
+    "incidents": "incidents",
+    "alarms": "alarms",
+}
+
 _FIELD_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 
 
-def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
-    """One line per hand-written field whose name matches a fact a fold records.
+def stale_prone_fields(package: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Each hand-written field whose name says a fold or a refresh script should feed it.
 
-    A page whose PR or work-item list is a ``dashboard_write`` field is current only
-    right after a turn; the same fact bound to its fold updates with no turn. The name
-    is split into words (``open_prs``, ``openPrs``) and the first word in
-    :data:`_FOLD_WORDS` names the fold.
+    One row per field, sorted by name: ``{"field", "what", "fix"}`` with ``fix`` either
+    ``"fold"`` (plus ``"fold"`` and ``"path"`` to bind) or ``"refresh"``. A page whose PR
+    list is a ``dashboard_write`` field is current only right after a turn; the same
+    fact bound to its fold, or fed by a refresh script, updates with no turn. The name is
+    split into words (``open_prs``, ``openPrs``) and the first word in either table wins,
+    the fold table first.
     """
     types = ((package.get("model") or {}).get("types")) or {}
-    out: list[str] = []
+    out: list[dict[str, str]] = []
     for name in sorted(types):
         spec = types[name]
         source = spec.get("source") if isinstance(spec, Mapping) else None
@@ -207,7 +232,24 @@ def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
         hit = next((_FOLD_WORDS[w] for w in words if w in _FOLD_WORDS), None)
         if hit is not None:
             what, fold, path = hit
-            out.append(FOLD_SHADOW_WARNING.format(field=name, what=what, fold=fold, path=path))
+            out.append(
+                {"field": str(name), "what": what, "fix": "fold", "fold": fold, "path": path}
+            )
+            continue
+        outside = next((_OUTSIDE_WORDS[w] for w in words if w in _OUTSIDE_WORDS), None)
+        if outside is not None:
+            out.append({"field": str(name), "what": outside, "fix": "refresh"})
+    return out
+
+
+def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
+    """The save reply's line for each of :func:`stale_prone_fields`."""
+    out: list[str] = []
+    for row in stale_prone_fields(package):
+        if row["fix"] == "fold":
+            out.append(FOLD_SHADOW_WARNING.format(**row))
+        else:
+            out.append(OUTSIDE_DATA_WARNING.format(field=row["field"], what=row["what"]))
     return out
 
 

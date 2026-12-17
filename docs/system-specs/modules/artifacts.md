@@ -1784,7 +1784,9 @@ A script-only field can subscribe without a text binding or hidden sink.
 It also names each hand-written field whose name holds a word a fold records
 (`dashboard_page_checks.fold_shadow_warnings`: `prs`, `workers`, `milestones`,
 `waiting`, ... in `_FOLD_WORDS`) and the fold and path to bind instead, since a
-hand-written field changes only in a turn; a name heuristic, so it only warns.
+hand-written field changes only in a turn, and each one whose name holds an
+outside-data word (`ci`, `builds`, `tickets`, ... in `_OUTSIDE_WORDS`) with a
+refresh entry as its fix; a name heuristic, so it only warns.
 
 `theme_warnings` uses CSS-text heuristics to locate possible unpaired colours,
 not to assert a measured contrast failure. The existing checks examine fixed

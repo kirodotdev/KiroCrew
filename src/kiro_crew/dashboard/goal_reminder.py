@@ -632,6 +632,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -646,6 +647,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *upgrade* is ``page_upgrade.note_for``'s note naming hand-written fields that go
+    stale between turns; it goes there too, as this wake's work.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -655,6 +658,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{upgrade} {HEARTBEAT_STALE_COUNTS}\n\n" if upgrade else "")
         + "When nothing above can move forward, call nothing_to_do at once, with no "
         "text before it.\n\n"
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
@@ -839,6 +843,7 @@ async def fire(state: Any, job: Any) -> str:
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
     if cadence == member_goals.CADENCE_DAILY:
@@ -873,6 +878,9 @@ async def fire(state: Any, job: Any) -> str:
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        from kiro_crew.dashboard import page_upgrade
+
+        upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
         # covers a stop that began during the reads above, as does the thread's.
@@ -891,6 +899,7 @@ async def fire(state: Any, job: Any) -> str:
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
         )
     else:
         prompt = reminder_prompt(
@@ -918,6 +927,11 @@ async def fire(state: Any, job: Any) -> str:
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
     )
+    if upgrade:
+        # Said once per page version: a wake that never started says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 
