@@ -9,6 +9,7 @@ import { readThroughRestart } from '../api/queryClient'
 import { ApiError } from '../api/apiError'
 import ApprovalCard from '../components/ApprovalCard'
 import ErrorNotice from '../components/ErrorNotice'
+import { CrewRoomPane, CrewRoomSections, useRoomCrews, type CrewRoomRef } from './channel/CrewRooms'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { useConfirm } from '../components/ConfirmDialog'
 import { Btn, Input, Badge, EmptyState, PageHeader } from '../components/ui'
@@ -71,7 +72,7 @@ export interface ApprovalMeta {
   name_grants_refused?: string
 }
 
-interface Channel {
+export interface Channel {
   id: string
   topic: string
   agents: ChannelAgent[]
@@ -278,8 +279,8 @@ export function MessageBubble({ msg, agents, onReply, onOpenThread, onApprove }:
         )}
         {/* Thread badge + reply */}
         <div className="flex items-center gap-2 mt-1">
-          {msg.replyCount > 0 && (
-            <Btn onClick={onOpenThread!} className="!p-0 !border-none !rounded-none text-[13px] text-accent hover:underline">
+          {msg.replyCount > 0 && onOpenThread && (
+            <Btn onClick={onOpenThread} className="!p-0 !border-none !rounded-none text-[13px] text-accent hover:underline">
               <MessageSquare className="lucide-inline" /> {i18nT('pages.channelPage.reply_2', { count: msg.replyCount })}
             </Btn>
           )}
@@ -591,7 +592,7 @@ function NewChannelDialog({ onClose, onCreate, onClosedError, presets }: {
 
 // ── @Mention Input (Step 4) ──
 
-function MentionInput({ agents, value, onChange, onSend }: {
+export function MentionInput({ agents, value, onChange, onSend }: {
   agents: ChannelAgent[]; value: string; onChange: (v: string) => void; onSend: () => void
 }) {
   const [show, setShow] = useState(false)
@@ -618,6 +619,8 @@ function MentionInput({ agents, value, onChange, onSend }: {
   }
 
   const active = agents.filter(a => a.state !== 'done' && a.state !== 'failed' && a.role.toLowerCase().includes(filter))
+  // A roster read can shrink the list under the highlight, so read it clamped.
+  const current = Math.min(sel, active.length - 1)
 
   return (
     <div className="relative flex-1 min-w-0">
@@ -625,7 +628,7 @@ function MentionInput({ agents, value, onChange, onSend }: {
         <div role="listbox" aria-label={i18nT('pages.channelPage.mention_suggestions')} className="absolute bottom-full left-0 mb-1 w-60 bg-bg-elevated border border-border rounded-lg shadow-lg z-10 py-1">
           {active.map((a, i) => (
             <Btn key={a.id} onClick={() => pick(a)}
-              className={`w-full text-left px-3 py-1.5 text-sm !border-none flex items-center gap-2 ${i === sel ? '!bg-accent !text-accent-fg' : 'hover:bg-bg-hover'}`}>
+              className={`w-full text-left px-3 py-1.5 text-sm !border-none flex items-center gap-2 ${i === current ? '!bg-accent !text-accent-fg' : 'hover:bg-bg-hover'}`}>
               <AgentBadge agent={a} index={i} /> <Badge variant={STATE_BADGE[a.state]?.variant || 'warn'}>{STATE_BADGE[a.state]?.label || a.state}</Badge>
             </Btn>
           ))}
@@ -639,9 +642,9 @@ function MentionInput({ agents, value, onChange, onSend }: {
         {...ime.bindComposition()}
         onKeyDown={e => {
           if (show && active.length > 0) {
-            if (e.key === 'ArrowDown') { e.preventDefault(); setSel(s => (s + 1) % active.length) }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); setSel(s => (s - 1 + active.length) % active.length) }
-            else if (e.key === 'Enter') { if (ime.claimEnter(e)) pick(active[sel]) }
+            if (e.key === 'ArrowDown') { e.preventDefault(); setSel((current + 1) % active.length) }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((current - 1 + active.length) % active.length) }
+            else if (e.key === 'Enter') { if (ime.claimEnter(e)) pick(active[current]) }
             else if (e.key === 'Escape') { ime.reset(); setShow(false) }
           } else if (e.key === 'Enter' && !e.shiftKey) { if (ime.claimEnter(e)) onSend() }
         }} />
@@ -709,7 +712,7 @@ function AddAgentForm({ onAdd, onCancel, onClosedError }: {
 
 // ── Sidebar ──
 
-function ChannelListItem({ ch, active, onClick }: { ch: Channel; active: boolean; onClick: () => void }) {
+export function ChannelListItem({ ch, active, onClick }: { ch: Channel; active: boolean; onClick: () => void }) {
   const working = ch.agents.filter(a => a.state === 'working' || a.state === 'tool_running').length
   return (
     <Btn onClick={onClick} className={`w-full text-left px-3 py-2.5 !rounded-lg !border-none ${active ? 'bg-accent/15 text-text-strong' : 'text-muted hover:bg-bg-hover hover:text-text'}`}>
@@ -722,6 +725,9 @@ function ChannelListItem({ ch, active, onClick }: { ch: Channel; active: boolean
   )
 }
 
+// A crew's rooms (`channel/CrewRooms.tsx`) are read through the same mapper.
+export { mapChannel }
+
 // ── Main Page ──
 
 const apiError = (err: unknown, fallback: string) => {
@@ -733,6 +739,17 @@ export default function ChannelPage() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [presets, setPresets] = useState<Preset[]>(FALLBACK_PRESETS)
   const [activeId, setActiveId] = useState<string | null>(null)
+  // A room on a connected crew, open in place of the local one (`CrewRooms`).
+  const [crewRoom, setCrewRoom] = useState<CrewRoomRef | null>(null)
+  // With the crews' rooms off (the preview, or an embedded pane), none is open.
+  const roomCrews = useRoomCrews()
+  const crewsShown = roomCrews.length > 0
+  // Open only while its crew still shows: the preview, or the switcher, can drop it.
+  const openCrewRoom = crewRoom && roomCrews.some(c => c.id === crewRoom.crewId) ? crewRoom : null
+  const crewRoomKey = openCrewRoom ? openCrewRoom.crewId + '/' + openCrewRoom.roomId : ''
+  // Keyed like `threadDrafts`, by the pane's key: a crew room's unsent text
+  // survives a room switch and never reaches another room.
+  const [crewDrafts, setCrewDrafts] = useState<Record<string, string>>({})
   // The channel actually ON SCREEN, which is not always `activeId`: when `activeId` names a
   // channel that is gone, the render falls back to `channels[0]`. Compared against the
   // RENDERED id because that is what decides whether a notice would be visible.
@@ -754,6 +771,11 @@ export default function ChannelPage() {
   // 390px the transcript column measured 86px and the message paragraph inside
   // it 2px -- a column that cannot hold one character per line.
   const { isMobile, showList, showDetail, openDetail, closeDetail } = useListDetailView()
+  // A crew room that stopped showing is closed, and a narrow layout goes back
+  // to the list: its pane held the only Back. Cleared, it cannot come back.
+  useEffect(() => {
+    if (crewRoom && !openCrewRoom) { setCrewRoom(null); closeDetail() }
+  }, [crewRoom, openCrewRoom, closeDetail])
   const [showAddAgent, setShowAddAgent] = useState(false)
   const [loading, setLoading] = useState(true)
   /** The last channel-list read was refused, so an empty list is unknown, not empty. */
@@ -1141,6 +1163,8 @@ export default function ChannelPage() {
       if (res.channel) {
         const ch = mapChannel(res.channel)
         setChannels(prev => prev.some(c => c.id === ch.id) ? prev : [ch, ...prev])
+        // An open crew room would otherwise keep the pane and hide the new room.
+        setCrewRoom(null)
         setActiveId(res.channel.id)
         openDetail()
       }
@@ -1193,15 +1217,19 @@ export default function ChannelPage() {
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {/* An empty list is only "no channels yet" when the read succeeded:
               under a load failure the onboarding copy would claim zero channels. */}
-          {channels.length === 0 && !listFailed && <EmptyState icon={<MessageSquare className="lucide-inline" />} title={i18nT('pages.channelPage.no_channels_yet')} />}
+          {channels.length === 0 && !listFailed && <EmptyState icon={<MessageSquare className="lucide-inline" />} title={i18nT(crewsShown ? 'pages.channelPage.no_channels_on_this_computer' : 'pages.channelPage.no_channels_yet')} />}
           {channels.map(ch => (
-            <ChannelListItem key={ch.id} ch={ch} active={ch.id === activeId} onClick={() => { setActiveId(ch.id); openDetail() }} />
+            <ChannelListItem key={ch.id} ch={ch} active={!openCrewRoom && ch.id === activeId} onClick={() => { setCrewRoom(null); setActiveId(ch.id); openDetail() }} />
           ))}
+          <CrewRoomSections open={openCrewRoom} onOpen={room => { setCrewRoom(room); openDetail() }} />
         </div>
       </div>
 
       {/* Channel content */}
-      {channel ? (
+      {openCrewRoom ? (
+        <CrewRoomPane key={crewRoomKey} room={openCrewRoom} shown={showDetail} isMobile={isMobile} onBack={closeDetail}
+          draft={crewDrafts[crewRoomKey] ?? ''} onDraft={update => setCrewDrafts(prev => ({ ...prev, [crewRoomKey]: update(prev[crewRoomKey] ?? '') }))} />
+      ) : channel ? (
         <div className={`flex-1 flex-col min-w-0 ${showDetail ? 'flex' : 'hidden'}`}>
           <div className="border-b border-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <div className="flex flex-1 items-center gap-1 min-w-0 basis-full sm:basis-auto">
@@ -1399,7 +1427,7 @@ export default function ChannelPage() {
         </div>
       ) : (
         <div className="flex-1 flex items-center justify-center">
-          {!listFailed && <EmptyState icon={<Users className="lucide-inline" />} title={i18nT('pages.channelPage.create_a_channel_to_get_started')} />}
+          {!listFailed && <EmptyState icon={<Users className="lucide-inline" />} title={i18nT(crewsShown ? 'pages.channelPage.open_a_channel_from_the_list_or_create_one' : 'pages.channelPage.create_a_channel_to_get_started')} />}
         </div>
       )}
     </div>

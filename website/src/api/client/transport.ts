@@ -95,6 +95,8 @@ export interface ClientTransport {
   jCrewPeerFolders: (r: Response) => ReturnType<Response['json']>
   /** The same two opt-outs for the sidebar's chat-slots poll (see client.ts). */
   jInstanceChatSlots: (r: Response) => ReturnType<Response['json']>
+  /** The same two opt-outs for the Channels page's crew room polls (see client.ts). */
+  jCrewPeerRooms: (r: Response) => ReturnType<Response['json']>
   /** The shared `X-Session-Key: dashboard:ui` header, for a raw `fetch` that must still carry it. */
   sessionKeyHeader: { 'X-Session-Key': string }
   /** The pre-body 403 `X-Auth-Required` hook, for a method that reads its own response. */

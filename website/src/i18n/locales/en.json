@@ -4343,7 +4343,13 @@
       "team_preset": "Team Preset",
       "this_will_reset_conversation_history_for_all_age": "This clears context for all agents and deletes the channel's messages. Configs are preserved.",
       "thread": "Thread",
-      "topic": "Topic"
+      "topic": "Topic",
+      "crew_rooms_unreachable": "Couldn't read this crew's channels",
+      "crew_rooms_empty": "No channels on this crew",
+      "crew_room_approval_hint": "Answer this on {{crew}}'s own tab.",
+      "crew_room_post_too_long": "Shorten this message to {{max}} characters to send it.",
+      "no_channels_on_this_computer": "No channels on this computer",
+      "open_a_channel_from_the_list_or_create_one": "Open a channel from the list or create one"
     },
     "chat": {
       "activityViewer": {

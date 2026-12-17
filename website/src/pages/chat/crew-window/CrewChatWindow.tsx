@@ -66,7 +66,7 @@ import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
 import { useStopPress } from '../../../chat-core/stop/useStopPress'
 import { sendEmbedStop } from '../../../app-sdk/embedStopTransport'
-import { apiErrorCode } from '../../../api/apiError'
+import { apiErrorCode, isCrewUnreachable } from '../../../api/apiError'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import FlyingQuote from '../../../components/FlyingQuote'
@@ -123,18 +123,6 @@ const readingRowKey = (m: ChatMessage): string => (explicitMessageKey(m) ? msgId
  *  approval that lands with a session's first row is still spoken. */
 const LOADED_EMPTY_TAIL: AnnouncementTail = { ts: 'crew-window:loaded-empty' }
 const NO_INSTANCES: never[] = []
-
-/** The proxy's codes for a request that never reached the crew's chat:
- *  the tunnel is down, has no credential, the crew did not answer, or it
- *  refused the tunnel's credential. */
-const UNREACHABLE_CODES = new Set(['proxy_peer_not_connected', 'proxy_no_credential', 'proxy_peer_unreachable', 'proxy_unauthorized', 'instances_manager_unavailable'])
-
-/** Whether an action failed because the crew could not be reached, not
- *  because the crew said no. */
-function isUnreachable(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false
-  try { return UNREACHABLE_CODES.has(String((JSON.parse(err.body) as { code?: unknown }).code)) } catch { return false }
-}
 
 /** Whether the hub redacted part of this text (its proxy marker). */
 function hasRedaction(text?: string): boolean {
@@ -438,7 +426,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const running = slotQ.data?.running ?? detailQ.data?.running ?? false
   // When the crew cannot be reached, its last-known running state is stale:
   // stop the animation so the transcript does not contradict the notice.
-  const displayRunning = running && !(action.error && isUnreachable(action.error))
+  const displayRunning = running && !(action.error && isCrewUnreachable(action.error))
   // Stop runs the chat pane's and the embed's press protocol: the first press
   // is the soft stop, held as an optimistic `soft_pending`, so a double-click
   // inside the arming window stays one press. The peer hard-kills on any
@@ -855,7 +843,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           {/* No hand-off: the composer below may hold an unsent draft. */}
           {/* An unreachable crew did not say no: its own words, no raw error,
               and a way to the crew's own dashboard (which reconnects it). */}
-          {action.error && isUnreachable(action.error) && (
+          {action.error && isCrewUnreachable(action.error) && (
             <ErrorNotice
               testId="crew-window-unreachable"
               message={i18nT('pages.chat.crewWindow.unreachable', { name })}
@@ -863,7 +851,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
             />
           )}
-          {action.error && !isUnreachable(action.error) && (
+          {action.error && !isCrewUnreachable(action.error) && (
             <ErrorNotice
               title={i18nT('pages.chat.crewWindow.action_failed', { name })}
               message={errMessage(action.error)}
