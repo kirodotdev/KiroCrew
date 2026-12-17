@@ -116,7 +116,50 @@ async def test_a_hold_past_its_bound_lets_the_resume_start_on_its_own_servers(
     with caplog.at_level(logging.WARNING, logger=live_manager.__name__):
         await finished(restart_resume.resume_after_restart(SimpleNamespace()), "the resume")
     assert started == [None]
-    assert "starts with its own MCP servers" in caplog.text
+    assert "no longer wait for it" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_two_waits_past_the_deadline_write_one_line(monkeypatch, caplog):
+    """Starts parked at the deadline together: one releases the hold and logs, once."""
+    live_manager.hold_starts_until_boot_apply()
+    monkeypatch.setattr(live_manager, "_BOOT_APPLY_DEADLINE", time.monotonic() + 0.2)
+    with caplog.at_level(logging.WARNING, logger=live_manager.__name__):
+        waits = asyncio.gather(
+            live_manager.wait_for_boot_apply("a"), live_manager.wait_for_boot_apply("b")
+        )
+        await until_parked(live_manager._BOOT_APPLY, count=2)
+        results = await await_until(waits, what="the two waits")
+    assert results == [False, False]
+    assert caplog.text.count("no longer wait for it") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_hold_records_the_held_resumes_and_starts_none(monkeypatch):
+    """The held chats are cut by the stop: recorded for the next start, not resumed here."""
+    started: list = []
+    _resume_records(monkeypatch, started)
+    written: list = []
+    monkeypatch.setattr(restart_resume, "cut_slots", lambda state: ([], None))
+    monkeypatch.setattr(restart_resume, "removed_install_slots", lambda state, skip: [])
+    monkeypatch.setattr(restart_resume, "write_last_stop", written.append)
+    state = SimpleNamespace(_slots={})
+    import kiro_crew
+
+    stopping = asyncio.Event()
+    monkeypatch.setattr(kiro_crew, "shutdown_event", stopping)
+    live_manager.hold_starts_until_boot_apply()
+    resume = asyncio.create_task(restart_resume.resume_after_restart(state))
+    await until_parked(live_manager._BOOT_APPLY)
+
+    # The stop records what it cuts, then its exit releases the hold.
+    await restart_resume.record_running_slots(state, stop=True)
+    stopping.set()
+    live_manager.release_boot_apply_hold()
+    await await_until(resume, what="the resume")
+
+    assert written == [["chat-a"]]
+    assert started == []
 
 
 @pytest.mark.asyncio

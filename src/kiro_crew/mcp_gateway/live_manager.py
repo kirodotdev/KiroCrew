@@ -76,9 +76,9 @@ def boot_apply_pending() -> bool:
 async def wait_for_boot_apply(what: str) -> bool:
     """Wait for the boot's first MCP apply, at most until the hold's deadline.
 
-    True when it landed (or no hold was taken), False for the wait that hit the
-    deadline: *what* (a chat key or a label, for the log) then starts as before,
-    with its own servers. That wait releases the hold, so later ones return True.
+    True when it landed (or no hold was taken), False when the deadline passed
+    first. The first wait to pass it releases the hold and writes the one log
+    line, naming *what* (a chat key or a label) as the start that found it.
     """
     event = _BOOT_APPLY
     if event is None or event.is_set():
@@ -88,11 +88,12 @@ async def wait_for_boot_apply(what: str) -> bool:
             await event.wait()
         return True
     except TimeoutError:
-        # Later starts go at once, and this line is written once.
+        if event.is_set():
+            return False  # another wait passed the deadline first and released the hold
         event.set()
         logger.warning(
             "mcp-gateway: the boot's MCP apply did not land within %.0f s of the boot; "
-            "%s starts with its own MCP servers",
+            "background chat starts no longer wait for it (first to pass the deadline: %s)",
             BOOT_APPLY_WAIT_SECS,
             what,
         )

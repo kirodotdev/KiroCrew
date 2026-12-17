@@ -264,6 +264,9 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         slots = list(getattr(state, "_slots", {}).items())
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
+        # Chats this boot took from the records and has not handed to a resume run
+        # yet (held for the boot's MCP apply, or refused by a run already going).
+        names += [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
         write = write_last_stop if stop else write_intent
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
@@ -483,13 +486,6 @@ async def resume_after_restart(state: DashboardState) -> None:
     logs them instead (:func:`log_last_stop`).
     """
     try:
-        from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
-
-        # A chat that starts before the boot's MCP apply lands runs its own copy of
-        # every routed server until it is reset, so the resume waits for it (bounded,
-        # then they start anyway). Before the records are taken: a stop during the
-        # wait leaves them for the next start.
-        await wait_for_boot_apply("the resume after restart")
         ordered = await asyncio.to_thread(take_intent_ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
         if not cut_by_update:
@@ -501,7 +497,19 @@ async def resume_after_restart(state: DashboardState) -> None:
         names = frozenset(ordered)
         if not names:
             return
+        from kiro_crew import shutdown_event
         from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
+        from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
+
+        # A chat that starts before the boot's MCP apply lands runs its own copy of
+        # every routed server until it is reset, so the resume waits for it (bounded,
+        # then they start anyway). The records are taken already: while it waits, a
+        # restart or stop records these chats as cut (``record_running_slots``), and
+        # one that began during the wait leaves them to the next start.
+        state._boot_resume_held = list(ordered)
+        await wait_for_boot_apply("the resume after restart")
+        if shutdown_event.is_set():
+            return
 
         # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
         # leaves a listed conductor's worker to its conductor, but nothing wakes a
@@ -519,6 +527,9 @@ async def resume_after_restart(state: DashboardState) -> None:
             modes=RESTART_RESUME_MODES,
             user_origin=False,
         )
+        if status < 300:
+            # The run holds them from here (``chat_resume_all.waiting_names``).
+            state._boot_resume_held = []
         logger.info(
             "Resume after restart: %d chat(s) recorded, %s started (status %d)",
             len(names),
