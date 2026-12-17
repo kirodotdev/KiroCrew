@@ -3401,6 +3401,13 @@ specified compatibility change.
   App tokens remain denied. Two owner-only POST routes are the writes on this
   surface: `repair-specs` rewrites Kiro Crew's own agent specs and returns `200`,
   and `update-cli` runs the CLI's in-place self-update (`kiro-cli update`).
+  Where nothing runs kiro-cli (KAS on Crew's own engine,
+  `crewmate_harness.kiro_cli_outside_installation`; [acp-client.md](acp-client.md)
+  § KAS bundle route) an established install (first-run setup complete) treats
+  an installed kiro-cli as absent: the probe spawns nothing and answers what a
+  host without kiro-cli answers. First run keeps the probe, because the harness
+  chooser offers Kiro CLI. `update-cli` refuses with
+  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it.
   **Probing is boot-and-explicit-action only.** The readiness probe
   (`--version`, `whoami`, `acp --help`, plus one `agent validate` per spec when
   signed in or the local KAS spec-loading check when signed out) runs ONCE per gateway, in `warm_up()` shortly after start,
