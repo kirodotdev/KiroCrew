@@ -326,7 +326,11 @@ def _trust_root_entries(home: Path) -> list[tuple[Path, bool]]:
             return ""
         if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
             return ""
-        return "file" if stat.S_ISREG(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else ""
+        if stat.S_ISREG(st.st_mode):
+            return "file"
+        if stat.S_ISDIR(st.st_mode):
+            return "dir"
+        return ""
 
     entries: list[tuple[Path, bool]] = []
     for name in _CREW_READONLY_LEAVES:
