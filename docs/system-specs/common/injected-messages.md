@@ -483,6 +483,17 @@ row carries the cause. A run stopped for the request's own chat (the person's St
 Computer Use turned off) records no cause, as the rejections a Stop sends do. See
 [computer-use](../modules/computer-use.md) (*The desktop agent (macOS)*, Approvals).
 
+**A card in a Bot's background-job wake turn takes the same path**, with the cause
+`bot_wake_no_asker` (`deny_notice.DENY_CAUSE_BOT_WAKE_NO_ASKER`): a turn KAS starts
+for a background job in a Bot's chat (its end or a check-in) was typed by nobody, so
+nobody may approve its cards, nor those of a typed turn whose stream reads such a turn
+(`dashboard/background_tasks.wake_asks_nobody`). The agent is told nobody judged or
+refused the call, not to reissue it in that turn, to report what it knows of the job
+and name the step that needs an approval, and that a new message runs it. The chat's row
+(`background_tasks.WAKE_DECLINE_NOTICE`) carries the cause in
+`meta.host_decline_cause`. See [acp-client](../modules/acp-client.md) (*KAS background
+jobs*).
+
 **The headless funnel steers the same notice.** `llm_helpers._resolve_permission`
 answers permissions for every surface without a dashboard slot — cron, Slack and
 channel turns driven through `stream_and_collect`, workflows, heartbeat, Meetings
