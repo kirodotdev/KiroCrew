@@ -17765,7 +17765,8 @@
         "grant_asked": "macOS le demande maintenant.",
         "grant_already_granted": "Déjà autorisé.",
         "grant_already_asked": "Déjà demandé. Active-le dans Réglages Système.",
-        "grant_not_owner": "{{productName}} a été lancé en dehors de l’app de bureau. Clique sur « Ouvrir Réglages Système ».",
+        "grant_not_owner": "Clique sur « Ouvrir Réglages Système », puis active l’app qui a lancé {{productName}}.",
+        "grant_not_owner_named": "Clique sur « Ouvrir Réglages Système », puis active {{app}}.",
         "grant_no_click": "Clique à nouveau sur « {{button}} ».",
         "grant_unsupported": "L’app de bureau ne peut pas demander à macOS. Clique sur « Ouvrir Réglages Système ».",
         "set_up_action": "Configurer Computer Use",
@@ -23623,8 +23624,6 @@
       "mic_click_again": "Clique encore sur Autoriser",
       "mic_unavailable": "Indisponible sur ce Mac",
       "mic_denied": "Active le micro dans Réglages Système",
-      "step_accessibility": "Laisser macOS donner à {{productName}} le contrôle des apps",
-      "check_failed": "Impossible de lancer la vérification",
       "step_computer_use": "Laisser {{productName}} cliquer et taper dans tes apps",
       "step_computer_use_hint": "Arrête-le quand tu veux, ou clique ou tape dans l’app qu’il utilise pour le mettre en pause",
       "step_shortcut": "Raccourci",
@@ -23634,6 +23633,23 @@
       "speak_replies": "Lire les réponses à voix haute",
       "save_failed": "Enregistrement impossible. Réessaie.",
       "state_failed": "Impossible de charger les interrupteurs ci-dessous"
+    },
+    "permissions": {
+      "title": "Autorisations",
+      "accessibility": "Accessibilité",
+      "screen_recording": "Enregistrement de l’écran",
+      "restart_app": "Redémarrer {{productName}}",
+      "restart_failed": "Impossible de redémarrer {{productName}}. Quitte-le et rouvre-le.",
+      "read_failed": "Impossible de vérifier les autorisations",
+      "accessibility_hint": "Permet à {{productName}} de cliquer et de taper pour toi.",
+      "screen_recording_hint": "Permet à {{productName}} de voir ton écran."
+    },
+    "guide": {
+      "heading_accessibility": "Activer l’accessibilité",
+      "heading_screen_recording": "Activer l’enregistrement de l’écran",
+      "drag_accessibility": "Glisse {{productName}} dans la liste ci-dessus",
+      "drag_screen_recording": "Glisse {{productName}} dans la liste ci-dessus",
+      "tile_failed": "Impossible de charger l’icône à faire glisser"
     }
   }
 }

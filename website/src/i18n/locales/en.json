@@ -8375,7 +8375,8 @@
         "grant_asked": "macOS is asking now.",
         "grant_already_granted": "Already allowed.",
         "grant_already_asked": "Already asked. Turn it on in System Settings.",
-        "grant_not_owner": "{{productName}} was started outside the desktop app. Click Open System Settings.",
+        "grant_not_owner": "Click Open System Settings, then turn it on for the app that started {{productName}}.",
+        "grant_not_owner_named": "Click Open System Settings, then turn it on for {{app}}.",
         "grant_no_click": "Click {{button}} again.",
         "grant_unsupported": "The desktop app cannot ask macOS. Click Open System Settings.",
         "set_up_action": "Set up Computer Use",
@@ -10358,8 +10359,6 @@
       "mic_click_again": "Click Allow again",
       "mic_unavailable": "Not available on this Mac",
       "mic_denied": "Turn on the microphone in System Settings",
-      "step_accessibility": "Let macOS give {{productName}} control of apps",
-      "check_failed": "Could not run the check",
       "step_computer_use": "Let {{productName}} click and type in your apps",
       "step_computer_use_hint": "Stop it anytime, or click or type in the app it uses to pause it",
       "step_shortcut": "Shortcut",
@@ -10369,6 +10368,23 @@
       "speak_replies": "Speak replies",
       "save_failed": "Could not save. Try again.",
       "state_failed": "Could not load the switches below"
+    },
+    "permissions": {
+      "title": "Permissions",
+      "accessibility": "Accessibility",
+      "screen_recording": "Screen Recording",
+      "restart_app": "Restart {{productName}}",
+      "restart_failed": "Could not restart {{productName}}. Quit it and open it again.",
+      "read_failed": "Could not check permissions",
+      "accessibility_hint": "Lets {{productName}} click and type for you.",
+      "screen_recording_hint": "Lets {{productName}} see your screen."
+    },
+    "guide": {
+      "heading_accessibility": "Turn on Accessibility",
+      "heading_screen_recording": "Turn on Screen Recording",
+      "drag_accessibility": "Drag {{productName}} into the list above",
+      "drag_screen_recording": "Drag {{productName}} into the list above",
+      "tile_failed": "Could not load the icon to drag"
     }
   }
 }

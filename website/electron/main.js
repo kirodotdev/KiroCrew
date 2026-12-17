@@ -124,8 +124,9 @@ const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
-const { registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
+const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
 const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
 const { parseRecordedHotkey } = require("./global-hotkey");
 const { shellShortcutReservations } = require("./shell-shortcut-reservations");
 const { createDownloadExpectations } = require("./download-expectations");
@@ -349,6 +350,8 @@ let desktopMetricsRecorder = null;
 let windows = null;
 // The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
 let desktopAgent = null;
+// The guide an Allow shows under System Settings (runtime/permission-guide/).
+let permissionGuide = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
 // The window a start-time update apply shows while its command runs.
@@ -970,8 +973,25 @@ app.whenReady().then(async () => {
   });
   // Behind the same gate, and before the first dashboard window so its first
   // click is seen; see computer-use-grant.js. One real-input watch serves both
-  // asks that need a setup click.
+  // asks that need a setup click. This app's own grant readings serve the
+  // grant channels and the permission guide, which shows after an Allow.
   const realInput = watchRealInput({ app });
+  const grantReadings = createGrantReadings({ systemPreferences: electron.systemPreferences, platform: process.platform });
+  permissionGuide = initPermissionGuide({
+    electron,
+    app,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    readState: () => grantReadings.state(),
+    // The guide's "Ask the agent" lands in the main window's chat, as a deep link does.
+    mainContents: () => mainDashboardContents(),
+    showMainWindow: () => windows?.showMainWindow({ focus: true }),
+    log: glog,
+  });
   registerComputerUseGrant({
     ipcMain: electron.ipcMain,
     app,
@@ -979,7 +999,11 @@ app.whenReady().then(async () => {
     getGatewayOwnership: () => gateway.getGatewayOwnership(),
     ownsLocalListener: () => gateway.ownsLocalListener(),
     systemPreferences: electron.systemPreferences,
+    desktopCapturer: electron.desktopCapturer,
     platform: process.platform,
+    readings: grantReadings,
+    openPane: (url) => openExternalSafely(shell.openExternal, url, glog),
+    showGuide: (grant, asker) => permissionGuide.show(grant, asker),
     log: glog,
     inputWatch: realInput,
   });
@@ -1241,6 +1265,7 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
   desktopAgent?.dispose();
+  permissionGuide?.dispose();
 });
 
 app.on("window-all-closed", () => {
