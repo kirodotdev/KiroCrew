@@ -19,8 +19,9 @@ superseded-by: []
   [rfc-cron-host-sign-in-option.md](rfc-cron-host-sign-in-option.md): whether a
   job needs the host sign-in differs per job, so one switch for all jobs is the
   wrong shape, and the agent that creates a job knows what the job calls. This
-  document supersedes that one; nothing of it shipped. Claims about today's code
-  were checked at `bb11d2839a` (main).
+  document supersedes that one; nothing of it shipped. The decision is recorded
+  in [#54407](https://github.com/kirodotdev/KiroCrew/issues/54407#issuecomment-7818106187). Claims about today's code were checked at `bb11d2839a`
+  (main).
 - Author: buluoray
 - Issue: #54407
 
@@ -52,7 +53,8 @@ One field per job, `CronJob.wait_for_host_sign_in`, boolean, default `true`.
   `cron_update`. The tool description tells the agent to set it false when the
   job calls no tool that needs the sign-in. Omitted, the job waits.
 - **Where it is offered.** Only on an edition with a host sign-in:
-  `preflight.has_host_sign_in()` is true when `credential_freshness()` gives
+  a new helper, `preflight.has_host_sign_in()`, is true when
+  `credential_freshness()` gives
   any reading (the public default gives `None`). The public edition's tools,
   rows and forms never show it. No new seam.
 - **A person can change it** on the job's form, and on the row of a job whose
