@@ -84,19 +84,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261216T124910094-3379955/kiro.log",
+                "filePath": "~/.kiro/logs/20261217T062200135-2586322/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261216T124910094-3379955/mcp.log",
+                "filePath": "~/.kiro/logs/20261217T062200135-2586322/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261216T124910094-3379955/powers.log",
+                "filePath": "~/.kiro/logs/20261217T062200135-2586322/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261216T124910094-3379955"
+            "logDir": "~/.kiro/logs/20261217T062200135-2586322"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -141,6 +141,12 @@
     "frame": "response",
     "id": 1,
     "protocol_version": 1
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -261,6 +267,28 @@
             "description": "Behavioral, narrative code review of a local or PR diff. Writes a review document and a verdict.",
             "name": "semantic_reviewer",
             "value": "semantic_reviewer"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model",
+        "currentValue": "auto",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "_meta": {
+              "kiro": {
+                "hasEffort": false,
+                "rateMultiplier": 1,
+                "rateUnit": "Credit",
+                "thinkingToggleable": false
+              }
+            },
+            "description": "Models chosen by task for optimal usage and consistent quality",
+            "name": "Auto",
+            "value": "auto"
           }
         ],
         "type": "select"
@@ -403,12 +431,6 @@
       ]
     },
     "session_id": "kas-bundle-session-1"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "config_option_update"
   },
   {
     "frame": "response",
