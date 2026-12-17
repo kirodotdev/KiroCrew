@@ -67,10 +67,36 @@ export type RootRowKind =
  * collection behave unlike every other corpus the surface holds, and cost it two
  * mechanisms (an idle demotion and a group cap) to keep tens of the user's own
  * folders from filling a page they had not typed into.
+ *
+ * `customize` holds the Customize page's tabs (Workflows, Skills, Hooks, ...). No
+ * rail row names them, so a reader who types "workflow" has no other way from here
+ * to the editor they are looking for. They are rows for a QUERY only (see
+ * {@link QUERY_ONLY_GROUPS}).
  */
-export const ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'settings'] as const
+export const ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'customize', 'settings'] as const
 
 export type RootGroup = (typeof ROOT_GROUPS)[number]
+
+/**
+ * Groups whose rows answer a typed query and are left off the idle page.
+ *
+ * `customize`: on the idle page eight tab rows would push the commands and settings
+ * down for a reader who asked for none of them, and the rail's Customize row reaches
+ * the tabs in one click.
+ */
+export const QUERY_ONLY_GROUPS: ReadonlySet<RootGroup> = new Set<RootGroup>(['customize'])
+
+/**
+ * Groups the per-group cap does not count, for the reason builtin `commands` rows are
+ * exempt (see {@link RootRow.contributed}): their rows are the product's own fixed
+ * list, which grows only by a change in this repository.
+ *
+ * `customize`: every tab shares the page's name as a keyword, so typing "customize"
+ * ties all eight, the alphabet breaks the tie, and a cap of six dropped Steering
+ * files and Workflows — the tab this group exists to surface — with nothing on
+ * screen to say so.
+ */
+export const UNCAPPED_GROUPS: ReadonlySet<RootGroup> = new Set<RootGroup>(['customize'])
 
 /**
  * Live state a row can carry in place of a static label.
@@ -355,7 +381,8 @@ function ownFieldMatch(query: string, row: RootRow, own: OwnMatch | null): Field
  * on "what you actually use" instead of an alphabetical inventory.
  *
  * On an EMPTY query rows come back in GROUP order — attention, recent, commands,
- * apps, settings — with match quality ordering rows inside a group. Group order is
+ * apps, settings; the {@link QUERY_ONLY_GROUPS} rows are left out — with match
+ * quality ordering rows inside a group. Group order is
  * a product decision about what a launcher leads with on the page nobody typed
  * into, so it must not be at the mercy of whichever row happens to score highest:
  * ranking alone put six settings toggles above the commands on an empty query,
@@ -383,6 +410,7 @@ export function rankRootRows(
   for (const row of rows) {
     const boost = frecencyScore(usage[row.id], now) * FRECENCY_WEIGHT
     if (!q) {
+      if (QUERY_ONLY_GROUPS.has(row.group)) continue
       // A group whose idle order is a FACT (recency) declines the frecency boost, so
       // neither the boost nor the alphabet can reshuffle an order these rows already
       // carry; source order stands in the tiebreak below.
@@ -443,8 +471,9 @@ export function rankRootRows(
   const capped: RankedRow[] = []
   for (const row of ranked) {
     // The `commands` group counts CONTRIBUTIONS only, so no builtin this repository
-    // adds can evict an app's row — see {@link RootRow.contributed}.
-    if (row.group === 'commands' && !row.contributed) {
+    // adds can evict an app's row — see {@link RootRow.contributed}. An
+    // {@link UNCAPPED_GROUPS} group is the product's own list too, and is not counted.
+    if ((row.group === 'commands' && !row.contributed) || UNCAPPED_GROUPS.has(row.group)) {
       capped.push(row)
       continue
     }
