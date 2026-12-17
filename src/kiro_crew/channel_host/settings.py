@@ -1,0 +1,158 @@
+"""Validate ``channel_servers.servers`` entries into :class:`ServerSpec` values.
+
+A bad entry is skipped with a warning naming the server and the field, never a
+value: an ``env`` may hold a credential reference.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: A server or bot name: it becomes a file name and an MCP server label.
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+#: Env keys that must hold a ``secret://`` reference, never a value.
+_CREDENTIAL_SHAPED = re.compile(r"TOKEN|SECRET|PASSWORD|KEY|COOKIE", re.IGNORECASE)
+#: Env keys the host sets itself; a config entry may not set them.
+RESERVED_ENV_PREFIX = "CHANNEL_"
+#: The one ``CHANNEL_`` key an entry may set: a server's own switch from a fake chat
+#: app to the real one. The host never sets it.
+ENTRY_CHANNEL_ENV = frozenset({"CHANNEL_REAL"})
+#: An allow-list entry: a chat user id.
+_USER_ID_MAX = 200
+#: The most chat user ids one bot's ``allow_senders`` may list; the Bots page
+#: (``kiro_crew.bot_channels``) applies the same cap.
+MAX_ALLOW_SENDERS = 500
+
+
+def entry_fingerprint(raw: dict[str, Any]) -> str:
+    """One ``channel_servers.servers`` entry as a stable string, to tell two apart."""
+    return json.dumps(raw, sort_keys=True, default=str)
+
+
+def valid_name(value: object) -> bool:
+    return isinstance(value, str) and bool(_NAME.fullmatch(value))
+
+
+@dataclass(frozen=True)
+class BotSpec:
+    name: str
+    session: str
+    allow_senders: tuple[str, ...]
+    #: The Bot record (an ``agents`` key) this entry is given to. When set, the
+    #: gateway resolves ``session`` to that Bot's own chat and mounts the facade
+    #: there (:mod:`kiro_crew.channel_host.bot_grant`); the entry names no session.
+    crew_bot: str = ""
+
+
+@dataclass(frozen=True)
+class ServerSpec:
+    name: str
+    command: tuple[str, ...]
+    env: dict[str, str]
+    account: str
+    bots: tuple[BotSpec, ...]
+    #: The chat app this server speaks: the ``channels`` policy member.
+    #: Two bots on one app are two entries (``<app>-a``, ``<app>-b``) with one type.
+    channel_type: str = ""
+
+    @property
+    def policy_member(self) -> str:
+        return self.channel_type or self.name
+
+
+def _bad(server: str, why: str) -> None:
+    logger.warning("channel host: skipping server %r: %s", server, why)
+
+
+def _bot(server: str, name: object, raw: object) -> BotSpec | None:
+    if not valid_name(name) or not isinstance(raw, dict):
+        _bad(server, "a bot name must be a plain name and its entry an object")
+        return None
+    assert isinstance(name, str)
+    crew_bot = raw.get("bot", "")
+    if not isinstance(crew_bot, str) or len(crew_bot) > 200:
+        _bad(server, f"bot {name!r}: bot must name a Bot")
+        return None
+    session = raw.get("session", "")
+    if crew_bot.strip() and session:
+        _bad(server, f"bot {name!r}: name a Bot or a session key, not both")
+        return None
+    if not crew_bot.strip() and (
+        not isinstance(session, str) or not session.strip() or len(session) > 300
+    ):
+        _bad(server, f"bot {name!r} needs a session key or a Bot")
+        return None
+    senders = raw.get("allow_senders", [])
+    if not isinstance(senders, list) or not all(
+        isinstance(u, str) and 0 < len(u) <= _USER_ID_MAX for u in senders
+    ):
+        _bad(server, f"bot {name!r}: allow_senders must be a list of user ids")
+        return None
+    # Refused, not cut: a cut list would drop a listed person with no word why.
+    if len(senders) > MAX_ALLOW_SENDERS:
+        _bad(
+            server,
+            f"bot {name!r}: allow_senders lists {len(senders)} ids, over {MAX_ALLOW_SENDERS}",
+        )
+        return None
+    return BotSpec(name, str(session).strip(), tuple(senders), crew_bot.strip())
+
+
+def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:
+    if not valid_name(name):
+        _bad(name, "the server name must be a plain name")
+        return None
+    command = raw.get("command")
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(a, str) and a for a in command)
+    ):
+        _bad(name, "command must be a non-empty list of strings")
+        return None
+    if not Path(command[0]).is_absolute():
+        _bad(name, "command[0] must be an absolute path")
+        return None
+    env = raw.get("env", {})
+    if not isinstance(env, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in env.items()
+    ):
+        _bad(name, "env must map names to strings")
+        return None
+    for key, value in env.items():
+        if key.upper().startswith(RESERVED_ENV_PREFIX) and key not in ENTRY_CHANNEL_ENV:
+            _bad(name, f"env key {key!r} is set by the host")
+            return None
+        if _CREDENTIAL_SHAPED.search(key) and not value.startswith("secret://"):
+            _bad(name, f"env key {key!r} looks like a credential; use a secret:// reference")
+            return None
+    account = raw.get("account", "default")
+    if not valid_name(account):
+        _bad(name, "account must be a plain name")
+        return None
+    channel_type = raw.get("channel_type", name)
+    if not valid_name(channel_type):
+        _bad(name, "channel_type must be a plain name")
+        return None
+    bots_raw = raw.get("bots", {})
+    if not isinstance(bots_raw, dict):
+        _bad(name, "bots must be an object")
+        return None
+    bots = [b for b in (_bot(name, k, v) for k, v in bots_raw.items()) if b is not None]
+    return ServerSpec(name, tuple(command), dict(env), str(account), tuple(bots), str(channel_type))
+
+
+def parse_servers(servers: dict[str, Any]) -> list[ServerSpec]:
+    out = []
+    for name, raw in servers.items():
+        spec = parse_server(str(name), raw if isinstance(raw, dict) else {})
+        if spec is not None:
+            out.append(spec)
+    return out

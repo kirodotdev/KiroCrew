@@ -802,9 +802,12 @@ mid-word empty substitutions, local assignment inlining, literal interpreter
 payloads) and adds argv-structural floors for the self-protection rules, which
 closes the well-known evasion families. It is still not a bash AST: a payload
 assembled at runtime (string concatenation, a base64 blob, an indirect `eval
-"$CMD"`) contains nothing for a pattern to find. The un-disableable guarantee for
-the signing credential is the keystone path floor, which these rules do not
-replace.
+"$CMD"`) contains nothing for a pattern to find. The guarantee for the signing
+credential is the sensitive-path floor, which these rules do not replace. It
+cannot be turned off, but it covers the file tools only, on every platform. A
+shell is kept from the key only where Kiro Crew's sandbox or the Windows harness
+mask hides the file, and an unconfined shell on Windows can read the key
+([windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
 
 **A connected computer runs whatever turn its chat runs.** A chat bound to the
 owner's own computer (feature preview `connected_computers`) is bound by the
@@ -1062,16 +1065,30 @@ with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
 A later build that connects to it, or a window or command that a later `tmux`
-or `screen` call opens in it, runs under that confinement, not its own.
+or `screen` call opens in it, runs under that confinement, not its own. A
+tmux server started in the sandbox keeps its socket in
+`/tmp/kirocrew-<uid>/tmux-<uid>/` (`/private/tmp/...` on macOS), so the
+user's own `tmux` and `tmux -L <socket-name>` do not reach it; only a call
+that names its socket path does
+([security.md](../system-specs/modules/security.md), "Sandboxed commands get a
+tmux socket directory of their own"). A sandboxed command that names the
+user's socket path itself (`tmux -S`) still reaches the user's server, by
+design: hiding the user's socket directory would stop agents from working in the
+user's own tmux pane.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
 open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
-`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`mvnd --stop`, `bazel shutdown`,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> kill-server`,
 `screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
-server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
-(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
-by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+server,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
+prints a tmux server's pid (the socket names are the files in that directory;
+where the gateway could not make the directory, it is tmux's own choice,
+`$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
+`/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
+`screen -ls` lists screen's sessions. On Linux with systemd,
 the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
 keeps, with the `systemctl --user stop <unit>` command that ends everything
 left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).

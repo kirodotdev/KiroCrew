@@ -157,6 +157,10 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # The agent noted for the cron turn streaming on the parent key when this run
+    # registered (``cron_turn_agents``); the report turn into that cron session
+    # is judged as it. "" when no cron turn was noted then.
+    parent_agent: str = field(default="", kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""
@@ -931,6 +935,9 @@ class SubagentInfo:
     # The line saying this run's backend runs without its agent's guards, when no
     # dashboard tab of its origin could show it; its completion carries it.
     guard_note: str = ""
+    # The (agent, backend, guards) set of that line until the run's outcome reaches
+    # its parent, which records it as said (``subagent_backend_guards.note_reached``).
+    _guard_said: tuple | None = None
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).

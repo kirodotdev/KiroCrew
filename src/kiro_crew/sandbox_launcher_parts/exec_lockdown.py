@@ -41,6 +41,15 @@ def scrub_env(launch):
     if not launch.keep_session_bus:
         environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
         environ["AT_SPI_BUS_ADDRESS"] = "disabled:"
+    # /tmp is the host's, so a tmux run here would otherwise use the user's own socket
+    # directory (/tmp/tmux-<uid>) and the server $TMUX names: it would join the user's
+    # servers, and the user's later tmux would join one started here. The planned
+    # directory gives it one of its own; without one, it keeps the TMUX_TMPDIR it was
+    # handed.
+    environ.pop("TMUX", None)
+    environ.pop("TMUX_PANE", None)
+    if launch.tmux_tmpdir:
+        environ["TMUX_TMPDIR"] = launch.tmux_tmpdir
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.
@@ -365,8 +374,7 @@ def drop_privileges(launch):
             "filter can be applied. The agent would keep CAP_SYS_ADMIN in "
             "this mount namespace and could unmount the credential masks, "
             "so this spawn is refused. To run anyway WITHOUT OS-level "
-            "isolation, set agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
+            "isolation, set agent.sandbox='off' in "
             "%s." % launch.config_file_display
         )
     # CAP_LAST_CAP is 40 on 6.x kernels; 0..63 covers what may come -- dropping a cap that
@@ -533,8 +541,8 @@ def install_seccomp(launch):
         # step exists to deny. _inside_kirocrew_sandbox() and the security spec both
         # state that a sandboxed tree is confined "by the outer namespace + seccomp", so
         # a silent skip makes that claim false while every caller still reads the spawn
-        # as isolated. sandbox_level="off" (or agent.sandbox_allow_unsandboxed_exec) is
-        # the explicit opt-out for a host that cannot be confined; a silent one is not.
+        # as isolated. sandbox_level="off" is the explicit opt-out for a host that
+        # cannot be confined; a silent one is not.
         sys.exit(
             "sandbox: BLOCKED — no seccomp syscall table for machine "
             "%r, so the namespace-escape filter (mount/umount2/unshare/"
@@ -542,8 +550,7 @@ def install_seccomp(launch):
             "able to unshare a new namespace and unmount the credential "
             "masks, so this spawn is refused. Supported: x86_64, "
             "aarch64. To run anyway WITHOUT OS-level isolation, set "
-            "agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
+            "agent.sandbox='off' in "
             "%s." % (_machine, launch.config_file_display)
         )
     _insns = seccomp_program(_machine)

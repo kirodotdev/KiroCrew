@@ -1020,6 +1020,7 @@ class AcpSessionProvider(LLMProvider):
     stream_observe = _sp_observe.stream_observe
     discard_unanswered_prompt = _sp_observe.discard_unanswered_prompt
     kas_command_call = _sp_observe.kas_command_call
+    kas_job_call = _sp_observe.kas_job_call
 
     async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Forward a mid-turn steer, and who wrote it, to the session handle (kiro _session/steer).

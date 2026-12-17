@@ -249,7 +249,7 @@ if TYPE_CHECKING:
     from kiro_crew.cloud.login_target import parse_whoami_output  # noqa: F401
     from kiro_crew.config.loader import inject_kiro_cli_api_key  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
-    from kiro_crew.context import RECALL_ROLES  # noqa: F401
+    from kiro_crew.context_assembly.replay import REPLAY_ROLES  # noqa: F401
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
     from kiro_crew.cron import CronStoreUnreadable  # noqa: F401
     from kiro_crew.cron import cron_owner_matches  # noqa: F401

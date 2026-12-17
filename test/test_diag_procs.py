@@ -384,6 +384,84 @@ def test_the_shipped_gateway_entry_form_is_classified_as_the_gateway(
     assert roster.nodes[1031].kind == "gateway"
 
 
+def test_a_managed_mcp_server_is_not_counted_as_the_gateway(tmp_path: Path) -> None:
+    """A managed MCP server runs the gateway's own CLI, so its subcommand names it.
+
+    ``_kirocrew_mcp_invocation`` starts each one as ``<python> [-s] -OO ... -P -m
+    kiro_crew <sub>``, as ``<python> [-s] -P -m kiro_crew <sub>`` when no launcher
+    resolves, or through the ``kirocrew`` console script. The ``-m`` forms read
+    ``gateway`` and the console script ``other``, so ``debug_processes`` and the
+    memory snapshot filed every server's memory under the gateway.
+    """
+    from kiro_crew.mcp_discovery_managed import _MANAGED_SERVER_SUBCOMMANDS
+
+    python = b"/v/bin/python3"
+    oo = (python, b"-OO", b"-X", b"no_debug_ranges", b"-X", b"pycache_prefix=/c", b"-P")
+    launcher = (python, b"-I", b"-S", b"/r/kirocrew_sandbox_7_a.py")  # sandbox launcher
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    expected: dict[int, str] = {}
+    pid = 2000
+    for name in sorted(_MANAGED_SERVER_SUBCOMMANDS.values()):
+        sub = name.encode()
+        kind = "cron" if name == "mcp-cron" else "mcp-server"
+        for argv in (
+            (*oo, b"-m", b"kiro_crew", sub),
+            (python, b"-s", b"-P", b"-m", b"kiro_crew", sub),
+            (python, b"/v/bin/kirocrew", sub),
+            (b"/v/bin/kirocrew", sub),
+            (*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", sub),
+            (*launcher, b"/v/bin/kirocrew", sub),
+        ):
+            table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+            expected[pid] = kind
+            pid += 1
+    # The CLI's other subcommands keep the kinds they had.
+    for argv, kind in (
+        ((python, b"-m", b"kiro_crew", b"gateway", b"--port", b"8476"), "gateway"),
+        ((python, b"/v/bin/kirocrew", b"gateway"), "gateway"),
+        ((python, b"-m", b"kiro_crew", b"chat", b"--headless"), "gateway"),
+        ((python, b"/v/bin/kirocrew", b"cron", b"list"), "cron"),
+        ((python, b"/v/bin/kirocrew", b"chat"), "other"),
+        # A kiro_crew outside a launch position is not read as one.
+        ((python, b"-m", b"pytest", b"-k", b"x", b"/r/kirocrew", b"mcp-core"), "test"),
+        ((b"/opt/chrome/chrome", b"/tmp/kirocrew", b"mcp-core"), "browser"),
+        ((b"/v/bin/pytest", b"/tmp/python", b"/opt/kirocrew", b"mcp-core"), "test"),
+        ((python, b"-c", b"pass", python, b"-m", b"kiro_crew", b"mcp-core"), "gateway"),
+    ):
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+        expected[pid] = kind
+        pid += 1
+
+    roster = table.scan()
+
+    assert {p: roster.nodes[p].kind for p in expected} == expected
+    gateways = {p for p, node in roster.nodes.items() if node.kind == "gateway"}
+    assert gateways == {GATEWAY, *(p for p, kind in expected.items() if kind == "gateway")}
+
+
+def test_a_server_the_sandbox_starts_as_the_gateways_program_is_an_mcp_server(
+    tmp_path: Path,
+) -> None:
+    """After a runtime swap the sandbox launcher's argv0 is ``/proc/<gateway pid>/exe``."""
+    launcher = (f"/proc/{GATEWAY}/exe".encode(), b"-I", b"-S", b"/r/kirocrew_sandbox_7_a.py")
+    python = b"/v/bin/python3"
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    cases = {
+        2100: ((*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", b"mcp-core"), "mcp-server"),
+        2101: ((*launcher, python, b"-m", b"kiro_crew", b"gateway", b"--port", b"8476"), "gateway"),
+    }
+    for pid, (argv, _kind) in cases.items():
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+
+    roster = table.scan()
+
+    assert {pid: roster.nodes[pid].kind for pid in cases} == {
+        pid: kind for pid, (_argv, kind) in cases.items()
+    }
+
+
 def test_an_owner_label_promotes_a_harness_to_subagent(tmp_path: Path) -> None:
     table = FakeProcTable(tmp_path / "proc")
     table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))

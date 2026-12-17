@@ -96,6 +96,7 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "operator_writable_dirs",
         "bus_sockets",
         "keep_session_bus",
+        "tmux_tmpdir",
     }
     unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
@@ -1583,6 +1584,9 @@ def test_without_prctl_the_spawn_is_refused(tmp_path: Path) -> None:
     run = launch(tmp_path, libc=libc)
     message = refusal(program.drop_privileges, run)
     assert message is not None and "exposes no prctl(2)" in message
+    # agent.sandbox_allow_unsandboxed_exec is read only when no backend was found, so
+    # it cannot lift a refusal from this launcher; agent.sandbox='off' can.
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     assert refusal(program.install_seccomp, run) is None
 
 
@@ -1610,6 +1614,7 @@ def test_an_unknown_architecture_is_refused(
     monkeypatch.setattr(program._plat, "machine", lambda: "riscv64")
     message = refusal(program.install_seccomp, launch(tmp_path))
     assert message is not None and "no seccomp syscall table for machine 'riscv64'" in message
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     with pytest.raises(ValueError):
         program.seccomp_program("riscv64")
 

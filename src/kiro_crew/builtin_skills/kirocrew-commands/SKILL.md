@@ -186,8 +186,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | `kirocrew cron trigger JOB_ID` | Trigger a job immediately |
 | `kirocrew cron history JOB_ID` | Past runs, newest first (read-only): `-n N`, `--status error`, `--run RUN_ID` (full record), `--json` |
 | `kirocrew cron history --all` | Read every job's runs, newest first |
-| `kirocrew cron preview SCRIPT` | Run a script cron locally with real MCP tools; notifications are printed, not made |
-| `kirocrew cron preview SCRIPT -m "msg" -e K=V` | Preview with an input message / extra env vars |
+| `kirocrew cron preview SCRIPT [-m MSG] [-e K=V]` | Run a script cron with real MCP tools, a message and env vars; notifications are printed. Its local MCP calls fail in a macOS agent shell: use `cron_trigger` |
 
 ## MCP Resource Subscriptions
 

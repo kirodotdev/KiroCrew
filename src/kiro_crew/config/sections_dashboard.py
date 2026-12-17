@@ -68,6 +68,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "artifact_deploy",
     "bot_chat_app_tools",
     "bridge_approvals",
+    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
+    # (channel_servers.servers) at gateway start only while it is on.
+    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
@@ -89,6 +92,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # installed App's Crew API grant: making it, its token exchange and every use of its
     # token.
     "installed_app_crew_api",
+    # Has server behavior: kiro_crew.agent_sdk.background_tasks.preview_on turns KAS's
+    # own background jobs on for a person's plain dashboard chats at session start.
+    "kas_background_jobs",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
@@ -1300,6 +1306,24 @@ class DashboardConfig:
             "and the Channels page itself are kept.",
         ),
     )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
+        ),
+    )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in
     # sections_limits with the other write/load bounds, and this field spells the
     # same list. test_config_patch.py::TestFolderSortRoundTrip::
@@ -1329,7 +1353,8 @@ class DashboardConfig:
             "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last "
             "activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / "
             "'name-desc' by title, 'manual' in the order the user drags them into, "
-            "'active-then-date' with running sessions first and then the rest, each "
+            "'active-then-date' with running sessions first and then the rest, "
+            "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
             "sessions keep their own order. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
@@ -1342,6 +1367,7 @@ class DashboardConfig:
                 "name-desc",
                 "manual",
                 "active-then-date",
+                "unread-then-date",
             ],
         ),
     )

@@ -116,6 +116,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_TOKEN_SID_CACHE",
         "current_user_sid",
         "make_owner_only_dir",
+        "mkdir_with_user_entry",
         "local_user_id",
         "stat_owned_by_current_user",
         "stat_writable_by_current_user",
@@ -187,6 +188,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
         ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
+        _ENABLE_PROCESSED_OUTPUT _ENABLE_VIRTUAL_TERMINAL_PROCESSING _VT_OUTPUT_MODE
+        _STD_OUTPUT_HANDLE _STD_ERROR_HANDLE _enable_console_vt stdout_renders_escapes
         browser_open_with_user_lookup _OPENER_CHILD_HEAD _STARTFILE_CHILD_SOURCE
         _BROWSER_CHILD_SOURCE _run_opener_child
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
@@ -261,6 +264,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
         process_is_sandboxed process_can_read_under_sandbox ProcessIdentitySource
@@ -359,6 +363,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
         _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
+        _CORE_FOUNDATION_PATH _CF_NUMBER_SINT64 macos_volume_available_bytes
         _linux_available_mib host_total_mib _darwin_memsize_bytes host_available_mib MEMORY_PRESSURE_NORMAL
         _LINUX_MEMORY_PSI_PATH linux_memory_psi_full_avg10
         MEMORY_PRESSURE_WARN MEMORY_PRESSURE_CRITICAL _MEMORY_PRESSURE_NAMES
@@ -491,6 +496,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         ("_PROCESS_QUERY_LIMITED_INFORMATION", "_TokenUser", "ctypes"),
     ),
     (_OWNER, "local_user_id"): (_PC, ("IS_POSIX",)),
+    (_OWNER, "mkdir_with_user_entry"): (_PC, ("IS_POSIX", "ctypes")),
     (_OWNER, "path_writable_by_current_user"): (_PC, ("IS_POSIX", "_ACCESS_HONOURS_EFFECTIVE_IDS")),
     (_OWNER, "process_owner_sid"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_dir_to_owner"): (_PC, ("IS_POSIX",)),

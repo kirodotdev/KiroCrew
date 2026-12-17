@@ -755,6 +755,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"
@@ -1274,6 +1275,8 @@ custom-rules:
     blocking: false
     file-patterns:
       - "src/kiro_crew/**/*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
     rule: |
       Defect patterns harvested from this repository's own fix history (each
       appeared as a SERIES of shipped bugs, not a one-off). Flag a changed
@@ -1289,6 +1292,12 @@ custom-rules:
         saying "denies by default" above a loader that permits). Either the
         prose or the code is wrong; both shipped as bugs here. Flag the
         contradiction itself — do not guess which side is intended.
+      - PR text that the diff contradicts: a claim in the PR description
+        (`What changed`, `Backwards compatibility`, `Not a goal`, `Tests`,
+        or "unchanged", "removes nothing", "every path", "no API change")
+        or in a comment the diff adds, in Python or TypeScript, that the
+        changed lines do not bear out. Quote the claim and the line, and
+        ask the author to fix one side.
       - A documented allowlist/denylist whose entries have no round-trip
         assertion: when a diff adds or edits such a list alongside prose
         (docstring, spec, comment) enumerating its members, expect a test
@@ -1797,6 +1806,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"

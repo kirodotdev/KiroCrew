@@ -26,7 +26,8 @@ reply from its verdict. Every condition must pass, in this order:
 5. no row of the recorded span, the ones the turn cap leaves out included, and no
    shown context row has a recorded sender who is a person other than the owner
    (:data:`NOTICE_UNAVAILABLE`). These rows are
-   the ones ``get_chat_session`` reads: recall roles, never a warm task brief;
+   the ones ``get_chat_session`` reads: ``REPLAY_ROLES``, never a steered wake or a
+   warm task brief;
 6. the span's first and last rows are still in the transcript, found by ``ts``
    (and ``meta.mid`` where recorded). A regenerate, rewind or fork archives the
    rows it drops as discarded content, which the reader never serves, so a
@@ -62,7 +63,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_record_position as record_position
 from kiro_crew import memory_schema, memory_v2
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES, is_steered_wake
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 NOTICE_UNAVAILABLE: Final = "The original conversation is no longer available"
@@ -220,11 +221,13 @@ def excerpt(
         return None
 
     def shown(part: list[dict]) -> list[dict]:
-        # The rows get_chat_session reads: recall roles, never a warm task brief.
+        # The rows get_chat_session reads: never a steered wake or a warm task brief.
         return [
             row
             for row in part
-            if row.get("role") in RECALL_ROLES and not is_warm_task_brief_message(row)
+            if row.get("role") in REPLAY_ROLES
+            and not is_steered_wake(row)
+            and not is_warm_task_brief_message(row)
         ]
 
     before = shown(rows[:first])[-CONTEXT_TURNS:]

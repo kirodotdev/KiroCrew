@@ -151,6 +151,40 @@ class TestGitCoord:
         await git_coord.finalize(run)
 
     @pytest.mark.asyncio
+    async def test_finalize_warns_when_git_cannot_remove_the_worktree(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        """A worktree git refuses to remove stays on disk and is logged at WARNING
+        with the run id and git's first error line. A locked worktree makes the one
+        ``worktree remove --force`` fail on every OS, as a held file does on Windows."""
+        import logging
+
+        from kiro_crew import git_coord
+
+        monkeypatch.setenv("LC_ALL", "C")  # git's error text in English on any host
+        work_dir = tmp_path / "repo"
+        work_dir.mkdir()
+        await git_coord._git(str(work_dir), "init")
+        (work_dir / "file.txt").write_text("content")
+        await git_coord._git(str(work_dir), "add", "-A")
+        await git_coord._git(str(work_dir), "commit", "-m", "init")
+        run = TaskRun(spec_path="/t.md", spec_content="s")
+        run.task_id = "locked_wt"
+        run.work_dir = str(work_dir)
+        await git_coord.init_workspace(run)
+        await git_coord._git(str(work_dir), "worktree", "lock", run.worktree_path)
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.git_coord"):
+            await git_coord.finalize(run)
+
+        assert Path(run.worktree_path).is_dir()
+        warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.git_coord"]
+        assert len(warnings) == 1, warnings
+        assert warnings[0].startswith("run locked_wt: could not remove its worktree")
+        assert "locked working tree" in warnings[0]
+        assert run.worktree_path not in warnings[0] and "\n" not in warnings[0]
+
+    @pytest.mark.asyncio
     async def test_workspace_is_valid_true_for_a_live_worktree(self, tmp_path: Path) -> None:
         from kiro_crew import git_coord
 

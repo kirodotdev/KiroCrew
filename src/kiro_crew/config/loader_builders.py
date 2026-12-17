@@ -1585,6 +1585,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
+        schedule_enabled=section.read("schedule_enabled", _safe_bool),
+        bots_enabled=section.read("bots_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
         session_sort=section.read("session_sort", _session_sort_from),
         unfiled_sessions_above_folders=section.read("unfiled_sessions_above_folders", _safe_bool),

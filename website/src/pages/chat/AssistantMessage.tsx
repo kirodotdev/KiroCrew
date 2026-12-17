@@ -650,12 +650,12 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
               </span>
             </DropdownMenuItem>
           )}
-          {/* The session menu's own words and glyph for the same action on the whole chat. */}
+          {/* The session menu's glyph and Mark as read; the unread entry names this reply, not the whole chat. */}
           {linkPinInMenu && messageTs && onToggleUnread && (
             <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="unread-menu-item" aria-pressed={!!markedUnread} onSelect={onToggleUnread}>
               <span className="flex items-center gap-2">
                 <Circle className="lucide-inline shrink-0" />
-                <span>{markedUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('components.sessionActionsMenu.mark_as_unread')}</span>
+                <span>{markedUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('pages.chat.unreadMark.mark_unread_from_here')}</span>
               </span>
             </DropdownMenuItem>
           )}
@@ -799,7 +799,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
     // also raises the row's ErrorNotice (the same surface Copy uses).
     ...(messageTs && slotKey ? [{ id: 'copy-link', label: i18nT('pages.chat.assistantMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: () => { copySessionLink(slotKey, slotTitle, messageTs, mode).then(ok => { flashCopy(setLinkCopied)(ok); if (!ok) setCopyFailed(true) }, () => { flashCopy(setLinkCopied)(false); setCopyFailed(true) }) } }] : []),
     ...(messageTs && onTogglePin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.assistantMessage.unpin_message') : i18nT('pages.chat.assistantMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin() }] : []),
-    ...(messageTs && onToggleUnread && !isStreaming ? [{ id: 'unread', label: markedUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('components.sessionActionsMenu.mark_as_unread'), icon: <Circle size={14} />, onSelect: () => onToggleUnread() }] : []),
+    ...(messageTs && onToggleUnread && !isStreaming ? [{ id: 'unread', label: markedUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('pages.chat.unreadMark.mark_unread_from_here'), icon: <Circle size={14} />, onSelect: () => onToggleUnread() }] : []),
     // The same item set as More, so the two look-alike menus on one reply
     // never disagree (UX review): the raw toggle joins here on the same gate.
     ...(text.length > 20 && !body ? [{ id: 'raw', label: rawMode ? i18nT('pages.chat.assistantMessage.rendered_view') : i18nT('pages.chat.assistantMessage.raw_markdown'), icon: rawMode ? <Eye size={14} /> : <Code size={14} />, onSelect: toggleRaw }] : []),

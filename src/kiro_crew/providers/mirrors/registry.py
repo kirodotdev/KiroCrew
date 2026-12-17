@@ -532,7 +532,7 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 66, 173),
+            min_version=(0, 66, 179),
             fixtures=(
                 "kas/tools-allowlist-default-live.jsonl",
                 "kas/tools-allowlist-mcp-json-files-live.jsonl",
@@ -547,8 +547,8 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 113, 0),
-            max_version=(0, 114, 0),
+            min_version=(0, 115, 0),
+            max_version=(0, 116, 0),
             fixtures=(
                 "claude/tools-allowlist-default-live.jsonl",
                 "claude/tools-allowlist-user-files-live.jsonl",

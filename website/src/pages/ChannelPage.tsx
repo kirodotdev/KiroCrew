@@ -27,6 +27,7 @@ import { useListDetailView } from '../hooks/useListDetailView'
 import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
+import { showInvisible } from '../utils/invisibleText'
 // ── Types ──
 
 interface ChannelAgent {
@@ -253,7 +254,7 @@ export function MessageBubble({ msg, agents, onReply, onOpenThread, onApprove }:
             crash (an unmodeled nesting spelling past the depth bound, an
             unknown HTML element) degrades this one message instead of
             escalating to the app-level ErrorBoundary and replacing the view. */}
-        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{msg.content}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} softBreaks /></MessageErrorBoundary>}</div>
+        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{showInvisible(msg.content)}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} softBreaks /></MessageErrorBoundary>}</div>
         {/* Approval card. The title is the tool name the backend embedded in
             the message — the TrustDropdown derives its trust_command /
             trust_base patterns from it, so the agent ROLE (fromRole) is only

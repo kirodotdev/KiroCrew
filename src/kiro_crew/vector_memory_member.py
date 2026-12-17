@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import memory_lesson_dedup as lesson_dedup
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_record_position as record_position
-from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
+from kiro_crew import memory_schema, memory_stores, memory_v2, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
     extracted_lesson_applies,
@@ -461,9 +461,17 @@ def search_memory(self: VectorMemoryStore, query: str, *, limit: int = 5) -> lis
 def rebuild_memory_index(self: VectorMemoryStore) -> int:
     with self._db_lock, self.db:
         self.db.execute("DELETE FROM memory_fts")
-        self.db.execute(
-            "INSERT INTO memory_fts(path,content) SELECT id,COALESCE(key,'')||' '||text "
-            "FROM memory_items WHERE is_deleted=0"
+        items = self.db.execute(
+            "SELECT id,kind=?,COALESCE(key,''),text FROM memory_items WHERE is_deleted=0",
+            (memory_schema.KIND_EPISODE,),
+        )
+        # A fact's or rule's text is its value_json: index it as sync_record does.
+        self.db.executemany(
+            "INSERT INTO memory_fts(path,content) VALUES (?,?)",
+            (
+                (item_id, f"{key} {text if episode else memory_v2.visible_text(text)}")
+                for item_id, episode, key, text in items
+            ),
         )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) SELECT 'history:'||day,content FROM memory_history"

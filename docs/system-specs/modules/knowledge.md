@@ -132,7 +132,7 @@ The remaining gap is therefore an **A/B task-lift harness** (Tier 2), plus a flo
 | `knowledge/url_fetch.py` | `fetch_page()` — the gateway's own fetch of one web page: `url_fetch_refusal()` (https, listed host) plus `link_unfurl.vet_unfurl_url` (public addresses, pinned connection) on the first URL and every redirect hop |
 | `knowledge/chunker.py` | `HeadingAwareChunker` — text/markdown/code/slide chunking |
 | `knowledge/embedder.py` | `InProcessEmbedder` — embedding in-process via the shared `EmbeddingBackend` (vendored llama-cpp runtime, no server and no HTTP hop); owns `embed_signature` (per-item vector-space identity) |
-| `knowledge/store.py` | `KnowledgeStore` — the import path of the store: the per-thread connection, construction and damaged-file recovery, the ingestion gate, and the class that binds its methods from the `store_parts` owners below |
+| `knowledge/store.py` | `KnowledgeStore` — the import path of the store: the per-thread connection, construction and damaged-file recovery, the ingestion gate, and the class that binds its methods from the `store_parts` owners below. No `close()` of a read-write connection deletes the `-wal` or `-shm`, in any process: `_connect` sets `sqlite_wal.keep_wal_on_close`, which also covers a close by the garbage collector, and on a driver without that option (pysqlite3) `close()` closes through `sqlite_wal.close_keeping_wal`. So a process that lost its locks (the gateway) keeps the files it writes through. The MCP search tool closes its call thread's connection when the call ends instead of leaving it to the garbage collector |
 | `knowledge/store_parts/entity_graph.py` | entity, relation and mention rows, and the in-memory `SimpleDiGraph`: first load, rebuild-and-swap, neighbourhood reads |
 | `knowledge/store_parts/fulltext_index.py` | `items_fts`: its row writes (`_fts_index` / `_fts_unindex`), its term representation (`FTS_INDEX_VERSION`), the version-gated rebuild, `search_items_fts` |
 | `knowledge/store_parts/source_rows.py` | source rows: registration, the properties blob and its one-status rule, auto-registration retirement |
@@ -1376,7 +1376,9 @@ rather than by convention. The orphan sweep is not part of any open: it runs onl
 `KnowledgeStore.reclaim_orphans()`, which the gateway kicks from a worker thread after
 the listener binds. The trade is that a library behind this schema is
 reported (SEL `schema_behind`, `{"error": "schema_behind"}` under `--json`) and
-not migrated; any migrating open (the gateway, `knowledge dedup --apply`) repairs it. The
+not migrated; any migrating open (the gateway, `knowledge dedup --apply`) repairs it. A
+file SQLite reports damaged is named with the steps to set it aside (SEL `damaged`;
+under `--json`, `{"error": "damaged", "detail": ...}`); the verb moves nothing. The
 MCP twin, `knowledge_list_sources`, opens the file the same way -- its own
 `KnowledgeStore.open_read_only` connection, `mode=ro`, closed after the call --
 rather than borrowing the cached store `local_knowledge_search` builds with the

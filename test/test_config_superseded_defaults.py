@@ -1120,6 +1120,11 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # The same rollback reason for the two gates that followed it to enforce.
         "memory.fact_origin_gate",
         "memory.member_lesson_dedup",
+        # The four memory stages that went to enforce in the 0.14 line keep the same reason.
+        "memory.kind_routing",
+        "memory.lesson_fold",
+        "memory.rule_authority_order",
+        "memory.relevance_rule",
     }
 
 

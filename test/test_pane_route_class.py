@@ -63,6 +63,10 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/pause"),
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
+        # A Bot's chat app token is set on the machine running the gateway only, as
+        # every channel settings save is (handlers/bot_channels.py).
+        ("PUT", "/api/members/{slug}/channels/{kind}"),
+        ("DELETE", "/api/members/{slug}/channels/{kind}"),
     }
 )
 

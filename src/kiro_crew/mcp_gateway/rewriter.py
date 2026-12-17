@@ -124,7 +124,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 17: roots-requesting servers with vault references keep their gateway stubs.
 # 18: a routed name's own folder decision wins over its alias twin's.
 # 19: a server that opts into the per-session label is not wrapped.
-_FINGERPRINT_SCHEMA = 19
+# 20: a stub for a server ``tools`` grants one tool at a time carries
+# ``--granted-tools``.
+_FINGERPRINT_SCHEMA = 20
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -1487,7 +1489,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
-    from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs  # noqa: F401
+    from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants  # noqa: F401
     from kiro_crew.config.paths import config_dir  # noqa: F401
     from kiro_crew.env import saved_command_casing, spec_path_key  # noqa: F401
     from kiro_crew.mcp_cleanup import (  # noqa: F401

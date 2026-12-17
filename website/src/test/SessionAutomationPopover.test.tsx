@@ -459,7 +459,7 @@ describe('SessionAutomationPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start monitor' }))
 
     expect(await screen.findByText(
-      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in ~/.kiro/crew/config.json.",
+      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in config.json (in ~/.kiro/crew by default).",
     )).toBeInTheDocument()
   })
 
@@ -478,7 +478,7 @@ describe('SessionAutomationPopover', () => {
 
     expect(await screen.findByText('The monitor request failed. Try again.')).toBeInTheDocument()
     expect(screen.queryByText(
-      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in ~/.kiro/crew/config.json.",
+      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in config.json (in ~/.kiro/crew by default).",
     )).not.toBeInTheDocument()
   })
 

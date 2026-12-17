@@ -1355,7 +1355,11 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
             resources="decisions.provider",
         )
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
-    from kiro_crew.dashboard.handlers.decisions_provider_target import provider_target
+    from kiro_crew.dashboard.handlers.decisions_provider_target import (
+        _drive_runtime,
+        overlay_refusal,
+        provider_target,
+    )
     from kiro_crew.dashboard.handlers.decisions_sagemaker import ProviderRefused
 
     try:
@@ -1434,6 +1438,11 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
+    # A pick config.local.json would override is refused before anything is written.
+    overlay_refused = await overlay_refusal(request, endpoint)
+    if overlay_refused is not None:
+        return overlay_refused
+
     # One switch at a time, end to end: the config write and the consent carry that
     # follows it are one change, and two PUTs interleaving them would leave the
     # config naming one address and the keystone the other.
@@ -1482,21 +1491,6 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         resources=f"decisions.provider endpoint={endpoint} model={model} consent_carried={carried}",
     )
     return web.json_response(await asyncio.to_thread(_provider_payload))
-
-
-def _drive_runtime(endpoint: str, model: str) -> None:
-    """Run the preset the provider now names, or stop the one that ran."""
-    from urllib.parse import urlsplit
-
-    from kiro_crew.decisions import local_models
-    from kiro_crew.decisions.local_runtime import get_runtime
-
-    preset = local_models.get(local_models.active_id(endpoint, model))
-    port = urlsplit(endpoint).port
-    if preset is None or port is None:
-        get_runtime().deactivate()
-    else:
-        get_runtime().activate(preset, port)
 
 
 OP_LOCAL_MODEL_STATUS = "decisions_local_model_status"

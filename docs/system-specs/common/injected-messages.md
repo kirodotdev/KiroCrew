@@ -910,7 +910,9 @@ next turn into the same slot:
   a banner set, `content` carries that short stand-in instead of the message body and
   is not what the model reads — the prompt still carries the full message. The
   prompt is never shortened: re-delivering the whole instruction every cycle is the
-  guarantee the nudge exists to provide.
+  guarantee the nudge exists to provide. Since the row's text need not be the prompt,
+  a plain cycle hands its turn the row it wrote (`_current_message`), so a cold
+  start's replay leaves that row out of the turn that answers it.
 - **`banner` is optional on every arming surface** and defaults to absent.
   `POST /api/autonudge` and `PATCH /api/autonudge/{loop_id}` accept it; accepting it
   on `PATCH` is what lets a running loop be quieted without resetting its budgets. The

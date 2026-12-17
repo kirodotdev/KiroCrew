@@ -22,7 +22,7 @@ import math
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -138,14 +138,17 @@ def cron_store_lock(
 
     Off the event loop ONLY: the spin sleeps. Raises :class:`CronStoreBusy` after
     *timeout*. The lock file is opened without truncating so a contending opener
-    on Windows does not crash at open() before the spin starts.
+    on Windows does not crash at open() before the spin starts, and an open that
+    another process's handle refuses waits inside the same *timeout*
+    (:func:`_enter_lock_file`).
     """
     store_dir.mkdir(parents=True, exist_ok=True)
     # Beside the store's directory, not in it: that directory is read-only in the
     # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
-    with platform_compat.open_lock_file(lock) as lock_fd:
+    with ExitStack() as stack:
+        lock_fd = _enter_lock_file(stack, lock, deadline, poll)
         while not platform_compat.try_acquire_lock(lock_fd, exclusive=True):
             if time.monotonic() >= deadline:
                 if try_lock_at_deadline(lock_fd, lock.name, timeout, logger):
@@ -156,6 +159,27 @@ def cron_store_lock(
             yield
         finally:
             platform_compat.release_lock(lock_fd)
+
+
+def _enter_lock_file(stack: ExitStack, lock: Path, deadline: float, poll: float) -> int:
+    """Open *lock* into *stack*, waiting until *deadline* while a Windows handle refuses it.
+
+    On Windows another process holding the sidecar without write sharing (a backup
+    or sync client) makes the open raise ``PermissionError``, which would fail the
+    lock at once instead of inside its timeout (GH-52488). The open is retried
+    only while :func:`platform_compat.file_held_open_elsewhere` sees that hold; any
+    other refusal, a POSIX one, or one past *deadline* raises as before. A hold
+    that ended before the probe gets one more open, so a release is never missed.
+    """
+    while True:
+        try:
+            return stack.enter_context(platform_compat.open_lock_file(lock))
+        except PermissionError:
+            if not platform_compat.IS_WINDOWS or time.monotonic() >= deadline:
+                raise
+            if not platform_compat.file_held_open_elsewhere(lock):
+                return stack.enter_context(platform_compat.open_lock_file(lock))
+        time.sleep(poll)
 
 
 def _is_representable_number(value: Any) -> bool:

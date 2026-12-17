@@ -1060,12 +1060,15 @@ automation. Same guard as `handlers/kiro_prerequisite.py` and `messaging_api/age
 notification push; the two machine routes are covered instead by their
 `request["internal_auth"]` assertion, which an app token can never satisfy.
 
-**There is no `409` and no `read_only` field**, because there is no ceiling: no
-`computer_use*` row exists in `SCOPE_CATALOG`, and there is no `status=409` in the
-module at all. Do not document either without implementing it.
+**There is no scope-ceiling `409` and no `read_only` field**, because no
+`computer_use*` row exists in `SCOPE_CATALOG`. Do not document either without
+implementing it.
 
 On `PUT`, a corrupt keystone or `config.json` is `500` and is left byte-identical
-rather than clobbered (`StateCorruptError`, the `ConfigCorruptError` precedent). Every mutation
+rather than clobbered (`StateCorruptError`, the `ConfigCorruptError` precedent). A limit
+the PUT names that `config.local.json` also sets (a `live` sub-key counted on its own)
+is `409 config_overlay_owned` and nothing is written, the keystone half of the same body
+included, since the overlay merges over `config.json`. Every mutation
 SEL-audits the decision (`enabled=…`, changed field names) — never the app patterns
 themselves, and the app-token refusal is audited too.
 
@@ -8655,7 +8658,11 @@ with the line "Not confirmed yet", then reads the chat's echo, its turn, the Sta
 `GET /api/chat/slots`: a turn that started keeps the run and the words leave the field
 again; no turn releases a held run through the one Stop and says the send failed;
 nothing readable leaves the words, the line and Stop. Nothing is ever sent again on
-its own. The field's words are held in a ref its one writer sets, never from a render,
+its own; words a send or steer did not deliver come back into a focused field. A send
+that hands its words back is no run's ending, so once nothing runs they show on the pill,
+never on a mark with an earlier run's steps and reply: `useIslandView` takes a live span's
+ending only from a feed that is not the one the span started on (the request it follows,
+`DesktopAgentFeed.request`, its steps and its reply), in whatever render the span ends. The field's words are held in a ref its one writer sets, never from a render,
 so a render that skipped a pending update cannot hand back words the field already
 let go of. A send while the panel has no State yet (its first read still out or
 failed, and no frame since) keeps the chat `ask` readied and the run it set going in
@@ -8822,7 +8829,11 @@ still names the person's app: showing the panel never activates Kiro Crew (a
 read passes over Kiro Crew and takes the first other app in window order. An older
 summon's answer does not matter once a newer one is out, and a
 Stop pressed during the wait is the one stop request. Only the panel posts a summon:
-the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`. One residual: a
+the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`. The words leave
+the field only once the ask answered: while the send waits they stay in it, and the
+island shows them once the mark is opened. Words typed there during the wait are not
+sent, and stay once the send goes (`afterSentWords`): what follows the words that went,
+or the whole field when it no longer starts with them. One residual: a
 `live: false` report the gate refused leaves the shell's `live` as it was, so Stop
 stays in the tray and the shortcut stays a stop request until the next report lands;
 it fails toward a stop.

@@ -718,6 +718,52 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "of a lesson it already holds"
         ),
     ),
+    # Four memory stages went from off to enforce in the 0.14 line (kind routing, lesson
+    # fold and rule authority order, then the relevance rule). A config.json a build
+    # before it wrote holds "off" for each, so an upgraded install keeps the old blocks
+    # with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.kind_routing",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the stage's rollback, and with it consolidation writes status notes "
+            "(a ticket, a CI run, a next step) as facts"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.lesson_fold",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the fold's rollback, and with it the rule block keeps every copy of "
+            "a near-duplicate rule"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.rule_authority_order",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the order's rollback, and with it the rule block lists rules by "
+            "relevance, not the ones you taught first"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.relevance_rule",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#43098",
+        note=(
+            "off is the rule's rollback, and with it a word of one or two letters "
+            "admits findings and activity into a new session"
+        ),
+    ),
 )
 
 
