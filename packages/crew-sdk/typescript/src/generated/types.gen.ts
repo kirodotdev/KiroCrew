@@ -363,7 +363,7 @@ export type ChatInstance = {
 };
 
 /**
- * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
  */
 export type ChatItemList = {
     data: Array<MessageItem | McpCallItem>;
@@ -1255,6 +1255,7 @@ export type McpCallItem = {
      * Summary.
      */
     arguments?: string;
+    crew?: McpCallItemCrew;
     error?: string | null;
     id: string;
     name: string;
@@ -1264,6 +1265,20 @@ export type McpCallItem = {
     output?: string | null;
     server_label: string;
     type: 'mcp_call';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type McpCallItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
+     */
+    tool_call_id?: string | null;
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
@@ -1290,6 +1305,7 @@ export type MessageInput = {
 
 export type MessageItem = {
     content: Array<OutputText | InputText>;
+    crew?: MessageItemCrew;
     id: string;
     /**
      * Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item.
@@ -1297,6 +1313,16 @@ export type MessageItem = {
     role: 'user' | 'assistant' | 'developer' | 'system';
     status: 'in_progress' | 'completed' | 'incomplete';
     type: 'message';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type MessageItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
