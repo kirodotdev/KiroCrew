@@ -108,6 +108,8 @@ def _loaded_env(props: dict[str, list[str]]) -> dict[str, str]:
             if eq:
                 env[name] = val
     for entry in props.get("EnvironmentFiles", []):
+        if not entry.strip():
+            continue  # the property is empty when the unit has no EnvironmentFile=
         optional = entry.endswith(_IGNORE_ERRORS)
         path = entry.removesuffix(_IGNORE_ERRORS).removesuffix(_NO_IGNORE)
         if not path.startswith("/") or any(c in path for c in "*?["):
