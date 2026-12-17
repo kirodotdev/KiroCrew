@@ -209,3 +209,23 @@ def test_a_fence_cut_in_parts_keeps_its_blank_lines() -> None:
     parts = slack_md.split("```text\n" + body + "```\n")
     assert len(parts) == 2
     assert "".join(p[len("```text\n") : -len("```\n")] for p, _ in parts) == body
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        '~~~python\nurl = "<https://e.example|label>"\n~~~\n',
+        "````md\n```\n<https://e.example|label>\n```\n````\n",
+        "``a ` <https://e.example|label> b``",
+        "  ```\n<https://e.example|label>\n",
+    ],
+)
+def test_code_in_every_markdown_delimiter_is_left_alone(code: str) -> None:
+    text = "see <https://d.example|docs>\n" + code
+    want = "see [docs](https://d.example)\n" + code
+    assert slack_md.to_markdown(text) == want
+    assert slack_md.to_mrkdwn(want) == "see <https://d.example|docs>\n" + code
+
+
+def test_a_backtick_run_with_no_closer_is_literal() -> None:
+    assert slack_md.to_markdown("`` x <https://e.example|l> `") == "`` x [l](https://e.example) `"

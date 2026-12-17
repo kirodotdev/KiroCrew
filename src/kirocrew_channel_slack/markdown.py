@@ -22,8 +22,6 @@ FORMATS = (FORMAT_MARKDOWN, FORMAT_MRKDWN)
 #: Errors Slack gives a block it will not take; the post is then sent as text.
 BLOCK_REFUSALS = frozenset({"invalid_blocks", "invalid_blocks_format"})
 
-# A fenced block or an inline code span: link conversion leaves both alone.
-_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 # mrkdwn's ``<url|label>`` link. Mentions (``<@U…>``), channels (``<#C…>``) and
 # ``<!here>`` are Slack entities the block keeps as they are.
 _SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|<>\s]+)\|([^<>]+)>")
@@ -38,14 +36,66 @@ def check_format(fmt: str) -> str:
     return fmt
 
 
+def _run(text: str, i: int, char: str) -> int:
+    """The length of the run of *char* starting at *i*."""
+    j = i
+    while j < len(text) and text[j] == char:
+        j += 1
+    return j - i
+
+
+def _code_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of every fenced block and inline code span in *text*.
+
+    A fence opens on a line that starts (after spaces or tabs) with three or more
+    backticks or tildes and closes on the first later line that starts with at least
+    as many of the same character, or at the end; ``_units`` reads fences the same
+    way. An inline span opens on a run of backticks and closes on the next run of
+    exactly that length; a run with no such closer is literal.
+    """
+    spans: list[tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        if i == 0 or text[i - 1] == "\n":
+            j = i
+            while j < n and text[j] in " \t":
+                j += 1
+            if j < n and text[j] in "`~" and _run(text, j, text[j]) >= 3:
+                marker = text[j] * _run(text, j, text[j])
+                end = text.find("\n", j)
+                while end != -1:
+                    line_end = text.find("\n", end + 1)
+                    line = text[end + 1 : n if line_end == -1 else line_end + 1]
+                    if line.lstrip(" \t").startswith(marker):
+                        end = n if line_end == -1 else line_end + 1
+                        break
+                    end = line_end
+                spans.append((i, n if end == -1 else end))
+                i = spans[-1][1]
+                continue
+        if text[i] == "`":
+            width = _run(text, i, "`")
+            k = text.find("`", i + width)
+            while k != -1 and _run(text, k, "`") != width:
+                k = text.find("`", k + _run(text, k, "`"))
+            if k != -1:
+                spans.append((i, k + width))
+                i = k + width
+                continue
+            i += width
+            continue
+        i += 1
+    return spans
+
+
 def _outside_code(text: str, prose: Callable[[str], str]) -> str:
     """*text* with *prose* applied to every span outside code."""
     out: list[str] = []
     last = 0
-    for code in _CODE.finditer(text):
-        out.append(prose(text[last : code.start()]))
-        out.append(code.group(0))
-        last = code.end()
+    for start, end in _code_spans(text):
+        out.append(prose(text[last:start]))
+        out.append(text[start:end])
+        last = end
     out.append(prose(text[last:]))
     return "".join(out)
 
