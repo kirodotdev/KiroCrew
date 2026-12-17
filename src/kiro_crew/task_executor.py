@@ -1014,7 +1014,9 @@ async def execute_task(
                 )
             sessions.record_success(session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
-            record_interaction_event(client, session_key, "task")
+            record_interaction_event(
+                client, session_key, "task", usage=getattr(_complete_event, "usage", None)
+            )
             # The prompt (with any re-injected context) reached the model and
             # the turn completed, so the finally must NOT restore the flag. A
             # cancelled or stalled stream, or one that ended without any

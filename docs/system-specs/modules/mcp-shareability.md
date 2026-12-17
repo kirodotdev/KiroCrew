@@ -86,7 +86,11 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
   `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
   roots and folder placeholders still win. Values with whitespace, positional
-  arguments, other flags' values and all env values keep the usual path rule.
+  arguments, other flags' values and env values keep the usual path rule. One
+  exception is an arg or env value, or the value after a flag's `=`, that is a
+  JSON array or object of at most `_JSON_VALUE_MAX_CHARS` characters: it is read
+  by the strings it holds, object keys included, each by the usual path rule.
+  Text that does not parse as JSON, or is longer, keeps the usual rule.
   One shell script is read as the launch it runs: `sh` or `dash` with exactly
   `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
   `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the

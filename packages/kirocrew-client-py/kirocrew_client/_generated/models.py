@@ -12,6 +12,13 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -341,6 +348,20 @@ class Text(BaseModel):
     format: Format | Format1 | None = None
 
 
+class CreateWorkflowRunRequest(BaseModel):
+    """
+    Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+    """
+
+    args: dict[str, Any] | None = None
+    budget_total: int | None = None
+    """
+    Not served yet: a request that sends it is 400 invalid_request.
+    """
+    input: str | None = None
+    workflow: str
+
+
 class Deleted(BaseModel):
     deleted: Literal[True]
     id: str
@@ -622,7 +643,7 @@ class McpApprovalResponseInput(BaseModel):
 
 class McpCallItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
     """
 
     arguments: str | None = None
@@ -859,6 +880,69 @@ class OwnerArtifactVersions(BaseModel):
     versions: list[int]
 
 
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -966,6 +1050,42 @@ class WakeLimits(BaseModel):
 
     per_bot_per_hour: Annotated[int | None, Field(ge=0)] = 20
     per_grant_per_hour: Annotated[int | None, Field(ge=0)] = 120
+
+
+class WorkflowRun(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    error: str | None = None
+    finished_at: int | None = None
+    id: Annotated[str, Field(pattern="^wfr_")]
+    object: Literal["workflow.run"]
+    result: Any | None = None
+    """
+    The workflow's return value; its shape is defined by the workflow.
+    """
+    status: str
+    """
+    Known values: queued, running, finished, failed, cancelled. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+    workflow: str | None = None
+    """
+    Slug of a saved workflow.
+    """
+
+
+class WorkflowRunList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[WorkflowRun]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class Approval(BaseModel):
@@ -1273,6 +1393,7 @@ class Error1(BaseModel):
                 "token_revoked",
                 "stale_session_reauth",
                 "third_party_disabled",
+                "app_disabled",
                 "entitlement_required",
                 "insufficient_scope",
                 "owner_only",
@@ -1855,10 +1976,10 @@ class Capabilities(BaseModel):
 
 class ChatItemList(BaseModel):
     """
-    One page of a chat's message items. Amendment, 2026-12-15, proposed.
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
     """
 
-    data: list[MessageItem]
+    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None

@@ -958,6 +958,13 @@ class LocalAuthorization:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
         return self._working_grant(grant_id) is not None
 
+    def active_now(self, grant_id: str) -> bool:
+        """Whether grant *grant_id* works now (:meth:`works_now`) and may be used: not
+        paused, and not an installed App's that is turned off (:func:`_app_off`). The
+        same test app token auth makes before it lets a grant's token act."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
+
     def memory_setting(self, grant_id: str) -> str:
         """The memory setting of grant *grant_id*'s conversations with a Bot. ``none``
         for a grant that is unknown, revoked or expired, or whose record names no

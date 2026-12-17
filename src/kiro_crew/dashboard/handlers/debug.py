@@ -119,8 +119,8 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match. The batch write guard's and the transport floor's own
-#: rows are read too, under their own outcomes (:func:`_read_refusals`).
+#: being corrected to match. The batch write guard's, the transport floor's and the
+#: channel loop's own rows are read too, under their own outcomes (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
 
 #: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
@@ -135,6 +135,20 @@ GUARD_MECHANISM: Final[str] = "batch_write_guard"
 #: reads back from the floor's real row.
 FLOOR_SOURCE: Final[str] = "transport_floor"
 FLOOR_OUTCOME: Final[str] = "rejected_transport_floor"
+
+#: The Agent-Channels loop's own refusal outcomes (``channel.py``): its PreToolUse
+#: gate's deny and an agent spec hook's deny, each with its reason in
+#: ``metadata.reason``, and the refusal of a direct-to-user messaging tool or of a
+#: request too long for an approval card, which have none. Literals, which
+#: ``test_debug_refusals_channel.py`` reads back from the loop's real rows.
+CHANNEL_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "rejected_hook_deny",
+        "rejected_spec_hook",
+        "rejected_blocked_tool",
+        "rejected_over_bound_title",
+    }
+)
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -948,6 +962,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
     A batch-guard or transport-floor refusal is read from the refuser's own row
     (:data:`GUARD_SOURCE`, :data:`FLOOR_SOURCE`), which names the session and the
     reason; a consumer's row for the same request is skipped, so it is listed once.
+    A channel-loop refusal (:data:`CHANNEL_OUTCOMES`) has only the loop's own row.
     """
     from datetime import datetime
 
@@ -990,7 +1005,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 # The same for a transport-floor refusal, from the floor's own row.
                 if row.get("source") != FLOOR_SOURCE:
                     continue
-            elif outcome not in REFUSAL_OUTCOMES:
+            elif outcome not in REFUSAL_OUTCOMES and outcome not in CHANNEL_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -1005,10 +1020,12 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
             raw_metadata = row.get("metadata")
             metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
             guarded = metadata.get("mechanism") == GUARD_MECHANISM
-            # A guard or floor row keeps its reason in its metadata, and a floor
-            # row is classed by it; every other row is classed by its ``error``.
+            # A guard, floor or channel-loop row keeps its reason in its metadata, and
+            # a floor or channel-loop row is classed by it; every other row is
+            # classed by its ``error``.
             reason = str(row.get("error") or metadata.get("reason") or "")
-            judged = {**row, "error": reason} if outcome == FLOOR_OUTCOME else row
+            by_reason = outcome == FLOOR_OUTCOME or outcome in CHANNEL_OUTCOMES
+            judged = {**row, "error": reason} if by_reason else row
             kind = "batch_guard" if guarded else _classify_refusal(judged)
             entry: dict[str, Any] = {
                 "ts": stamp,

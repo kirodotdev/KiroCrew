@@ -1023,11 +1023,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # gating the forced-update floor, and the feature-video manifest. Both
         # verifiers share this one helper, which is where the spawn lives.
         # One fixed argv (`openssl dgst -sha256 -verify …`) whose binary comes
-        # from platform_compat.trusted_system_bin (a vetted absolute path,
+        # from platform_compat.trusted_system_bin or, on Windows, Git for
+        # Windows' copy under its fixed install roots (a vetted absolute path,
         # never PATH — asserted by test_feed_trust's PATH-shim test), no
-        # shell, a 10s timeout, and no cwd. The untrusted document bytes travel
-        # as FILE CONTENT inside a private TemporaryDirectory; the three path
-        # arguments are that directory's own absolute literals, so nothing
+        # shell, a 10s timeout, and a private TemporaryDirectory as cwd. The
+        # untrusted document bytes travel as FILE CONTENT inside it; the three
+        # path arguments are fixed file names in it, so nothing
         # agent- or network-influenced ever reaches argv. Must NOT be
         # sandboxed: the spawn's whole purpose is to REJECT tampered input,
         # and every failure (openssl missing included) already fails safe to

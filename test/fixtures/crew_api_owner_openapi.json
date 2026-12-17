@@ -456,6 +456,240 @@
           "404": {"$ref": "#/components/responses/Error"}
         }
       }
+    },
+    "/v1/crew/owner/bots/{slug}/goals": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug_goals",
+        "summary": "A Bot's goal record, as GET /api/members/{slug}/goals answers it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/members/{slug}/goals",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/long-term": {
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug_goals_long_term",
+        "summary": "Add or change one goal, as PUT /api/members/{slug}/goals/long-term does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}": {
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug_goals_items_goal_id",
+        "summary": "Remove one goal, as DELETE /api/members/{slug}/goals/items/{goal_id} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/members/{slug}/goals/items/{goal_id}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "goal_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore",
+        "summary": "Put back the goal removed last, as POST /api/members/{slug}/goals/items/{goal_id}/restore does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/members/{slug}/goals/items/{goal_id}/restore",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "goal_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "410": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results": {
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug_goals_key_results",
+        "summary": "Replace the key results, as PUT /api/members/{slug}/goals/key-results does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/members/{slug}/goals/key-results",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}": {
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id",
+        "summary": "Remove one key result, as DELETE /api/members/{slug}/goals/key-results/{kr_id} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/members/{slug}/goals/key-results/{kr_id}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "kr_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore",
+        "summary": "Put back the key result removed last, as POST /api/members/{slug}/goals/key-results/{kr_id}/restore does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/members/{slug}/goals/key-results/{kr_id}/restore",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "kr_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "410": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
     }
   },
   "components": {
@@ -871,6 +1105,25 @@
         "properties": {
           "slug": {"type": "string"},
           "versions": {"type": "array", "items": {"type": "integer"}}
+        }
+      },
+      "OwnerBotGoals": {
+        "type": "object",
+        "required": ["slug", "member", "goals", "key_results", "schedules", "reports", "removed_key_result", "removed_goal", "limits"],
+        "properties": {
+          "ok": {"type": "boolean"},
+          "slug": {"type": "string"},
+          "member": {"type": "string"},
+          "goals": {"type": "array", "items": {"type": "object"}},
+          "key_results": {"type": "array", "items": {"type": "object"}},
+          "schedules": {"type": "object"},
+          "reports": {"type": "array", "items": {"type": "object"}},
+          "removed_key_result": {"type": ["object", "null"]},
+          "removed_goal": {"type": ["object", "null"]},
+          "goal_id": {"type": "string"},
+          "dropped_characters": {"type": "array", "items": {"type": "string"}},
+          "spend": {"type": ["object", "null"]},
+          "limits": {"type": "object"}
         }
       }
     },

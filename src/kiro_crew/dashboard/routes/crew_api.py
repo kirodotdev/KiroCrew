@@ -4,7 +4,8 @@ Each route but ``/v1/crew/grant`` is served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
 registered for the clients that still call it. So do the artifact library, an artifact's
-version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``).
+version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
+and a Bot's goals and their writes (``crew_api_owner_goals``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
@@ -29,6 +30,9 @@ routes, the six ``/v1/conversations`` routes, the event stream and the two read-
 approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
 the machine owner and a verified app credential; the app's ``agents`` come from its
 grant alone.
+``POST /v1/crew/approvals/{approval_id}/decision`` is not behind ``owner_route`` either:
+it takes only the embed credential, which the embed page under ``/embed`` holds after
+the owner signs in there (``crew_api_embed``, ``crew_api_embed_decision``).
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
 grant and answers a first-party session 404 (``crew_api_grant_self``). Nor is
 ``/v1/crew/token``, which takes no bearer: on the entry port it trades an entry grant's
@@ -54,6 +58,9 @@ puts a note in the user's bell for the machine owner and for an app credential t
 ``/v1/files`` keeps a file for its uploader's own turns, the machine owner's or an app
 credential's that holds ``responses:write``, and ``/v1/files/{file_id}`` deletes it
 (``crew_api_files``).
+``/v1/crew/workflows/runs`` lists, starts, reads and cancels saved-workflow runs for the
+machine owner and for an app credential that holds ``workflows.run`` and
+``workflows:run``, each app only its own runs (``crew_api_workflows``).
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
+    crew_api_embed,
     crew_api_entry_grants,
     crew_api_files,
     crew_api_grant_changes,
@@ -100,6 +108,7 @@ from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_items,
     api_conversation_list,
 )
+from kiro_crew.dashboard.crew_api_embed_decision import api_embed_decision
 from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
 from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB_COMMAND_ROUTE
 from kiro_crew.dashboard.crew_api_github_commands import api_github_command
@@ -109,11 +118,18 @@ from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.crew_api_responses import api_responses
+from kiro_crew.dashboard.crew_api_workflows import (
+    api_workflow_run_cancel,
+    api_workflow_run_read,
+    api_workflow_runs_list,
+    api_workflow_runs_start,
+)
 
 
 def register(app: web.Application) -> None:
@@ -184,6 +200,40 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/artifacts/{artifact_id}/comments",
         crew_api_owner_artifacts.api_owner_artifact_comments,
     )
+    # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
+    # alone (crew_api_owner_goals).
+    app.router.add_get(
+        "/v1/crew/owner/bots/{slug}/goals",
+        owner_goals_route("crew_api.owner_bots.goals.read", "api_member_goals_get"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/long-term",
+        owner_goals_route("crew_api.owner_bots.goals.write", "api_member_goals_long_term"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}",
+        owner_goals_route("crew_api.owner_bots.goals.remove", "api_member_goals_goal_delete"),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore",
+        owner_goals_route("crew_api.owner_bots.goals.restore", "api_member_goals_goal_restore"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/key-results",
+        owner_goals_route("crew_api.owner_bots.key_results.write", "api_member_goals_key_results"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.remove", "api_member_goals_key_result_delete"
+        ),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.restore", "api_member_goals_key_result_restore"
+        ),
+    )
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.
     app[crew_api_idempotency.STORE_KEY] = crew_api_idempotency.IdempotencyStore()
@@ -221,6 +271,12 @@ def register(app: web.Application) -> None:
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)
     app.router.add_get("/v1/crew/approvals/{approval_id}", api_approval_read)
+    # The embed credential's one answer, and the embed page that holds it
+    # (crew_api_embed): an app shows the page in a frame, the owner signs in there.
+    # Its store is made here, with the route; the page's own routes are in the local
+    # authorization slice, beside the other local routes outside /v1.
+    app[crew_api_embed.STORE_KEY] = crew_api_embed.EmbedStore()
+    app.router.add_post("/v1/crew/approvals/{approval_id}/decision", api_embed_decision)
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
     app.router.add_get("/v1/crew/grant", api_grant_self)
@@ -247,3 +303,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/notifications", api_notification_send)
     # POST /v1/files and DELETE /v1/files/{file_id}, their store and its hourly sweep.
     crew_api_files.register(app)
+    app.router.add_get("/v1/crew/workflows/runs", api_workflow_runs_list)
+    app.router.add_post("/v1/crew/workflows/runs", api_workflow_runs_start)
+    app.router.add_get("/v1/crew/workflows/runs/{run_id}", api_workflow_run_read)
+    app.router.add_post("/v1/crew/workflows/runs/{run_id}/cancel", api_workflow_run_cancel)

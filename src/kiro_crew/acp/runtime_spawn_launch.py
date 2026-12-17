@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, TypeVar
 from kiro_crew import agent_scratch, build_reuse, member_essential_context, platform_compat
 from kiro_crew.acp import (
     kas_approve_for_me,
+    kas_background_jobs,
     kas_cli_settings,
     kas_mcp_apps,
     kas_memory,
@@ -1489,6 +1490,10 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
+        # Background jobs, on or off as the Feature Preview says. Each session's own
+        # start states it again for itself (``kas_background_jobs.session_gets_jobs``).
+        jobs_preview = await asyncio.to_thread(kas_background_jobs.preview_on)
+        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(jobs_preview))
     if self._tool_search is None:
         return base
 

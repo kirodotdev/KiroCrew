@@ -18,6 +18,7 @@ import type { Notification } from '../types'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { NotificationSheet, useNotificationSheet } from '../shell/notifications/notificationSheet'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 /** A lower Escape layer, as the sidebar flyout registers one. */
 function FlyoutBelow({ log }: { log: string[] }) {
@@ -112,11 +113,12 @@ describe('bell sheet Escape on the Escape stack', () => {
     expect(log).toEqual([])
   })
 
-  it('an Escape on an armed Clear control disarms it and keeps the sheet', () => {
+  it('an Escape on an armed Clear control disarms it and keeps the sheet', async () => {
     const log: string[] = []
     const { sheet } = mount(log)
     act(() => { sheet().toggle() })
-    const clear = screen.getByRole('button', { name: /Clear all notifications/i })
+    // The feed loads with the sheet's first opening.
+    const clear = await screen.findByRole('button', { name: /Clear all notifications/i }, LAZY_ROUTE_CHUNK)
     fireEvent.click(clear)
     expect(clear).toHaveAttribute('data-armed')
 

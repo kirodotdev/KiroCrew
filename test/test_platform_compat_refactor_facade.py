@@ -187,6 +187,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
         ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
+        _ENABLE_PROCESSED_OUTPUT _ENABLE_VIRTUAL_TERMINAL_PROCESSING _VT_OUTPUT_MODE
+        _STD_OUTPUT_HANDLE _STD_ERROR_HANDLE _enable_console_vt stdout_renders_escapes
         browser_open_with_user_lookup _OPENER_CHILD_HEAD _STARTFILE_CHILD_SOURCE
         _BROWSER_CHILD_SOURCE _run_opener_child
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter

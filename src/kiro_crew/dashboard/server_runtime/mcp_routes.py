@@ -850,6 +850,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     # Dynamic Workflows (M6) — author, run, monitor, cancel, rerun
     from kiro_crew.dashboard.handlers.workflows import (
         api_workflow_author,
+        api_workflow_definition_apps,
         api_workflow_definition_get,
         api_workflow_definition_remove,
         api_workflow_definition_run,
@@ -883,6 +884,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_delete(
         "/api/workflows/definitions/{workflow_ref}", api_workflow_definition_remove
+    )
+    app.router.add_put(
+        "/api/workflows/definitions/{workflow_ref}/apps", api_workflow_definition_apps
     )
     app.router.add_get("/api/workflows/engine", api_workflow_engine)
     app.router.add_get("/api/workflows/runs", api_workflow_runs)

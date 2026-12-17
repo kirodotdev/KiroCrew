@@ -370,7 +370,10 @@ def test_the_kick_after_the_bind_loads_no_kiro_workflows_module(tmp_path):
 
         async def main():
             state = SimpleNamespace(
-                sessions=SimpleNamespace(admission_closed=False, set_idle_hold=holds.append),
+                sessions=SimpleNamespace(
+                    admission_closed=False,
+                    set_idle_hold=lambda fn, name="kas_workflows": holds.append(fn),
+                ),
                 context_builder=None,
                 task_runner=None,
                 workflow_service=None,
@@ -401,12 +404,13 @@ def test_the_kick_after_the_bind_loads_no_kiro_workflows_module(tmp_path):
     report = _run_fresh(tmp_path, program)
 
     # Then: nothing of Kiro Workflows was loaded when the kick returned, and after the
-    # task the router has the turn starter, the hooks, the crash listener and the idle hold
+    # task the router has the turn starter, the hooks, the crash listener and the idle
+    # hold; the background-jobs hooks add their own engine-exit listener and idle hold
     assert report == {
         "at_return": [],
         "status": "ready",
         "turn_starter": True,
         "hooks": True,
-        "death_listeners": 1,
-        "idle_hold": [True],
+        "death_listeners": 2,
+        "idle_hold": [True, True],
     }

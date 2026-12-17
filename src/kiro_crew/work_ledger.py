@@ -24,7 +24,8 @@ than one update function with a field allowlist:
     ``verdict``, ``decision``, ``worker_session_key``, ``round``, ``fails`` and
     ``pending_wake_at``.
   * :func:`apply_worker_report` writes ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``.
 
 The two field sets are disjoint. Phase 2 mounts one tool on each, so a worker cannot
 reach a conductor field because the function it can call takes no parameter that
@@ -1127,7 +1128,9 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     write_remote_state,
 )
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
+    _DELIVERABLE_URL,
     _WARNED_DEPTH_FALLBACKS,
+    _WINDOWS_ABSOLUTE,
     _decided_after_report,
     _file_pins_concrete,
     _is_placeholder,
@@ -1137,6 +1140,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -1329,6 +1333,8 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_CONDUCTOR_RETIRE_REASONS,
         WORK_ITEM_STATES,
         WORK_MAX_ARTIFACT_VALUE_CHARS,
+        WORK_MAX_DELIVERABLE_CHARS,
+        WORK_MAX_DELIVERABLES,
         WORK_MAX_DEPTH_DEFAULT,
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
@@ -1340,9 +1346,11 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_VERDICTS,
         WORK_WORKER_STATUSES,
         coerce_ask,
+        coerce_deliverables,
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        merge_deliverables,
         verdict_after_report,
         work_event_id,
         worker_statuses,

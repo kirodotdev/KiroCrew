@@ -4,7 +4,7 @@ import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
-import { wakeTurnStartingAt, type WakeOrigin } from './backgroundTasks/wakeRows'
+import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
 
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
@@ -350,6 +350,9 @@ export interface GroupOptions {
   /** The background-tasks preview is on: split a turn the agent started on its
    *  own from the turn above (see `agentTurnStarts`). Off, main's grouping. */
   backgroundTasks?: boolean
+  /** The wake turn running now, as `background_wake_turn` announced it: its
+   *  rows split off, divider included, before its first reply segment. */
+  liveWake?: LiveWake | null
 }
 
 /**
@@ -357,14 +360,16 @@ export interface GroupOptions {
  * first row of a turn whose reply names a background-task origin
  * (`wakeTurnStartingAt`). Only that positive sign splits: a reply carrying
  * `turn_stats` is no sign, since a stopped turn's stats land on its last reply
- * while its later tool rows still belong to it. Until the agent turn's first
- * reply arrives, its rows sit in the turn above; the reply moves them.
+ * while its later tool rows still belong to it. Before the agent turn's first
+ * reply arrives, *live* (`background_wake_turn`) is that sign for the rows
+ * after the last reply.
  */
-function agentTurnStarts(messages: ChatMessage[]): { at: number; origin: WakeOrigin | null }[] {
+function agentTurnStarts(messages: ChatMessage[], liveWake: LiveWake | null): { at: number; origin: WakeOrigin | null }[] {
   const out: { at: number; origin: WakeOrigin | null }[] = []
+  const live = liveWake ? { origin: liveWake.origin, start: liveWakeStart(messages, liveWake, opensRunTurn) } : null
   // From 0: a loaded history window can open inside an agent-started turn.
   for (let i = 0; i < messages.length; i++) {
-    const origin = wakeTurnStartingAt(messages, i)
+    const origin = wakeTurnStartingAt(messages, i, live)
     if (origin) out.push({ at: i, origin })
   }
   return out
@@ -412,7 +417,7 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   // The first row of each turn the agent started for a background task, and
   // the batch such a turn opens. That turn writes no prompt row, so without the
   // split its rows would join the turn above and fold with it.
-  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages) : []
+  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
   let nextWake = 0
   let lastEnd = -1
   let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null

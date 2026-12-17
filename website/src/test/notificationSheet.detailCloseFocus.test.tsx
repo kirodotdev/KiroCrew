@@ -6,7 +6,7 @@
  * the top of the page behind the still-open sheet. Focus returns to the row
  * that opened the detail, or the first row when that note is gone.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -17,6 +17,7 @@ import type { Notification } from '../types'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { NotificationSheet, useNotificationSheet } from '../shell/notifications/notificationSheet'
 import { deleteNotification } from '../store/notificationsSlice'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -69,19 +70,31 @@ function mount() {
       </Provider>
     </QueryClientProvider>,
   )
-  return { store, open: (ts: string) => act(() => { sheet.openPanelOn(ts) }) }
+  // The feed and the detail card load with the sheet's first opening.
+  const open = async (ts: string) => {
+    act(() => { sheet.openPanelOn(ts) })
+    await screen.findByRole('button', { name: /Close/ }, LAZY_ROUTE_CHUNK)
+  }
+  return { store, open }
 }
 
 const rowControl = (title: string) => screen.getByRole('button', { name: `Open notification: ${title}` })
+
+// The sheet loads its feed and detail card on demand. Their first import is
+// what takes long in a test run, so it happens here, outside any test's wait.
+beforeAll(async () => {
+  await import('../components/notifications/NotificationFeed')
+  await import('../components/notifications/NotificationDetailPanel')
+}, 30_000)
 
 beforeEach(() => {
   localStorage.clear()
 })
 
 describe('bell sheet detail close focus', () => {
-  it('returns focus to the opened row when Close is pressed', () => {
+  it('returns focus to the opened row when Close is pressed', async () => {
     const { open } = mount()
-    open(second.ts)
+    await open(second.ts)
     const close = screen.getByRole('button', { name: /Close/ })
     close.focus()
     fireEvent.click(close)
@@ -89,20 +102,20 @@ describe('bell sheet detail close focus', () => {
     expect(document.activeElement).toBe(rowControl('Hook Fired'))
   })
 
-  it('moves focus to the first row when the opened note is gone', () => {
+  it('moves focus to the first row when the opened note is gone', async () => {
     const { store, open } = mount()
-    open(second.ts)
+    await open(second.ts)
     screen.getByRole('button', { name: /Close/ }).focus()
     act(() => { store.dispatch(deleteNotification.fulfilled(second.ts, '', second.ts)) })
 
     expect(document.activeElement).toBe(rowControl('Cron Result'))
   })
 
-  it('moves focus on to the first row when the delete lands after the detail closed', () => {
+  it('moves focus on to the first row when the delete lands after the detail closed', async () => {
     // Approve and Reject close the detail, then their delete lands: focus
     // goes back to the row first, and that row then leaves the feed.
     const { store, open } = mount()
-    open(second.ts)
+    await open(second.ts)
     const close = screen.getByRole('button', { name: /Close/ })
     close.focus()
     fireEvent.click(close)
@@ -113,9 +126,9 @@ describe('bell sheet detail close focus', () => {
     expect(document.activeElement).toBe(rowControl('Cron Result'))
   })
 
-  it('leaves focus alone when the user already moved it to another row', () => {
+  it('leaves focus alone when the user already moved it to another row', async () => {
     const { open } = mount()
-    open(second.ts)
+    await open(second.ts)
     const other = rowControl('Cron Result')
     other.focus()
     fireEvent.click(other)
