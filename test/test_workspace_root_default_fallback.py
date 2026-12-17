@@ -107,6 +107,29 @@ def test_a_default_that_cannot_even_be_chosen_falls_back(
     assert loader.workspace_root() == _fallback(no_choice)
 
 
+def test_an_override_home_runs_file_is_named_when_the_default_cannot_be_chosen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The task runner's registry name probes the default base again; it must not raise."""
+    from kiro_crew.config import paths
+    from kiro_crew.taskrunner_parts.run_registry import _home_runs_file
+
+    def probe() -> Path:
+        raise PermissionError(errno.EACCES, "Permission denied", "/Volumes/workplace")
+
+    monkeypatch.setattr(paths, "_default_workspace_base", probe)
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "override-home"))
+    work_dir = tmp_path / "override-home-workspace" / "taskrunner_main"
+
+    assert _home_runs_file(work_dir, "runs.json") == "runs.json"
+    shared = user_home / "workplace" / loader._WORKSPACE_DIR_NAME / "taskrunner_main"
+    assert _home_runs_file(shared, "runs.json") != "runs.json"
+
+
 def test_a_file_in_the_way_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
 ) -> None:
