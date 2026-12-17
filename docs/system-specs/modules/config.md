@@ -1550,7 +1550,10 @@ left out, since the typed name does not load at all.
 
 `overlay_pins(*key_path)` (`loader_locations`) answers only whether the overlay sets
 a key, and `overlay_entry(*key_path)` adds the value it holds there, read the same
-best-effort way. Neither can say who wrote the entry: a person's own `config set
+best-effort way. Both read through the loader's Windows sharing-violation retry
+(`atomic_write.retry_read_sharing_window`), so a file another process holds open for
+a moment still answers; a hold that outlasts the retry still reads as "not set".
+Neither can say who wrote the entry: a person's own `config set
 --local` and an edition's boot-time seed go through the same writer. So
 `overlay_owners.overlay_pin(*key_path)` also asks the owner a downstream edition
 registered for that key (`register_overlay_owner`, an edition seam described in
