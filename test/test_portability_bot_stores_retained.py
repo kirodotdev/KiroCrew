@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -55,6 +54,7 @@ from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifact_store.model import ArtifactError
 from kiro_crew.artifacts import ArtifactStore
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import instance
 from kiro_crew.portability import apply_import_zip
@@ -520,7 +520,7 @@ def _refuse_artifact_root() -> list[str]:
     """
     mc = data_home()
     (mc / "diag").mkdir(exist_ok=True)
-    os.replace(mc / "artifacts", mc / "diag" / "arts")
+    rename_with_retry(mc / "artifacts", mc / "diag" / "arts")
     make_dir_link(mc / "artifacts", mc / "diag" / "arts")
     with pytest.raises(ArtifactError):
         ArtifactStore(mc / "artifacts")

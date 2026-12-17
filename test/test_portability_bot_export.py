@@ -23,6 +23,7 @@ import pytest
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import platform_compat, portability, portability_bot_export, portability_stream
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_config import minimal_mate_spec
 from kiro_crew.portability import create_export_zip
@@ -909,7 +910,7 @@ def test_a_version_file_with_a_leading_zero_is_neither_carried_nor_read_for_the_
     versions = data_home() / "members" / atlas.slug / "dashboard" / "versions"
     names = sorted(p.name for p in versions.iterdir())
     # The one version that pins the package, renamed by hand.
-    (versions / "2.json").rename(versions / "07.json")
+    rename_with_retry(versions / "2.json", versions / "07.json")
     held: dict[str, int] = {}
     unheld: set[str] = set()
     fd = os.open(versions / "07.json", os.O_RDONLY)

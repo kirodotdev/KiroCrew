@@ -28,6 +28,7 @@ from kiro_crew.artifacts import (
     ArtifactValidationError,
     read_stored_record,
 )
+from kiro_crew.atomic_write import rename_with_retry
 
 _CAP = 1 << 20
 
@@ -163,7 +164,7 @@ def test_it_refuses_a_linked_meta_that_get_follows(tmp_path: Path) -> None:
     art = store.create(name="Board", content="<p>one</p>")
     target = store.root / art.slug / "meta.json"
     moved = tmp_path / "moved-meta.json"
-    target.rename(moved)
+    rename_with_retry(target, moved)
     os.symlink(moved, target)
 
     assert _outcome(lambda: store.get(art.slug)) == ("content", "<p>one</p>")
@@ -179,7 +180,7 @@ def test_a_linked_current_html_is_answered_as_get_answers_it(tmp_path: Path) -> 
     art = store.create(name="Board", content="<p>one</p>")
     target = store.root / art.slug / "current.html"
     moved = tmp_path / "moved-current.html"
-    target.rename(moved)
+    rename_with_retry(target, moved)
     os.symlink(moved, target)
 
     assert _outcome(lambda: _read(store, art.slug)) == _outcome(lambda: store.get(art.slug))

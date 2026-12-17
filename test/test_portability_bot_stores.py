@@ -25,6 +25,7 @@ from kiro_crew import portability_bot_stores as stores
 from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import catalog, instance
 from kiro_crew.portability_bot_types import BOT_ARTIFACTS_DIR, ImportedBot, PartOutcome
@@ -1207,7 +1208,7 @@ def test_a_removal_never_takes_a_file_that_replaced_the_created_one(
             # unlink then create can, and the rollback keys on (st_dev, st_ino)).
             theirs = member / ".theirs"
             theirs.write_bytes(b"theirs")
-            os.replace(theirs, member / "briefing.md")
+            replace_with_retry(theirs, member / "briefing.md")
             raise OSError(28, "No space left on device")
         return real_publish(data, staged, root, parts)
 
