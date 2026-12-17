@@ -147,12 +147,14 @@ pointer file, which is not an image, and is recorded as unobtainable (the card
 falls back to the name-seeded gradient). Keep art as plain committed files under
 the size caps: an art file over 8 MiB is never served, so its card falls back to
 the gradient, and an owner-tier row prewarms only the first 12 paths of each
-screenshots field. This limitation applies only to pre-install store art: the install
-and update paths are not masked and check out LFS content as usual, from the host
-the app is cloned from only: every registry git command pins `lfs.url` to the
+screenshots field. No fetch made before an install resolves Git LFS content: the
+registry index, `app.json` and the store-page files arrive as pointer files, so
+commit them as plain files too. The install and update paths are not masked and
+check out LFS content as usual. Every registry git command pins `lfs.url` to the
 endpoint Git LFS derives from the clone URL, so a committed `.lfsconfig` that sets
-`lfs.url` or `remote.<name>.lfsurl` is overridden. Keep LFS objects on the same
-forge as the repository.
+`lfs.url` or `remote.<name>.lfsurl` is overridden. The pin covers the LFS API
+request only: Git LFS downloads each object from the URL that request's answer
+names. Keep LFS objects on the same forge as the repository.
 
 ## 5. Setup and lifecycle scripts
 

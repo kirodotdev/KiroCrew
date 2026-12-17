@@ -395,7 +395,7 @@ async def _fetch_external_registry_index(
                 clone_path,
                 fetch_log,
                 credential_target=credential_target,
-                clone_env=minimal_env(),
+                clone_env=minimal_env(GIT_LFS_SKIP_SMUDGE="1"),
                 sandbox_mode=await asyncio.to_thread(_context_clone_sandbox_mode, git_url),
                 gh_path=gh_path,
             )
@@ -445,8 +445,9 @@ async def _fetch_external_registry_index(
                 _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
+            # Git LFS downloads nothing: the listing reads only JSON.
             process_env = await _git_network_step_env(
-                minimal_env(), git_url, forward_applied=forward_applied
+                minimal_env(GIT_LFS_SKIP_SMUDGE="1"), git_url, forward_applied=forward_applied
             )
             process_env["LC_ALL"] = _GIT_CLONE_LOCALE
             proc = await create_subprocess_limited(
