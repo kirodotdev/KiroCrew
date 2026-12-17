@@ -339,7 +339,7 @@ class TestTheUserStopMark:
         # The unit sits in ``activating (auto-restart)``: the stop "ran", but a
         # gateway started by hand holds gateway.lock and runs on. It must not
         # read the mark and drop its kept grants at its next restart.
-        from kiro_crew import cli_server, cli_server_stop
+        from kiro_crew import cli_server
         from kiro_crew.gateway_lock import LockHolder
         from kiro_crew.service import controller
 
@@ -347,7 +347,7 @@ class TestTheUserStopMark:
         if earlier:
             assert kept_grants.mark_user_stop("cli")
         holder = LockHolder(pid=holder_pid, alive=holder_pid is not None, source="flock_owner")
-        monkeypatch.setattr(cli_server_stop, "lock_holder", lambda _home: holder)
+        monkeypatch.setattr(cli_server, "lock_holder", lambda _home: holder)
         monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.SYSTEMD)
         monkeypatch.setattr(cli_server.service_controller, "disable_service", lambda cb: (0, True))
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
