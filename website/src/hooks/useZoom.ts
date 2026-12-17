@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { isTouchFirst } from '../lib/touchLayoutForm'
+import { isEmbeddedPane } from '../lib/embedded'
 import { VIEWPORT_SCALE_KEY, applyViewportScale, clampViewportScale, stepViewportScale } from '../utils/viewportScale'
 import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK } from '../utils/fontFamilyOptions'
 import { resolveCustomFontFamily, CUSTOM_FONT_STORAGE_KEY, CUSTOM_FONT_LIGATURES_STORAGE_KEY } from '../utils/customFont'
@@ -80,7 +81,10 @@ export function useZoom() {
   // shortcut: read once per load, like utils/pageZoom.ts; a device that changes
   // its pointer class (an iPad gaining a trackpad) needs a reload to follow.
   // The saved scale is applied after mount, so a load relays out once.
-  const [pageZoom] = useState(() => !zoomAPI() && isTouchFirst())
+  // Top-level window only: a browser applies only the top document's viewport
+  // meta, so a framed page (a remote Crew pane in InstancesViewport, or a framed
+  // /embed page) keeps the hint instead of a stepper that would change nothing.
+  const [pageZoom] = useState(() => !zoomAPI() && isTouchFirst() && !isEmbeddedPane())
   // Percent view of the native zoom factor (100 = 1.0), or of the page scale on
   // a touch browser. Elsewhere in a browser it stays 100 and zoomSupported is
   // false, so the value is never shown there.

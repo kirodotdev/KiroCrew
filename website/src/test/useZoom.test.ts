@@ -121,6 +121,26 @@ test('touch browser: a saved scale is applied on load', () => {
   }
 })
 
+test('touch browser in a remote Crew pane (iframe): no page scale, the meta is left alone', () => {
+  touchFirst(true)
+  const meta = withViewportMeta()
+  // A framed pane: window.top is another window. The browser applies only the
+  // top document's viewport meta, so a stepper here would change nothing.
+  vi.spyOn(window, 'top', 'get').mockReturnValue({} as Window)
+  try {
+    localStorage.setItem(VIEWPORT_SCALE_KEY, '150')
+    const { result } = renderHook(() => useZoom())
+    expect(result.current.pageZoom).toBe(false)
+    expect(result.current.zoomSupported).toBe(false)
+    expect(result.current.zoom).toBe(100)
+    act(() => result.current.zoomIn())
+    expect(meta.content).toBe(SHIPPED_VIEWPORT)
+  } finally {
+    meta.remove()
+    vi.restoreAllMocks()
+  }
+})
+
 test('desktop browser: no page scale, the viewport meta is left alone', () => {
   touchFirst(false)
   const meta = withViewportMeta()

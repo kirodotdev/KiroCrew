@@ -263,7 +263,9 @@ transform target is what opts it out of the root's `pan-x pan-y`.
 **Zoom Level on a touch browser scales the page through the viewport meta.** With
 pinch off and no native zoom a page can drive, the person still needs a way to make the
 whole shell bigger. On a touch-first device with no desktop zoom bridge
-(`isTouchFirst()` and no `window.zoomAPI`), Settings > Display > Zoom Level (100% to
+(`isTouchFirst()`, no `window.zoomAPI`, and the top-level window: a framed page, such
+as a remote Crew pane or a framed `/embed` page, keeps the hint, because browsers
+ignore an iframe's viewport meta), Settings > Display > Zoom Level (100% to
 200%) rewrites the viewport meta (`utils/viewportScale.ts`): `initial-scale`,
 `minimum-scale` and `maximum-scale` all set to the factor, `width=device-width`
 dropped, every other key kept. The browser then lays the page out on a viewport
