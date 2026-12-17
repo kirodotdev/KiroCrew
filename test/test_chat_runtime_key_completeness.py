@@ -94,6 +94,12 @@ _SPAWN_INPUT_NOT_KEYED = {
         "The canonical crew identity for telemetry context and watchdog settings. "
         "Per session, not per process, and it selects no spawn behaviour."
     ),
+    "founder_hosts_other_sessions": (
+        "Whether the provider starts a process other sessions run on (a task run's), "
+        "read only by the KAS handshake's deferral gate (``kas_engine_loader``), which "
+        "then pins. A task run's process is never a chat slot, so it selects no shared "
+        "process."
+    ),
     "founder_session_key": (
         "The chat the process is started for, read only by the KAS handshake's deferral "
         "gate (``kas_engine_loader``). A process that defers through it is published "

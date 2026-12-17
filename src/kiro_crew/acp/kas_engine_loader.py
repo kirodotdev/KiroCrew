@@ -55,6 +55,7 @@ GATE_ROWS: tuple[str, ...] = (
     "no_operator_mandatory_mcps",
     "engine_gives_loader",
     "spec_keeps_loader",
+    "no_server_named_as_a_loader_tag",
     "no_sub_agents",
     "no_connection_server",
     "no_app",
@@ -115,6 +116,21 @@ def denies_mcp(spec: object) -> bool:
         if rule.get("effect") == "deny" and rule.get("capability") in ("mcp", "all"):
             return True
     return False
+
+
+def _server_named_as_a_loader_tag(spec: dict[str, Any], work_dir: str | None) -> bool:
+    """Whether a server *spec* declares, or one an mcp.json file KAS reads declares,
+    has a name whose whole-server exclusion (``@<name>``) takes the loader away. The
+    session adds that exclusion after the spawn for a server switched off
+    (``kas_subagent_targets._excluding_switched_off``) or an mcp.json server a
+    not-opted-in agent does not start (``kas_settings_mcp``); a server named
+    ``mcp-disclosure`` is one KAS reads as its loader's own tag."""
+    from kiro_crew.acp.kas_settings_mcp import _file_servers  # noqa: PLC0415
+
+    servers = spec.get("mcpServers")
+    names = set(servers) if isinstance(servers, dict) else set()
+    names |= set(_file_servers(work_dir, []))
+    return any(not kas_engine_loader_survives([f"@{name}"]) for name in names)
 
 
 def _has_sub_agents(spec: dict[str, Any]) -> bool:
@@ -192,7 +208,12 @@ def _has_app(session_key: str, agent: str | None) -> bool:
 
 
 def _gate_rows(
-    harness: object, agent: str | None, spec: dict[str, Any], founder_session_key: str, backend: str
+    harness: object,
+    agent: str | None,
+    spec: dict[str, Any],
+    founder_session_key: str,
+    backend: str,
+    work_dir: str | None,
 ) -> tuple[tuple[str, Callable[[], bool]], ...]:
     """Every input of :func:`defers_behind_engine_loader` is read by a row here."""
     from kiro_crew.acp.harness._common import operator_mandatory_mcps  # noqa: PLC0415
@@ -205,6 +226,10 @@ def _gate_rows(
             "spec_keeps_loader",
             lambda: kas_engine_loader_survives(kas_exclusions(spec)) and not denies_mcp(spec),
         ),
+        (
+            "no_server_named_as_a_loader_tag",
+            lambda: not _server_named_as_a_loader_tag(spec, work_dir),
+        ),
         ("no_sub_agents", lambda: not _has_sub_agents(spec)),
         ("no_connection_server", lambda: not _names_connection_server(spec, backend)),
         ("no_app", lambda: not _has_app(founder_session_key, agent)),
@@ -212,7 +237,12 @@ def _gate_rows(
 
 
 def defers_behind_engine_loader(
-    harness: object, agent: str | None, spec: object, founder_session_key: str, backend: str
+    harness: object,
+    agent: str | None,
+    spec: object,
+    founder_session_key: str,
+    backend: str,
+    work_dir: str | None,
 ) -> bool:
     """Whether a KAS spawn for *spec*, which names no loader, defers its MCP tools.
 
@@ -223,7 +253,7 @@ def defers_behind_engine_loader(
     try:
         if not isinstance(spec, dict):
             return False
-        rows = _gate_rows(harness, agent, spec, founder_session_key, backend)
+        rows = _gate_rows(harness, agent, spec, founder_session_key, backend, work_dir)
         if tuple(name for name, _ in rows) != GATE_ROWS:
             logger.warning("kas-engine-loader: gate rows differ from GATE_ROWS; pinning")
             return False

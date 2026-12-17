@@ -143,7 +143,7 @@ class _Gate:
 
     @pytest.fixture(autouse=True)
     def _clear(self, _floor_monkeypatch):
-        from kiro_crew.acp import kas_engine_subagents, kas_env_launch
+        from kiro_crew.acp import kas_engine_subagents, kas_env_launch, kas_settings_mcp
         from kiro_crew.apps import manager
 
         mp = _floor_monkeypatch
@@ -151,6 +151,7 @@ class _Gate:
         mp.setattr(kas_env_launch, "crew_connection_slug", lambda n, e, b: "")
         mp.setattr(manager, "owning_app_for_agent", lambda agent, **_: None)
         mp.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: False)
+        mp.setattr(kas_settings_mcp, "_file_servers", lambda work_dir, notices: {})
 
     @staticmethod
     def spec(**extra):
@@ -166,7 +167,12 @@ class _Gate:
 
     def defers(self, spec=None, *, key=_CHAT, engine="0.66.157-node22.23.4", agent="my-agent"):
         return kas_engine_loader.defers_behind_engine_loader(
-            self.harness(engine), agent, self.spec() if spec is None else spec, key, ACP_BACKEND_KAS
+            self.harness(engine),
+            agent,
+            self.spec() if spec is None else spec,
+            key,
+            ACP_BACKEND_KAS,
+            "/work",
         )
 
 
@@ -175,7 +181,7 @@ class TestGateClosure(_Gate):
         assert self.defers() is True
 
     def test_the_rows_are_the_closed_list(self):
-        rows = kas_engine_loader._gate_rows(self.harness(), "a", self.spec(), _CHAT, "kas")
+        rows = kas_engine_loader._gate_rows(self.harness(), "a", self.spec(), _CHAT, "kas", "/work")
         assert tuple(name for name, _ in rows) == kas_engine_loader.GATE_ROWS
 
     def test_a_row_not_on_the_list_pins(self, monkeypatch):
@@ -193,9 +199,15 @@ class TestGateClosure(_Gate):
         reads = {
             "harness": {"engine_gives_loader"},
             "agent": {"no_app"},
-            "spec": {"spec_keeps_loader", "no_sub_agents", "no_connection_server"},
+            "spec": {
+                "spec_keeps_loader",
+                "no_server_named_as_a_loader_tag",
+                "no_sub_agents",
+                "no_connection_server",
+            },
             "founder_session_key": {"founder_is_dashboard_chat", "no_app"},
             "backend": {"no_connection_server"},
+            "work_dir": {"no_server_named_as_a_loader_tag"},
         }
         gate = list(inspect.signature(kas_engine_loader.defers_behind_engine_loader).parameters)
         rows = list(inspect.signature(kas_engine_loader._gate_rows).parameters)
@@ -242,6 +254,24 @@ class TestEachRowPins(_Gate):
 
         monkeypatch.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: True)
         assert self.defers() is False
+
+    @pytest.mark.parametrize("name", ["mcp-disclosure", "builtin"])
+    def test_a_server_whose_whole_exclusion_drops_the_loader_pins(self, monkeypatch, name):
+        """The session excludes a switched-off server, or an mcp.json server a
+        not-opted-in agent does not start, as ``@<name>`` after the spawn."""
+        from kiro_crew.acp import kas_settings_mcp
+
+        assert self.defers(self.spec(mcpServers={"srv": {}, name: {"disabled": True}})) is False
+        seen = []
+        monkeypatch.setattr(
+            kas_settings_mcp,
+            "_file_servers",
+            lambda work_dir, notices: seen.append(work_dir) or {name: {}},
+        )
+        assert self.defers() is False
+        assert seen == ["/work"]
+        monkeypatch.setattr(kas_settings_mcp, "_file_servers", lambda work_dir, notices: {"x": {}})
+        assert self.defers() is True
 
     def test_a_connection_server_pins(self, monkeypatch):
         from kiro_crew.acp import kas_env_launch
@@ -309,12 +339,18 @@ class TestFounderEntry(_Gate):
 class TestHandshake(_Gate):
     """The ``initialize`` request on KAS."""
 
-    def _wire(self, monkeypatch, spec, *, key=_CHAT, enabled=True, agent="my-agent"):
+    def _wire(
+        self, monkeypatch, spec, *, key=_CHAT, enabled=True, agent="my-agent", hosts_others=False
+    ):
         from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
 
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
         monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", _TOOLS.get)
-        rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=key)
+        rt = AcpRuntime(
+            acp_backend=ACP_BACKEND_KAS,
+            founder_session_key=key,
+            founder_hosts_other_sessions=hosts_others,
+        )
         rt._agent = agent
         rt._harness.bundle_engine_version = "0.66.157-node22.23.4"
         rt._tool_search = ToolSearchSettings(enabled, 5, 50_000)
@@ -335,6 +371,15 @@ class TestHandshake(_Gate):
         assert wire["enabled"] is False
         assert {"srv::one", "srv::two", "srv::three", "other::pick"} <= set(wire["neverDefer"])
         assert rt.defers_mcp_tools is False
+
+    def test_a_task_run_s_bootstrap_process_pins_on_the_kas_handshake(self, monkeypatch):
+        """The provider passes its key and ``hosts_other_sessions`` as they are; only
+        the KAS handshake reads them, so the Kiro CLI start gains no conditional."""
+        rt, wire = self._wire(monkeypatch, self.spec(), hosts_others=True)
+        assert {"srv::one", "srv::two", "srv::three", "other::pick"} <= set(wire["neverDefer"])
+        assert rt.defers_mcp_tools is False
+        rt, wire = self._wire(monkeypatch, self.spec())
+        assert rt.defers_mcp_tools is True
 
     def test_tool_search_off_pins(self, monkeypatch):
         rt, wire = self._wire(monkeypatch, self.spec(), enabled=False)
@@ -424,16 +469,6 @@ class TestADeferringProcessTakesNoOneElse:
         rt.defers_mcp_tools = True
         assert "defers MCP tools" in subagent_host_refusal(rt)
 
-    def test_a_task_run_s_bootstrap_provider_passes_no_founder(self):
-        from kiro_crew.providers.acp import AcpProvider
-        from kiro_crew.providers.acp_runtime_start import _founder_session_key
-
-        provider = object.__new__(AcpProvider)
-        provider._client = type("C", (), {"_session_key": _CHAT})()
-        assert _founder_session_key(provider) == _CHAT
-        provider.hosts_other_sessions = True
-        assert _founder_session_key(provider) == ""
-
     def test_every_runtime_construction_with_a_founder_is_in_the_provider_start(self):
         root = pathlib.Path(kas_engine_loader.__file__).resolve().parents[1]
         users = {
@@ -443,7 +478,9 @@ class TestADeferringProcessTakesNoOneElse:
         }
         assert users == {"providers/acp_runtime_start.py"}
         text = (root / "providers/acp_runtime_start.py").read_text(encoding="utf-8")
-        assert text.count("founder_session_key=_founder_session_key(self)") == 3
+        assert text.count("founder_session_key=self._owning_session_key(),") == 3
+        assert text.count("founder_hosts_other_sessions=self.hosts_other_sessions,") == 3
+        assert "_founder_session_key" not in text
 
 
 def test_the_wire_value_has_one_reader():
