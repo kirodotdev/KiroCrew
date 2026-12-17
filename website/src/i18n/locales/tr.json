@@ -12699,7 +12699,6 @@
       "undo_auto_title_named": "Geri al: {{title}}",
       "unknown_error": "bilinmeyen hata",
       "update_entry_load_failed": "Güncelleme girişi yüklenemedi. Güncellemeleri Ayarlar bölümünden denetleyin.",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Yükleme başarısız — dosya türünü ve boyutunu kontrol edin (en fazla 50 MB)",
       "upload_failed_error": "Yükleme başarısız: {{error}}",
       "upload_limit_unavailable": "Yükleme boyutu sınırı alınamadı; bu nedenle her dosyayı sunucu denetler.",
       "what_can_i_do_for_you": "Sizin için ne yapabilirim?",
@@ -22838,6 +22837,9 @@
       "too_large": "{{name}}, burada HEIC fotoğraf dönüştürme için geçerli {{max}} sınırını aşıyor. JPEG olarak dışa aktarıp onu ekleyin.",
       "too_many_pixels": "{{name}}, {{width}} × {{height}} piksel boyutunda; bu, burada HEIC fotoğraf dönüştürme için geçerli {{max}} megapiksel sınırını aşıyor. Daha küçük bir JPEG dışa aktarıp onu ekleyin.",
       "unreadable": "{{name}}, HEIC fotoğraf olarak okunamadı. Dosya bozulmuş olabilir. JPEG olarak dışa aktarıp onu ekleyin."
+    },
+    "composerUpload": {
+      "unreadable": "{{name}} dosyasının bir kopyasını bu cihaza kaydedip yeniden ekleyin. Tarayıcı dosyayı okuyamadı. Bu, başka bir profilden veya uygulamadan gelen ya da henüz indirilmemiş bir bulut dosyasında olur."
     },
     "offline": {
       "change_folder_settings": "klasör ayarlarını değiştirme",
