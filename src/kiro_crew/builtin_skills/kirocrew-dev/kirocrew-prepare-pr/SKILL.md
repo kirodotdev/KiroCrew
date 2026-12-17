@@ -61,8 +61,7 @@ All six, together:
    red `macOS Tests (on demand)` run on the current head counts as a concern:
    it is not required, but fix it or show the same test red on main.
 6. `## Real-machine verification` (testing-conventions § Real-machine
-   verification): base red, head green on the sha being merged (or one whose later
-   commits change only tests or docs), cleaned up; or `N/A -- <why>`.
+   verification): base red, head green, cleaned up; or `N/A -- <why>`.
 
 When the diff adds or changes a test, the body also carries its determinism
 proof (`references/ci-glance.md`).
@@ -387,8 +386,7 @@ Phase 1.5 checks the body against the diff. When `.github/PULL_REQUEST_TEMPLATE.
 is absent, the ten sections are in `references/pr-description-contract.md`.
 
 Read `references/pr-body-rules.md` before you write or rewrite a body: the two
-checks and their exit codes, snapshot-not-changelog, evidence that names this
-head, checking the text against the diff, the Age 5 register,
+checks and their exit codes, snapshot-not-changelog, the Age 5 register,
 screenshots (attach, never commit) and the issue link. A picture in the body: `references/body-picture.md`.
 
 ## Which mechanism drives the loop
