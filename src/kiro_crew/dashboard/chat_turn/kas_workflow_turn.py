@@ -27,14 +27,17 @@ def _on_kiro_agent(client: Any) -> bool:
     return getattr(runtime, "acp_backend", "") in ACP_BACKENDS_NATIVE_WORKFLOWS
 
 
-def _session_has_workflows(slot_key: str) -> bool:
-    """Whether chat *slot_key*'s Kiro Agent session was started with the workflow tools.
+def _session_has_workflows(session_key: str) -> bool:
+    """Whether the Kiro Agent session claimed under *session_key* got the workflow tools.
 
-    Called only for a session on Kiro Agent, whose start loaded the module it reads.
+    *session_key* is the turn's claimed key (``turn.session_key``), the one the session's
+    start recorded its answer under; a result tab linked to another chat's session holds
+    a slot key that names no session. Called only for a session on Kiro Agent, whose start
+    loaded the module it reads.
     """
     from kiro_crew.kas_workflows.chat import has_kas_workflows
 
-    return has_kas_workflows(slot_key)
+    return has_kas_workflows(session_key)
 
 
 def _router_sent(turn: _ChatTurn) -> bool:
@@ -84,7 +87,7 @@ async def _turn_kas_workflows(
         or turn._kas_observe
         or (
             on_kiro_agent
-            and (kas_workflows_enabled(loaded_cfg) or _session_has_workflows(turn.slot.key))
+            and (kas_workflows_enabled(loaded_cfg) or _session_has_workflows(turn.session_key))
         )
     ):
         return None

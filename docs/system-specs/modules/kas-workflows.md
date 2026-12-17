@@ -812,7 +812,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   the session itself, with the same three readers). An ordinary turn names it
   while the switch that admission read is on, or while the chat's session was started
   with the workflow tools (`kas_workflow_turn._session_has_workflows`,
-  `chat.has_kas_workflows` read after the claim): the session's start reads the
+  `chat.has_kas_workflows` read after the claim under the key the turn claimed,
+  `turn.session_key`, which a result tab linked to another chat's session shares
+  with that session's start, not under the slot key): the session's start reads the
   switch again, so a session that got the tools after the switch went on, or keeps
   them after it went off, has its steps' permission requests judged under the
   chat's approval mode, not refused. A reconnect or observe turn on Kiro Agent always names it. The reconnect marker is answered by `reconnect_from_turn` and the

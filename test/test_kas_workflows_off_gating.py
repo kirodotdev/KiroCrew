@@ -414,6 +414,7 @@ def _kiro_agent_turn(runtime: FakeRuntime, rows: list[str]) -> SimpleNamespace:
         ),
         state=SimpleNamespace(push_slots_update=lambda: None),
         _kas_observe=False,
+        session_key="dashboard:chat-1",
     )
 
 
@@ -484,6 +485,30 @@ async def test_a_session_started_with_workflows_still_shows_a_steps_ask_after_th
     flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
 
     # Then: the step's permission request is held for the person, not refused
+    assert flow is None
+    assert _step_asks(runtime)
+
+
+@pytest.mark.asyncio
+async def test_a_linked_result_tab_whose_session_got_the_tools_judges_a_steps_ask_by_its_mode(
+    monkeypatch,
+):
+    # Given: a result tab linked to chat-1's dashboard session, whose turn read Kiro
+    # Workflows off at admission, and whose fresh Kiro Agent session then started under
+    # chat-1's key after the owner turned it on, so it has the workflow tools
+    runtime = FakeRuntime()
+    await _session_started_with_switch(monkeypatch, on=True)
+    off = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
+    turn = _kiro_agent_turn(runtime, [])
+    turn.slot.key = "result-tab-1"
+    turn.slot.linked_session_key = "dashboard:chat-1"
+
+    # When: the tab's turn reaches its workflow phase, and a run its model starts has a
+    # step ask
+    flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
+
+    # Then: the step's permission request is claimed, to be judged under the tab's
+    # approval mode, not refused
     assert flow is None
     assert _step_asks(runtime)
 
