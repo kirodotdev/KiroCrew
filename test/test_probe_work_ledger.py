@@ -530,6 +530,19 @@ class TestRateFileParsedOncePerWrite:
         assert not lw.already_woke(CONDUCTOR, ITEM, "lost", watcher="w")
         assert lw.already_woke(CONDUCTOR, ITEM, "first", watcher="w")
 
+    def test_an_unreadable_file_another_writer_replaced_is_not_written_over(self, monkeypatch):
+        """The memo misses on another writer's file; a refused read then refuses the charge."""
+        lw.note_wake(CONDUCTOR, ITEM, token="mine", watcher="w", now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        other = path.with_name("other-writer.tmp")
+        other.write_text('{"%s": {"wakes": [1000.0], "seen": {}}}' % ITEM, encoding="utf-8")
+        os.replace(other, path)  # rename-ok: stands in for another process writing the file
+        before = path.read_bytes()
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        with read_sharing_violation(match=str(path), times=10_000):
+            assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
+        assert path.read_bytes() == before
+
     def test_a_charge_never_changes_the_shared_map(self):
         lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
         shared = ledger_wake_fabric.read_rate_shared(CONDUCTOR)

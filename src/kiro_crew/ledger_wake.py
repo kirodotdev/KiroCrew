@@ -691,7 +691,7 @@ def _read_for_write(conductor_key: str) -> dict[str, Any]:
     if runtime_fabric_on():
         from kiro_crew.ledger_wake_fabric import read_rate_for_write  # noqa: PLC0415
 
-        return read_rate_for_write(conductor_key)
+        return read_rate_for_write(conductor_key, strict=True)
     return _read_rate(conductor_key)
 
 

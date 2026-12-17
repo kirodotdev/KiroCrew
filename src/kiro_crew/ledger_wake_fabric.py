@@ -47,7 +47,7 @@ _RATE_MEMO_LOCK = threading.Lock()
 _RATE_MEMO_MAX = 256
 
 
-def read_rate_shared(conductor_key: str) -> dict[str, Any]:
+def read_rate_shared(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
     """The rate map as :func:`ledger_wake._read_rate` reads it, from the memo while the
     file is unchanged. The answer is shared: callers must not change it.
 
@@ -58,13 +58,13 @@ def read_rate_shared(conductor_key: str) -> dict[str, Any]:
         path = ledger_wake._rate_path(conductor_key)
         st = path.stat()
     except OSError:
-        return ledger_wake._read_rate(conductor_key)  # no file: main's answer
+        return ledger_wake._read_rate(conductor_key, strict=strict)  # no file: main's answer
     stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
     with _RATE_MEMO_LOCK:
         kept = _RATE_MEMO.get(str(path))
     if kept is not None and kept[:3] == stamp:
         return kept[3]
-    value = ledger_wake._read_rate(conductor_key)
+    value = ledger_wake._read_rate(conductor_key, strict=strict)
     if value:
         with _RATE_MEMO_LOCK:
             if len(_RATE_MEMO) >= _RATE_MEMO_MAX:
@@ -73,11 +73,12 @@ def read_rate_shared(conductor_key: str) -> dict[str, Any]:
     return value
 
 
-def read_rate_for_write(conductor_key: str) -> dict[str, Any]:
-    """The shared map with each entry copied, so a writer may change it in place."""
+def read_rate_for_write(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
+    """The shared map with each entry copied, so a writer may change it in place.
+    *strict* as ``ledger_wake._read_rate``'s: a file there but unreadable raises."""
     return {
         key: dict(entry) if isinstance(entry, dict) else entry
-        for key, entry in read_rate_shared(conductor_key).items()
+        for key, entry in read_rate_shared(conductor_key, strict=strict).items()
     }
 
 
