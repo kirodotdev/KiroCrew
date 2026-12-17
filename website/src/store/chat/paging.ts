@@ -217,13 +217,15 @@ export function slotCoverageShortfall(input: {
 }
 
 // Aborts the in-flight older-history fetch, or null when none is running.
-/** How long one older-history page may take, waiting for a free read included,
- *  before it counts as failed. A read that never answers (a phone whose
- *  connection stalled mid-request) otherwise keeps `loadingOlder` set for good:
- *  the spinner never clears, and a jump that pages history in waits on it
- *  forever. A page is 35-125 ms against a 14,000-row session on a test
- *  gateway, so 20 s fails only a read that is stuck. */
-export const OLDER_PAGE_DEADLINE_MS = 20_000
+/** The whole wait the person sees for one older-history page: the wait for a
+ *  place at the read gate plus the request. It is fixed when the page is asked
+ *  for, and nothing moves it: not the line, not a reconnect, not a resend. When
+ *  it passes the page fails and the person gets Retry. Without it a read that
+ *  never answers (a phone whose connection stalled mid-request) keeps
+ *  `loadingOlder` set for good, and a jump that pages history in waits on it
+ *  forever. A page is 35-125 ms against a 14,000-row session on a test gateway;
+ *  40 s leaves room for a line of slow background reads ahead of it. */
+export const OLDER_PAGE_DEADLINE_MS = 40_000
 
 // Module-level because switchSlot must reach a fetch it did not start.
 let activeOlderAbort: (() => void) | null = null
