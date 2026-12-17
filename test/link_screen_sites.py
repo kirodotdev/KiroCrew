@@ -254,7 +254,7 @@ DECLARED_SITES = frozenset(
         ("portability.py", "_stage_workspace_dir_verdict"),
         ("portability.py", "apply_import_zip"),
         ("sandbox_aliases.py", "_establish_app_readonly_dirs"),
-        ("sandbox_argv.py", "cleanup_stale_sandbox_profiles"),
+        ("sandbox_artifact_sweep.py", "cleanup_stale_sandbox_profiles"),
         ("sandbox_launcher_parts/mask_stages.py", "apply_carveouts"),
         ("sandbox_launcher_parts/mask_stages.py", "seal_operator_readonly"),
         ("sandbox_run_later.py", "_link_to_hold"),
