@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import (
     FTS5_UNAVAILABLE_HINT,
     fts5_available,
@@ -1784,14 +1785,25 @@ class MemoryStore:
                     conn = self._get_db()
                     # unicode61 stores original Chinese runs. Query its content
                     # with CJK pairs without rebuilding or adding another index.
+                    # It also cuts an Indic word at each vowel sign, so the word's
+                    # phrase would match any page with its consonants in a row
+                    # ("डेटा" in "डिटेल"), and a text match any word that holds it
+                    # ("दिन" in "दिनों"): an Indic term is matched against the
+                    # page's own terms, as member memory matches a row's.
+                    conn.create_function("holds_term", 2, memory_v2.holds_term, deterministic=True)
                     expressions = []
                     parameters = []
+                    indic = set()
                     for term in terms:
                         spelled = [term, *sorted(spellings.get(term, ()))]
                         if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", term):
                             checks = " OR ".join(["instr(lower(content), ?) > 0"] * len(spelled))
                             expressions.append(f"({checks})")
                             parameters.extend(spelled)
+                        elif memory_v2.is_indic_term(term):
+                            indic.add(term)
+                            expressions.append("holds_term(content, ?)")
+                            parameters.append(term)
                         else:
                             expressions.append(
                                 "(rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?))"
@@ -1819,10 +1831,20 @@ class MemoryStore:
                     matched = cursor.fetchall()
                     if any(hits >= majority for _, _, hits in matched):
                         matched = [row for row in matched if row[2] >= majority]
-                    needles = [*terms, *(w.lower() for words in spellings.values() for w in words)]
+                    needles = [
+                        *(term for term in terms if term not in indic),
+                        *(
+                            w.lower()
+                            for t, words in spellings.items()
+                            if t not in indic
+                            for w in words
+                        ),
+                    ]
                     results = []
                     for path, content, hits in matched:
                         positions = [content.lower().find(needle) for needle in needles]
+                        if indic:
+                            positions.append(memory_v2.indic_word_at(content, indic))
                         start = max(0, min((p for p in positions if p >= 0), default=0) - 120)
                         snippet = content[start : start + 1000]
                         results.append(
@@ -1837,6 +1859,9 @@ class MemoryStore:
                     # its file was admitted, so "decided" still counts for "decide".
                     shown = sqlite3.connect(":memory:")
                     try:
+                        shown.create_function(
+                            "holds_term", 2, memory_v2.holds_term, deterministic=True
+                        )
                         shown.execute(
                             "CREATE VIRTUAL TABLE memory_fts USING fts5("
                             "path, content, tokenize='porter unicode61')"
