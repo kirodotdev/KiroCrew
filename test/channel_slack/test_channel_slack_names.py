@@ -401,3 +401,18 @@ def test_a_lookup_that_cannot_start_leaves_the_id_alone(
         assert names.names("W1", "") == ("", "")
         assert names._users.flight == {}  # nothing left reserved
     assert names.names("W1", "") == ("Bolin Chen", "")  # the next message tries again
+
+
+def test_a_known_person_stays_a_person_past_the_name_cache() -> None:
+    # The bot check keeps Slack's answer for the feed's life: the name cache's TTL
+    # running out, then a failing users.info, must not turn a person into a bot.
+    clock = _Clock()
+    web = _Web({"W1": BOLIN, "W2": _missing_scope()}, {})
+    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.web = web  # type: ignore[assignment]
+    feed.names = Names(lambda: feed.web, clock=clock, wait_s=NO_DEADLINE_S)
+    assert feed._is_bot_user("W1") is False
+    clock.now += NAME_TTL_S + 1
+    web.users["W1"] = _missing_scope()
+    assert feed._is_bot_user("W1") is False
+    assert feed._is_bot_user("W2") is True  # an unclassified id still fails closed

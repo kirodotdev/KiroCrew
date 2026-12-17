@@ -279,6 +279,10 @@ class SocketFeed:
         #: carries, and whether a reaction's author is a bot (a reaction event
         #: carries no bot marker of its own).
         self.names = Names(lambda: self.web, log)
+        #: user id -> whether Slack said it is a bot. Kept for the feed's life, apart
+        #: from the name cache: a name's TTL or eviction must not turn a person
+        #: already classified into an unclassified one when Slack then fails.
+        self._bot_users: dict[str, bool] = {}
         #: Seconds of history to read, on start, in a conversation the bot is in but
         #: has no mark for. 0 (the default) reads nothing older than this process.
         self.seed_since_s = seed_since_s
@@ -610,10 +614,12 @@ class SocketFeed:
 
     def _is_bot_user(self, user: str) -> bool:
         """Whether *user* is a bot (``users.info``, cached); an error answers yes."""
-        info = self.names.user_info(user)
-        if info is None:
-            return True  # fail closed: a bot not listed by id is never heard
-        return bool(info.get("is_bot")) or user == "USLACKBOT"
+        if user not in self._bot_users:
+            info = self.names.user_info(user)
+            if info is None:
+                return True  # fail closed: a bot not listed by id is never heard
+            self._bot_users[user] = bool(info.get("is_bot")) or user == "USLACKBOT"
+        return self._bot_users[user]
 
     def _with_names(self, msg: dict[str, Any], wait_s: float | None = None) -> dict[str, Any]:
         """*msg* with the sender's and the conversation's names, when known in time.
