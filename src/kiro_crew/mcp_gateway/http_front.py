@@ -953,6 +953,8 @@ class _VirtualSession:
                     draining = loop.create_task(
                         _read_to_eof(self.reader, writer, pump), name=_DRAIN_TASK
                     )
+                    # A drain cancelled before its first step never reaches its own close.
+                    draining.add_done_callback(lambda _: writer.close())
             except RuntimeError:
                 self._end_writer(writer)
         for task in self.tasks:
