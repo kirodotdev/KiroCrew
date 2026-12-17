@@ -1911,6 +1911,18 @@ pins that every console script is a listed entry point whose first call is the
 release, and that every `os.exec*` in product code is either inside
 `kept_across_exec()` or a listed handover to another program.
 
+A handover differs from a restart for SIGPIPE and SIGXFSZ, which CPython itself
+ignores at startup, so the program a handover execs would inherit both ignored
+(a shell loop that pipes into `head -n1` never ends, and `yes` prints a broken pipe error). The process-group supervisor's forked child
+sets both back to their defaults inline, since its source must stay standard
+library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
+call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
+namespace launcher is itself a Python process and `exec_agent` does not reset
+them, so a program started through it still starts with both ignored. A test that runs one of
+these in the pytest process requests `keep_interpreter_signals`, which makes the
+call a no-op.
+
 ### Data home owned by another account
 
 A run as root that keeps the person's `HOME` (`sudo kirocrew ...` on macOS keeps
