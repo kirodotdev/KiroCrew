@@ -29,6 +29,10 @@ if len(_argv) == 2 and _argv[1].startswith("mcp-"):
     from kiro_crew.mcp_no_openssl import keep_openssl_out as _keep_openssl_out
 
     _keep_openssl_out()
+    # No code here uses libyaml (no C loader or dumper), but PyYAML's package
+    # import loads it when present; a helper server then maps it for nothing
+    # (about 0.2 MB each). Absent, PyYAML keeps its pure-Python classes.
+    _sys.modules.setdefault("yaml._yaml", None)  # type: ignore[arg-type]
 del _argv
 
 import asyncio  # noqa: E402
