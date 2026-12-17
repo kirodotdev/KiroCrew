@@ -91,13 +91,13 @@ class DispatchFabric:
         """End a turn a request opened on a ``requests_only`` queue at an empty poll.
 
         Its backend marks no cycle end (``ACP_BACKENDS_REQUEST_STARTED_TURNS``): one
-        empty poll after its answers ends it, and the next request opens another. An
-        observed turn shares the request id; it ends as on main.
+        empty poll after its answers ends it, and the next request opens another. A frame
+        queued as the poll timed out keeps it open. An observed turn ends as on main.
         """
         handle = self._handle
         if req_id != AGENT_STARTED_REQUEST_ID or observe_idle is not None:
             return None
-        if not agent_turn_ends_on_quiet(handle._queue):
+        if not agent_turn_ends_on_quiet(handle._queue) or not handle._queue.empty():
             return None
         handle._tool_dispatched = False
         handle._last_stop_reason = (
