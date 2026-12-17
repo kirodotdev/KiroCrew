@@ -7,8 +7,10 @@ them over the worker base (:func:`layer_policy`, called by
 (the crewmate's own chat), which runs the stock spec (owner decision,
 ``docs/decisions``).
 
-Carrying is exact or refused. A hook is added beside the base's, a permission
-rule beside the base's rules, and a ``toolsSettings`` entry is copied whole for a
+Carrying is exact or refused. A hook is added beside the base's (an array-form hook
+document with no name of its own as the object-form entry Crew fires alike,
+:func:`object_form_hooks`),
+a permission rule beside the base's rules, and a ``toolsSettings`` entry is copied whole for a
 tool the base sets nothing for, when it sets only the keys of
 :data:`CARRIED_TOOLS_SETTINGS`. A ``deniedCommands`` entry nobody can judge is
 carried too and named by :func:`unjudged_denies`: the worker's gate then runs only
@@ -169,7 +171,55 @@ def without_held(policy: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | None:
+    """Array-form *hooks* as the object form a KAS worker fires exactly alike, else ``None``.
+
+    The worker spec holds ``hooks`` in kiro-cli's object form, and Crew fires the
+    worker's hooks from it (``agent_sdk.spec_hooks``). A document Crew's reader
+    accepts becomes the entry it fires the same way: a ``command`` action on one of
+    the five object-form events, its ``matcher``, and ``timeout`` (seconds) as
+    ``timeout_ms``. Whether a document is left out is
+    ``hook_document_unsent_reason``'s call, through the ``kiro_crew.agent`` facade:
+    one switched off (``enabled: false``) runs nowhere and is skipped. ``None`` when
+    it leaves another out for any other reason, or the reader refuses a document.
+    ``None`` too for a document with a name of its own, since the object form has
+    no slot for the name the ``hooks`` ruleset knows it by (``with_stable_names``).
+    """
+    from kiro_crew.agent import (
+        UNSENT_DISABLED,
+        _event_for_hook_trigger,
+        hook_document_unsent_reason,
+        normalize_spec_hooks,
+    )
+    from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
+    from kiro_crew.hook_event_governance import with_stable_names
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for entry in hooks:
+        docs = normalize_spec_hooks([entry], matcher_ok=_matcher_ok)
+        if not docs:
+            return None
+        doc = docs[0]
+        reason = hook_document_unsent_reason(doc)
+        if reason == UNSENT_DISABLED:
+            continue
+        if reason is not None or with_stable_names([doc])[0][1]:
+            return None
+        event = _event_for_hook_trigger(doc.get("trigger"))
+        hook: dict[str, Any] = {"command": doc["action"]["command"]}
+        if "matcher" in doc:
+            hook["matcher"] = doc["matcher"]
+        if "timeout" in doc:
+            hook["timeout_ms"] = doc["timeout"] * 1000
+        out.setdefault(str(event), []).append(hook)
+    return out
+
+
 def _layer_hooks(target: dict[str, Any], hooks: Any, lost: list[str]) -> None:
+    if isinstance(hooks, list):
+        hooks = object_form_hooks(hooks)
+        if hooks == {}:
+            return
     if not isinstance(hooks, dict):
         lost.append("hooks")
         return
