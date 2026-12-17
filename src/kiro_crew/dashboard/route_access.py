@@ -356,6 +356,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # No check of its own (handlers/workflows.py): any caller the gateway auth
     # middleware admits, the internal secret included. Reads config.json, writes nothing.
     ("GET", "/api/workflows/engine"): RouteAccess("workflows.engine.read", UNSTABLE),
+    # Owner dashboard only (handlers/workflows.py ``api_workflow_definition_apps``): the
+    # owner allows Crew API apps to run a saved workflow's current revision, or stops it.
+    ("PUT", "/api/workflows/definitions/{workflow_ref}/apps"): RouteAccess(
+        "workflows.definition_apps.set", UNSTABLE
+    ),
     # Kiro Workflows on Kiro Agent (handlers/kas_workflows.py ``_refusal``). The owner gate,
     # which a Shared Crew teammate passes too; 403 for an app token and an internal
     # caller. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
@@ -518,6 +523,23 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
         "crew_api.public_approvals.resolve", PREVIEW
     ),
+    # The embed credential's answer to an approval of its own conversation, and the
+    # embed page that holds the credential (crew_api_embed, crew_api_embed_decision).
+    # Direct local requests only; the two sign-in POSTs need the host owner's dashboard
+    # sign-in. Contract test: test_crew_api_embed.py.
+    ("POST", "/v1/crew/approvals/{approval_id}/decision"): RouteAccess(
+        "crew_api.approvals.embed_decide", PREVIEW
+    ),
+    ("GET", "/embed"): RouteAccess("crew_api.embed.page", PREVIEW),
+    ("GET", "/embed/embed.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/sign-in.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/confirm.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/confirm"): RouteAccess("crew_api.embed.confirm_page", PREVIEW),
+    ("GET", "/embed/embed.css"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/sign-in"): RouteAccess("crew_api.embed.sign_in_page", PREVIEW),
+    ("POST", "/embed/sign-in"): RouteAccess("crew_api.embed.sign_in", PREVIEW),
+    ("POST", "/embed/session"): RouteAccess("crew_api.embed.session", PREVIEW),
+    ("GET", "/embed/approval"): RouteAccess("crew_api.embed.approval.resolve", PREVIEW),
     # A verified app credential that holds the route's artifacts scope, or the owner
     # gate and then the machine owner alone (crew_api_artifacts). An app sees only what
     # its own grant created. The read is ``.resolve``: ``ArtifactStore.get`` can write
@@ -563,6 +585,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # test: test_crew_api_files.py.
     ("POST", "/v1/files"): RouteAccess("crew_api.files.create", PREVIEW),
     ("DELETE", "/v1/files/{file_id}"): RouteAccess("crew_api.files.delete", PREVIEW),
+    # The machine owner, and an app credential that holds workflows.run and
+    # workflows:run (crew_api_scopes judges it); an app only its own runs. Contract
+    # test: test_crew_api_workflows.py.
+    ("GET", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.list", PREVIEW),
+    ("POST", "/v1/crew/workflows/runs"): RouteAccess("crew_api.workflows.runs.start", PREVIEW),
+    ("GET", "/v1/crew/workflows/runs/{run_id}"): RouteAccess(
+        "crew_api.workflows.runs.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"): RouteAccess(
+        "crew_api.workflows.runs.cancel", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

@@ -8,7 +8,8 @@ re-validated and capped, a retired mode comes back as plain chat, the model and
 effort are canonicalised and re-validated, a fork child's parent key and fork
 point are bounded, the app-agent binding is held to its ``<app>/<agent>`` shape, and
 a remote-executor marker is kept even beside a broken binding (fail closed), and
-a persisted link naming another transcript is refused and audited.
+a persisted link naming another transcript is refused and audited, and a claimed
+creator is kept only when the crew log's creation records back it.
 ``metadata_codec``'s field table calls these from its readers;
 ``channel_slots`` and the History resume reach the model restore through it too.
 """
@@ -466,3 +467,51 @@ def _restore_executor(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:
         slot.instance_id = instance_id
     if isinstance(remote_slot, str) and remote_slot:
         slot.remote_slot = remote_slot
+
+
+def _restore_created_by(slot: Any, meta: Mapping[str, Any]) -> None:
+    """Restore the line's ``created_by`` claim onto *slot*, fenced unless the crew log backs it."""
+    # Creator attribution, so the member ownership boundary in session-control
+    # authorization survives a restart. A sandboxed shell can write this line, so
+    # ``created_by`` is only a claim. A claim naming a session is kept when the crew
+    # log's creation records, which no sandboxed process can write, name the same
+    # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
+    # the rule a revive applies. A cron's stamp names no session, so the crew log
+    # holds no edge to check it against, and it is kept as written, except on a
+    # slot under a name the gateway gives its own tabs: no cron's chat route opens
+    # one there (``cron_creator_admission``), so that claim is fenced like any
+    # other the records do not back, and the tab stays its job's or run's.
+    # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
+    claimed = meta.get("created_by")
+    if claimed:
+        # circular import: session control imports the chat persistence facade.
+        from kiro_crew.dashboard.session_control_parts.caller_access import (
+            UNATTENDED_SLOT_PREFIXES,
+        )
+        from kiro_crew.dashboard.session_control_parts.session_revive import (
+            UNVERIFIED_CREATOR,
+            _creation_parent,
+        )
+        from kiro_crew.dashboard.slot_ownership import CRON_CREATOR_PREFIX
+
+        claimed = str(claimed)
+        if claimed.startswith(CRON_CREATOR_PREFIX):
+            verified = not slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+        else:
+            verified = _creation_parent(slot.key) == claimed
+        slot._created_by = claimed if verified else UNVERIFIED_CREATOR
+        # A fence here is a verdict on what the tree held at THIS moment. The tree can
+        # learn the creation record later in the same process, so the claim is kept for
+        # ``session_revive.reconfirm_restored_creators``, which re-checks it on each tree
+        # change and lifts the fence only when the crew log names this creator.
+        slot._unconfirmed_creator = "" if verified else claimed
+        # A worker a Bot's own thread created is thread-born (``members.worker_conducts``);
+        # only the verified creator says so, so an unverified claim marks nothing here,
+        # and ``reconfirm_restored_creators`` marks it if the tree confirms it later.
+        from kiro_crew import members as members_mod  # imported late: members imports artifacts
+
+        members_mod.note_worker_lineage(slot.key, slot._created_by)
+        # A mode a person set on this session lived in memory and did not survive,
+        # so the session follows its creator's next mode change again. A raise
+        # still needs the crew log's creation record (``approval_inheritance``).
+        slot._posture_inherited = True

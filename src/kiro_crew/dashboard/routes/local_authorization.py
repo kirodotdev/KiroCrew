@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 from multidict import MultiDict
 
+from kiro_crew.dashboard import crew_api_embed
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import check_origin, is_direct_local_request
@@ -257,9 +258,22 @@ async def oauth_revoke(request: web.Request) -> web.Response:
 
 
 def register(app: web.Application) -> None:
-    """Register the local authorization routes on *app*."""
+    """Register the local authorization routes, and the embed page's, on *app*."""
     # Literal paths: test_dashboard_route_table.py reads each slice's paths from source.
     app.router.add_get("/.well-known/oauth-authorization-server", oauth_metadata)
     app.router.add_get("/oauth/authorize", oauth_authorize)
     app.router.add_post("/oauth/token", oauth_token)
     app.router.add_post("/oauth/revoke", oauth_revoke)
+    # The embed page (crew_api_embed): an app on this machine shows it in a frame, the
+    # owner signs it in, and it answers through the Crew API's embed-only route. Its
+    # store is the one the Crew API slice made for that route.
+    app.router.add_get("/embed", crew_api_embed.embed_page)
+    app.router.add_get("/embed/embed.js", crew_api_embed.embed_asset)
+    app.router.add_get("/embed/sign-in.js", crew_api_embed.embed_asset)
+    app.router.add_get("/embed/confirm.js", crew_api_embed.embed_asset)
+    app.router.add_get("/embed/confirm", crew_api_embed.confirm_page)
+    app.router.add_get("/embed/embed.css", crew_api_embed.embed_asset)
+    app.router.add_get("/embed/sign-in", crew_api_embed.sign_in_page)
+    app.router.add_post("/embed/sign-in", crew_api_embed.sign_in)
+    app.router.add_post("/embed/session", crew_api_embed.session)
+    app.router.add_get("/embed/approval", crew_api_embed.embed_approval)

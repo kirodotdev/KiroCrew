@@ -1227,9 +1227,12 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered, or a
-`textPatterns` match is hovered or tapped. On a touch screen a tap on a link stays a
-click and opens no card; a tap on a `textPatterns` match opens its card (below).
+No app code runs until a link on one of the provider's `hosts` is hovered or held, or a
+`textPatterns` match is hovered or tapped. On a touch screen a quick tap on a link stays a
+click and opens no card. A finger held on a link for the 300 ms hover delay, within
+10 px and with nothing scrolling, shows its card the way a tap on a `textPatterns` match
+does (below): every `modifiers` key false, and the lift does not end it or follow the link.
+A tap on a `textPatterns` match opens its card (below).
 
 ```json
 {

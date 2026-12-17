@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
@@ -70,6 +70,10 @@ import { copyToClipboard } from '../utils/clipboard'
 import { ApiError } from '../api/apiError'
 import { i18nT } from '../i18n/t'
 import { i18next } from '../i18n/all'
+
+// The panel loads the Office preview on demand (LazyOfficeDocPreview). Its first
+// import is slow in a test run, so it happens here, outside any test's wait.
+beforeAll(async () => { await import('../components/OfficeDocPreview') }, 30_000)
 
 describe('detectFileType', () => {
   it('returns jsonl for .jsonl files', () => {

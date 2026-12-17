@@ -59,6 +59,7 @@ const entry = (over: Partial<StrandsProviderEntry>): StrandsProviderEntry => ({
   key: 'secret://STRANDS_P_relay_KEY',
   models: ['m1'],
   region: '',
+  headers: {},
   ...over,
 })
 

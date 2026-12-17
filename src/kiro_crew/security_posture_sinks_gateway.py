@@ -1076,8 +1076,9 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Crew API chat items",
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
-        "the machine owner, user text included. It passes the exfiltration-URL scanner, "
-        "then the credential scanner.",
+        "the machine owner, user text included, and each mcp_call item's tool name, "
+        "server label, arguments, output and refusal text. Each passes the "
+        "exfiltration-URL scanner, then the credential scanner.",
     ),
     (
         "Crew API knowledge search",

@@ -93,9 +93,10 @@ Availability is therefore a property of the operator's machine, not of the build
 Claude Code needs **two** locally-installed binaries, the `claude-agent-acp`
 adapter and the `claude` CLI. `agent_sdk.backend_install._probe_claude` reports
 which of the two is absent (`COMPONENT_CLAUDE_ACP_ADAPTER`,
-`COMPONENT_CLAUDE_CODE_CLI`) plus the command that installs the adapter, so a
-half-install does not read as a total one. A probe that itself fails reads
-`UNKNOWN`, never `MISSING`.
+`COMPONENT_CLAUDE_CODE_CLI`) plus the command that installs the adapter at its
+tested release (`CLAUDE_ACP_TESTED_INSTALL`, the command the tested-range notice
+and the not-found message name), so a half-install does not read as a total one.
+A probe that itself fails reads `UNKNOWN`, never `MISSING`.
 
 Both operator-facing surfaces read that one verdict:
 

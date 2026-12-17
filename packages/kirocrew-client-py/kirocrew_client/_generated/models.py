@@ -12,6 +12,13 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -339,6 +346,20 @@ class Text(BaseModel):
     """
 
     format: Format | Format1 | None = None
+
+
+class CreateWorkflowRunRequest(BaseModel):
+    """
+    Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+    """
+
+    args: dict[str, Any] | None = None
+    budget_total: int | None = None
+    """
+    Not served yet: a request that sends it is 400 invalid_request.
+    """
+    input: str | None = None
+    workflow: str
 
 
 class Deleted(BaseModel):
@@ -1031,6 +1052,42 @@ class WakeLimits(BaseModel):
     per_grant_per_hour: Annotated[int | None, Field(ge=0)] = 120
 
 
+class WorkflowRun(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    error: str | None = None
+    finished_at: int | None = None
+    id: Annotated[str, Field(pattern="^wfr_")]
+    object: Literal["workflow.run"]
+    result: Any | None = None
+    """
+    The workflow's return value; its shape is defined by the workflow.
+    """
+    status: str
+    """
+    Known values: queued, running, finished, failed, cancelled. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+    workflow: str | None = None
+    """
+    Slug of a saved workflow.
+    """
+
+
+class WorkflowRunList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[WorkflowRun]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
 class Approval(BaseModel):
     answerable_by_you: bool | None = None
     """
@@ -1336,6 +1393,7 @@ class Error1(BaseModel):
                 "token_revoked",
                 "stale_session_reauth",
                 "third_party_disabled",
+                "app_disabled",
                 "entitlement_required",
                 "insufficient_scope",
                 "owner_only",

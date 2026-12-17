@@ -66,10 +66,10 @@ async function tab() {
     const watch = (url: string, onLoaded: () => void) => { if (loaded.includes(url)) onLoaded() }
     new Function(
       'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError',
-      'isSpeculativePublishPanelChunkError', 'isGuideEngineChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'settleReloadBudget', 'runningEntryScript',
+      'isSpeculativePublishPanelChunkError', 'isSpeculativeNotificationSheetChunkError', 'isUnpromptedChunkError', 'isGuideEngineChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'settleReloadBudget', 'runningEntryScript',
       'failedChunkUrl', 'takeReload', 'watchChunkLoaded', 'performance', code,
     )(
-      win, sessionStorage, () => false, () => false, () => false, () => false, () => false, () => false,
+      win, sessionStorage, () => false, () => false, () => false, () => false, () => false, () => false, () => false, () => false,
       () => { reloaded = true; reloads += 1 }, settleReloadBudget, () => entry(build), failedChunkUrl, takeReload, watch,
       { timeOrigin: 1_000 * pages },
     )

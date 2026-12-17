@@ -26,6 +26,7 @@ from kiro_crew.task_planner import (
     PlanSandboxRefused,
     auto_name,
     decompose,
+    dep_indices,
     group_parallel_tasks,
     normalize_cross_group_deps,
     parse_tasks,
@@ -282,7 +283,7 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
-) -> dict[str, str]:
+) -> dict[str, str | bool]:
     """Execute one saved task-plan revision through the existing TaskRunner."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
@@ -306,6 +307,8 @@ async def start_workflow_definition(
         # must relinquish both identities so its chat caller can report the
         # rejection without leaving an inert run behind.
         await self.delete_run(run.task_id)
+        if self._admission_closed():
+            return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
@@ -365,9 +368,7 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         deps = updates["depends_on"]
         if not isinstance(deps, list):
             raise ValueError("depends_on must be a list")
-        changes["depends_on"] = [
-            int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < index
-        ]
+        changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
         changes["requires_approval"] = bool(updates["requires_approval"])
     if "force_approval" in updates:

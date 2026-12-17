@@ -1039,7 +1039,7 @@ def _read_agent_prompt_file(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, is_unsafe_prompt_path
-    from kiro_crew.member_essential_context import resolve_relative_prompt_path
+    from kiro_crew.member_essential_context import _share_as_drive, resolve_relative_prompt_path
 
     def _unread(name: object, why: str) -> str:
         if unread_out is not None:
@@ -1069,7 +1069,9 @@ def _read_agent_prompt_file(
             source, root = resolved_source
             if is_unsafe_prompt_path(source.resolve()):
                 return _unread(source, "not an allowed location")
-            prompt_bytes = ctx.safe_read_file_bytes_nolink(str(source), within_root=str(root))
+            prompt_bytes = ctx.safe_read_file_bytes_nolink(
+                _share_as_drive(str(source)), within_root=str(root)
+            )
             if prompt_bytes is None:
                 return _unread(source, "refused at read time")
             text = prompt_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")

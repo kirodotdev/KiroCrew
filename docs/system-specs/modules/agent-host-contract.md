@@ -525,9 +525,12 @@ an unknown provider refuses the session by setting name.
 list (`config/strands_providers.py`). The launch runs `--model <wire prefix>/<model>`
 (`openai` for both OpenAI wires) and writes the key file from that entry alone: its key
 under the wire's key name (`ANTHROPIC_AUTH_TOKEN` when the preset's flag says Bearer),
-its base URL or region, and the flags of its `preset` from
-`acp/harness/strands_presets.py`, with the entry's own wire deciding the Chat flag. It
-never merges `agent.strands_env`. The key-route proof expects exactly those names. A
+its base URL or region, the flags of its `preset` from
+`acp/harness/strands_presets.py`, with the entry's own wire deciding the Chat flag, and
+its extra headers: the names as the `KIROCREW_STRANDS_HEADER_NAMES` flag, each value as
+a vault value under `KIROCREW_STRANDS_HEADER_<n>`, withheld from the agent's shells like
+the key. The gate sends them as the client's `default_headers`. It never merges
+`agent.strands_env`. The key-route proof expects exactly those names. A
 prefix no entry has refuses the session naming the entry, as does an entry the save
 rules now refuse. The entry is checked whole at dashboard save and again at spawn.
 

@@ -581,6 +581,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         _UNBOUNDED_USER_CONTENT,
     ),
     "handlers/workflows.py::api_workflow_definition_run": ("None", _UNBOUNDED_USER_CONTENT),
+    "handlers/workflows.py::api_workflow_definition_apps": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/workflows.py::api_workflow_author": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run_intent": ("None", _UNBOUNDED_USER_CONTENT),

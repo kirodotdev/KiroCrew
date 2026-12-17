@@ -1,8 +1,10 @@
 """Small terminal-UI helpers for the cloud wizard — colors, steps, prompts.
 
-Kept dependency-free (stdlib only) and TTY-aware: colors and the live spinner
-degrade to plain text when stdout is not a terminal or ``NO_COLOR`` is set, so
-the same code works interactively and under ``curl | bash`` / CI. Off a
+Kept dependency-free (stdlib and ``platform_compat`` only) and TTY-aware: colors
+and the live spinner degrade to plain text when stdout is not a terminal that
+acts on escape sequences (a Windows console without VT processing is not) or
+``NO_COLOR`` is set, so the same code works interactively and under
+``curl | bash`` / CI. Off a
 terminal on Windows the symbols degrade to ASCII too (see ``_ascii_only``).
 """
 
@@ -15,7 +17,9 @@ import threading
 import time
 from typing import Optional, TextIO
 
-_ENABLE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+from kiro_crew.platform_compat import stdout_renders_escapes
+
+_ENABLE_COLOR = os.environ.get("NO_COLOR") is None and stdout_renders_escapes()
 # A spinner up this long adds the elapsed time to its line, so a long wait never looks hung.
 _ELAPSED_AFTER_SECS = 30
 # Off a TTY or with NO_COLOR set, how often Spinner.status prints its changing line.

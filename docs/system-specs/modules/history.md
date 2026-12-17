@@ -708,7 +708,12 @@ is dropped, and that chat is entered again only through a switch or a resume.
 Both older-page thunks give the read `OLDER_PAGE_DEADLINE_MS` (`store/chat/paging.ts`),
 the wait for a free read included: a read that has not answered by then fails like
 any refused page (the retry state, and a jump to an older message ends with the
-load-failed notice), so a stalled connection cannot leave the page loading for good. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages, the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
+load-failed notice), so a stalled connection cannot leave the page loading for good.
+While the gateway is offline that count is held, and the socket's reconnect starts it
+over at the full deadline (`lib/olderPageDeadlines.ts`): the same reconnect has the
+transport send again every read still without an answer (`api/readResend.ts`), inside
+the caller's own call, so a page cut off by a dropped connection lands after the
+reconnect instead of failing. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages, the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
 mode, so a restricted transcript is cached and paged like any other.
 
 ### Warm task brief rows
@@ -1448,7 +1453,10 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
-The manifest records `session_count` and `sessions_withheld`.
+The manifest records `session_count` and `sessions_withheld`. A bell note an
+`incognito` or `temporary` chat published, or one that names such a chat, is
+marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves
+it out, with or without chats (`bus.without_restricted_notes`).
 
 The finished archive must pass this build's own import inventory check, so the
 export budgets the chats against the very caps import enforces,
@@ -1558,7 +1566,12 @@ manifest has neither key infers its home from saved paths and the manifest's
 imports change nothing. Home relocation supports POSIX homes only. The summary
 may also carry `home_paths_moved` and `sessions_project_cleared`. The latter counts
 only chats this import installs. The Import / Export page shows the
-`import_chats_folder_missing` line for that count.
+`import_chats_folder_missing` line for that count. On an install whose home is
+unknown (Windows) no path moves. `home_paths_unmoved` then counts each folder
+that is not found here and that a `dashboard.default_project` or chat `project`
+installed by this import names, once per folder (left out when 0). A share path
+outside the gateway's own folders is not looked up. The page shows the count as
+the `import_home_paths_unmoved` warning.
 
 Image references inside a transcript are absolute paths into the source's
 `sessions/` directory, so an image renders after import only when the target's
