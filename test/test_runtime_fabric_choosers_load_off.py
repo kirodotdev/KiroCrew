@@ -21,6 +21,9 @@ import pytest
 import kiro_crew
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+#: The module-scoped probe starts one interpreter child: one worker runs every case.
+pytestmark = pytest.mark.xdist_group(name="test_runtime_fabric_choosers_load_off")
+
 _CHOOSERS = (
     "kiro_crew.fabric_fields",
     "kiro_crew.fabric_texts",
