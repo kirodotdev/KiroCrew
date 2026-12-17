@@ -8796,6 +8796,23 @@ grant that read the title, the payload's `kind` or a command — the read-only
 kind allow-list, the `_is_read_only_tool` title heuristic, trust-reads —
 stays downgraded for such a child exactly as before.
 
+**A codex child's parsed read, judged as its unknown command** (`acp/codex_child_reads.py`,
+issue #54524). codex-acp sends the `tool_call` frame of a command Codex parsed as
+one read, search or file listing with no `rawInput`, so every such child request
+was low-fidelity and Trust never applied, while the same child's other commands
+(which carry `rawInput`) were auto-approved. Its approval request states
+`rawInput: {command, cwd}`. Under the guards in `acp-client.md`, the session
+handle rebuilds a child's request exactly as the same child's `unknown` command
+with that text and cwd is built (Crew's own parser over the frame codex-acp sends
+for such a command, into fresh caches). The invariant: the child gains nothing,
+since under every mode it can already run that text as an unknown command. The
+rebuilt event is a shell event, so the deny catalog and the shell-class rules read
+the command, and the mode decides: Trust approves it after the gate; Reads
+approves it only when trust-reads would (`is_read_only_bash`, never git);
+Normal follows the shell ladder. So under Normal and Reads a child read can still
+show a card, a verified one. The dashboard runner's "downgrading auto-approve to
+interactive card" line is logged at WARNING.
+
 **"Always allow" for one MCP tool** (`dashboard/always_allow_tool.py`). Two dashboard
 surfaces write the same `@server/tool` entry to their own list,
 `hooks.auto_approve_tool_identities`, and never to `hooks.auto_approve_tools`

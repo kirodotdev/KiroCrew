@@ -1657,6 +1657,28 @@ def build_permission_event(
     if _purpose:
         _purpose = _redact(_purpose)
 
+    # codex-acp's read/search command frames carry no params; its approval request
+    # states the command. Picked out here as an untrusted candidate only; the
+    # session handle rebuilds a child's request from it as that child's unknown
+    # command (``codex_child_reads.rebuild_as_unknown_command``).
+    # Imported at the one call, so the dispatch facade re-binds no name for it.
+    from kiro_crew.acp.codex_child_reads import codex_read_command_candidate
+
+    _codex_read_command = codex_read_command_candidate(
+        harness_backend=harness_backend,
+        tool_call=tool_call,
+        cached_shell=cached_shell,
+        cached_params=_resolved_raw_params,
+        harness_tool_name=(
+            harness_tool_name_cache.get(_ck, "")
+            if harness_tool_name_cache is not None and tool_call_id
+            else ""
+        ),
+        mcp_server_name=_mcp_server_name,
+        envelope_present=envelope is not None,
+        tool_call_id_reused=_tool_call_id_reused,
+    )
+
     event = AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
         request_id=request_id,
@@ -1664,6 +1686,7 @@ def build_permission_event(
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
         tool_call_id_reused=_tool_call_id_reused,
+        codex_read_command=_codex_read_command,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers
         )
