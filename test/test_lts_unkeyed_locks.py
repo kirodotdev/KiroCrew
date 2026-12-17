@@ -138,6 +138,10 @@ def test_schema_marks_locked_config_paths(lts, monkeypatch):
     # platform context this test does not build; the locks are what it reads.
     monkeypatch.setattr(extraction_backend, "configured_harness_sandbox_mode", lambda _b: "auto")
     monkeypatch.setattr(extraction_backend, "sandbox_floor_refusal", lambda _b, _m: "")
+    # So does the edition's text for the host sign-in wait key.
+    from kiro_crew.dashboard.handlers import config_all_settings
+
+    monkeypatch.setattr(config_all_settings, "_host_sign_in_text", lambda: None)
     req = MagicMock()
     req.query = {}
     entries = json.loads(asyncio.run(api_config_schema(req)).body)["entries"]
