@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import signal
 import socket
@@ -80,7 +81,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 #: Requests whose answer depends only on the server's code and launch, not on any
 #: call a session made, so a recorded answer can stand in for a stopped process.
@@ -437,6 +438,10 @@ class _Backend:
             self.release_slot()
             raise
         self.stopping = False
+        self.write_broken = False
+        self._write_lock = threading.Lock()
+        self._writes: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._writer: threading.Thread | None = None
         self.replayed_listen = False
         self.ready = threading.Event()
         self.ready_ok = False
@@ -451,22 +456,54 @@ class _Backend:
         self.ready.set()
         self.release_slot()
 
-    def write(self, line: bytes) -> bool:
-        stdin = self.proc.stdin
-        if stdin is None:
+    def write(self, line: bytes, on_fail: Callable[[], None] | None = None) -> bool:
+        """Queue *line* for stdin, in order; False once it cannot be written.
+
+        The writer thread writes it, so a caller holding the relay lock never blocks
+        on a full pipe while :meth:`LazyServer._pump` waits for that lock to drain the
+        server's stdout. *on_fail* runs there if the line is then not written.
+        shortcut: the queue is unbounded; bound it if a server is seen not to read.
+        """
+        if self.proc.stdin is None:
             return False
-        try:
-            stdin.write(line if line.endswith(b"\n") else line + b"\n")
-            stdin.flush()
+        with self._write_lock:
+            if self.write_broken or self.stopping:
+                return False
+            if self._writer is None:
+                self._writer = threading.Thread(target=self._drain_writes, daemon=True)
+                self._writer.start()
+            self._writes.put((line if line.endswith(b"\n") else line + b"\n", on_fail))
             return True
+
+    def _drain_writes(self) -> None:
+        stdin = self.proc.stdin
+        assert stdin is not None
+        while (item := self._writes.get()) is not None:
+            try:
+                stdin.write(item[0])
+                stdin.flush()
+            except (OSError, ValueError):
+                with self._write_lock:
+                    self.write_broken = True
+                while item is not None:
+                    if item[1] is not None:
+                        item[1]()
+                    item = None if self._writes.empty() else self._writes.get()
+                break
+        try:
+            stdin.close()
         except (OSError, ValueError):
-            return False
+            pass
 
     def stop(self) -> None:
         """End the process and its group: stdin first, then a signal to the group."""
-        self.stopping = True
+        with self._write_lock:
+            self.stopping = True
+            writer = self._writer
+            if writer is not None:
+                self._writes.put(None)
         try:
-            if self.proc.stdin is not None:
+            if writer is None and self.proc.stdin is not None:
                 self.proc.stdin.close()
         except OSError:
             pass
@@ -484,6 +521,9 @@ class _Backend:
             # the group it was started in. The group id is the server's own pid, which
             # no other group can reuse while a member of it is alive.
             self._signal_group(kill=True)
+        if writer is not None and writer is not threading.current_thread():
+            # Not on a failed write's answer, whose send may end the relay (``finish``).
+            writer.join(_STOP_GRACE_SECS)
 
     def _signal_group(self, kill: bool = False) -> None:
         pid = self.proc.pid
@@ -936,13 +976,19 @@ class LazyServer:
             self._error(req_id, "the MCP server did not start again")
             return
         self.owed[_key(req_id)] = list_key
-        if not running.write(line):
-            self.owed.pop(_key(req_id), None)
-            self._error(req_id, "the MCP server is not accepting requests")
+        if not running.write(line, lambda: self._unwritten(req_id)):
+            self._unwritten(req_id)
             return
         if self.recheck_due:
             self.recheck_due = False
             self._recheck_lists(running)
+
+    def _unwritten(self, req_id: Any) -> None:
+        """The session's request never reached the server: it gets its error answer."""
+        with self.lock:
+            if self.owed.pop(_key(req_id), None) is None:
+                return
+        self._error(req_id, "the MCP server is not accepting requests")
 
     # -- stopping -------------------------------------------------------------
     def idle_stop_due(self, now: float) -> bool:
