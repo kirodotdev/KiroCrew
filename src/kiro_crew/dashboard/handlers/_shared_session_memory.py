@@ -16,11 +16,7 @@ from typing import Any
 
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.state import VALID_MEMORY_MODES, DashboardState
-from kiro_crew.history import (
-    TRANSCRIPT_HEADER_MAX_BYTES,
-    memory_mode_from_header_line,
-    transcript_stem,
-)
+from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES, memory_mode_from_header_line
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags
 from kiro_crew.messaging.privacy_mode import is_incognito as is_thread_incognito
@@ -453,6 +449,8 @@ def _probe_full_key_transcript(session_key: str) -> tuple[bool, str | None]:
 
     Blocking I/O, like :func:`_probe_persisted_session`.
     """
+    from kiro_crew.history import transcript_stem
+
     stem = transcript_stem(session_key)
     if not stem or stem.startswith("."):
         return False, None

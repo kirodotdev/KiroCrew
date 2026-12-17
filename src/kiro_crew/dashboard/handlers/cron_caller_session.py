@@ -20,7 +20,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.validation import SLACK_THREAD_TS_RE
 
-from ._shared import _probe_full_key_transcript, _probe_persisted_session
+from ._shared import _probe_persisted_session
 
 
 # Delete-route policy for the archived-session recovery path: only a temporary
@@ -210,6 +210,8 @@ async def _recognize_session(
             # the probe above refuses. Its transcript is the full key's stem,
             # ``cron_<job>_<run>.jsonl``: probe that one name. Recognition only;
             # the store is still the job's own (``member_request_scope``).
+            from ._shared import _probe_full_key_transcript
+
             exists, persisted_mode = await asyncio.to_thread(_probe_full_key_transcript, sk)
         if not exists:
             # Slot may have been evicted from memory (idle sweep,
