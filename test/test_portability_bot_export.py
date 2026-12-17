@@ -635,6 +635,7 @@ class TestRoster:
             (_DOC.encode("utf-32-be"), True),
             (_DOC.encode("utf-16"), False),
             (_DOC.encode().replace(b'"atlas"', b'"atlas", "description": "\xff"'), False),
+            (_DOC.encode().replace(b'"atlas"', b'"atlas", "description": "\\\xff"'), False),
             (_DOC.replace("Atlas", "A\u0a0d").encode("utf-16-le"), False),
         ],
         ids=[
@@ -647,6 +648,7 @@ class TestRoster:
             "utf-32-be",
             "utf-16-with-its-mark",
             "invalid-byte",
+            "backslash-then-invalid-byte",
             "utf-16-le-with-0d-0a",
         ],
     )
