@@ -190,6 +190,8 @@ export interface SidebarScope {
   setFolderOfflineNotice: SetState<string>
   newChatError: string
   setNewChatError: SetState<string>
+  newChatNotice: string
+  setNewChatNotice: SetState<string>
   prStatusRefreshError: string
   setPrStatusRefreshError: SetState<string>
   remoteCrewErrorId: string
