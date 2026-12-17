@@ -414,9 +414,11 @@ naming that limit and the settings to lower
 **A limit on the gateway's own unit is reported apart.** The container term counts only
 the levels of the probing process's own cgroup ancestry that bound agent work: those the
 slice is at or under, and those at or under the slice, so a tool server inside an agent
-scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). The slice term reads this
-instance's own child slice as well as the shared one, since a pod puts its agents'
-`MemoryMax` there. A level that does not, such as a dev-fleet pod unit's
+scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). Levels are left out only while
+this process wraps its spawns into the slice (`_agent_spawns_wrapped`, the checks
+`cgroup_scope_argv` makes); an unwrapped spawn inherits the gateway's cgroup, so every
+level counts then. The slice term reads this instance's own child slice, the shared slice
+and its parent `kirocrew.slice`, since a pod puts its agents' `MemoryMax` on the child. A level that does not, such as a dev-fleet pod unit's
 `MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
 and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB
 host as "~1.9 GB free, critical" and made the memory guard stop agent trees all day. That

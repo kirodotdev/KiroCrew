@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from kiro_crew import platform_compat
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.sandbox_cgroup import _agents_slice_name
+from kiro_crew.sandbox_cgroup import _agents_slice_name, _probe_cgroup_scope
 from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
 
@@ -581,6 +581,18 @@ def _bounds_agents(directory: PurePosixPath, slice_dir: Path | None) -> bool:
     return slice_path.is_relative_to(directory) or directory.is_relative_to(slice_path)
 
 
+def _agent_spawns_wrapped() -> bool:
+    """Whether this process places new agents in the agents slice.
+
+    The same two checks ``sandbox.cgroup_scope_argv`` makes before it wraps a
+    spawn: without them a spawn inherits this process's own cgroup, so every
+    level of it bounds agent work, whichever slice another instance left active.
+    """
+    return _probe_cgroup_scope()[0] and bool(
+        platform_compat.trusted_system_bin_quiet("systemd-run")
+    )
+
+
 def _cgroup_level_readings(*, measured_only: bool, scope: str) -> list[tuple[int, float]]:
     """``(limit bytes, headroom GB)`` for each limited level *scope* counts.
 
@@ -588,7 +600,9 @@ def _cgroup_level_readings(*, measured_only: bool, scope: str) -> list[tuple[int
     *measured_only*, else ``0.0`` for it. See :func:`_container_cgroup_reading`.
     """
     readings: list[tuple[int, float]] = []
-    slice_dir = None if scope == CGROUP_SCOPE_OWN else _agents_slice_cgroup_dir()
+    slice_dir = None
+    if scope != CGROUP_SCOPE_OWN and _agent_spawns_wrapped():
+        slice_dir = _agents_slice_cgroup_dir()
     for leaf, mount, v2 in _cgroup_memory_roots():
         limit_name = "memory.max" if v2 else "memory.limit_in_bytes"
         usage_name = "memory.current" if v2 else "memory.usage_in_bytes"
@@ -799,20 +813,22 @@ def _agents_slice_available_gb() -> float:
     The slice directory comes from ``sandbox._agents_slice_cgroup_dir`` (which
     knows systemd's dash-hierarchy); the files are read through the same
     ``_read_int_file`` as the container probe so ``max`` and an absent file
-    both mean "does not constrain". The tighter of the shared slice and this
-    instance's own child slice (``sandbox._agents_slice_name``) binds. -1.0 when
-    not Linux, the slice is not materialized, or no ceiling is set.
+    both mean "does not constrain". The tightest of this instance's own child
+    slice (``sandbox._agents_slice_name``), the shared slice and its parent binds.
+    -1.0 when not Linux, the slice is not materialized, or no ceiling is set.
     """
     slice_dir = _agents_slice_cgroup_dir()
     if slice_dir is None:
         return -1.0
-    # This instance's own child slice can carry a tighter ceiling of its own (a
-    # pod puts its MemoryMax there), and its agents run under both.
+    # Agents run in this instance's own child slice (a pod puts its MemoryMax
+    # there), under the shared slice and its parent (``kirocrew.slice``, below the
+    # user manager): each level's ceiling is paired with that level's usage.
     readings = [
         gb
         for gb in (
-            _slice_dir_headroom_gb(slice_dir),
             _slice_dir_headroom_gb(slice_dir / _agents_slice_name()),
+            _slice_dir_headroom_gb(slice_dir),
+            _slice_dir_headroom_gb(slice_dir.parent),
         )
         if gb >= 0
     ]

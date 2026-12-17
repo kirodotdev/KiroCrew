@@ -88,6 +88,8 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sa, "_agents_slice_name", lambda: "kirocrew-agents-0123456789ab.slice", raising=False
     )
+    # This gateway wraps its spawns into the slice (systemd-run, a user manager).
+    monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: True, raising=False)
     root = PurePosixPath(str(tmp_path))
     monkeypatch.setattr(sa, "_cgroup_memory_roots", lambda: [(PurePosixPath(str(pod)), root, True)])
     template = str(tmp_path / "user.slice" / "user-{uid}.slice" / "user@{uid}.service")
@@ -227,3 +229,24 @@ def test_a_remote_turn_still_carries_the_gateway_cap_sentence(host):
     line = _probe().context_line(remote=True)
     assert line.startswith("[RESOURCES]")
     assert "near its own memory limit" in line
+
+
+def test_unwrapped_spawns_keep_the_gateway_cap_as_agent_memory(host, monkeypatch):
+    """No scope wrapping: a spawn inherits the pod unit's cgroup, whatever slice exists."""
+    monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: False)
+    assert sa._container_cgroup_available_gb() == pytest.approx(POD_HEADROOM_GB)
+    assert sa.gateway_cgroup_levels() == []
+    assert _probe().gateway_cap is None
+
+
+def test_a_cap_on_the_slice_parent_binds_agent_memory(host):
+    """MemoryMax on kirocrew.slice, 1 GiB left, while the slice itself is roomy."""
+    parent = host["slice_dir"].parent
+    _write_level(
+        parent,
+        maximum=SLICE_CURRENT - sum(SLICE_FILE) + GIB,
+        current=SLICE_CURRENT,
+        files=SLICE_FILE,
+    )
+    assert sa._agents_slice_available_gb() == pytest.approx(1.0)
+    assert _probe().decision_posture == rs.POSTURE_CRITICAL
