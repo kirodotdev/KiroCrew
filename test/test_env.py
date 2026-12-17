@@ -1287,6 +1287,12 @@ class TestResolveKrb5Ccname:
 
 
 class TestActivateMise:
+    @pytest.fixture(autouse=True)
+    def _home_without_mise_shims(self, _floor_monkeypatch, tmp_path) -> None:
+        # The host's own mise shims dir must not add MISE_*_DIR pins here.
+        # HOME alone is enough: on Windows ``_pin_mise_dirs`` pins nothing.
+        _floor_monkeypatch.setenv("HOME", str(tmp_path))
+
     def test_noop_when_mise_absent(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: None)
         env: dict[str, str] = {"PATH": "/usr/bin"}

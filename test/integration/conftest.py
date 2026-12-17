@@ -1428,13 +1428,16 @@ async def booted_gateway(
 
 #: Home-override variables production reads that neither the agent auth table
 #: nor the import sources declare: the OpenClaw adapter's config, workspace and
-#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data root
-#: (``env.mise_data_dir``).
+#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data,
+#: config and state roots (``env.mise_data_dir``; a gateway child inherits all
+#: three from ``env_mise._pin_mise_dirs``).
 _UNDECLARED_HOME_OVERRIDES = (
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_PROFILE",
     "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_STATE_DIR",
 )
 
 
