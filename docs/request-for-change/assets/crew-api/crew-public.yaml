@@ -2775,7 +2775,11 @@ paths:
         from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the
         dashboard''s chat rows carry it, copied unchanged, or null when the row has none; a tool call''s is the ts
         of the row that opened it. An mcp_call also carries crew.tool_call_id, the call''s meta.tool_call_id, or
-        null when it names none. Only this route gives these fields; the chat stream does not.'
+        null when it names none. Only this route gives these fields; the chat stream does not. Amendment,
+        2026-12-17, proposed: (8) The machine owner''s own dashboard session gets every text redacted as the
+        dashboard redacts it for the owner, so the texts follow the owner''s credential-redaction setting;
+        every other caller, the owner''s credential sent in Authorization included, gets them redacted in
+        full, whatever the setting.'
   /v1/crew/chats/{chat_id}/stream:
     get:
       operationId: get_v1_crew_chats_chat_id_stream
