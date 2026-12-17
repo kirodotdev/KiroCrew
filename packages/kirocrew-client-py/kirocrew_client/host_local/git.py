@@ -130,6 +130,9 @@ def _add_hook_name(name: str, names: list[str], seen: set[str]) -> None:
         )
 
 
+#: The variables that make git read one named repository's config wherever it runs.
+_REPOSITORY_SELECTING_VARS = ("GIT_DIR", "GIT_COMMON_DIR")
+
 #: ``git config`` alone reads the file this names in place of every scope, and no other
 #: git command reads it: a listing that honoured it would miss the hooks the real call runs.
 _CONFIG_ONLY_FILE_VAR = "GIT_CONFIG"
@@ -171,7 +174,13 @@ def _add_names_from_config_output(out: bytes, names: list[str], seen: set[str]) 
 
 
 def _submodule_hook_names(
-    cwd: str | os.PathLike[str], git: str, run: _ScanRunner, names: list[str], seen: set[str]
+    cwd: str | os.PathLike[str],
+    git: str,
+    run: _ScanRunner,
+    names: list[str],
+    seen: set[str],
+    *,
+    repository_selected: bool = False,
 ) -> None:
     """Add the hook names of every INITIALIZED gitlinked submodule reachable from ``cwd``.
 
@@ -183,6 +192,11 @@ def _submodule_hook_names(
     bounds the repositories RETAINED (scanned + pending) by :data:`_MAX_SUBMODULE_REPOS`,
     deduping and cycle-guarding by real path, and RAISES rather than returning a partial list
     when the bound (or a name rule) is exceeded.
+
+    *repository_selected*: the scan's environment names a repository (``GIT_DIR`` or
+    ``GIT_COMMON_DIR``). Git clears those for its own submodule children, but a scan run
+    in the submodule under them reads the superproject's config instead, so a checked-out
+    submodule is then refused rather than listed wrong.
     """
 
     def _exec(argv: list[str]) -> tuple[int, bytes, bytes] | None:
@@ -230,6 +244,11 @@ def _submodule_hook_names(
             sub_real = os.path.realpath(sub_dir)
             if sub_real in seen_repos:
                 continue  # already scanned/queued (dedupe), or a cycle back to an ancestor
+            if repository_selected and os.path.lexists(os.path.join(sub_dir, ".git")):
+                raise ConfigHookScanError(
+                    f"the environment selects one git repository, so the hooks of the "
+                    f"submodule at {rel!r} cannot be listed"
+                )
             if len(seen_repos) >= _MAX_SUBMODULE_REPOS:
                 raise ConfigHookScanError(
                     f"git config spans more than {_MAX_SUBMODULE_REPOS} nested repositories"
@@ -303,7 +322,9 @@ def config_hook_names(
     names: list[str] = []
     seen: set[str] = set()
     _add_names_from_config_output(out, names, seen)
-    _submodule_hook_names(cwd, git, run, names, seen)
+    scan_env = env if env is not None else os.environ
+    selected = any(scan_env.get(name) for name in _REPOSITORY_SELECTING_VARS)
+    _submodule_hook_names(cwd, git, run, names, seen, repository_selected=selected)
     return names
 
 
@@ -440,11 +461,14 @@ def _pack_dirs(clone: Path) -> list[Path]:
     unique: list[Path] = []
     seen: set[str] = set()
     for candidate in candidates:
-        real = os.path.normpath(str(candidate))
-        if real in seen or not os.path.isdir(real):
+        # ``..`` after a linked folder is the link target's parent, which only the file
+        # system knows: such a path is resolved, never collapsed as text.
+        target = os.path.realpath(candidate) if ".." in candidate.parts else str(candidate)
+        identity = os.path.realpath(target)
+        if identity in seen or not os.path.isdir(target):
             continue
-        seen.add(real)
-        unique.append(Path(real))
+        seen.add(identity)
+        unique.append(Path(target))
     return unique
 
 

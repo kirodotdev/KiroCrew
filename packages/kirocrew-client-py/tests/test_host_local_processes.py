@@ -447,6 +447,35 @@ def test_a_timed_out_run_in_its_own_session_kills_its_group(
     wait_until(lambda: _gone(grandchild), describe=lambda: f"grandchild {grandchild} survived")
 
 
+@posix_only
+def test_a_timeout_that_cuts_a_character_in_half_is_still_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Text mode: the drain after the kill decodes what was written, half a euro sign.
+    ready = tmp_path / "ready"
+
+    class ReadyThenTimedOut(subprocess.Popen):  # type: ignore[type-arg]
+        timed_waits = 0
+
+        def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
+            if timeout is not None and ReadyThenTimedOut.timed_waits == 0:
+                ReadyThenTimedOut.timed_waits += 1
+                wait_until(ready.exists, describe=lambda: "the child never wrote")
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(own_view(monkeypatch, processes, "subprocess"), "Popen", ReadyThenTimedOut)
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_killing_tree_on_timeout(
+            ["/bin/sh", "-c", 'printf "\\342\\202"; : > "$0"; exec sleep 60', ready],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            start_new_session=True,
+        )
+
+
 def test_without_a_tree_arm_it_is_the_stdlib_run() -> None:
     done = run_killing_tree_on_timeout([sys.executable, "-c", "print(1)"], capture_output=True)
     assert done.returncode == 0 and done.stdout.strip() == b"1"

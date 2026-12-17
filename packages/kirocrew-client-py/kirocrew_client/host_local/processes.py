@@ -405,6 +405,15 @@ def run_killing_tree_on_timeout(args: Any, **kwargs: Any) -> subprocess.Complete
                 proc.pid,
                 _POST_KILL_DRAIN_SECS,
             )
+        except ValueError as undecodable:
+            # Text mode, and the kill cut a character in half: the caller still gets the
+            # timeout, with the output captured before it.
+            logger.warning(
+                "run_killing_tree_on_timeout: output of pid %s not decoded after its tree "
+                "was killed: %s",
+                proc.pid,
+                undecodable,
+            )
         proc.poll()
         raise
     except BaseException:

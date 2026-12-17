@@ -196,6 +196,18 @@ def test_a_submodule_scan_that_times_out_is_a_refusal(tmp_path: Path) -> None:
         gch.config_hook_names(sup, runner=runner)
 
 
+def test_a_scan_whose_environment_selects_the_superproject_refuses_its_submodules(
+    tmp_path: Path,
+) -> None:
+    # Git clears GIT_DIR for its own submodule children; a scan run IN the submodule
+    # under it would read the superproject's config and miss the submodule's hooks.
+    sup = _absorbed_submodule(tmp_path)
+    assert "subpwn" in gch.config_hook_names(sup)
+    selecting = {**os.environ, "GIT_DIR": str(sup / ".git"), "GIT_WORK_TREE": str(sup)}
+    with pytest.raises(gch.ConfigHookScanError, match="selects one git repository"):
+        gch.config_hook_names(sup, env=selecting)
+
+
 def test_two_part_hook_setting_is_not_a_name(repo: Path) -> None:
     _git(repo, "config", "hook.jobs", "2")
     assert gch.config_hook_names(repo) == []

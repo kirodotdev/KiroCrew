@@ -263,6 +263,21 @@ class TestReapStaleTmpPacks:
         assert reap_stale_tmp_packs(clone) == []
         assert project.exists()
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+    def test_dotdot_after_a_linked_folder_is_the_link_targets_parent(self, tmp_path: Path) -> None:
+        # "link/../g" is <link target's parent>/g on the file system; collapsing the text
+        # would name clone/g, another repository's store.
+        clone = tmp_path / "clone"
+        deep = tmp_path / "elsewhere" / "deep"
+        deep.mkdir(parents=True)
+        clone.mkdir()
+        (clone / "link").symlink_to(deep, target_is_directory=True)
+        (clone / ".git").write_text("gitdir: link/../g\n", encoding="utf-8")
+        own = _plant(tmp_path / "elsewhere" / "g" / "objects" / "pack", "tmp_pack_own", age_s=_OLD)
+        other = _plant(clone / "g" / "objects" / "pack", "tmp_pack_other", age_s=_OLD)
+        assert reap_stale_tmp_packs(clone) == [os.path.realpath(own)]
+        assert other.exists()
+
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
