@@ -172,6 +172,7 @@ class AcpSessionHandle:
     # What KAS speaks beyond ACP on a session: ``kiro_crew.acp.session_handle_kas``.
     discard_unanswered_prompt = _sh_kas.discard_unanswered_prompt
     kas_command_call = _sh_kas.kas_command_call
+    kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
     _release_held_list = _sh_kas._release_held_list

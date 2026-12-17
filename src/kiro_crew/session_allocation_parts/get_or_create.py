@@ -44,9 +44,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import agent_scratch, agent_scratch_trees, cold_start_sizing, model_scope
-from kiro_crew.agent_sdk import kas_approve_for_me
+from kiro_crew.agent_sdk import background_tasks, kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
@@ -1075,6 +1076,12 @@ async def _get_or_create_impl(
         # A pooled claude process asked the spawn policy for no session; this one's
         # profile adds the sub-agent asks, which only a session/new built for it carries.
         pool_decision = "bypass_spawn_policy"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_KAS and await asyncio.to_thread(
+        background_tasks.jobs_need_cold_start, key, agent
+    ):
+        # A pooled KAS session stated background jobs off (it started for no session
+        # key) and its queue reads no wake; cold-starting states them on for this chat.
+        pool_decision = "bypass_kas_jobs"
     else:
         pool_decision = ""
 

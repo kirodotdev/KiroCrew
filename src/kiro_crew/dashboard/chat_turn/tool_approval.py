@@ -264,6 +264,12 @@ def _auto_approve_reason(slot: Any, yolo_active: bool) -> str:
     return "trust"
 
 
+def _bg() -> Any:  # dashboard.background_tasks, imported at first use
+    from kiro_crew.dashboard import background_tasks
+
+    return background_tasks
+
+
 def _persistable_session_policy(slot: Any, yolo_active: bool) -> str:
     """The session-level approval policy to STORE for this slot: ``"auto"`` or ``""``.
 
@@ -903,7 +909,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     detail=deny_key_description(_override_key),
                 )
                 if _by := override_answered_by(state, slot, turn, _override_key, event):
+                    _bg().note_timed_grant_call(event, _by == "yolo")  # YOLO alone waived it
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
+                _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer
                 return None
             # Audit FIRST, before any wire I/O for this decision
             # (see _reject_hook_blocked): a stalled ACP reader
@@ -1592,6 +1600,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         slot_trusted = False
         yolo_active = False
+    if getattr(turn, "_kas_wake", False) is True and not _bg().wake_follows_chat_mode(slot):
+        slot_trusted = yolo_active = False  # a job's wake: the background-turn mode rule
     # Approve for me: KAS's own verdict that it would run this call. It approves
     # the call here, where Trust and YOLO do, so every check above has already run
     # on it, and only while the owner check holds for this session and turn.
@@ -1712,6 +1722,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
+        # Read before the approval's await, which the timed grant may outlive.
+        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_active()
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
@@ -1721,6 +1733,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _wt_note_approved(turn, event)
         if (slot_trusted or yolo_active) and not afm_allows:
             note_grant_approved_call(turn, event)
+        _bg().note_timed_grant_call(event, _yolo_only, checked=True)
         _tool_title = _broadcast_auto_tool(state, slot, event)
         # Defense-in-depth: re-redact before the sel log (idempotent).
         _tool_title, _ = redact_exfiltration_urls(_tool_title)
@@ -1743,6 +1756,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             ),
         )
         return _Flow.CONTINUE
+    _bg().note_card_call(event, slot.key)  # to the card, which a YOLO switched on may answer
     return None
 
 

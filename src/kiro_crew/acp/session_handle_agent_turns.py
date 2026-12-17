@@ -27,7 +27,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: none (its four fields are class defaults on the handle).
 
 Instance fields read: ``_abandoned_prompt_id``, ``_awaited_responses``, ``_queue``,
-``_runtime``, ``_turn_done``.
+``_runtime``, ``_session_id``, ``_turn_done``.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp.client import _effective_prompt_timeout_async
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
+from kiro_crew.acp.kas_background_jobs import starts_wake_turn
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
@@ -49,6 +50,8 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk import background_tasks
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -149,6 +152,28 @@ class RequestsOnlyTurnQueue(AgentTurnQueue, SessionFrameQueue):
         super().__init__(requests_only=True)
 
 
+class KasJobsFrameQueue(AgentTurnQueue, SessionFrameQueue):
+    """A KAS session's queue while its chat has background jobs on.
+
+    The KAS session queue (``SessionFrameQueue``: parked between turns, its re-sent
+    state frames folded) that also tells its handle about each frame, so the turn KAS
+    starts when a job ends is read when it happens (``kas_background_jobs``).
+    """
+
+
+def frame_queue_for(per_session_state: bool, kas_jobs: bool) -> asyncio.Queue:  # type: ignore[type-arg]
+    """The queue a new or loaded session gets.
+
+    A host with per-session state (claude) reads the turns its agent starts; a KAS chat
+    with background jobs on does too; every other session keeps main's queue.
+    """
+    if per_session_state:
+        return AgentTurnQueue()
+    if kas_jobs:
+        return KasJobsFrameQueue()
+    return SessionFrameQueue()
+
+
 def watch_agent_turns(self: AcpSessionHandle, callback: Callable[[], None] | None) -> bool:
     """Call *callback* when the agent starts a turn on its own; ``None`` stops it.
 
@@ -163,32 +188,43 @@ def watch_agent_turns(self: AcpSessionHandle, callback: Callable[[], None] | Non
     # A prompt whose reader left before its terminal (``_abandoned_prompt_id``)
     # opens no turn until the next prompt closes it (``_note_queued_frame``,
     # ``_rearm_agent_turn``), so nothing would read a frame queued meanwhile.
-    queue.opens_turn = (
-        None
-        if callback is None
-        else (lambda msg: self._abandoned_prompt_id is None and queue.kept_between_turns(msg))
-    )
+    if callback is None:
+        queue.opens_turn = None
+    elif isinstance(queue, KasJobsFrameQueue):
+        # KAS opens a turn only with its own turn_start (``_opens_agent_turn``), so a
+        # child's request queued between turns opens none by itself. Only a wake
+        # turn already pending will read it; otherwise the runtime answers it
+        # fail-closed, as for any session with no reader.
+        queue.opens_turn = lambda _msg: (
+            self._abandoned_prompt_id is None and self._agent_turn_start is not None
+        )
+    elif queue.requests_only:
+        queue.opens_turn = lambda msg: (
+            self._abandoned_prompt_id is None and queue.kept_between_turns(msg)
+        )
+    else:
+        queue.opens_turn = lambda _msg: self._abandoned_prompt_id is None
     return True
 
 
-def new_session_queue(runtime: object) -> asyncio.Queue:
-    """The queue a new or loaded session of *runtime* gets.
+def new_session_queue(runtime: object, kas_jobs: bool, queue: asyncio.Queue) -> asyncio.Queue:  # type: ignore[type-arg]
+    """*queue*, :func:`frame_queue_for`'s answer, or a KAS session's ``requests_only`` one.
 
-    An :class:`AgentTurnQueue` on a host with per-session state (claude) or a
-    backend in ``ACP_BACKENDS_REQUEST_STARTED_TURNS`` with the runtime fabric on
-    (``requests_only``); a plain
-    :class:`~kiro_crew.acp.session_frame_queue.SessionFrameQueue` on every other.
+    A :class:`RequestsOnlyTurnQueue` only with the runtime fabric on, for a backend in
+    ``ACP_BACKENDS_REQUEST_STARTED_TURNS`` on a host with no per-session state whose
+    chat has background jobs off; *queue* in every other case. With jobs on, the
+    session keeps main's :class:`KasJobsFrameQueue` and its rules.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_REQUEST_STARTED_TURNS as REQUEST_STARTED
 
-    if getattr(getattr(runtime, "_harness", None), "per_session_state", False) is True:
-        return AgentTurnQueue()
+    if kas_jobs or getattr(getattr(runtime, "_harness", None), "per_session_state", False) is True:
+        return queue
     from kiro_crew.edition_locks import runtime_fabric_on
 
     # Off: main's queue, so a request while no turn reads is refused, as on main.
     if runtime_fabric_on() and getattr(runtime, "acp_backend", None) in REQUEST_STARTED:
         return RequestsOnlyTurnQueue()
-    return SessionFrameQueue()
+    return queue
 
 
 def agent_turn_ends_on_quiet(queue: object) -> bool:
@@ -209,26 +245,67 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     (``_abandoned_prompt_id``): its late frames are that prompt's tail, which the
     next turn's drain discards, as :func:`_rearm_agent_turn` holds.
     """
+    queue = self._queue
+    if isinstance(queue, AgentTurnQueue) and queue.requests_only:
+        _note_requested_turn(self, queue, msg)
+        return
+    if (
+        self._agent_turn_start is not None
+        or not self._turn_done.is_set()
+        or self._awaited_responses
+        or self._abandoned_prompt_id is not None
+        or not _opens_agent_turn(
+            msg, str(getattr(self._runtime, "acp_backend", "") or ""), self._session_id
+        )
+    ):
+        return
+    self._agent_turn_start = msg
+    callback = self._on_agent_turn
+    if callback is not None:
+        asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+def _note_requested_turn(
+    self: AcpSessionHandle, queue: AgentTurnQueue, msg: JsonRpcMessage
+) -> None:
+    """:func:`_note_queued_frame` on a ``requests_only`` queue: a permission request opens.
+
+    The turn starts at the oldest frame still waiting that no cancelled turn left: the
+    child's ``tool_call`` frames queued before its request. None means *msg* is itself
+    left, so it starts nothing.
+    """
     if (
         self._agent_turn_start is not None
         or not self._turn_done.is_set()
         or self._awaited_responses
         or self._abandoned_prompt_id is not None
         or not _starts_agent_turn(msg, str(getattr(self._runtime, "acp_backend", "") or ""))
-        or (isinstance(self._queue, AgentTurnQueue) and not self._queue.opens_turn_on(msg))
+        or not queue.opens_turn_on(msg)
     ):
         return
-    # On a ``requests_only`` queue the turn starts at the oldest frame still
-    # waiting that no cancelled turn left: the child's ``tool_call`` frames queued
-    # before its request. None means *msg* is itself left, so it starts nothing.
-    queue = self._queue
-    start = queue.oldest() if isinstance(queue, AgentTurnQueue) and queue.requests_only else msg
+    start = queue.oldest()
     if start is None:
         return
     self._agent_turn_start = start
     callback = self._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+def _opens_agent_turn(msg: JsonRpcMessage, backend: str, session_id: str = "") -> bool:
+    """Whether *msg*, queued while no turn reads, opens a turn the agent started.
+
+    KAS opens one only with its own ``turn_start`` for a background job (its wake, or
+    a check-in), which the reader loop took as one before queueing it
+    (``BackgroundTaskStore.note_wake_start``): a job's card closing, its
+    ``_kiro/job/update`` and its notification row arrive between turns too, a job the
+    model stopped with ``job_cancel`` sends them with no turn behind them, and a turn
+    the engine starts for anything else (a Kiro Workflows step) has no job behind it.
+    Every other backend: any activity frame or request (``_starts_agent_turn``).
+    """
+    if backend == ACP_BACKEND_KAS:
+        return starts_wake_turn(msg) and background_tasks.STORE.is_job_wake(session_id, msg)
+    return _starts_agent_turn(msg, backend)
 
 
 def _call_agent_turn_callback(callback: Callable[[], None]) -> None:

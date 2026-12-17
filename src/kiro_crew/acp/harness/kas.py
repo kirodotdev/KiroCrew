@@ -77,6 +77,7 @@ from kiro_crew.acp.harness.kas_version_floors import (
     KAS_AGENT_PROMPT_MIN_KIRO_CLI,
     kas_agent_prompt_issue,
     kas_client_origin_issue,
+    kas_jobs_floor_met,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
@@ -452,6 +453,9 @@ class KasHarness(MembershipHarness):
     #: :func:`kas_client_origin_issue` for the kiro-cli a relay spawn ran under, set
     #: at each spawn; "" on Crew's own bundle, whose pinned engine names its client.
     client_origin_notice = ""
+    #: Whether the kiro-cli a relay spawn ran under is at or past the background-jobs
+    #: floor (``kas_jobs_floor_met``); True on the bundle route and before a spawn.
+    jobs_floor_met = True
     #: The route the process this harness last spawned took, set at each spawn.
     #: The sign-in messages for THIS runtime read it, never the process-wide
     #: ``kas_route.last_spawn_route``, which another chat's spawn may have moved.
@@ -524,6 +528,7 @@ class KasHarness(MembershipHarness):
         self.relay_engine_version = ""
         self.untested_version_notice = ""
         self.client_origin_notice = ""
+        self.jobs_floor_met = True
         self.engine_fallback_notice = ""
         # The route reason of this spawn's bundle plan ("" on the relay): the
         # runtime reads it when the start fails (``runtime_spawn_entry``).
@@ -647,6 +652,7 @@ class KasHarness(MembershipHarness):
             else ""
         )
         self.client_origin_notice = kas_client_origin_issue(spawned_version)
+        self.jobs_floor_met = kas_jobs_floor_met(spawned_version)
         self.agent_prompt_applied = (
             kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )

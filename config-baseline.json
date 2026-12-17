@@ -12708,6 +12708,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.kas_background_jobs",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: kas_background_jobs",
+      "help": "Turn on the 'kas_background_jobs' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.kas_subagents",
       "kind": "core",
       "type": "boolean",

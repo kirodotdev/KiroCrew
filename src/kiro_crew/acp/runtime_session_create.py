@@ -51,6 +51,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
@@ -78,7 +79,7 @@ from kiro_crew.acp.session_handle import (
     _load_watchdog_settings,
     advertised_models_from_session,
 )
-from kiro_crew.acp.session_handle_agent_turns import new_session_queue
+from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_model_selection import START_WAIT_END
 from kiro_crew.acp.session_handle_runtime_contract import host_refused
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
@@ -767,6 +768,14 @@ async def create_session(
         # A chat's start states the setting, on or off: KAS saves it on the
         # session record and keeps it on any later load that states none.
         params = with_client_meta_settings(params, kas_workflow_settings(kas_workflows_on))
+    # Background jobs: stated on or off on every KAS start, so a session that is
+    # not a plain dashboard chat never inherits a process-wide ``true``. Read once:
+    # the session's queue (``_finish_create_session``) follows what was stated.
+    kas_jobs = bool(self._harness.client_meta_settings) and await kas_jobs_on(
+        self, session_key or "", active_agent
+    )
+    if self._harness.client_meta_settings:
+        params = with_client_meta_settings(params, jobs_settings(kas_jobs))
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
     # that KAS names the customAgents batch's first entry, the session's own
@@ -1016,6 +1025,7 @@ async def create_session(
             kas_memory_mode=kas_memory_mode,
             memory_mode=memory_mode,
             session_key=session_key,
+            kas_jobs=kas_jobs,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
             views_before_request=views_before_request,
@@ -1091,6 +1101,7 @@ async def create_session(
             projected_sources=projected_sources,
             payload_snapshot=payload_snapshot,
             session_key=session_key,
+            kas_jobs=kas_jobs,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
             views_before_request=views_before_request,
@@ -1200,6 +1211,7 @@ def _collect_late_start(
     kas_memory_mode: str = "",
     memory_mode: str = "persistent",
     session_key: str = "",
+    kas_jobs: bool = False,
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
     views_before_request: Mapping[str, str] | None = None,
@@ -1302,6 +1314,7 @@ def _collect_late_start(
                 projected_sources=projected_sources,
                 payload_snapshot=payload_snapshot,
                 session_key=session_key,
+                kas_jobs=kas_jobs,
                 member_dispatch_mounted=member_dispatch_mounted,
                 request_sent_at=request_sent_at,
                 views_before_request=views_before_request,
@@ -1382,6 +1395,7 @@ async def _finish_create_session(
     memory_mode: str = "persistent",
     kas_memory_mode: str = "",
     session_key: str = "",
+    kas_jobs: bool = False,
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
     views_before_request: Mapping[str, str] | None = None,
@@ -1424,10 +1438,13 @@ async def _finish_create_session(
     )
     # Which servers it sent as client-credentials ones, read off the sent entry.
     report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
-    # A host with per-session state (claude) can start a turn on its own, and on
-    # KAS a request routed while no turn reads opens one; such a queue tells the
-    # handle (``session_handle_agent_turns``).
-    queue: asyncio.Queue[JsonRpcMessage | None] = new_session_queue(self)
+    # A host with per-session state (claude) can start a turn on its own; its
+    # queue tells the handle (``session_handle_agent_turns``). One flag read.
+    # A KAS chat with background jobs on reads the turn a job's end starts, too.
+    queue: asyncio.Queue[JsonRpcMessage | None] = frame_queue_for(
+        self._harness.per_session_state, kas_jobs
+    )
+    queue = new_session_queue(self, kas_jobs, queue)
     self._session_queues[session_id] = queue
     self._session_cwds[session_id] = str(session_work_dir)
     for msg in buffered_init:

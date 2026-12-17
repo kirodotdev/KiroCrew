@@ -43,6 +43,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
@@ -85,7 +86,7 @@ from kiro_crew.acp.session_handle import (
     AcpSessionHandle,
     _load_watchdog_settings,
 )
-from kiro_crew.acp.session_handle_agent_turns import new_session_queue
+from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_mcp import (
     MOUNTED_MCP_WAIT_SECS,
     KasGovernanceOffError,
@@ -546,6 +547,8 @@ async def load_session(
     parking: dict[str, Any] | None = None
     # The native memory policy the load actually asks KAS for; "" states none.
     sent_kas_memory_mode = ""
+    # What this load stated for background jobs; its queue follows it.
+    kas_jobs = False
     if self._acp_backend == ACP_BACKEND_KAS:
         kas_extras = await self._kas_custom_agents(
             active_agent,
@@ -651,6 +654,12 @@ async def load_session(
             load_params = with_client_meta_settings(
                 load_params, kas_workflow_settings(kas_workflows_on)
             )
+        if self._harness.client_meta_settings:
+            # Background jobs, stated on or off on every KAS load: KAS keeps a value
+            # it saved when a load states none (see create_session). Read once: the
+            # queue below follows what the request stated.
+            kas_jobs = await kas_jobs_on(self, session_key or "", active_agent)
+            load_params = with_client_meta_settings(load_params, jobs_settings(kas_jobs))
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.
         load_params, agent = self._harness.session_request(
@@ -856,10 +865,14 @@ async def load_session(
         wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
     )
     report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
-    # A host with per-session state (claude) can start a turn on its own, and on
-    # KAS a request routed while no turn reads opens one; such a queue tells the
-    # handle (``session_handle_agent_turns``).
-    queue: asyncio.Queue[JsonRpcMessage | None] = new_session_queue(self)
+    # A host with per-session state (claude) can start a turn on its own; its
+    # queue tells the handle (``session_handle_agent_turns``). One flag read.
+    # A KAS chat with background jobs on reads the turn a job's end starts, too.
+    queue: asyncio.Queue[JsonRpcMessage | None] = frame_queue_for(
+        self._harness.per_session_state,
+        kas_jobs,
+    )
+    queue = new_session_queue(self, kas_jobs, queue)
     self._session_queues[resume_sid] = queue
     self._session_cwds[resume_sid] = str(session_work_dir)
     for msg in buffered_init:
