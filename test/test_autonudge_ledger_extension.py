@@ -17,6 +17,7 @@ import pytest
 from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import autonudge as _an
+from kiro_crew import platform_compat
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
 from kiro_crew.autonudge_service import firing, model, subject_reads
 from kiro_crew.testing.wait import await_until
@@ -262,6 +263,7 @@ async def test_a_backward_clock_step_still_extends_a_spent_ledger_watch(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.created_ts = clock.time()
     assert not _an.runtime_budget_exceeded(loop)
     clock.advance(5 * 3600, step=-2 * 3600)
@@ -417,6 +419,7 @@ async def test_an_active_ledger_keeps_its_patrol_past_the_ceiling(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
     loop.created_ts = now - 8 * _DAY
     ledger["last_activity"] = now - 3600
@@ -443,6 +446,7 @@ async def test_a_renewed_patrol_budget_is_capped_at_the_lowered_ceiling(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
     loop.created_ts = now - 8 * _DAY
     ledger["backstop"] = _DAY
@@ -468,6 +472,7 @@ async def test_an_active_ledger_keeps_a_spent_cycle_cap_past_the_ceiling(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 40
     loop.created_ts = clock.time() - 8 * _DAY
     ledger["last_activity"] = clock.time() - 60
@@ -495,6 +500,7 @@ async def test_a_patrol_ends_one_ceiling_after_its_ledger_last_moved(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.created_ts = clock.time()
     assert not _an.runtime_budget_exceeded(loop)
     expired = _expired_spy(svc, monkeypatch)
@@ -571,6 +577,7 @@ async def test_activity_older_than_the_loop_never_ends_it_sooner(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 3
     loop.created_ts = clock.time() - 2 * _DAY
     ledger["last_activity"] = clock.time() - 30 * _DAY
@@ -591,6 +598,7 @@ async def test_an_activity_stamp_ahead_of_the_clock_keeps_the_patrol(
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
     loop.created_ts = now - 8 * _DAY
     ledger["last_activity"] = now + firing._LEDGER_ACTIVITY_SKEW_SECS / 2
@@ -641,6 +649,7 @@ async def test_the_moved_budget_clock_survives_a_restart(svc, _nosleep, ledger, 
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     now = clock.time()
     loop.created_ts = now - 8 * _DAY
     ledger["last_activity"] = now - 3600
@@ -667,6 +676,7 @@ async def test_a_loop_with_no_created_ts_is_not_extended(svc, _nosleep, ledger, 
     clock = _ScriptedClock()
     for module in (firing, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     loop.cycle_count = 3
     loop.created_ts = 0.0
     ledger["last_activity"] = clock.time()

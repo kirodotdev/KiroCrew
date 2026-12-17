@@ -316,6 +316,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_identity import (  # noqa: F401
         _ANCESTRY_MAX_DEPTH,
+        _ERROR_INSUFFICIENT_BUFFER,
         _EVERY_UID,
         _NS_GET_PARENT,
         _OWN_START_TIME,
@@ -327,6 +328,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _UID_MAP_READ_LIMIT,
         _WINDOWS_EXIT_FILETIME_POLL_SECS,
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS,
+        _WINDOWS_IMAGE_PATH_CHARS,
         USER_NAMESPACE_WALK_LIMIT,
         ProcessIdentitySource,
         UserNamespaceRelation,
@@ -378,6 +380,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         unix_socket_peer_pidfd,
         unix_socket_peer_uid,
         user_namespace_relation,
+        windows_process_image_path,
     )
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,

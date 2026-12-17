@@ -322,6 +322,8 @@ class CleanupDeps:
         _no_background_launch
     )
     idle_held_keys: Callable[[], frozenset[str]] = frozenset  # SessionManager.set_idle_hold
+    # SessionManager.set_rss_job_relief: True when a background job was stopped instead.
+    rss_job_relief: Callable[[str, int, int, int], bool] = lambda _k, _rss, _lim, _pid: False
 
 
 class SessionCleanup:
@@ -886,6 +888,11 @@ class SessionCleanup:
                         "RSS recycle: session %s began an injection mid-check; skipping",
                         key,
                     )
+                    continue
+                # A chat with a running job keeps its session; one job stops instead.
+                if self._deps.rss_job_relief(key, rss, limit, pid):
+                    recycled_pids.add(pid)  # this runtime's one reclaim for the tick
+                    self._deps.logger.warning("RSS recycle: %s stopped a job instead", key)
                     continue
                 # The harness's own background work, which neither the
                 # semaphore nor the sub-agent probe can see: Claude Code keeps a

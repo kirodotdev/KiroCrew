@@ -1085,6 +1085,24 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 
 Type: `pending`, `allowed`, `denied`, `expired`.
 
+## OwnerArtifactComments
+
+An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `comments` | array of object | yes |  |
+| `remote_sync_error` | string or null | yes | Why the provider's comments could not be fetched, or null. |
+
+## OwnerArtifactList
+
+The artifact library as the dashboard reads it (GET /api/artifacts).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `artifacts` | array of object | yes | One record per artifact, with the fields the store keeps for it. |
+| `output_cap` | integer | yes | How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted. |
+
 ## OwnerArtifactVersions
 
 The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
@@ -1093,6 +1111,56 @@ The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/v
 |---|---|---|---|
 | `slug` | string | yes |  |
 | `versions` | array of integer | yes |  |
+
+## OwnerBotGoals
+
+A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | no |  |
+| `slug` | string | yes |  |
+| `member` | string | yes |  |
+| `goals` | array of object | yes |  |
+| `key_results` | array of object | yes |  |
+| `schedules` | object | yes |  |
+| `reports` | array of object | yes |  |
+| `removed_key_result` | object or null | yes |  |
+| `removed_goal` | object or null | yes |  |
+| `goal_id` | string | no |  |
+| `dropped_characters` | array of string | no |  |
+| `spend` | object or null | no |  |
+| `limits` | object | yes |  |
+
+## OwnerGoalMember
+
+The Bot's exact name, as an undo of the Goals tab sends it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+
+## OwnerGoalWrite
+
+One goal's new text (PUT /api/members/{slug}/goals/long-term).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+| `long_term` | string | yes |  |
+| `goal_id` | string | no |  |
+| `expected` | string | no |  |
+| `heartbeat_offer` | `accepted`, `declined` | no |  |
+
+## OwnerKeyResultsWrite
+
+The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | yes |  |
+| `items` | array of object | yes |  |
+| `expected` | array of object | no |  |
 
 ## Quota
 

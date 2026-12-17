@@ -40,6 +40,7 @@ from kiro_crew.chat_attachments import (
     restore_staged_attachments,
     stage_attachments_removal,
 )
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -799,6 +800,7 @@ _BOUND_FOR_IMPORTERS = (
     dataclass,
     datetime,
     hashlib,
+    is_steered_wake,
     is_warm_task_brief_message,
     logging,
     message_row,

@@ -34,6 +34,7 @@ from e2e.crew_api_contract_spec import (
     Case,
     Operation,
     Reply,
+    multipart_body,
 )
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -435,6 +436,23 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def owner_file(self) -> str:
+        """The id of a text file the owner uploaded."""
+        content_type, body = multipart_body(
+            {"purpose": "user_data", "file": ("notes.txt", b"contract notes", "text/plain")}
+        )
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/files",
+                headers={"Authorization": f"Bearer {self._owner}", "Content-Type": content_type},
+                body=body,
+            ),
+            201,
+            "POST /v1/files",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(
@@ -593,6 +611,53 @@ class Gateway:
         assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
         return str(bots[0])
 
+    @functools.cached_property
+    def owner_bot(self) -> tuple[str, str]:
+        """``(slug, name)`` of the first row of the owner's roster, for the goal routes."""
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/bots"), 200, "GET /v1/crew/owner/bots"
+        )
+        rows = json.loads(listed.body)["members"]
+        assert rows, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(rows[0]["slug"]), str(rows[0]["name"])
+
+    def bot_goal_record(self) -> dict[str, Any]:
+        """The owner's Bot's goal record, with at least one goal and one key result."""
+        slug, name = self.owner_bot
+        base = f"/v1/crew/owner/bots/{urllib.parse.quote(slug, safe='')}/goals"
+        member = urllib.parse.urlencode({"member": name})
+        record = json.loads(
+            self._must(self._owner_call("GET", f"{base}?{member}"), 200, f"GET {base}").body
+        )
+        if not record["goals"]:
+            self._must(
+                self._owner_call("PUT", f"{base}/long-term", {"member": name, "long_term": "Ship"}),
+                200,
+                f"PUT {base}/long-term",
+            )
+        if not record["key_results"]:
+            items = [{"text": "Endpoints live", "target": "31", "current": "1"}]
+            self._must(
+                self._owner_call("PUT", f"{base}/key-results", {"member": name, "items": items}),
+                200,
+                f"PUT {base}/key-results",
+            )
+        return json.loads(
+            self._must(self._owner_call("GET", f"{base}?{member}"), 200, f"GET {base}").body
+        )
+
+    def removed_bot_item(self, kind: str) -> str:
+        """The id of a goal (*kind* ``items``) or key result (``key-results``) just removed."""
+        slug, name = self.owner_bot
+        record = self.bot_goal_record()
+        item = (record["goals"] if kind == "items" else record["key_results"])[0]["id"]
+        target = (
+            f"/v1/crew/owner/bots/{urllib.parse.quote(slug, safe='')}/goals/{kind}/{item}?"
+            + urllib.parse.urlencode({"member": name})
+        )
+        self._must(self._owner_call("DELETE", target), 200, f"DELETE {target}")
+        return str(item)
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
@@ -611,7 +676,9 @@ class Gateway:
         if credential is not None:
             headers["Authorization"] = f"Bearer {credential}"
         body = None
-        if case.json is not NO_BODY:
+        if case.multipart is not None:
+            headers["Content-Type"], body = multipart_body(case.multipart)
+        elif case.json is not NO_BODY:
             payload = case.json(self) if callable(case.json) else case.json
             body = json.dumps(payload).encode()
             headers["Content-Type"] = JSON

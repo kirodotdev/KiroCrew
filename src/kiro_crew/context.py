@@ -769,6 +769,7 @@ async def _open_store_vectors(name: str, generation: int) -> "VectorMemoryStore 
     from kiro_crew.embeddings import (
         make_sync_embed_fn,
         model_file_present,
+        ollama_backend_selected,
         reconcile_store_embedding_space,
     )
     from kiro_crew.memory_stores import UnknownMemoryStore, require_memory_store, resolve_store_path
@@ -801,7 +802,7 @@ async def _open_store_vectors(name: str, generation: int) -> "VectorMemoryStore 
             if cancelled.is_set():
                 return None
             store.embed_fn_factory = make_sync_embed_fn
-            if model_file_present():
+            if model_file_present() or ollama_backend_selected():
                 store.embed_fn = _shared_embed_fn()
             if declaration.memory_version != 2:
                 try:

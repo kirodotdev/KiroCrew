@@ -18,9 +18,16 @@ import type { WindowRange } from './WindowCalculator'
 import { composerExplainsViewportChange } from '../../utils/composerResize'
 import type { ShiftCapture } from './shiftCompensation'
 import type { GeometrySync, StreamingGrace } from './geometryScheduling'
+import type { UseVirtualChatOptions } from './types'
 import type { FollowState } from './followPolicy'
 
 type Ref<V> = MutableRefObject<V>
+
+/** How far from the mounted window the measure farm reaches, in viewport
+ *  heights: history above (an estimate error there lands as a jump when the
+ *  reader scrolls up into it) and a short run below. See farmInReach. */
+export const FARM_REACH_ABOVE_SCREENS = 40
+export const FARM_REACH_BELOW_SCREENS = 4
 
 /** Border-box height at sub-pixel precision, quantized to quarter-pixels.
  *
@@ -83,10 +90,11 @@ export function useHeightOwner<T>(ctx: {
   estimatedHeight: number
   itemsRef: Ref<T[]>
   getKeyRef: Ref<(item: T, index: number) => string>
+  rowHeightModelRef?: Ref<UseVirtualChatOptions<T>['rowHeightModel']>
   windowRange: WindowRange
   shift: Pick<ShiftCapture, 'renamedKeysRef' | 'retiredKeysRef'>
 }): HeightOwner {
-  const { sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, windowRange } = ctx
+  const { sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange } = ctx
   const { renamedKeysRef, retiredKeysRef } = ctx.shift
 
   // ---- Height owner (single read surface for row heights) ----
@@ -140,6 +148,18 @@ export function useHeightOwner<T>(ctx: {
     heightIndexRef.current = new HeightIndex(heightScope, {
       rowCount: itemCount,
       estimate: estimatedHeight,
+      // The prior is read once per scope; the features resolve late through
+      // the same live refs as keyAt, so they price this render's items.
+      model: rowHeightModelRef?.current
+        ? {
+            prior: rowHeightModelRef.current.prior,
+            features: (i) => {
+              const it = itemsRef.current[i]
+              const m = rowHeightModelRef.current
+              return it && m ? m.features(it, i) : null
+            },
+          }
+        : undefined,
       // Late-bound on purpose: resolved at call time from the live refs, so a
       // steered bubble's rewritten `ts` cannot orphan its measurement.
       keyAt: (i) => {
@@ -320,6 +340,7 @@ export interface RowMeasurement {
   farmIsMeasured: (index: number) => boolean
   farmRecord: (index: number, key: string, px: number) => boolean
   farmRowMounted: (index: number) => boolean
+  farmInReach: (index: number) => boolean
   /** Seed the current owner from every mounted row's live height (gated). */
   reseedMounted: () => void
   /** Record where every mounted row sits in the viewport right now -- the
@@ -329,7 +350,7 @@ export interface RowMeasurement {
   /** The fire's own scrollTop write just moved every row up by `delta`:
    *  carry the record with it, without re-reading a frame that is still
    *  mid-delivery (see noteRowTops's doc). */
-  shiftRowTops: (delta: number) => void
+  shiftRowTops: (delta: number, missed?: number) => void
 }
 
 export function useRowMeasurement<T>(ctx: {
@@ -548,14 +569,15 @@ export function useRowMeasurement<T>(ctx: {
     }
     firedAnchorRef.current = null
   }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex, streamingIndexRef, graceIndexRef])
-  const shiftRowTops = useCallback((delta: number) => {
+  const shiftRowTops = useCallback((delta: number, missed = 0) => {
     const tops = liveTopRef.current
     for (const [node, top] of tops) tops.set(node, top - delta)
     // The reader's row is the one the write was computed for, so its
-    // position after it is known exactly; the others are carried by the
-    // write alone and re-read at the scroll event it raises.
+    // position after it is known exactly (less what whole-pixel scrollTop
+    // rounded away); the others are carried by the write alone and re-read
+    // at the scroll event it raises.
     const fired = firedAnchorRef.current
-    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop)
+    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop + missed)
   }, [firedAnchorRef])
   /** Last observed scroller clientHeight, so a viewport resize has a direction. */
   const viewportHeightRef = useRef(0)
@@ -988,6 +1010,21 @@ export function useRowMeasurement<T>(ctx: {
     const r = windowRangeRef.current
     return index >= r.start && index < r.end
   }, [windowRangeRef])
+  // Rows near enough to the reader for the farm to measure: a few screens of
+  // history above the mounted window (where an estimate error lands as a jump
+  // on the way up) and a short run below. The rest of a long transcript is
+  // measured when the reader comes near it, so an opened 3000-row session
+  // does not keep a core busy for minutes rendering rows nobody reaches.
+  const farmInReach = useCallback((index: number): boolean => {
+    const hi = heightIndexRef.current
+    const sc = scrollerRef.current
+    if (!hi || !sc) return true
+    const r = windowRangeRef.current
+    const view = Math.max(sc.clientHeight, 1)
+    if (index < r.start) return hi.offsetOf(r.start) - hi.offsetOf(index + 1) <= FARM_REACH_ABOVE_SCREENS * view
+    if (index >= r.end) return hi.offsetOf(index) - hi.offsetOf(r.end) <= FARM_REACH_BELOW_SCREENS * view
+    return true
+  }, [heightIndexRef, scrollerRef, windowRangeRef])
   const farmRecord = useCallback((index: number, key: string, px: number): boolean => {
     if (px <= 0) return false
     // A row that mounted between pick and measure is the RO's now: drop
@@ -1007,7 +1044,7 @@ export function useRowMeasurement<T>(ctx: {
     return true
   }, [scheduleHeightSync, windowRangeRef, itemsRef, getKeyRef, measurementIndex])
 
-  return { measureResizeEntries, measureRef, farmIsMeasured, farmRecord, farmRowMounted, reseedMounted, noteRowTops, shiftRowTops }
+  return { measureResizeEntries, measureRef, farmIsMeasured, farmRecord, farmRowMounted, farmInReach, reseedMounted, noteRowTops, shiftRowTops }
 }
 
 /** Reseed mounted rows when the height scope or its measurement gate changes.

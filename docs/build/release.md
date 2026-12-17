@@ -1100,9 +1100,14 @@ What each consumer does with it:
   GHCR: the prompt then shows the `docker pull` command for that image.
   Before the image is published the container shows nothing, because a floor
   with nothing to pull asks for what nobody can do. The signature check runs
-  the system `openssl`, looked up in the system folders only. A plain Windows
-  host has none there, so a Windows desktop app drops the feed floor like any
-  unverified one; the policy floor does not depend on it.
+  `openssl` from fixed folders only: on Windows, which has none in its system
+  folders, first the copy Git for Windows installs in its default Program
+  Files folder, then the system folders; elsewhere the system folders. Any
+  other Windows host drops the feed floor like any unverified one; the policy
+  floor does not depend on it. The upgrade command `kirocrew update` prints for
+  a plain `pip` install checks the same document itself and does not use the
+  Git for Windows copy yet, so on Windows it gives the manual install steps
+  instead of a pinned command.
 - **The installer** verifies the field's format and otherwise ignores it — it
   always installs the signed version, which is exactly how a floored install
   gets satisfied.

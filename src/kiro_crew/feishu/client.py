@@ -11,8 +11,9 @@ Outbound: ``send_reply`` (an answer to an inbound message), ``send_image_reply``
 never block the event loop.
 
 ``lark-oapi`` is an OPTIONAL dependency: it ships in the ``feishu`` extra, and
-is installed on its own with ``pip install 'lark-oapi>=1.4,<2'`` (this project
-is not on an index, so ``pip install kirocrew[feishu]`` cannot resolve).
+is installed on its own with ``pip install 'lark-oapi>=1.4,<2'`` (Kiro Crew is
+not on PyPI, so installing ``kirocrew[feishu]`` by name can fetch a different
+project).
 It is imported lazily inside this module's methods so that every other module
 in the package -- including :mod:`kiro_crew.feishu.transport` and the channel
 roster in :mod:`kiro_crew.channels` -- imports cleanly on a build that does not

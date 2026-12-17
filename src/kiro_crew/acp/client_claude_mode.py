@@ -39,11 +39,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.acp import batch_guard
-from kiro_crew.acp.client_claude_session import (
-    _CLAUDE_MODE_PINNED_NOTICE,
-    _CLAUDE_PINNED_MODE,
-    _set_claude_pinned_mode_or_stop,
-)
+from kiro_crew.acp.client_claude_session import _CLAUDE_MODE_PINNED_NOTICE, _CLAUDE_PINNED_MODE
+from kiro_crew.acp.client_claude_starting_mode import _set_claude_pinned_mode_or_stop
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_tool_events import (
     _settle_unsettled_unasked_tool_calls,

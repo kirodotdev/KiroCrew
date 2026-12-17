@@ -20,17 +20,18 @@ from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
 
-# Message roles a recall of a transcript reads (an agent's session history, a crew
-# read, a history search). "inject" is included so cron results and /note
-# breadcrumbs survive a session boundary and can still be recalled.
+# The conversation roles of a transcript. "inject" is included so cron results and
+# /note breadcrumbs survive a session boundary and can still be recalled.
 RECALL_ROLES: frozenset[str] = frozenset({"user", "assistant", "inject"})
 
 # A sub-agent report and a monitor or AutoNudge wake: each opens a turn the reply
 # after it answers.
 _WAKE_ROLES = frozenset({"subagent", "nudge"})
 
-# The roles a session replay and its thread-history fallback carry: the recall
-# roles, plus each wake that opened a turn (``_opens_wake_turn``).
+# The roles a session replay and its thread-history fallback carry, and an agent's
+# own read of a chat (its session history, a crew read, a history search excerpt, a
+# memory's turns): the recall roles, plus each wake that opened a turn
+# (``_opens_wake_turn``; a steered one is left out, ``is_steered_wake``).
 REPLAY_ROLES: frozenset[str] = RECALL_ROLES | _WAKE_ROLES
 
 
@@ -139,9 +140,16 @@ def _opens_wake_turn(row: dict) -> bool:
     A wake steered into a running turn carries ``meta.steer`` and opens none. The
     replay, the session summary, regenerate and transfer all read openers here.
     """
+    return row.get("role") in _WAKE_ROLES and not is_steered_wake(row)
+
+
+def is_steered_wake(row: dict) -> bool:
+    """Whether *row* is a sub-agent report or a wake steered into a running turn
+    (``meta.steer``). It opened no turn, so a read of a chat's ``REPLAY_ROLES`` rows
+    leaves it out.
+    """
     meta = row.get("meta")
-    steered = isinstance(meta, dict) and meta.get("steer") is True
-    return row.get("role") in _WAKE_ROLES and not steered
+    return row.get("role") in _WAKE_ROLES and isinstance(meta, dict) and meta.get("steer") is True
 
 
 def _interrupted_opener_kind(row: dict) -> str:

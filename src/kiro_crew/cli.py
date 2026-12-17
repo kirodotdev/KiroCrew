@@ -441,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(
@@ -1607,6 +1609,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
         _forget_at_shutdown,
         _held_back_by,
         _kept_on_console,
@@ -1622,6 +1626,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_log_queue_listener,
         _under_kiro_crew,
         drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401

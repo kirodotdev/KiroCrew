@@ -283,6 +283,14 @@ class CreateEntryGrantRequest(BaseModel):
     """
 
 
+class CreateFileRequest(BaseModel):
+    file: bytes
+    """
+    One file, at most 20 MB.
+    """
+    purpose: Literal["user_data"]
+
+
 class CreateNotificationRequest(BaseModel):
     """
     Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
@@ -782,6 +790,66 @@ class OwnerApprovalDecision(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class Comment1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    anchor: dict[str, Any] | None = None
+    """
+    The text the comment is attached to, when it has one.
+    """
+    author: str | None = None
+    body: str
+    from_app: bool
+    """
+    True for a comment an app wrote through the Crew API.
+    """
+    id: str
+    parent_id: str | None = None
+    status: str
+    thread_id: str | None = None
+
+
+class OwnerArtifactComments(BaseModel):
+    """
+    An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+    """
+
+    comments: list[Comment1]
+    remote_sync_error: str | None
+    """
+    Why the provider's comments could not be fetched, or null.
+    """
+
+
+class Artifact1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    kind: str
+    name: str | None = None
+    session_title: str | None = None
+    """
+    The title of the chat that made it, when that chat still has one.
+    """
+    slug: str
+
+
+class OwnerArtifactList(BaseModel):
+    """
+    The artifact library as the dashboard reads it (GET /api/artifacts).
+    """
+
+    artifacts: list[Artifact1]
+    """
+    One record per artifact, with the fields the store keeps for it.
+    """
+    output_cap: int
+    """
+    How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+    """
+
+
 class OwnerArtifactVersions(BaseModel):
     """
     The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
@@ -789,6 +857,69 @@ class OwnerArtifactVersions(BaseModel):
 
     slug: str
     versions: list[int]
+
+
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
 
 
 class SummaryItem(BaseModel):
@@ -1343,6 +1474,23 @@ class EventPage(BaseModel):
     has_more: bool
     latest_seq: int
     oldest_seq: int | None = None
+
+
+class File(BaseModel):
+    bytes: int
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    filename: str
+    id: Annotated[str, Field(pattern="^file_")]
+    mime_type: str | None = None
+    object: Literal["file"]
+    purpose: Literal["user_data"]
 
 
 class Pause(BaseModel):

@@ -306,6 +306,9 @@ class PlanHost:
     #: keeps the caller's bus address (a pod unit call whose call site asked for it).
     #: Both lists above are empty then.
     session_services_kept: bool = False
+    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    tmux_tmpdir: str = ""
 
 
 @dataclass(frozen=True)
@@ -488,6 +491,8 @@ class ConfinementPlan:
     bus_sockets: tuple[str, ...] = ()
     #: :attr:`PlanHost.session_services_kept`.
     session_services_kept: bool = False
+    #: :attr:`PlanHost.tmux_tmpdir`. Always empty on the Seatbelt plan.
+    tmux_tmpdir: str = ""
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1489,6 +1494,7 @@ def _namespace_plan(
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
+        tmux_tmpdir=host.tmux_tmpdir,
     )
 
 
@@ -1824,4 +1830,7 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["bus_sockets"] = list(plan.bus_sockets)
     if plan.session_services_kept:
         payload["keep_session_bus"] = 1
+    # Absent when the directory is unusable: the launcher then sets no TMUX_TMPDIR.
+    if plan.tmux_tmpdir:
+        payload["tmux_tmpdir"] = plan.tmux_tmpdir
     return payload

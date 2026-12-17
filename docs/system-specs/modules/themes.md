@@ -109,6 +109,15 @@ and an appearance pack's `manifest.json`) are read with
 editor that writes one (Windows Notepad does) must not turn a valid hand-edited
 file into "not valid JSON" or drop the pack from the list.
 
+An appearance pack's other files (the art a slot names, a sound cue's base64
+text, a sprite source image) are read through `AppearanceStore._read_pack_file`,
+which decodes them as `utf-8-sig`: one leading UTF-8 byte-order mark is dropped,
+and a file without one reads exactly as `utf-8` reads it. Without that, the mark
+stays on the text as U+FEFF, base64 decoding refuses it, and a valid cue or
+sprite sheet saved by a tool that writes the mark (Windows PowerShell 5.1's
+`Out-File -Encoding utf8` does) is dropped as unreadable. Only the first mark is
+dropped, and a UTF-16 or UTF-32 pack file is still not decoded.
+
 A pack's text files (`persona.md`, `styles/overrides.css`, overlay and top-bar
 HTML) are read as bytes and checked with `user_json.wide_bom_reason` before they
 are decoded. A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes

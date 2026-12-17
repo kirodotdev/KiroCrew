@@ -219,6 +219,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Spawn a system tool (`ps`, `lsof`, `netstat`, `taskkill`) | `trusted_system_bin(name)`, treating `None` as "unavailable". On Windows it searches `_windows_system_dirs()`: the `GetSystemDirectoryW` directory, then its `WindowsPowerShell\v1.0` and `OpenSSH` subdirectories (the inbox `ssh`, `scp`, `sftp`, `ssh-keygen`), all derived from that one API answer and never from `%SystemRoot%` unless the API fails. `test/test_host_introspection_trusted_bin.py` fails any gateway spawn of `ps`, `pgrep`, `sysctl`, `vm_stat` or `netstat` by bare name (skill scripts, which the agent runs in its sandbox, are outside it) | a bare argv name (resolved through a `PATH` that can lead with same-uid-writable dirs), or `shutil.which(name)` first with a fixed path as the fallback (the same `PATH` lookup) |
 | Start Windows PowerShell 5.1 (`trusted_system_bin("powershell")`, the terminal's `powershell.exe`) | an environment from `windows_powershell_env(base, **extra)`: no `PSModulePath` in any letter case, so 5.1 builds its own module path from the registry. PowerShell 7 (`pwsh`) children keep it | the gateway's `PSModulePath` as is: a gateway started from a PowerShell 7 window carries 7's module path, and 5.1 then loads 7's copies of shared modules, which can fail (`Microsoft.PowerShell.Security`'s cmdlets do) |
 | Spawn `git` | `trusted_git_bin()`: the quiet system-directory lookup, then on Windows the fixed Git for Windows roots (`_WINDOWS_GIT_DIRS`). The miss is logged only after both have missed, so a git the fallback finds is never reported as unavailable | `trusted_system_bin("git")` (git is never in `System32`, so every Windows host misses) or reading `%ProgramFiles%` (an environment variable can name an agent-writable directory) |
+| Spawn `openssl` to verify a signed document (`platform/feed_trust.py`) | `feed_trust._trusted_openssl()`: on Windows first `usr\bin\openssl.exe` beside the `cmd` folder of each `_WINDOWS_GIT_DIRS` root (the copy Git for Windows installs in its default Program Files folder), then `trusted_system_bin("openssl")`, so the miss warning fires only when neither has one. A miss reads as unverified. The spawn names its files relative to its scratch `cwd` (that openssl parses its own command line, where `'` quotes) and passes `creationflags=_SUBPROCESS_NO_WINDOW` | `trusted_system_bin("openssl")` alone for this check (Windows has no openssl in `System32`, so every check fails there; `wheel_engine._openssl_bin`, the plain-pip upgrade command's own manifest check, still resolves it that way and fails closed on Windows), adding Git's `usr\bin` to the trusted system directories (it holds many tools besides openssl), or reading `%ProgramFiles%` |
 | Resolve a system tool on the event loop (a periodically refreshed capability probe) | `trusted_system_bin_quiet(name)`: the same fixed-directory lookup with no miss diagnostic, reporting a miss in the caller's own words | `trusted_system_bin`, whose miss diagnostic walks `PATH` with `shutil.which` and can hang on an entry on a stalled mount |
 | Decide whether an executable's PATH can be trusted (ownership, mode bits, writability by some account) | `traversed_components(path)` for the ENUMERATION, then the site's own predicate over every entry. It resolves the path COMPONENT BY COMPONENT, expanding each symlink it meets, and returns every directory the walk actually reads — the original spelling's side, each hop's side and the target's side — plus the final target, root-first, each once; `None` on `OSError` or past `_MAX_SYMLINK_HOPS`, which every caller treats as a refusal. `traversed_components_and_links(path)` is the same walk returning `(components, links)`, where `links` names each symlink it expanded, spelled under a directory `components` names: a question that admits a sticky directory needs their owners too, because an account that may write a sticky directory replaces only its own entries there. The trust QUESTION stays with the caller, because the sites ask different ones and must keep asking them: `_is_root_owned_path` (`trusted_aws_bin`: root's alone to change), `github_runner.validate_provider_executable` POSIX branch (not another uid's, not world-writable unless sticky; strict mode root-owned and unwritable; its multicall-link rule, Linux-only because elsewhere an ACL can grant write the mode bits do not show, reads `traversed_components_and_links`, since it admits sticky directories), `service.apparmor._substitutable_by_others` (no `0o022` bit, no third-account owner). Windows branches keep their ACL-driven lexical chains; the walker is `os.sep`-rooted and does not model drive anchors or junctions | `realpath` and then `.parents` / `os.path.dirname` (collapses the chain, so a hop through writable space — `gh -> /tmp/link -> /usr/bin/gh` — is never stat'd); a lexical `.parents` walk over the spelling as given (`os.stat` follows symlinks and `dirname` does not, so for `/usr/local/bin -> /opt/x/bin` the target's parent `/opt/x` is never visited); or walking BOTH endpoints' lexical chains (still names no hop in the middle). Adding another spelling of the walk for a new site |
 | Decide whether a group write bit admits an account other than this one | `group_write_admits_another_account(path, gid)` with the path's `st_gid`: the one question every check crediting a group write bit to its owner asks, so one directory gets one answer (`cloud.source._first_replaceable` for the chain holding a staged source tarball, `github_runner._who_can_change` for what a provider CLI link's path reads). `None` means the bit admits this account alone. It reads the POSIX access ACL first (`_acl_admits_another_account`): with an extended ACL the group bits are its MASK, so a named entry can write behind a bit that looks private; only an EFFECTIVE write counts (entry AND mask), a named user that is this account or root is trusted, and a named group gets the membership question. No ACL API (macOS, BSD) or no ACL leaves the mode bits as the test; any other read failure or an unrecognised value fails closed. Then the membership (`_group_shared_with_another_account`): `gr_mem` of every group entry carrying the gid (`getgrgid` returns one, and a second entry from `groupadd -o` grants the gid to its own members), plus a passwd enumeration that must contain this account. Any other answer is a noun phrase naming whom the bit may admit, for an operator-facing message; anything unreadable is such an answer, never `None`. POSIX only: on Windows the staging walk reads the ACL instead, and the link rule runs only on Linux | counting every group write bit as a foreign writer (a user-private group's bit is the owner's own); reading the bit as the owning group's permission without reading the ACL; refusing every ACL (a read-only entry or a default-only ACL lets no one else write); trusting `gr_mem` alone (an account whose primary group it is never appears there), `getgrgid`'s one entry, or a passwd enumeration that does not contain this account; a check asking one half, or its own copy of the question |
@@ -283,13 +284,14 @@ behavior.
 point (`__main__`, `cli`, `mcp_gateway.gatewayd`) before any HTTPS client caches an
 SSL context. Its order is the clean-start order: an operator's `SSL_CERT_FILE` wins
 outright (one warning when the file it names cannot be found, nothing else touched);
-Windows exports nothing (`rustls-native-certs` in the kiro-cli child treats
-`SSL_CERT_FILE` as a replacement for the platform store, so a public-roots bundle
-would subtract every private CA); macOS injects Security.framework evaluation for
-this process; then the interpreter's own default cafile (nothing to export), then the
-Linux distribution bundles in `_CA_CANDIDATES`, then certifi's bundle. The found
-bundle is exported as `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` for the children that
-cannot inherit a process-local injection (kiro-cli, Node MCP servers).
+Windows injects CryptoAPI evaluation (`truststore`) for this process and exports nothing
+(`rustls-native-certs` in the kiro-cli child treats `SSL_CERT_FILE` as a replacement for
+the platform store, so a public-roots bundle would subtract every private CA); macOS
+injects Security.framework evaluation for this process; then the interpreter's own
+default cafile (nothing to export), then the Linux distribution bundles in
+`_CA_CANDIDATES`, then certifi's bundle. The found bundle is exported as
+`SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` for the children that cannot inherit a
+process-local injection (kiro-cli, Node MCP servers).
 
 `requests` reads neither `SSL_CERT_FILE` nor OpenSSL's default paths (`verify=True`
 trusts `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, then certifi), and the operator and
@@ -298,13 +300,19 @@ their CA file from `requests_trust_file()`: the file `ssl.get_default_verify_pat
 names, which `ssl` clients load (the operator's `SSL_CERT_FILE`, else the default cafile,
 which Windows skips). `requests` takes that file alone, without the default directory
 (Debian, Ubuntu) or the Windows system store `ssl` clients also trust, so an operator's
-`SSL_CERT_FILE` is the whole CA set for these clients, as `REQUESTS_CA_BUNDLE` is. It is
-none when either `requests` variable is set, and on macOS while truststore is injected,
-which leaves system trust to truststore: a file handed to its contexts would add every
-root in it as a static anchor. The OTLP metric and span exporters pass it as
-`certificate_file` unless an `OTEL_EXPORTER_OTLP_*CERTIFICATE` variable is set, and the
-Kiro telemetry session as `verify`. No variable changes, so children see the same
-environment either way.
+`SSL_CERT_FILE` is the whole CA set for these clients, as `REQUESTS_CA_BUNDLE` is where
+truststore is not injected. It is none when either `requests` variable is set, and while
+truststore is injected (macOS, and Windows without `SSL_CERT_FILE`), which leaves system
+trust to truststore: a file handed to its contexts would add every root in it as a
+static anchor. The OTLP metric and span exporters pass it as `certificate_file` unless
+an `OTEL_EXPORTER_OTLP_*CERTIFICATE` variable is set, and the Kiro telemetry session as
+`verify`. No variable changes, so children see the same environment either way.
+
+With truststore injected, every in-process HTTPS client verifies through the platform
+first, and a CA file it loads (certifi's, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, an
+`OTEL_EXPORTER_OTLP_*CERTIFICATE` file) is tried after the platform, never instead of it.
+`SSL_CERT_FILE` is the one exclusive override, because the prelude does not inject while
+it is set.
 
 The certifi export is **install-pinned**: `certifi.where()` is
 `<prefix>/lib/pythonX.Y/site-packages/certifi/cacert.pem` inside the running install.
@@ -698,7 +706,10 @@ host refuses to start (thread or commit exhaustion) raises its error to the buil
 so from the getter where the caller submits, as the stdlib's first `submit` raised it
 to the same caller, and nothing of the pool is kept; the next getter call builds it
 again. A refused growth start leaves the queue to the running workers, and the next
-`submit` asks again. It subclasses `ThreadPoolExecutor` because
+`submit` asks again. A worker finds the queue empty and marks itself idle (one
+`_idle_semaphore` token) in one step under `submit`'s lock, the lock `submit` queues a call
+and takes a token under, so a call that takes a token always has an idle worker to run it,
+and one that finds none asks the grower. It subclasses `ThreadPoolExecutor` because
 `loop.set_default_executor` accepts nothing else, and keeps `_work_queue` because
 `turn_timing` and `cron_queue_depth()` read its depth. Its threads are daemons:
 `shutdown()` stops them with one sentinel (and `cancel_futures` cancels queued work),
@@ -763,8 +774,9 @@ worker) and `test/test_enqueue_only_pool.py` (`submit` returns while a growth st
 held; a refused first start raises where the pool is built; a refused growth start
 leaves the call to the running worker; a spawn whose pool cannot be built raises the
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
-once; a dropped pool's threads stop; a call that waited 2 s logs its wait, run and
-name and no argument, an `asyncio.to_thread` call logs the function it ran, one under
+once; a call queued while the worker turns idle leaves one token per idle worker; a
+dropped pool's threads stop; a call that waited 2 s logs its wait, run and name and no
+argument, an `asyncio.to_thread` call logs the function it ran, one under
 1 s logs nothing, and ten slow calls in a minute log
 once with the next line's `suppressed=9`; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and

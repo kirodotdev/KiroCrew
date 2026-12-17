@@ -67,7 +67,7 @@ if TYPE_CHECKING:
         split_message,
         stream_clock,
         stream_due_for_renewal,
-        strip_thinking_tags,
+        strip_thinking_after,
     )
 
 
@@ -325,6 +325,9 @@ class _AnswerStream:
         # next byte lands once the buffer is empty (see ``_filter_options_brackets``).
         self.line_start = True
         self.fence = FencePairing(_FenceWalk)  # the code fences of the text the hold has read
+        # The text of the answer's sends since the last ``wait``, before their
+        # ``<thinking>`` blocks went (see ``_drop_thinking``).
+        self.read_for_thinking = ""
         # Text held inside a fence whose fate is not known yet (see ``_filter_streamed``).
         self.fence_hold: tuple[list[str], list[str], str] | None = None
         self.last_edit = 0.0
@@ -858,10 +861,18 @@ class _AnswerStream:
             )
             self.fence_hold = None
 
+    def _drop_thinking(self) -> None:
+        """Take the buffer's inline ``<thinking>`` blocks out, read in the answer's whole
+        text since the last ``wait``: a tag pair in a fence or inline code an earlier send
+        opened stays."""
+        sent = self.read_for_thinking
+        self.read_for_thinking += self.stream_buffer
+        self.stream_buffer = strip_thinking_after(sent, self.stream_buffer)
+
     async def flush(self) -> None:
         """Send the buffered text, minus inline ``<thinking>`` tags, and empty the buffer."""
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
+            self._drop_thinking()
             # In pieces Slack takes: what a hold releases at once can be long.
             for piece in _append_pieces(self.stream_buffer):
                 await self.append(piece)
@@ -1140,6 +1151,7 @@ class _AnswerStream:
             self.stream_ts = None
             self.line_start = True  # the text after the wait opens a new message
             self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
             # The text after the wait is a new answer, so it owns no earlier message.
             self.rotated_ts = []
             self.given_back = ""
@@ -1305,6 +1317,7 @@ class _AnswerStream:
             self.debt = False
             self.line_start = True
             self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
             self.fence_hold = None
             self.tool_gap = False
             self.redactor.reset()
@@ -1339,7 +1352,7 @@ class _AnswerStream:
         self.bracket_hold, _released = _resolve_options_hold(self.bracket_hold)
         self.stream_buffer += _released
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
+            self._drop_thinking()
             for piece in _append_pieces(self.stream_buffer):
                 await self.append(piece)
 
