@@ -11599,7 +11599,6 @@
       "tool_status_loaded": "このセッションで読み込み済み",
       "type_to_filter": "入力して絞り込む…",
       "unknown_error": "不明なエラー",
-      "upload_failed_check_file_type_and_size_max_50_mb": "アップロードに失敗しました — ファイル形式とサイズを確認してください (最大 50 MB)",
       "upload_failed_error": "アップロードに失敗しました: {{error}}",
       "what_can_i_do_for_you": "何をお手伝いしましょうか？",
       "worktree_creation_returned_no_path": "ワークツリーの作成結果にパスがありません",
@@ -21218,6 +21217,9 @@
       "too_many_pixels": "{{name}} は {{width}} × {{height}} ピクセルで、ここで HEIC 写真を変換できる上限 {{max}} メガピクセルを超えています。より小さい JPEG を書き出して添付してください。",
       "convert_failed": "このブラウザーでは {{name}} を JPEG に変換できませんでした。ページを再読み込みしてもう一度試すか、JPEG として書き出してそのファイルを添付してください。",
       "cannot_fit": "{{name}} を JPEG で {{max}} 未満に縮小できませんでした。より小さい JPEG を書き出して添付してください。"
+    },
+    "composerUpload": {
+      "unreadable": "{{name}} のコピーをこのデバイスに保存してから、もう一度添付してください。ブラウザーがファイルを読み取れませんでした。別のプロファイルやアプリのファイル、まだダウンロードされていないクラウドのファイルで起こります。"
     },
     "tz": {
       "local_zone_caption": "ローカル · {{zone}}"

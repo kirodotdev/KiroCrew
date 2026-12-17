@@ -6862,7 +6862,6 @@
       "tool_status_disabled": "Disabled",
       "tool_status_loaded": "Loaded this session",
       "unknown_error": "unknown error",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Upload failed — check file type and size (max 50 MB)",
       "upload_failed_error": "Upload failed: {{error}}",
       "worktree_creation_returned_no_path": "Worktree creation returned no path",
       "loading_earlier_messages": "Loading earlier messages…",
@@ -12059,6 +12058,9 @@
       "too_many_pixels": "{{name}} is {{width}} × {{height}} pixels, over the {{max}}-megapixel limit for converting a HEIC photo here. Export a smaller JPEG and attach that instead.",
       "convert_failed": "This browser could not convert {{name}} to JPEG. Reload the page and try again, or export it as a JPEG and attach that instead.",
       "cannot_fit": "{{name}} could not be made smaller than {{max}} as a JPEG. Export a smaller JPEG and attach that instead."
+    },
+    "composerUpload": {
+      "unreadable": "Save a copy of {{name}} on this device, then attach it again. The browser could not read it, as happens with a file from another profile or app, or a cloud file not downloaded yet."
     },
     "tz": {
       "local_zone_caption": "Local · {{zone}}"

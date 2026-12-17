@@ -11599,7 +11599,6 @@
       "tool_status_loaded": "本会话已加载",
       "type_to_filter": "输入以筛选…",
       "unknown_error": "未知错误",
-      "upload_failed_check_file_type_and_size_max_50_mb": "上传失败 — 检查文件类型和大小（最大 50 MB）",
       "upload_failed_error": "上传失败：{{error}}",
       "what_can_i_do_for_you": "我能帮你做什么？",
       "worktree_creation_returned_no_path": "创建工作树未返回路径",
@@ -21218,6 +21217,9 @@
       "too_many_pixels": "{{name}} 为 {{width}} × {{height}} 像素，超过了此处转换 HEIC 照片的 {{max}} 百万像素上限。请导出较小的 JPEG，然后改为附加该文件。",
       "convert_failed": "此浏览器无法将 {{name}} 转换为 JPEG。请重新加载页面后重试，或将其导出为 JPEG，然后改为附加该文件。",
       "cannot_fit": "无法将 {{name}} 作为 JPEG 压缩到 {{max}} 以下。请导出较小的 JPEG，然后改为附加该文件。"
+    },
+    "composerUpload": {
+      "unreadable": "请将 {{name}} 另存一份到此设备，然后重新附加。浏览器无法读取该文件，来自其他配置文件或应用的文件，或尚未下载的云端文件可能会这样。"
     },
     "tz": {
       "local_zone_caption": "本地 · {{zone}}"

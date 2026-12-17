@@ -11861,7 +11861,6 @@
       "tool_status_loaded": "In dieser Sitzung geladen",
       "type_to_filter": "Zum Filtern tippen…",
       "unknown_error": "unbekannter Fehler",
-      "upload_failed_check_file_type_and_size_max_50_mb": "Upload fehlgeschlagen — Dateityp und Größe prüfen (max. 50 MB)",
       "upload_failed_error": "Upload fehlgeschlagen: {{error}}",
       "what_can_i_do_for_you": "Was kann ich für dich tun?",
       "worktree_creation_returned_no_path": "Die Worktree-Erstellung hat keinen Pfad zurückgegeben",
@@ -21730,6 +21729,9 @@
       "too_many_pixels": "{{name}} hat {{width}} × {{height}} Pixel und liegt damit über der Grenze von {{max}} Megapixeln für die Umwandlung eines HEIC-Fotos hier. Exportiere ein kleineres JPEG und hänge stattdessen das an.",
       "convert_failed": "Dieser Browser konnte {{name}} nicht in JPEG umwandeln. Lade die Seite neu und versuche es noch einmal, oder exportiere es als JPEG und hänge stattdessen das an.",
       "cannot_fit": "{{name}} ließ sich als JPEG nicht unter {{max}} verkleinern. Exportiere ein kleineres JPEG und hänge stattdessen das an."
+    },
+    "composerUpload": {
+      "unreadable": "Speichere eine Kopie von {{name}} auf diesem Gerät und hänge sie erneut an. Der Browser konnte die Datei nicht lesen, wie bei einer Datei aus einem anderen Profil oder einer anderen App oder einer noch nicht heruntergeladenen Cloud-Datei."
     },
     "tz": {
       "local_zone_caption": "Lokal · {{zone}}"
