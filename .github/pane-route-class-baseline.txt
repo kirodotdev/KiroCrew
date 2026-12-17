@@ -451,6 +451,7 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause

@@ -696,7 +696,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # stop, pause and resume move the run; panel-input marks a click or key down on the
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
-    # null unless the keystone is on.
+    # null unless the keystone is on; addressed asks whether an utterance the voice
+    # session heard was meant for the agent, and stores nothing.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -709,6 +710,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
+        "desktop_agent.addressed", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE
