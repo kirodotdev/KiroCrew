@@ -14,9 +14,12 @@ import type { ChatLaunchOptions } from '../app-sdk'
  */
 export const PREFILL_STORAGE_KEY = 'kirocrew_prefill'
 
-/** Seed the composer prefill for a slot. Returns whether sessionStorage accepted it. */
-export function writePrefill(slotKey: string, prompt: string): boolean {
-  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now() }))
+/**
+ * Seed the composer prefill for a slot. Returns whether sessionStorage accepted it.
+ * `external` marks text that an external link chose (see `utils/externalPrefill`).
+ */
+export function writePrefill(slotKey: string, prompt: string, external = false): boolean {
+  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now(), ...(external ? { external: true } : {}) }))
 }
 
 /** `window.__mc_chat_launch`: the slot the App SDK's `openChat` writes and ChatPage's launch intake reads. */
