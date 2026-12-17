@@ -55,14 +55,9 @@ _EMPHASIS_RUN = re.compile(r"(?:[*_~`]|\|\|)+")
 # between a credential field name and its assignment punctuation, so it shares
 # this sequence too. The bullet pass replaces its marker with a visible bullet
 # and remains the renderer's own. The fence pattern's separate newline and
-# same-line alternatives keep an unclosed opener linear. One difference from this
-# sequence: ``_strip_md`` puts a one-line ```x``` span that sits inside an inline
-# code span back as its source before the heading, bold and link passes, the way
-# the HTML ``<code>`` span shows it. The source adds only backticks to what the
-# screen reads, so every pass pairs the same markup in both.
-# Group 1 is the content of a fence with a body on its own lines; group 2 is
-# the body of a same-line span. Every reader takes the text through
-# :func:`telegram_fallback_fence_text`,
+# same-line alternatives keep an unclosed opener linear. Group 1 is the content
+# of a fence with a body on its own lines; group 2 is the body of a same-line
+# span. Every reader takes the text through :func:`telegram_fallback_fence_text`,
 # which trims a same-line body the way the HTML ``<code>`` span shows it, so the
 # redaction readings see what the reader will see.
 TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|([^\n]*))```", re.DOTALL)
@@ -508,10 +503,6 @@ def _plain_reading(text: str) -> str:
     credential field name from its assignment punctuation. The bullet pass leaves
     a visible bullet in place and remains outside the shared sequence. Invisible
     format characters are still dropped last.
-
-    ``_strip_md`` restores a one-line fence span nested in inline code as its
-    source before the heading, bold and link passes. The source adds only
-    backticks, so those passes pair the same markup as this reading does.
     """
     out = text
     for construct, shown in TELEGRAM_FALLBACK_PASSES:

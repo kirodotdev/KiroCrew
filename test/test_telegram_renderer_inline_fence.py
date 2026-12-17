@@ -47,9 +47,8 @@ def test_one_line_span_reads_the_same_in_the_plain_fallback() -> None:
     assert _strip_md("run ```  ls -la  ``` now") == "run ls -la now"
 
 
-def test_inline_code_holding_a_one_line_fence_keeps_it_in_the_plain_fallback() -> None:
-    assert _strip_md("Wrap it in ` ```js``` ` blocks") == "Wrap it in  ```js```  blocks"
-    assert "\x00" not in _strip_md("a\x00b ```x``` ` ```y``` `")
+def test_plain_fallback_reads_a_nested_one_line_span_as_the_screen_does() -> None:
+    assert _strip_md("Wrap it in ` ```js``` ` blocks") == "Wrap it in  js  blocks"
 
 
 def test_a_key_split_by_nul_is_redacted_before_the_fallback_joins_it() -> None:
@@ -63,17 +62,21 @@ def test_a_key_split_by_nul_is_redacted_before_the_fallback_joins_it() -> None:
     assert secret not in _md_to_telegram_html(safe)
 
 
-def test_nested_fence_source_is_shown_in_the_plain_fallback() -> None:
-    # The source's markup pairs like the screen's reading, so ``**`` inside it is stripped.
-    assert _strip_md("a ` ```**x**``` ` b") == "a  ```x```  b"
-
-
-def test_plain_fallback_pairs_markup_like_the_screen_around_a_nested_span() -> None:
+def _plain_after_the_screen(payload: str) -> str:
     from kiro_crew.telegram.renderer import TelegramRenderer
 
-    secret = github_classic()
     renderer = object.__new__(TelegramRenderer)
     renderer._sent_tail = ""
-    text = f"** ` ```**``` ` {secret[:10]}**{secret[10:]}"
-    safe = renderer._seam_safe(text)
-    assert secret not in _strip_md(safe)
+    return _strip_md(renderer._seam_safe(payload))
+
+
+def test_a_span_before_bold_does_not_let_the_fallback_join_a_split_key() -> None:
+    secret = github_classic()
+    payload = f"`a```*```*b` **c {secret[:12]}[{secret[12:]}]**(https://u)"
+    assert secret not in _plain_after_the_screen(payload)
+
+
+def test_a_backtick_inside_a_span_does_not_let_the_fallback_join_a_split_key() -> None:
+    secret = github_classic()
+    payload = f"```a`b``` `{secret[:12]}[{secret[12:]}]`(https://x.y)"
+    assert secret not in _plain_after_the_screen(payload)
