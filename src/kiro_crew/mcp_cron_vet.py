@@ -814,6 +814,15 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)
             return reason
         _audit_fire_time_decision(job.id, "cron_script_body", "allowed")
+        if str(getattr(job, "managed_by", "") or "").startswith("dashboard-refresh:"):
+            # A page's refresh script runs on the owner's yes to the bytes its file
+            # name hashes; an edit in place after that yes is refused.
+            from kiro_crew.dashboard import page_refresh
+
+            reason = page_refresh.tamper_reason(job)
+            if reason:
+                _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
+                return reason
     return None
 
 

@@ -63,6 +63,20 @@ describe('DashboardRefreshBar', () => {
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
   })
 
+  it('holds the button while every script waits to be turned on', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-button')).toBeDisabled()
+  })
+
+  it('a script changed after it was written shows an error notice', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { changed: true })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-script-changed')).toHaveTextContent(
+      "ci won't refresh: its script file was changed after it was written.",
+    )
+  })
+
   it('a press that starts nothing says why and leaves the button pressable', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
     vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(

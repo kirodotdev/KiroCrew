@@ -8,7 +8,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
-import DashboardPreviewActions from '../pages/chat/DashboardPreviewActions'
+import DashboardPreviewActions, { DashboardPreviewOutcomeNote } from '../pages/chat/DashboardPreviewActions'
 
 const refused = (status: number, code: string) => new ApiError(status, code, JSON.stringify({ error: code, code }))
 
@@ -53,6 +53,18 @@ describe('DashboardPreviewActions', () => {
     expect(problem).toHaveTextContent("Couldn't keep this preview. Nothing changed. Try again.")
     expect(problem.closest('[role="alert"]')).not.toBeNull()
     expect(screen.queryByTestId('dashboard-preview-changed')).toBeNull()
+  })
+
+  it('a Keep whose old refresh scripts could not be removed says so beside the kept page', async () => {
+    vi.spyOn(api, 'memberDashboardPreviewApply').mockResolvedValue({
+      ok: true, instance_version: 2, template_id: '', refresh: { error: 'store busy' },
+    })
+    const onDone = vi.fn()
+    renderWithProviders(<DashboardPreviewActions slug="atlas" member="Atlas" stagedMs={7} onDone={onDone} />)
+    fireEvent.click(screen.getByTestId('dashboard-preview-keep'))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('kept_refresh_failed'))
+    renderWithProviders(<DashboardPreviewOutcomeNote outcome="kept_refresh_failed" name="Atlas" />)
+    expect(screen.getByTestId('dashboard-preview-outcome')).toHaveTextContent("Its old refresh scripts weren't removed yet")
   })
 
   it('a newer staged page refuses Keep, says so, and redraws the preview', async () => {

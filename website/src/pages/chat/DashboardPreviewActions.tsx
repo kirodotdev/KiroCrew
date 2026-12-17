@@ -8,7 +8,7 @@ import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
 
 /** How a staged page stopped being staged, as the host tells the person. */
-export type PreviewOutcome = 'kept' | 'discarded' | 'closed'
+export type PreviewOutcome = 'kept' | 'kept_refresh_failed' | 'discarded' | 'closed'
 
 /** Why the last Keep or Discard did not go through. */
 type Refusal = 'changed' | 'keep_failed' | 'discard_failed'
@@ -37,7 +37,8 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
   const keep = useMutation({
     mutationFn: () => api.memberDashboardPreviewApply(slug, member, stagedMs),
     onMutate: () => setRefusal(null),
-    onSuccess: () => onDone('kept'),
+    // The page is kept either way; a refresh cleanup that failed is said beside it.
+    onSuccess: (data) => onDone(data?.refresh?.error ? 'kept_refresh_failed' : 'kept'),
     onError: (e) => {
       const code = apiErrorCode(e)
       if (code === 'no_preview') onDone('closed')
@@ -104,8 +105,11 @@ export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: Previe
   const { t } = useTranslation()
   return (
     <p role="status" className="px-3 py-2 text-[13px] text-muted border-b border-border" data-testid="dashboard-preview-outcome" data-outcome={outcome}>
-      {outcome === 'kept'
-        ? <>{t('pages.chat.dashboardPreviewPanel.outcome_kept')} {t('pages.chat.dashboardPreviewPanel.outcome_undo', { name })}</>
+      {outcome === 'kept' || outcome === 'kept_refresh_failed'
+        ? <>
+            {t('pages.chat.dashboardPreviewPanel.outcome_kept')} {t('pages.chat.dashboardPreviewPanel.outcome_undo', { name })}
+            {outcome === 'kept_refresh_failed' && <> {t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')}</>}
+          </>
         : outcome === 'discarded'
           ? t('pages.chat.dashboardPreviewPanel.outcome_discarded')
           : t('pages.chat.dashboardPreviewPanel.outcome_closed')}

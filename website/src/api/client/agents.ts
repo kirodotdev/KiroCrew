@@ -437,6 +437,8 @@ export interface DashboardRefreshSource {
   label?: string
   /** Its job is off: a new or changed script waits for the owner to turn it on. */
   off?: boolean
+  /** Its script file was edited after it was written, so every run is refused. */
+  changed?: boolean
   every_min: number
   /** When its data last landed (ISO), or null when it never has. */
   at: string | null
@@ -679,7 +681,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // `preview_changed` when another page was staged since.
     memberDashboardPreviewApply: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/apply?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
-        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string }>,
+        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string; refresh?: { error?: string } }>,
     // The person's Discard: drop the staged page the preview read named. Same gates
     // as Keep; 409 `preview_changed` when another page was staged since, ok when
     // nothing is staged any more.

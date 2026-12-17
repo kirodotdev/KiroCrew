@@ -10,10 +10,14 @@ The scripts live in the page's package (its ``refresh`` list,
 ``artifact_store.dashboard_refresh``), so they are versioned with the page.
 :func:`sync` makes the cron store match the APPLIED version: each entry's source is
 written to its own file, named by the hash of its source
-(``crons/dashboard-refresh/<slug>/<type>_<sha12>.py``), and one job per entry
+(``crons/dashboard-refresh/<slug>/<type>_<sha256>.py``), and one job per entry
 runs that file every ``every_min`` minutes. A new or changed script is
 added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
-script runs on the gateway host, so a person approves it, as ``cron_add`` asks. Apply, rollback and a template adopt
+script runs on the gateway host, so a person approves it, as ``cron_add`` asks. The
+``crons/`` folder stays writable by agents, so that yes holds only for the bytes the
+name hashes: :func:`tamper_reason` refuses a run whose file no longer matches its
+name, at fire time and again at claim time (``mcp_cron_vet.vet_job_at_fire_time``),
+for a scheduled run, a Heartbeat and a Refresh press alike. Apply, rollback and a template adopt
 call it, so a saved draft runs nothing, a rollback runs the older version's script,
 and a page that leaves the Bot leaves no job behind.
 
@@ -90,6 +94,10 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     for job in jobs:
         if not is_refresh_job(job, slug, member):
             continue
+        if not await asyncio.to_thread(script_intact, job.script):
+            # The fire-time gate refuses it too; skipped here so a press says nothing ran.
+            logger.warning("page refresh for %s: job %s's script changed on disk", slug, job.id)
+            continue
         try:
             if crons.trigger_run(job.id):
                 started += 1
@@ -112,8 +120,44 @@ def script_path(slug: str, type_name: str, script: str) -> Path:
     keeps a script unchanged keeps its file, so its job (with its id, run history and
     any pause) is kept too, and a changed script gets a new file.
     """
-    digest = hashlib.sha256(script.encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
     return scripts_dir(slug) / f"{type_name}_{digest}.py"
+
+
+def script_intact(spec: str) -> bool:
+    """Whether the file a job spec (``<path>:refresh``) names holds the bytes its name
+    hashes. ``False`` for a missing, unreadable or oversized file. Blocking IO.
+
+    shortcut: the launcher re-reads the file after this check (claim time), so a
+    write inside that gap still runs; executing the verified bytes, as a granted
+    script does (``cron_script``), would close it.
+    """
+    from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
+
+    path = Path(spec.rsplit(":", 1)[0])
+    want = path.stem.rpartition("_")[2]
+    try:
+        with open(path, "rb") as fh:
+            body = fh.read(MAX_SCRIPT_BYTES + 1)
+    except OSError:
+        return False
+    return len(body) <= MAX_SCRIPT_BYTES and hashlib.sha256(body).hexdigest() == want
+
+
+#: The deny reason a run of a changed refresh script fails with.
+TAMPERED_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script changed on disk after it was written, so it "
+    "will not run. Apply the page again to restore it."
+)
+
+
+def tamper_reason(job: Any) -> str | None:
+    """The deny reason for a refresh job whose file no longer matches its name, else
+    ``None`` (and ``None`` for every other job). Blocking IO."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return None
+    return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
 
 
 def remove_scripts(slug: str) -> None:
@@ -179,7 +223,8 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
 
 
 def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
-    """Write each entry's source to its file. Blocking IO."""
+    """Write each entry's source to its file, and again over a file that no longer
+    holds it, so applying the page restores an edited script. Blocking IO."""
     from kiro_crew.atomic_write import atomic_write
 
     if not entries:
@@ -187,8 +232,9 @@ def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
     scripts_dir(slug).mkdir(parents=True, exist_ok=True)
     for entry in entries:
         path = script_path(slug, entry["type"], entry["script"])
-        if not path.exists():
-            atomic_write(path, entry["script"])
+        if not script_intact(f"{path}:refresh"):
+            # Bytes, so no newline translation changes what the name hashes.
+            atomic_write(path, entry["script"].encode("utf-8"))
 
 
 def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:

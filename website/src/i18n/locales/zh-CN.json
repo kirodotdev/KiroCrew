@@ -11222,7 +11222,8 @@
         "outcome_kept": "已保留。现在这就是正式页面。",
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
-        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。"
+        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
+        "outcome_refresh_failed": "旧的刷新脚本尚未移除；将在下次应用或重启时移除。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",
@@ -20657,7 +20658,9 @@
         "press_failed": "无法运行刷新脚本，请重试。",
         "not_started": "没有可启动的刷新脚本：每个都已暂停或正在运行。",
         "off": "{{source}} · 已关闭，请在“计划”中开启",
-        "off_teammate": "{{source}} · 已关闭，等待 Crew 所有者开启"
+        "off_teammate": "{{source}} · 已关闭，等待 Crew 所有者开启",
+        "changed": "{{source}} 不会刷新：其脚本文件在写入后被修改。",
+        "ask_restore": "我的 {{source}} 仪表板刷新脚本在磁盘上被修改，因此不会运行。请重新应用页面以恢复它。"
       }
     },
     "tasksCapacityCard": {

@@ -11720,7 +11720,8 @@
         "outcome_kept": "Guardada. Esta es la página activa ahora.",
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
-        "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior."
+        "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
+        "outcome_refresh_failed": "Sus scripts de actualización anteriores aún no se quitaron; se quitan al aplicar de nuevo o al reiniciar."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",
@@ -21657,7 +21658,9 @@
         "press_failed": "No se pudieron ejecutar los scripts de actualización. Inténtalo de nuevo.",
         "not_started": "Ningún script de actualización pudo iniciarse: todos están en pausa o ya en ejecución.",
         "off": "{{source}} · apagado hasta que lo actives en Programación",
-        "off_teammate": "{{source}} · apagado hasta que el propietario de la Crew lo active"
+        "off_teammate": "{{source}} · apagado hasta que el propietario de la Crew lo active",
+        "changed": "{{source}} no se actualizará: su archivo de script cambió después de escribirse.",
+        "ask_restore": "Mi script de actualización del panel para {{source}} cambió en el disco, así que no se ejecutará. Aplica la página de nuevo para restaurarlo."
       }
     },
     "tasksCapacityCard": {

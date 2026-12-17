@@ -122,10 +122,13 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
         ):
             row["failed_at"] = failure.get("at")
             row["last_error"] = failure.get("error")
+        path = page_refresh.script_path(slug, entry["type"], str(entry.get("script") or ""))
         out.append(
             {
                 "type": entry["type"],
                 "off": f"off:{entry['type']}" in (job_types or {}),
+                # Its file was edited after it was written: refused at every run.
+                "changed": path.exists() and not page_refresh.script_intact(f"{path}:refresh"),
                 # The label is the Bot's own text: scrubbed like any value it wrote.
                 "label": _scrub(labels.get(entry["type"]) or entry["type"]),
                 "every_min": entry["every_min"],

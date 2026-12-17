@@ -93,7 +93,7 @@ kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
 Only the applied version runs. After `dashboard_apply` (a package or a template),
 `dashboard_rollback` and the person's Keep of a previewed page,
 `dashboard/page_refresh.sync` writes each entry of the version in
-force to `crons/dashboard-refresh/<slug>/<type>_<sha12>.py` (named by its source's hash, so an
+force to `crons/dashboard-refresh/<slug>/<type>_<sha256>.py` (named by its source's hash, so an
 unchanged script keeps its file and job across versions), keeps one script cron
 per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
 running every `every_min` minutes, and removes every other job and file of that Bot.
@@ -105,7 +105,13 @@ its id, history and on/off state.
 A new or changed script's job is added OFF: a Bot-written script runs on the gateway
 host, so it runs only once the owner turns it on (the Schedule page, an owner-only
 write), as a `cron_add` script waits for its approval card; an unchanged script keeps
-its job and with it the owner's earlier yes. A run of a retired job is stopped
+its job and with it the owner's earlier yes. That yes is to the bytes the file name
+hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses a
+run whose file no longer matches its name, inside `mcp_cron_vet.vet_job_at_fire_time`
+(fire time and claim time, so a scheduled run, a Heartbeat and a press alike), and the
+run fails with that reason. Applying the page again writes the approved bytes back.
+The state read marks such a source `changed` and the bar shows an error notice. The
+launcher still re-reads the file after the claim-time check, a gap left open. A run of a retired job is stopped
 (`end_removed_runs`). Files no entry names are deleted last, compared by file identity so a
 case-insensitive disk keeps a file a job runs under another spelling, and a sync that
 fails part-way leaves each remaining job its file; Keep's reply names such a failure

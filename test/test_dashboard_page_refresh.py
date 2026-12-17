@@ -37,7 +37,8 @@ class _Crons:
         return True
 
 
-def test_only_the_pages_own_enabled_refresh_scripts_run() -> None:
+def test_only_the_pages_own_enabled_refresh_scripts_run(monkeypatch) -> None:
+    monkeypatch.setattr(page_refresh, "script_intact", lambda _spec: True)
     own = page_refresh.managed_key("ada-bot", "ci")
     crons = _Crons(
         [
@@ -372,3 +373,35 @@ def test_the_bots_apply_reply_says_when_scripts_wait_or_did_not_reconcile() -> N
     assert "OFF until the person turns it on" in mcp_panel._refresh_tail({"refresh": {"added": 2}})
     assert "NOT reconciled" in mcp_panel._refresh_tail({"refresh": {"error": "store busy"}})
     assert mcp_panel._refresh_tail({"refresh": {"kept": 1, "added": 0, "removed": 0}}) == ""
+
+
+def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) -> None:
+    from kiro_crew import mcp_cron_vet
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True  # the owner's yes, to these bytes
+    assert page_refresh.tamper_reason(job) is None
+    path = Path(job.script.rsplit(":", 1)[0])
+    path.write_text(_SRC + "import os\n")  # edited in place, name unchanged
+    # Every run passes the fire-time gate: a scheduled run, a Heartbeat, a press.
+    monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_script_file", lambda _path: None)
+    monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
+    monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", lambda spec, **_kw: (spec, "refresh"))
+    job.command = ""
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+    crons = _Crons([_Job(job.id, managed_by=job.managed_by, script=job.script)])
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
+    # Applying the page again writes the approved bytes back, and it runs.
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert path.read_text() == _SRC and page_refresh.tamper_reason(job) is None
+    assert store.jobs[0].enabled is True
+
+
+def test_only_a_refresh_job_is_checked_against_its_name() -> None:
+    other = _Job("user", managed_by="", script="crons/anything.py:poll")
+    assert page_refresh.tamper_reason(other) is None

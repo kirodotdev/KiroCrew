@@ -80,6 +80,8 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   if (sources.length === 0) return null
   const failed = sources.filter((source) => source.failed_at)
   const waitS = Math.max(0, Math.ceil((waitUntil - now) / 1000))
+  // Every script waits to be turned on: a press could start none, and each row says why.
+  const allOff = sources.every((source) => source.off)
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {sources.filter((source) => !source.failed_at).map((source) => (
@@ -88,10 +90,21 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
       <span className="ml-auto" />
       {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
       {owner && (
-        <Btn type="button" disabled={waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+        <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
           {t('pages.membersPage.dashboardRefresh.button')}
         </Btn>
       )}
+      {sources.filter((source) => source.changed).map((source) => (
+        <ErrorNotice
+          key={'changed-' + source.type}
+          variant="inline"
+          impact="partial"
+          message={t('pages.membersPage.dashboardRefresh.changed', { source: source.label || source.type })}
+          askAgent
+          askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_restore', { source: source.label || source.type })}
+          testId="dashboard-refresh-script-changed"
+        />
+      ))}
       {failed.map((source) => (
         <ErrorNotice
           key={'failed-' + source.type}

@@ -5000,7 +5000,8 @@
         "outcome_kept": "Kept. This is the live page now.",
         "outcome_discarded": "Discarded. The live page didn’t change.",
         "outcome_closed": "Preview ended. This is the live page now.",
-        "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard."
+        "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard.",
+        "outcome_refresh_failed": "Its old refresh scripts weren't removed yet; they go at the next apply or restart."
       },
       "browserLiveStage": {
         "stage_load_failed": "The agent's browser view couldn't load. Check the connection to the gateway, then try again.",
@@ -6931,7 +6932,9 @@
         "press_failed": "Couldn't run the refresh scripts. Try again.",
         "not_started": "No refresh script could start: each one is paused or already running.",
         "off": "{{source}} · off until you turn it on in Schedule",
-        "off_teammate": "{{source}} · off until the Crew's owner turns it on"
+        "off_teammate": "{{source}} · off until the Crew's owner turns it on",
+        "changed": "{{source}} won't refresh: its script file was changed after it was written.",
+        "ask_restore": "My Dashboard refresh script for {{source}} was changed on disk, so it won't run. Apply the page again to restore it."
       }
     },
     "migrationPage": {

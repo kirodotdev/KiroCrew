@@ -11142,6 +11142,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
+        "outcome_refresh_failed": "Eski yenileme betikleri henüz kaldırılmadı; bir sonraki uygulamada veya yeniden başlatmada kaldırılacak.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },
@@ -15978,7 +15979,9 @@
         "press_failed": "Yenileme betikleri çalıştırılamadı. Tekrar deneyin.",
         "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor.",
         "off": "{{source}} · Zamanlama'da açana kadar kapalı",
-        "off_teammate": "{{source}} · ekibin sahibi açana kadar kapalı"
+        "off_teammate": "{{source}} · ekibin sahibi açana kadar kapalı",
+        "changed": "{{source}} yenilenmeyecek: betik dosyası yazıldıktan sonra değiştirildi.",
+        "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula."
       }
     },
     "migrationPage": {
