@@ -194,10 +194,11 @@ calm while steps come and go". This design keeps that, with one cost:
   the transcript keeps hidden.
 - No decision entry and no RFC records what the caption shows. Its shape rests
   on the issues above and on the component's comments.
-- If a maintainer reads reasoning text in the caption as drawing thinking in
-  the chat, against the 2026-10-09 entry's "and nothing else", this RFC asks
-  for a decision entry that narrows it for this one line, the way the
-  2026-12-07 entry narrowed the 2026-10-17 entry for one row.
+- This RFC reads reasoning text in the caption as drawing thinking in the
+  chat, against the 2026-10-09 entry's "and nothing else". So an entry that
+  narrows it for this one line, the way the 2026-12-07 entry narrowed the
+  2026-10-17 entry for one row, has to land before #53044 merges. Open
+  question 3 holds its proposed text.
 
 ## Exit criteria
 
@@ -231,13 +232,25 @@ three. The header pill reads `useSlotActivity` directly and does not change.
 ## Security considerations
 
 The reasoning text is the same text the owner's main chat already draws as
-reasoning rows. The gateway runs every reasoning frame through its own stream
-redactor (`_thinkred` beside `_wsred` in
-`src/kiro_crew/dashboard/chat_turn/turn_entry.py`), and a reader who is not the
-owner gets it redacted again in full (`_STREAMED_FRAMES` in
-`src/kiro_crew/dashboard/redaction_audience.py`). The caption masks it once more
-with `sanitizeLlmOutput` before the cut, so a cut cannot leave part of a
-credential the mask no longer recognises. It is drawn as plain text.
+reasoning rows. What redacts it on its way to the tab depends on the owner's
+credential-redaction setting, which is off by default
+(`DEFAULT_REDACTION_ENABLED` in `src/kiro_crew/security/redaction_switch.py`):
+
+- With the setting on, the turn's own stream redactor (`_thinkred` beside
+  `_wsred` in `src/kiro_crew/dashboard/chat_turn/turn_entry.py`) redacts every
+  reasoning frame for every reader.
+- With the setting off, that redactor stands down inside the chat turn's output
+  seam (`output_seam(CHAT)` in `src/kiro_crew/dashboard/chat_runner.py`), so the
+  owner reads the reasoning as written. A reader who is not the owner gets each
+  `chat_thinking` slice through the per-socket streaming redactor in
+  `src/kiro_crew/dashboard/redaction_audience.py` (`for_socket`,
+  `_streamed_frame`), which runs only while the setting is off. Once the setting
+  is on, a stream that began while it was off stays on that redactor until the
+  slot's `chat_done`.
+
+Whatever the setting, the caption masks credential values with
+`sanitizeLlmOutput` before the cut, so a cut cannot leave part of a credential
+the mask no longer recognises. It is drawn as plain text.
 
 ## Risks
 
@@ -287,5 +300,41 @@ For the maintainer who signs off:
    change to `CrewmateLiveActivity`, in one push to #53044.
 2. **The gate.** Should the reasoning text follow Show Thinking Inline (as
    built), or never show in a Bot chat, leaving the done step and the count?
-3. **The record.** Is a decision entry wanted besides this RFC (see "Recorded
-   decisions this touches")?
+3. **The record.** This RFC reads reasoning text in the caption as drawing
+   thinking in the Bot chat, which the 2026-10-09 entry's "and nothing else"
+   rules out. An entry that narrows it for the caption's thinking line has to
+   land on main before #53044 merges. Under rules 3 and 4 of
+   `docs/decisions/README.md` this pull request cannot add it: a maintainer
+   writes the entry or restates the decision on the pull request that adds it,
+   and it ships in a pull request of its own, which lands on a maintainer's
+   override of the `recorded-decisions-are-not-regressions` rule. Which
+   maintainer records it? Proposed text, as
+   `YYYY-MM-DD-a-bots-chat-caption-shows-its-reasoning-while-show-thinking-inline-is-on.md`:
+
+   ```
+   # A Bot chat's caption shows the newest paragraph of its reasoning while Show Thinking Inline is on
+
+   Decided by: <maintainer name> (maintainer, @<handle>)
+   Date: <YYYY-MM-DD, the day of the decision>
+   Supersedes: 2026-10-09-crewmate-chat-draws-messages-only.md (in part, for the live caption's thinking line only: its "and nothing else" no longer covers that line; every other rule of it, and of the entries that amend it, stands)
+
+   ## Decision
+
+   While a Bot's turn runs, the thinking line of the caption under its typing bubble shows the newest paragraph of the Bot's reasoning, on one line with credential values masked, only while Settings → Chat → Show Thinking Inline is on; with the setting off the line reads only "Thinking…" and the seconds, and the transcript still draws no thinking row.
+
+   ## Why
+
+   - A Bot's longest phase read a bare "Thinking…", so a person could not tell a Bot working through a hard step from a stuck one (#52977).
+   - The text follows the main chat's own choice for reasoning rows, and the transcript gains no row.
+
+   ## Evidence
+
+   - <the maintainer's comment restating this decision on the pull request that adds this entry>
+   - https://github.com/kirodotdev/KiroCrew/pull/54044 -- docs/request-for-change/rfc-bot-chat-thinking-caption.md, the design.
+   - https://github.com/kirodotdev/KiroCrew/pull/53044 -- the change that applies it.
+   - https://github.com/kirodotdev/KiroCrew/issues/52977 -- the request.
+   ```
+
+   The 2026-10-16 and 2026-10-17 entries carry the 2026-10-09 rule forward, so
+   the maintainer may name 2026-10-17 in `Supersedes:` instead, the entry that
+   carries it now, as the 2026-12-07 entry did.
