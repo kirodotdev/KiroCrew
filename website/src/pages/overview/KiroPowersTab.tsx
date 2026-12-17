@@ -4,7 +4,7 @@ import { Puzzle } from 'lucide-react'
 
 import { api, ApiError, type AgentPluginRecord, type AgentPluginsResponse } from '../../api/client'
 import { Badge, Btn, Card, CardTitle, ContentSkeleton, EmptyState } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { parseErrorCode, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 
@@ -155,13 +155,15 @@ export default function KiroPowersTab() {
       {failed && (
         <div className="flex flex-col items-start gap-2">
           {error && <ErrorNotice title={t('pages.overview.kiroPowersTab.failed_to_load')} message={error.message} askAgent />}
-          <Btn
-            className="aria-disabled:opacity-30 aria-disabled:cursor-default"
-            aria-disabled={isFetching || undefined}
-            onClick={() => { if (!isFetching) void refetch() }}
-          >
-            {t('pages.overview.kiroPowersTab.retry')}
-          </Btn>
+          <HiddenWhileWaiting message={error?.message}>
+            <Btn
+              className="aria-disabled:opacity-30 aria-disabled:cursor-default"
+              aria-disabled={isFetching || undefined}
+              onClick={() => { if (!isFetching) void refetch() }}
+            >
+              {t('pages.overview.kiroPowersTab.retry')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {/* Nothing could be listed, which is not the same as nothing installed,

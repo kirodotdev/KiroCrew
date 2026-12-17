@@ -648,6 +648,11 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     been seen initializing there anyway.
     """
     global _mcp_probe_in_progress
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_servers")
+    if denied is not None:
+        return denied
     from kiro_crew.mcp_discovery import list_servers  # circular import
 
     # Off the loop: it reads every scope's config file, like the other reads here.
@@ -857,6 +862,11 @@ async def api_mcp_active(request: web.Request) -> web.Response:
     kiro-cli's. For kirocrew (or no agent), reads every scope through the one
     launch predicate.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_active")
+    if denied is not None:
+        return denied
     agent = request.query.get("agent", "")
 
     # Resolve Kiro Crew agent name → kiro agent name so "default" → "kirocrew"
@@ -1106,12 +1116,22 @@ async def api_mcp_measure_start(request: web.Request) -> web.Response:
 
 async def api_mcp_measure_progress(request: web.Request) -> web.Response:
     """GET /api/mcp/measure — where the current or last measurement pass got to."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_measure_progress")
+    if denied is not None:
+        return denied
     return web.json_response({"ok": True, **_measure_progress})
 
 
 async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     """GET /api/mcp/probe — return cached probe results (non-blocking)."""
     global _mcp_probe_in_progress
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_probe_cached")
+    if denied is not None:
+        return denied
     stale = time.time() - _mcp_probe_ts > _MCP_PROBE_CACHE_SECS
 
     # Read only when there is something to gate, so an empty cache adds no

@@ -534,10 +534,22 @@ every file of both packed apps (a `file` process and a SHA each), and the two
 backend trees are about 100,000 files in each one, against about 270 for
 everything else: that walk took 20 to 43 minutes of a 34 to 60 minute macOS
 build. The `build.afterPack`
-hook `website/electron/scripts/universal-backend-dist.js` renames the x64 pack's
+hook `website/electron/scripts/after-pack.js` first runs
+`universal-backend-dist.js`, which renames the x64 pack's
 `backend-dist/` aside, deletes the arm64 pack's identical copy, and renames the
 x64 copy back into the merged app. The result is the same `backend-dist/` the
 merge started from before.
+
+**Each build's executables get their own LC_UUIDs.** electron-builder only
+renames Electron's prebuilt executables, so they keep Electron's LC_UUIDs, the
+same ones in every other app on that Electron release. macOS Local Network
+privacy finds an app by executable UUID, and with a shared one it can judge Kiro
+Crew's LAN traffic against another app's permission (#54375). The same hook's
+second step, `mac-executable-uuid.js`, rewrites the LC_UUID of every slice of
+the main executable and each helper app's executable, derived from the app id,
+the version and the file's path in the bundle, before any signing. In a slice
+that carries the linker's ad-hoc signature it also updates the hash of the page
+it changed, so the slice still runs. `otool -l` shows the result.
 
 **The universal update zip must stay under 1 GiB.** The Squirrel.Mac inside every
 installed app (Electron 43 and 44.0–44.6) downloads the update zip into one
@@ -702,7 +714,7 @@ The script honors these environment flags:
 | `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
 | `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
-| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build; unset, the app enables integrated auth for no host |
+| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
 
 ### The shell's version
 
@@ -1008,12 +1020,19 @@ The stop proves again that the same pid still holds this home's lock (a port
 that emptied is started into, and a different holder goes back through this
 decision); that check is a snapshot taken right before the stop. For every
 gateway the shell replaces, orphan or not, the stop is `kirocrew stop --port
-<port> --keeps-grants`. The shell does not use `POST /api/shutdown` for it:
+<port> --keeps-grants`, and on Linux `kirocrew stop --port <port> --expect-pid
+<pid> --keeps-grants`. The shell does not send `POST /api/shutdown` itself:
 that request has none of the CLI's refusals (of a gateway another running
 desktop app supervises, and of one with a worktree removal or a cutover in
-progress). The stop has no `--expect-pid`: macOS has no pidfd to pin it to,
-and the CLI treats `--expect-pid` as the owning app's stop and would skip the
-first of those refusals. The CLI still signals only a Kiro Crew listener on
+progress). On Linux the CLI makes those refusals, then ends the checked pid
+only while it is still the port's sole listener and this home's lock holder,
+through a pidfd, or where none opens or its command line is not recognised,
+through the authenticated shutdown on a connection whose peer must be that
+pid. A gateway that took the port after the check is refused, and the shell
+goes back through this decision once; a launch that already rechecked the
+holder fails the start instead. Off Linux the stop has no `--expect-pid`:
+macOS has no pidfd to pin it to, and the pinned stop's shutdown arm has not
+been run there. The CLI still signals only a Kiro Crew listener on
 that port. While that gateway
 reports a worktree removal or a cutover's writes in progress, the CLI stops
 nothing and exits 75 ([cli](../system-specs/modules/cli.md) → Stop Command),
@@ -1031,8 +1050,10 @@ release that found nothing held, or that got no answer. Without
 this replacement, quitting and reopening the app would find the same gateway
 every time, because the app stops only a gateway it spawned.
 Unknown owners, remote tunnels, a service-managed gateway (on Linux, also one
-whose cgroup ends in a `.service` unit or cannot be read, which leaves out a
-gateway started from a shell that itself runs as a user service), a gateway
+whose cgroup ends in a `.service` unit, sits in a subgroup below a `.service`
+unit other than the per-user manager `user@<uid>.service`, or cannot be read,
+which leaves out a gateway started from a shell that itself runs as a user
+service), a gateway
 that holds no lock for this home, same or newer versions, and Windows are
 outside this replacement. A gateway from a moved AppImage is replaced only
 when it holds this home's lock.
@@ -1051,9 +1072,11 @@ proven holder gets a dialog naming its pid, executable path and version, with
 **Stop it and restart**, **Use it** (only when the ordinary adopt decision
 would reuse it, so not for the other release family) and **Quit**. The stop
 re-proves the holder right before acting and requires the same pid and command
-line, then ends that process tree with `taskkill /T /F` behind the same
-command-line check, waits for the port to clear and starts this app's own
-gateway. **Use it** re-proves the holder the same way, then adopts it as a
+line. It then asks that gateway to shut down through its authenticated
+`/api/shutdown`, as `kirocrew stop` does, and waits for the port to clear and the
+process to exit. Only a gateway that refuses, or is still running after the
+wait, has its process tree ended with `taskkill /T /F`, behind the same
+command-line check. Then the app starts its own gateway. **Use it** re-proves the holder the same way, then adopts it as a
 plain local gateway. Any holder that
 is not proven keeps the `foreign-holder` refusal and is never stopped.
 
@@ -1959,11 +1982,15 @@ this snapshot.
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
   so a respawn cannot race `gateway.lock`.
-- After the gateway answers, `upgrade-cache.js` (`clearCacheOnUpgrade`) clears
-  the renderer's HTTP cache, service workers and cache storage once per
-  app+gateway version pair (store key `lastCacheVersion`), then connects the
-  window again. A failed clear leaves the pair unrecorded, so the next launch
-  retries.
+- After the gateway answers and before the dashboard first loads,
+  `upgrade-cache.js` (`clearCacheOnUpgrade`) clears the renderer's HTTP cache,
+  service workers and cache storage once per app+gateway version pair (store key
+  `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
+  so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
+  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
+  answers before a new gateway can serve the dashboard. So after a clear, the
+  hook also waits while `/api/ready` reports the gateway is still starting, for
+  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it
@@ -2014,6 +2041,15 @@ this snapshot.
   path (`showMainWindow`, `activateMainWindow`, and therefore the tray items and
   the summon hotkey) calls `app.show()` first: a hidden app ignores
   `win.show()`.
+- On macOS, every sleep, wake, screen lock and unlock, and every display added,
+  removed or changed writes one `display: <event>` line to `gateway-launch.log`
+  ([`display-journal.js`](../../website/electron/display-journal.js)): each
+  display's id, bounds and scale factor, and the main window's full-screen
+  state, visibility, frame and the first display whose work area it overlaps
+  by at least 80 px each way (`null` when there is none; `window=null` before
+  the main window exists). A display event also names that display (`id=`),
+  and a metrics change the metrics that changed (`changed=`). Writing them
+  changes nothing on screen.
 
 ## Code signing & notarization (macOS)
 

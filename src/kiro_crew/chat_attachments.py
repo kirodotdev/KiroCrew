@@ -189,10 +189,14 @@ _DEST_NEEDS_ANGLES = frozenset(" \t()<>#?%")
 _WIN_SEPARATOR_PATH_RE = re.compile(r"^(?:[A-Za-z]:|\\\\[^\\/]+)[\\/]")
 
 #: Windows extended-length prefix. The leading ``\\?\`` is a namespace marker, not
-#: a separator, and Windows does not accept it spelled with forward slashes. A
-#: data home given as ``KIROCREW_HOME=\\?\D:\crew`` keeps it through ``resolve()``,
-#: so attachment and screenshot paths carry it (:func:`_posix_separators`).
+#: a separator. A data home given as ``KIROCREW_HOME=\\?\D:\crew`` keeps it through
+#: ``resolve()``, so attachment and screenshot paths carry it (:func:`_posix_separators`).
 _EXTENDED_LENGTH_PREFIX = "\\\\?\\"
+
+#: The two extended-length shapes :func:`_posix_separators` rewrites: a drive path
+#: (``\\?\C:\...``) and a share (``\\?\UNC\host\...``).
+_EXTENDED_DRIVE_RE = re.compile(r"^\\\\\?\\(?=[A-Za-z]:\\)")
+_EXTENDED_SHARE_RE = re.compile(r"^\\\\\?\\UNC\\[^\\/]+\\", re.IGNORECASE)
 
 
 def attachments_dir(sessions_dir: Path, stem: str) -> Path:
@@ -742,22 +746,27 @@ def _posix_separators(new_dest: str) -> str:
     through ``os.path.normpath`` with the extended-length prefix folded off. A
     POSIX path matches nothing here and is returned by identity.
 
-    An extended-length drive or share path (``\\?\C:\...``, ``\\?\UNC\host\...``)
-    is written without its prefix. A markdown reader unescapes the prefix's
-    leading ``\\`` to ``\``, so no spelling of the prefix survives the parse, and
-    the dashboard admits only the plain drive form. Any other ``\\?\`` path (a
-    volume GUID, ``GLOBALROOT``) has no plain form and is left as written.
+    A markdown reader unescapes an extended-length prefix's leading ``\\`` to
+    ``\``, so the backslash spelling of the prefix never survives the parse. An
+    extended-length drive path (``\\?\C:\...``) is written in its plain drive
+    form, the one the dashboard admits, matching ``_fold_extended_length_local``.
+    An extended-length share (``\\?\UNC\host\...``) keeps its prefix and is
+    written ``//?/UNC/host/...``, as ``normalizeWindowsPath`` writes it: the UNC
+    gate (``unc_probe_allowed``) compares text against a data home that keeps
+    the ``\\?\UNC\`` spelling, so the plain ``//host/...`` form is refused there.
+    Any other ``\\?\`` path (a volume GUID, ``GLOBALROOT``) is left as written.
 
-    shortcut: the plain spelling names the same file only when no component ends
-    in a dot or space or is a device name, which Windows rewrites outside the
+    shortcut: the plain drive spelling names the same file only when no component
+    ends in a dot or space or is a device name, which Windows rewrites outside the
     prefix; stored basenames pass ``_safe_name``, so only a data home spelled that
     way is affected. Leave such a path prefixed if one is ever reported.
     """
     if new_dest.startswith(_EXTENDED_LENGTH_PREFIX):
-        plain = strip_extended_length_prefix(new_dest)
-        if not _WIN_SEPARATOR_PATH_RE.match(plain):
+        if _EXTENDED_SHARE_RE.match(new_dest):
+            return new_dest.replace("\\", "/")
+        if not _EXTENDED_DRIVE_RE.match(new_dest):
             return new_dest
-        new_dest = plain
+        new_dest = new_dest[len(_EXTENDED_LENGTH_PREFIX) :]
     if not _WIN_SEPARATOR_PATH_RE.match(new_dest):
         return new_dest
     return new_dest.replace("\\", "/")

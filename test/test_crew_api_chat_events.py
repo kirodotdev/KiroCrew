@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from source_corpus import untraced
 from test_crew_api_chat_list_events import _UNLISTED, OWNER_ID, SECRET, _chat, _State, _World
 from test_crew_api_chats import _row
 from test_crew_api_responses import AS_OWNER, CALLERS
@@ -582,6 +583,85 @@ async def test_each_approval_end_the_index_stores_is_written_once_in_frame_order
 
 
 @pytest.mark.asyncio
+async def test_the_live_stream_record_takes_each_call_and_approval_once(log, monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    record = _pending(1)
+    reads: list[str] = []
+
+    async def _raised(_state: Any, slot_key: str) -> list[Any]:
+        reads.append(slot_key)
+        return [(record, future)]
+
+    monkeypatch.setattr("kiro_crew.dashboard.crew_api_approvals.record_raised", _raised)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crew_api_approvals.gateway_approval_index", lambda _s: _Index()
+    )
+    monkeypatch.setattr(live, "_permission_meta", lambda _slot, _rid: {"tool_name": "fs_write"})
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    slot = world.slots["c1"]
+    live.open_turn(state, slot, 3)
+    chat_events.turn_started(state, slot, 3)
+    for _ in range(2):
+        chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.approval_raised(state, slot, "r1", future)
+    await _settle(state)
+    turn = live.running(state, "c1")
+    assert turn is not None
+    ask = turn.parts[-1][1]
+    await await_until(ask.task)
+    # One record read, shared by the chat's event stream and the live stream.
+    assert reads == ["c1"] and ask.approval_id == record["id"]
+    future.set_result("x")
+    for final in (False, True, True):
+        chat_events.on_frame(
+            state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": final}
+        )
+    assert [kind for kind, _ in turn.parts] == [live._CALL, live._ASK, live._RESULT]
+    chat_events.turn_ended(state, slot, 3, "completed", replied=False)
+    live.close_turn(state, "c1", 3, "completed")
+    await _settle(state)
+    assert ("approval.requested", {"turn": 3, "approval_id": record["id"]}) in _brief(log, "c1")
+
+
+def test_a_frame_reaches_the_live_stream_record_with_no_chat_stream_open(monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    world, state = _served(_row("c1", 1))
+    live.open_turn(state, world.slots["c1"], 1)
+    chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.on_frame(state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": True})
+    turn = live.running(state, "c1")
+    assert turn is not None
+    assert [kind for kind, _ in turn.parts] == [live._CALL, live._RESULT]
+
+
+def test_a_raising_live_stream_never_raises_into_the_broadcast_or_the_prompt(
+    monkeypatch, caplog
+) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    world, state = _served(_row("c1", 1))
+    live.open_turn(state, world.slots["c1"], 1)
+    monkeypatch.setattr(live, "note_tool_call", boom)
+    monkeypatch.setattr(live, "note_tool_result", boom)
+    monkeypatch.setattr(live, "note_approval", boom)
+    chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.on_frame(state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": True})
+    chat_events.approval_raised(state, world.slots["c1"], "r1", object())
+    assert caplog.text.count("Crew API chat stream frame not read") == 2
+    assert "Crew API chat stream approval not fed" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_request_the_record_does_not_hold_marks_the_stream_lost(log, monkeypatch) -> None:
     world, state = _served(_row("c1", 1))
     _open(log, state, "c1")
@@ -880,16 +960,35 @@ NOT_COVERED: dict[tuple[str, str], str] = {
 
 def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
     senders: set[tuple[str, str, str]] = set()
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not node.args:
-                continue
-            first = node.args[0]
-            if isinstance(first, ast.Constant) and first.value in chat_events.FRAMES:
-                func = node.func
-                how = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                senders.add((path.relative_to(SRC).as_posix(), first.value, how))
+    # A frame sent to one tab is built as a message dict; none of these is. A tab
+    # that reconnects reads the chat's rows, not these frames again.
+    single: set[str] = set()
+    # Each file is parsed and walked once for both checks, with the coverage tracer
+    # off: the scan calls no kiro_crew code, so no measured line is lost.
+    with untraced():
+        for path in sorted(SRC.rglob("*.py")):
+            rel = path.relative_to(SRC).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and node.args:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and first.value in chat_events.FRAMES:
+                        func = node.func
+                        how = (
+                            func.attr
+                            if isinstance(func, ast.Attribute)
+                            else getattr(func, "id", "")
+                        )
+                        senders.add((rel, first.value, how))
+                elif isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values):
+                        if (
+                            isinstance(key, ast.Constant)
+                            and key.value == "type"
+                            and isinstance(value, ast.Constant)
+                            and value.value in chat_events.FRAMES
+                        ):
+                            single.add(rel)
     assert senders, "no sender found: the walk is broken"
     bypassing = {
         (file, frame)
@@ -897,20 +996,6 @@ def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
         if how != "broadcast_ws" and (file, frame) not in NOT_COVERED
     }
     assert bypassing == set(), "a frame the stream reads is sent past broadcast_ws"
-    # A frame sent to one tab is built as a message dict; none of these is. A tab
-    # that reconnects reads the chat's rows, not these frames again.
-    single = set()
-    for path in sorted(SRC.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and key.value == "type"
-                        and isinstance(value, ast.Constant)
-                        and value.value in chat_events.FRAMES
-                    ):
-                        single.add(path.relative_to(SRC).as_posix())
     assert single == set()
 
 

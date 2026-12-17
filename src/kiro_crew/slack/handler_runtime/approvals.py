@@ -563,6 +563,8 @@ def _build_approval_blocks(
 
             command, extra = command_and_rest(sanitized)
         parts = [command, extra] if command is not None else [sanitized]
+        from kiro_crew.slack.approval_card import input_hidden_block, input_is_hidden
+
         for part in parts:
             if part is None:
                 continue
@@ -571,6 +573,9 @@ def _build_approval_blocks(
                 # redactors ran on above, so each rebuilt part is redacted again.
                 part, _ = redact_exfiltration_urls(part)
                 part, _ = redact_credentials(part)
+            if input_is_hidden(part):
+                blocks.append(input_hidden_block())
+                continue
             # The input can close the code fence itself, so on a code channel's
             # card its entities are escaped too, not only the footer's.
             part = _esc(part)

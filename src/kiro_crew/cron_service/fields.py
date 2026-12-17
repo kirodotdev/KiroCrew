@@ -419,7 +419,7 @@ def build_job(
     ``ValueError`` on an invalid schedule or approval mode.
 
     ``timeout_secs`` is the per-wake execution budget (the
-    ``asyncio.wait_for`` deadline in ``_execute_with_timeout``); ``0`` means
+    ``_wait_awake`` deadline in ``_execute_with_timeout``); ``0`` means
     the ``_JOB_TIMEOUT_SECS`` default. Distinct from ``timeout``, which
     bounds only script/command subprocesses.
 
@@ -912,7 +912,7 @@ def apply_job_update(
         # Only the owner's allow route writes these; the pin is minted there.
         job.deny_rule_allows = [str(r) for r in kwargs["deny_rule_allows"]]
         job.deny_rule_allows_pin = str(kwargs.get("deny_rule_allows_pin") or "")
-    # Per-wake budget (the asyncio.wait_for deadline in
+    # Per-wake budget (the _wait_awake deadline in
     # _execute_with_timeout). Distinct from ``timeout``, which
     # bounds only script/command subprocesses. This is the only
     # writer that changes the field after creation: with no branch

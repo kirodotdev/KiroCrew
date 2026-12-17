@@ -201,11 +201,12 @@ async def _cron_run_sequence(
                 job, step.session_key, step.dispatch_agent
             )
             if _live_agent is not None:
-                logger.info(
-                    "Cron '%s': sequence step %r session retained under agent %r "
+                logger.warning(
+                    "Cron '%s' (%s): sequence step %r session retained under agent %r "
                     "but this fire resolves it to %r; deferring the whole sequence "
                     "rather than reusing its runtime",
                     job.name,
+                    job.id,
                     step.alias,
                     _live_agent,
                     step.dispatch_agent,

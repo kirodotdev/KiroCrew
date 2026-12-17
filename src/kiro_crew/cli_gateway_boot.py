@@ -6,7 +6,7 @@ keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
 on its own data home its own Kiro home; ``_install_child_watcher`` replaces the thread-per-child asyncio
 watcher; ``_diagnostic_port`` and ``_diagnostic_bind_address`` name the port and address a
 refused gateway lock reports; ``_refuse_unpersistable_data_home`` stops a start whose data home
-cannot hold files.
+cannot hold files or, on Windows, belongs to another account.
 
 Split out of ``kiro_crew.cli``, which stays the import path and the patch target: every name
 here is reached as ``kiro_crew.cli.<name>``, and a patch through that facade reaches this
@@ -349,19 +349,30 @@ def _diagnostic_bind_address() -> str | None:
 
 
 def _refuse_unpersistable_data_home() -> None:
-    """Exit 1 with the reason when the data home cannot hold files.
+    """Exit 1 with the reason when the data home cannot hold files, or is another account's.
 
     Files another account owns are named on the line after it (a home a root run
     created is the usual cause). ``config_dir()``, not the probe's own mkdir,
-    creates a missing home, so it is owner-only from the start.
+    creates a missing home, so it is owner-only from the start. On Windows a home
+    folder another account owns, or whose owner this account cannot read, is
+    refused too (``foreign_owner_refusal``), and so is a cron store folder this
+    account cannot open (``locked_cron_store_refusal``).
     """
+    from kiro_crew.data_home_owner import (
+        foreign_owner_refusal,
+        locked_cron_store_refusal,
+        print_if_data_home_not_owned,
+    )
+
     try:
         error = platform_compat.probe_file_persistence(config_dir())
     except OSError as exc:
         error = f"cannot create files in {peek_data_home()}: {exc}"
     if error is not None:
         print(f"❌ Cannot persist state: {error}", file=sys.stderr)
-        from kiro_crew.data_home_owner import print_if_data_home_not_owned
-
         print_if_data_home_not_owned(peek_data_home())
+        raise SystemExit(1)
+    refusal = foreign_owner_refusal(peek_data_home()) or locked_cron_store_refusal(peek_data_home())
+    if refusal:
+        print(f"❌ {refusal}", file=sys.stderr)
         raise SystemExit(1)

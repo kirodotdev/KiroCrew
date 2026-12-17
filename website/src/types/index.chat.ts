@@ -465,8 +465,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * `ancestor` is present and true only when `key` names an open ANCESTOR instead of
    * the creator in `slot`, which the backend resolves when the creator itself has
    * closed: the row nests where the run is owned and keeps citing its closed
-   * creator. */
-  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string } | null
+   * creator. `via: 'nest'` marks a parent the host owner named, which nests the
+   * row but names no creator: ask `creatorParent` who opened the tab. */
+  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Artifact companion binding: slug of the artifact this slot is a companion
    * chat for. Set at slot create and persisted in the history meta line, so the
    * binding survives a gateway restart and a History-page resume. */
@@ -506,6 +507,10 @@ export interface ChatSlot extends TurnIdentityFields {
    * button. Always false while `running`. Lets the sidebar stop rendering a
    * goal-loop session as actively working when it is actually stalled. */
   interrupted?: boolean
+  /** The server's Continue guard on its own rows (`_has_conversation`): the
+   * transcript holds a turn to continue from, older rows than the window
+   * included. Absent from an older gateway. */
+  has_conversation?: boolean
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
@@ -514,9 +519,6 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
-  /** Epoch seconds (backend clock) the running run started: the chat's live clock
-   * counts up from it. Null while no turn is in flight; absent from an older gateway. */
-  run_started_ts?: number | null
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean

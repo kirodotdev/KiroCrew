@@ -109,11 +109,10 @@ _JSON_STRING = re.compile(rb'"[^"]*"')
 _PER_MESSAGE_BYTES = 1024
 
 
-#: The key every message carries, counted to size the allowance above. In JSON
-#: text a quote inside a string is escaped, so these bytes appear only where a
-#: message's ``role`` key (or the rare bare "role" value) does; an overcount
-#: only reserves more.
-_MESSAGE_MARKER = b'"role"'
+#: Every byte but the four brackets, dropped before the depth walk.
+_NOT_BRACKETS = bytes(b for b in range(256) if b not in b"{}[]")
+#: The open containers above a row: the document, then one of its arrays.
+_ROW_PARENT = b"{["
 
 
 #: What each JSON value costs once parsed, whatever the document's shape. Every
@@ -433,33 +432,39 @@ def _parse_factor(text_width: int, string_width: int) -> int:
 
 
 def _measure_document(path: Path) -> tuple[int, int, int, int]:
-    """The size of the document at *path*, how many messages it holds, how many
+    """The size of the document at *path*, how many rows it can build, how many
     JSON values it can hold at most, and what parsing it costs as a multiple of
     its size (:func:`_parse_factor`). **Blocking IO, thread-safe.**
 
-    Read a chunk at a time so the document is never resident for it. Messages
-    are :data:`_MESSAGE_MARKER` occurrences; each chunk keeps a short tail of the
-    previous one so a marker or escape split across a boundary is still seen,
-    once. Values are :data:`_STRUCTURAL_MARKS` outside strings: escapes are
-    dropped first so every remaining quote delimits a string, string contents
-    are cut out, and a string still open at the end of a chunk carries over.
+    Read a chunk at a time so the document is never resident for it. Every row
+    (a message or a section marker) is an object directly inside a top-level
+    array, so rows are bounded by the ``{`` opened at that depth, tracked from the
+    brackets outside strings: a key's spelling, escaped or not, cannot hide one,
+    and a Layer-B event or a nested ``meta`` object is not charged as a row.
+    Values are :data:`_STRUCTURAL_MARKS` outside strings: escapes are dropped
+    first so every remaining quote delimits a string, string contents are cut
+    out, and a string still open at the end of a chunk carries over. Each chunk
+    keeps a short tail of the previous one so an escape split across a boundary
+    is still seen.
     """
     size = path.stat().st_size
     messages = 0
     values = 0
     text_width = 1
     string_width = 1
-    keep = max(len(_MESSAGE_MARKER), 6) - 1
+    keep = 5
     tail = b""
     in_string = False
     pending = b""  # trailing backslashes held so an escape pair is never split
+    # Only the outermost two open brackets place a row, so deep nesting keeps a few bytes.
+    depth = 0
+    outer = b""
     with open(path, "rb") as f:
         while True:
             chunk = f.read(_CHUNK_BYTES)
             if not chunk:
                 break
             window = tail + chunk
-            messages += window.count(_MESSAGE_MARKER)
             if text_width < 4:
                 if _NON_BMP_LEAD.search(chunk):
                     text_width = 4
@@ -492,6 +497,16 @@ def _measure_document(path: Path) -> tuple[int, int, int, int]:
             if opened >= 0:
                 body = body[:opened]
                 in_string = True
+            for mark in body.translate(None, _NOT_BRACKETS):
+                if mark in b"}]":
+                    depth = max(depth - 1, 0)
+                    outer = outer[:depth]
+                    continue
+                if mark == ord("{") and depth == 2 and outer == _ROW_PARENT:
+                    messages += 1
+                depth += 1
+                if len(outer) < 2:
+                    outer += bytes((mark,))
             values += sum(body.count(mark) for mark in _STRUCTURAL_MARKS)
     string_width = max(string_width, text_width)
     return size, messages, values, _parse_factor(text_width, string_width)

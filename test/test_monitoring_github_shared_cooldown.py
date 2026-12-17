@@ -1,5 +1,5 @@
-"""GitHub monitors wait out the ``github:api`` schedule the dependency
-coordinator already holds instead of spending another refused call.
+"""GitHub monitors wait out the ``github:api`` and ``github:secondary`` schedules
+the dependency coordinator already holds instead of spending another refused call.
 
 A task that hit GitHub's rate limit parks on one per-scope schedule; a monitor
 probe from the same host and token would only be refused again and would push
@@ -32,8 +32,9 @@ from kiro_crew.monitoring.models import (
 )
 from kiro_crew.monitoring.shadow import run_shadow_probe
 from kiro_crew.taskq import dependency as taskq_dependency
-from kiro_crew.taskq.adapters.github import SCOPE_API
+from kiro_crew.taskq.adapters.github import SCOPE_API, SCOPE_GRAPHQL, SCOPE_SECONDARY
 from kiro_crew.taskq.dependency import DependencyCoordinator, DependencySignal
+from kiro_crew.testing.clock import ManualClock
 
 
 @pytest.fixture
@@ -45,10 +46,15 @@ def coordinator():
     taskq_dependency.register_coordinator(None)
 
 
-def _rate_limited(retry_at: float) -> DependencySignal:
+def _rate_limited(retry_at: float, scope: str = SCOPE_API) -> DependencySignal:
     return DependencySignal(
-        kind="rate_limited", dependency_scope=SCOPE_API, source="github", retry_at=retry_at
+        kind="rate_limited", dependency_scope=scope, source="github", retry_at=retry_at
     )
+
+
+#: The two schedules a GitHub refusal parks on: the primary limit, and the
+#: secondary limit (``taskq.adapters.github.classify_response``).
+_GITHUB_SCOPES = pytest.mark.parametrize("scope", [SCOPE_API, SCOPE_SECONDARY])
 
 
 def _runner_that_must_not_run(*_a, **_k):
@@ -63,9 +69,10 @@ def _ok_runner(stdout: str):
 
 
 class TestPullRequestMonitor:
-    def test_probe_is_skipped_while_the_scope_cools(self, coordinator, monkeypatch) -> None:
+    @_GITHUB_SCOPES
+    def test_probe_is_skipped_while_the_scope_cools(self, coordinator, monkeypatch, scope) -> None:
         coord, clock = coordinator
-        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600))
+        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600, scope=scope))
         monkeypatch.setattr(pr_mod.time, "time", lambda: clock["now"] + 1)
         provider = pr_mod.GitHubPullRequestProvider(
             resolver=lambda: "gh", runner=_runner_that_must_not_run
@@ -75,11 +82,12 @@ class TestPullRequestMonitor:
         assert obs.status is MonitorObservationStatus.PROVIDER_ERROR
         assert obs.provider_error is ProviderErrorKind.RATE_LIMITED
         assert obs.reason_code == pr_mod.REASON_SHARED_COOLDOWN
-        assert "github:api" in obs.summary
+        assert obs.summary.startswith(f"{scope} is rate limited until")
 
-    def test_probe_runs_once_the_schedule_is_due(self, coordinator, monkeypatch) -> None:
+    @_GITHUB_SCOPES
+    def test_probe_runs_once_the_schedule_is_due(self, coordinator, monkeypatch, scope) -> None:
         coord, clock = coordinator
-        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600))
+        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600, scope=scope))
         monkeypatch.setattr(pr_mod.time, "time", lambda: clock["now"] + 601)
         calls: list[list[str]] = []
 
@@ -98,9 +106,10 @@ class TestPullRequestMonitor:
 
 
 class TestWorkflowRunMonitor:
-    def test_probe_is_skipped_while_the_scope_cools(self, coordinator, monkeypatch) -> None:
+    @_GITHUB_SCOPES
+    def test_probe_is_skipped_while_the_scope_cools(self, coordinator, monkeypatch, scope) -> None:
         coord, clock = coordinator
-        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600))
+        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600, scope=scope))
         monkeypatch.setattr(wf_mod.time, "time", lambda: clock["now"] + 1)
         provider = wf_mod.GitHubWorkflowRunProvider(
             resolver=lambda: "gh", runner=_runner_that_must_not_run
@@ -109,20 +118,61 @@ class TestWorkflowRunMonitor:
         obs = result.observation
         assert obs.provider_error is ProviderErrorKind.RATE_LIMITED
         assert obs.reason_code == wf_mod.REASON_SHARED_COOLDOWN
+        assert obs.summary.startswith(f"{scope} is rate limited until")
 
-    def test_other_scopes_do_not_gate_github(self, coordinator, monkeypatch) -> None:
+    @_GITHUB_SCOPES
+    def test_probe_runs_once_the_schedule_is_due(self, coordinator, monkeypatch, scope) -> None:
+        coord, clock = coordinator
+        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + 600, scope=scope))
+        ManualClock(clock["now"] + 601).install(monkeypatch, wf_mod)
+        calls: list[list[str]] = []
+
+        def run(argv, **_k):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 500: boom")
+
+        provider = wf_mod.GitHubWorkflowRunProvider(resolver=lambda: "gh", runner=run)
+        provider.probe(["https://github.com/o/r/actions/runs/5"])
+        assert len(calls) == 1, "gh must run once the shared cooldown has passed"
+
+    @pytest.mark.parametrize("scope", ["http:example.com", SCOPE_GRAPHQL])
+    def test_other_scopes_do_not_gate_github(self, coordinator, monkeypatch, scope) -> None:
         coord, clock = coordinator
         coord.report(
             "subagent:2",
             DependencySignal(
                 kind="rate_limited",
-                dependency_scope="http:example.com",
+                dependency_scope=scope,
                 source="http",
                 retry_at=clock["now"] + 600,
             ),
         )
         monkeypatch.setattr(wf_mod.time, "time", lambda: clock["now"] + 1)
         assert wf_mod._shared_cooldown(clock["now"] + 1) is None
+
+    @pytest.mark.parametrize(
+        "api_wait,secondary_wait,scope",
+        [(300, 600, SCOPE_SECONDARY), (900, 600, SCOPE_API), (600, 600, SCOPE_API)],
+        ids=["secondary-later", "api-later", "tie-keeps-api"],
+    )
+    def test_the_later_of_two_cooling_scopes_is_the_cooldown(
+        self, coordinator, monkeypatch, api_wait, secondary_wait, scope
+    ) -> None:
+        coord, clock = coordinator
+        coord.report("subagent:1", _rate_limited(retry_at=clock["now"] + api_wait))
+        coord.report(
+            "subagent:2",
+            _rate_limited(retry_at=clock["now"] + secondary_wait, scope=SCOPE_SECONDARY),
+        )
+        ManualClock(clock["now"] + 1).install(monkeypatch, wf_mod)
+        provider = wf_mod.GitHubWorkflowRunProvider(
+            resolver=lambda: "gh", runner=_runner_that_must_not_run
+        )
+        (result,) = provider.probe(["https://github.com/o/r/actions/runs/5"]).values()
+        until = clock["now"] + max(api_wait, secondary_wait)
+        assert result.observation.summary == (
+            f"{scope} is rate limited until {until:.0f}; probe skipped"
+        )
 
 
 # ── the skip is a tick that observed nothing, not a refusal to charge ────────
@@ -161,7 +211,10 @@ async def _tick(state: MonitorState, provider, now: float) -> MonitorDecision:
 
 
 @pytest.mark.asyncio
-async def test_three_cooldown_skips_do_not_retire_a_healthy_watch(coordinator, monkeypatch) -> None:
+@_GITHUB_SCOPES
+async def test_three_cooldown_skips_do_not_retire_a_healthy_watch(
+    coordinator, monkeypatch, scope
+) -> None:
     """An unrelated task's rate limit must not spend another watch's budget.
 
     ``max_provider_errors`` defaults low and ``provider_error_count`` is never
@@ -169,7 +222,9 @@ async def test_three_cooldown_skips_do_not_retire_a_healthy_watch(coordinator, m
     allows -- here with no request having reached GitHub at all.
     """
     coord, clock = coordinator
-    coord.report("subagent:someone-elses-work", _rate_limited(retry_at=clock["now"] + 3_600))
+    coord.report(
+        "subagent:someone-elses-work", _rate_limited(retry_at=clock["now"] + 3_600, scope=scope)
+    )
     monkeypatch.setattr(wf_mod.time, "time", lambda: clock["now"] + 1)
     provider = wf_mod.GitHubWorkflowRunProvider(
         resolver=lambda: "gh", runner=_runner_that_must_not_run

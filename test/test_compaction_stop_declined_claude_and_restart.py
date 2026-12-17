@@ -16,6 +16,7 @@ import pytest
 from compaction_stop_declined_helpers import _clear_channel_decline_markers  # noqa: F401
 from compaction_stop_declined_helpers import KEY, _setup
 
+from kiro_crew import session_compaction_mark
 from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK
 from kiro_crew.agent_sdk.backend_identity import ACP_BACKEND_CLAUDE
 from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -135,6 +136,34 @@ async def test_the_claude_arm_hands_the_permit_to_the_waiter_on_a_force_stop():
     assert (
         await await_until(claimant, what="the claimant releasing the permit") == "released-cleanly"
     )
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_force_stop_while_the_claude_arm_writes_its_mark_settles_cancelled(monkeypatch):
+    """A ``/compact`` that timed out after it was sent writes the reinjection mark
+    before its failure verdict. A force Stop that lands during that write ended the
+    compaction, so it settles cancelled, not failed."""
+    mgr, key, compact, order, notices = await _setup()
+    session = mgr._sessions[key]
+    session.provider.compact = AsyncMock(side_effect=asyncio.TimeoutError())
+    session.provider.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+    writing, written = asyncio.Event(), asyncio.Event()
+    write_mark = session_compaction_mark.aflush
+
+    async def _held_write(session_map, mark_key):
+        writing.set()
+        await await_until(written, what="the test releasing the mark write")
+        await write_mark(session_map, mark_key)
+
+    monkeypatch.setattr(session_compaction_mark, "aflush", _held_write)
+    task = asyncio.ensure_future(mgr._compaction._compact_session(key, 90.0))
+    await await_until(writing, what="the timed-out compaction writing its reinjection mark")
+
+    assert await mgr.stop_turn(KEY, force=True) == "hard"
+    written.set()
+    assert await await_until(task, what="the compaction settling") == "cancelled"
+    assert notices == [(False, COMPACT_OUTCOME_CANCELLED)]
     await mgr.close_all()
 
 

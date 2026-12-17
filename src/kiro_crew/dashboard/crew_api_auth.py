@@ -25,7 +25,8 @@ would get now, or ``None`` while it still holds.
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
-list, one chat's items, the knowledge search and the notification send) served through
+list, one chat's items, the knowledge search, the memory recall, the notification
+send and the two file routes) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -110,6 +111,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.PATH: "crew_api.chats.list",
     # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
+    # The running turn of one chat (crew_api_chat_stream_route), the owner only.
+    crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
@@ -118,7 +121,15 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
     "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
     "/v1/crew/knowledge/search": "crew_api.knowledge.search",
+    "/v1/crew/memory/recall": "crew_api.memory.recall",
     "/v1/crew/notifications": "crew_api.notifications.send",
+    # The path's DELETE deletes, under its own name (crew_api_files.DELETE_OPERATION).
+    "/v1/files": "crew_api.files.create",
+    "/v1/files/{file_id}": "crew_api.files.delete",
+    # The path's GET lists, under its own name (crew_api_workflows.LIST_OPERATION).
+    "/v1/crew/workflows/runs": "crew_api.workflows.runs.start",
+    "/v1/crew/workflows/runs/{run_id}": "crew_api.workflows.runs.read",
+    "/v1/crew/workflows/runs/{run_id}/cancel": "crew_api.workflows.runs.cancel",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -159,7 +170,14 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/github/commands/{command_id}"),
         ("POST", "/v1/crew/knowledge/search"),
+        ("POST", "/v1/crew/memory/recall"),
         ("POST", "/v1/crew/notifications"),
+        ("POST", "/v1/files"),
+        ("DELETE", "/v1/files/{file_id}"),
+        ("GET", "/v1/crew/workflows/runs"),
+        ("POST", "/v1/crew/workflows/runs"),
+        ("GET", "/v1/crew/workflows/runs/{run_id}"),
+        ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
     }
 )
 
@@ -168,6 +186,11 @@ APP_SERVED_ROUTES: Final = frozenset(
 #: for its first token. They serve no credential of any kind, and only on the entry port
 #: (``crew_api_entry_grants``).
 SECRET_EXCHANGE_ROUTES: Final = frozenset({("POST", ENTRY_TOKEN_PATH)})
+
+#: The routes that take only the embed credential (``crew_api_embed_decision``). An app
+#: credential is refused there by its row (``approval_requires_first_party``), and every
+#: other bearer by the handler.
+EMBED_ROUTES: Final = frozenset({("POST", "/v1/crew/approvals/{approval_id}/decision")})
 
 #: The :data:`APP_SERVED_ROUTES` a paused grant's credential still reaches: the app's
 #: own grant, so it can tell the user why it stopped. Every other route answers it

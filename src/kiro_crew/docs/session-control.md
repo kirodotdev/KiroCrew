@@ -905,7 +905,11 @@ was ended with Stop, is refused with `turn_not_failed`, so this tool cannot make
 another session produce a fresh answer on top of a good one. The other refusals
 are Resume's own: `slot_running`, `slot_stopping`,
 `slot_queue_pending`, `slot_approval_pending`, `slot_subagents_running` and
-`slot_empty`. After two failed session starts in a row the call is refused too. A third
+`slot_empty`. `slot_empty` means there is nothing to continue from: no message, reply
+or heartbeat prompt. A long turn whose own request is older than the rows the session
+keeps in memory still counts, by its tool calls. If the saved transcript does not show
+who sent that request, the continuation runs without a person's authority over session
+commands, as a Dashboard card's turn does. After two failed session starts in a row the call is refused too. A third
 identical start will not go differently, so the host needs attention first
 (the refusal says to restart the gateway). An old relay chat, which ran on a
 remote crew and is read-only now, is refused with `relay_archive_read_only`.
@@ -1292,7 +1296,11 @@ write them; the `/api/chat/tag-columns` write endpoints refuse both.
 filters on and removes its other status tags; plain labels stay. `session` takes
 the same references as `chat_session_pin`. A column that does not filter on
 exactly one status tag, or that follows live state, cannot take a card: the tool
-answers "Not moved" and writes nothing. The rules of `chat_tag` `set_state`
+answers "Not moved" and writes nothing. With a column that also needs a label
+the session lacks (match all), or that excludes the status it gives (match
+none), the session still takes that status but the board does not show the card
+there: the tool says so and names the column's filter and the tags that keep the
+card out. The rules of `chat_tag` `set_state`
 hold: the column's status must be one an agent may both add and remove, so a
 status the person reserved or made add-only cannot be entered, and one it
 cannot remove cannot be left. If the session's tags change between the tool's

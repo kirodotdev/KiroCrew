@@ -25,7 +25,8 @@ from kiro_crew import mate_worker_kit
 from kiro_crew.dashboard.handlers import _bounded_read as bounded_read_module
 from kiro_crew.dashboard.handlers import agent_capabilities as capabilities_handler
 from kiro_crew.dashboard.routes.agents import register
-from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished, wait_until
 
 
 class _BlockedRead:
@@ -41,6 +42,23 @@ class _BlockedRead:
         self.release.wait()
         self.returned = True
         return {}
+
+
+@pytest.fixture
+def capability_pool(monkeypatch):
+    """A capability-read pool of the test's own, its one worker idle before any read.
+
+    The pool's idle count then matches its idle workers, so each held read past the
+    first starts a worker of its own, whatever reads earlier tests ran on the
+    module's pool.
+    """
+    pool = EnqueueOnlyThreadPoolExecutor(
+        max_workers=bounded_read_module._MAX_READ_WORKERS, thread_name_prefix="mc-capread"
+    )
+    wait_until(lambda: pool._idle_semaphore._value == 1, describe=lambda: "no idle worker")
+    monkeypatch.setattr(bounded_read_module, "_pool", pool)
+    yield pool
+    pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _app(read: _BlockedRead) -> web.Application:
@@ -129,7 +147,7 @@ async def test_a_read_within_the_deadline_logs_nothing(caplog):
 
 
 @pytest.mark.asyncio
-async def test_held_reads_leave_the_default_executor_free():
+async def test_held_reads_leave_the_default_executor_free(capability_pool):
     # Four held reads of four Bots, and a default executor of four workers: were the
     # reads on it, the unrelated call below would have no worker to run on.
     workers = 4
@@ -157,7 +175,7 @@ async def test_held_reads_leave_the_default_executor_free():
 
 
 @pytest.mark.asyncio
-async def test_a_bot_with_three_held_reads_is_answered_without_another(caplog):
+async def test_a_bot_with_three_held_reads_is_answered_without_another(capability_pool, caplog):
     read = _BlockedRead()
     held = [
         asyncio.ensure_future(

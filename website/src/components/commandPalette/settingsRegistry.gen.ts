@@ -2668,6 +2668,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.private-desktop",
+    "label": "Private desktop",
+    "labelKey": "pages.settings.computerUsePrivateDesktop.label",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "computer-use.screenshot-width",
     "label": "Screenshot width",
     "labelKey": "pages.settings.computerUsePanel.screenshot_width",
@@ -2851,6 +2859,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.artifacts-via-crew-api",
+    "label": "Artifacts via Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",
@@ -2937,6 +2957,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+    "label": "Give each bot its own Slack app and full Slack tools",
+    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",
@@ -2948,6 +2980,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "developer.jev-api-key",
     "label": "Jev API key",
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
+  },
+  {
+    "id": "developer.kas-background-jobs",
+    "label": "KAS background jobs",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.kas-sub-agents",
@@ -3048,6 +3093,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
+  },
+  {
+    "id": "developer.pause-agent-work-until-your-usage-limit-resets",
+    "label": "Pause agent work until your usage limit resets",
+    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
+    "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.phone-widgets",
@@ -3621,6 +3678,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "general.back-up-restore-configuration",
+    "labelKey": "pages.settings.importPanel.back_up_restore_configuration",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Back up & restore configuration"
+  },
+  {
     "id": "general.explore",
     "label": "Explore",
     "labelKey": "pages.settings.displayPanel.milestones",
@@ -3629,6 +3694,24 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "dashboard.milestones_enabled"
+  },
+  {
+    "id": "general.hide-pets-from-screen-capture",
+    "label": "Hide pets from screen capture",
+    "labelKey": "pages.settings.displayPanel.hide_pets_from_screen_capture",
+    "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "general.hide-pets-from-screen-capture"
+  },
+  {
+    "id": "general.import-from-another-agent",
+    "labelKey": "pages.settings.importPanel.import_from_another_agent",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Import from another agent"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",

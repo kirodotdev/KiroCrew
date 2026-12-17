@@ -14,6 +14,7 @@ import asyncio
 import os
 import stat
 import threading
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -276,6 +277,84 @@ def test_a_line_that_cannot_be_written_leaves_the_stream_to_resync(log, monkeypa
         _write()
     with pytest.raises(Resync):
         log.events_after(OWNER_STREAM, 0, 10)
+
+
+# -- a revoke between the read of the readers and the write ----------------------------
+
+
+@pytest.fixture
+def revoking(tmp_path, log, clock, audit, monkeypatch) -> la.LocalAuthorization:
+    """The gateway's local authorization, whose revoke removes the grant's stream from *log*."""
+    made = la.LocalAuthorization(
+        tmp_path / "local-grants" / "state.json", kit.KEY, clock, instance_events=log
+    )
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: made)
+    return made
+
+
+def _files(log: InstanceLog, key: str) -> list[str]:
+    return sorted(path.name for path in log._dir().glob(f"{key}.*"))
+
+
+def _then_revoke(
+    store: la.LocalAuthorization, read: Callable[[], list[str]], grant: str
+) -> Callable[[], list[str]]:
+    """*read*, one of *store*'s reads of its grants, revoking *grant* right after it."""
+
+    def then_revoke() -> list[str]:
+        found = read()
+        assert store.revoke_grant(grant, caller=OWNER)
+        return found
+
+    return then_revoke
+
+
+@pytest.mark.parametrize("revoked", ["before_its_marker", "before_its_line"])
+def test_a_line_written_after_a_revoke_leaves_no_file_of_the_grant(
+    log, revoking, clock, monkeypatch, revoked
+) -> None:
+    grant = _grant(revoking, clock)["grant_id"]
+    if revoked == "before_its_marker":
+        read = _then_revoke(revoking, revoking.chat_list_readers, grant)
+        monkeypatch.setattr(revoking, "chat_list_readers", read)
+    recipients = turn_events._recipients(OWNER, _row("c1", 1), _slot())
+    if revoked == "before_its_line":
+        assert revoking.revoke_grant(grant, caller=OWNER)
+    assert recipients is not None and grant in recipients[1]
+    assert _files(log, grant) == []
+    assert turn_events._announce(recipients, 7, "completed")
+    assert _files(log, grant) == []
+    assert _lines(log)[-1]["type"] == tee.CHAT_TURN_COMPLETED
+
+
+@pytest.mark.parametrize("loss", ["unwritten", "missed"])
+def test_a_loss_marked_after_a_revoke_leaves_no_file_of_the_grant(
+    log, revoking, clock, monkeypatch, loss
+) -> None:
+    grant = _grant(revoking, clock)["grant_id"]
+    read = _then_revoke(revoking, revoking.chat_list_grants, grant)
+    monkeypatch.setattr(revoking, "chat_list_grants", read)
+    if loss == "unwritten":
+        turn_events._lose_unwritten()
+        with pytest.raises(Resync):
+            log.events_after(OWNER_STREAM, 0, 10)
+    else:
+        turn_events._missed()
+        assert turn_events.lose_missed_grant_lines()
+    assert _files(log, grant) == []
+
+
+def test_a_grant_whose_record_cannot_be_read_as_its_line_is_written_is_marked_lost(
+    log, store, clock
+) -> None:
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    recipients = turn_events._recipients(OWNER, _row("c1", 1), _slot())
+    store._path.write_text("{not json", encoding="utf-8")
+    assert turn_events._announce(recipients, 8, "completed")
+    assert len(_lines(log)) == 2
+    with pytest.raises(Resync):
+        log.events_after(grant, 1, 10)
 
 
 # -- the shutdown step -----------------------------------------------------------------

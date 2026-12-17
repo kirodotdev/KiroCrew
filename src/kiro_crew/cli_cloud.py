@@ -742,6 +742,8 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         # Found but refused: the install link would put the same refused file back.
         failed = True
         ui.fail(f"aws CLI found at {cli_refusal.path} but refused: {cli_refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(cli_refusal):
+            ui.detail(f"Refused: {path}: {reason}")
         ui.detail(ssm.REFUSAL_NEXT_STEP.get(cli_refusal.code, ssm.REFUSAL_NEXT_STEP[""]))
     else:
         failed = True

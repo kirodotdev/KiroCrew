@@ -1334,10 +1334,10 @@ class TestKnowledgeDedup:
             "KnowledgeStore",
             # ``execute`` answers the audience read: no source is for one bot.
             lambda _p: SimpleNamespace(
+                close=lambda: None,
                 db=SimpleNamespace(
-                    close=lambda: None,
                     execute=lambda *_a: SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None),
-                )
+                ),
             ),
         )
 

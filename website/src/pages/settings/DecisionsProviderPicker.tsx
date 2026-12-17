@@ -16,7 +16,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { fmtPercent, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import { useKiroSignInOffered } from '../developer/useKiroSignInOffered'
+import { reportForError } from '../../utils/errorReport'
+import { useKiroSignInOfferedQuery } from '../developer/useKiroSignInOffered'
 import { useOpenKiroSignIn } from '../developer/useOpenKiroSignIn'
 import { DecisionsHostedKeyField } from './DecisionsHostedKeyField'
 import {
@@ -340,7 +341,23 @@ function EntryAction({ label, disabled }: { label: string; disabled: boolean }) 
   // The one action kind means "sign in to the Kiro account". A build that offers no
   // Kiro sign-in has no page for the button to open, so none is drawn there; nor
   // while the build's answer has not arrived. The entry's reason line still shows.
-  const offered = useKiroSignInOffered()
+  // A read that failed is said in the button's place, so the reason does not point
+  // at a button that is not there.
+  const { offered, error } = useKiroSignInOfferedQuery()
+  if (offered === undefined && error) {
+    return (
+      // No hand-off: an unsaved key may be typed in the hosted provider's entry, and
+      // asking the agent unmounts this card with it.
+      <ErrorNotice
+        variant="inline"
+        title={i18nT('components.kiroSignInNotice.config_unavailable')}
+        message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
+        report={reportForError(error)}
+        messagePlacement="below"
+        testId="decisions-entry-action-error"
+      />
+    )
+  }
   if (offered !== true) return null
   return (
     <div>

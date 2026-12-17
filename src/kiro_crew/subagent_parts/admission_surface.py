@@ -325,6 +325,7 @@ def spawn(
     label: str = "",
     isolate: str = "",
     require: "tuple[str, ...] | list[str]" = (),
+    task_kind: str = "",
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
@@ -380,6 +381,7 @@ def spawn(
         label=label,
         isolate=isolate,
         require=require,
+        task_kind=task_kind,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
@@ -396,6 +398,12 @@ def spawn(
         _guard_consent=_guard_consent,
     )
     assert not isinstance(result, PreparedSpawn)
+    if isinstance(result, SubagentInfo):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        # The agent noted for a cron turn streaming on the parent key as this
+        # run registers (``cron_turn_agents``); "" with none.
+        result.parent_agent = running_cron_agent(parent_session_key)
     # Every synchronous gate return (started, queued, or refused) receives
     # the same admission snapshot before a scheduled announce can run.
     # ``ClaimPoint`` comes back ONLY for ``_stop_before_claim=True`` and

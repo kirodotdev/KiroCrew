@@ -428,7 +428,7 @@ def _lift_truststore_injection() -> None:
     """Put the standard library's ``ssl.SSLContext`` back when ``truststore`` replaced it.
 
     Importing ``kiro_crew.cli``, ``kiro_crew.__main__`` or ``kiro_crew.mcp_gateway.gatewayd``
-    runs the TLS prelude (``_ssl_compat._ensure_ssl_certs``), and on macOS that calls
+    runs the TLS prelude (``_ssl_compat._ensure_ssl_certs``), and on macOS and Windows that calls
     ``truststore.inject_into_ssl()``: ``ssl.SSLContext`` and ``urllib3.util.ssl_.SSLContext``
     name truststore's subclass from then on. Production runs the prelude at each entry point
     before it imports anything that binds the class. A pytest worker runs it whenever
@@ -449,7 +449,7 @@ def _lift_truststore_injection() -> None:
     injection usually happens during collection and every test then inherits it. It runs
     from ``pytest_runtest_setup``, before any of the item's fixtures, so a module- or
     session-scoped fixture is built on the same class as the test. Where nothing imported
-    ``truststore`` (every platform but macOS) it is one dictionary lookup.
+    ``truststore`` (Linux) it is one dictionary lookup.
 
     Restored rather than blamed, for the reason the CWD restore gives: the injection is
     the intended side effect of importing an entry point, and production makes it once and

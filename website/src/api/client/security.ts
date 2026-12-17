@@ -73,6 +73,9 @@ export interface DeniedUserRule {
   /** Operator prose shown in the refusal when this rule fires. Optional: rules
    *  added before the field existed, and rules added without one, omit it. */
   note?: string
+  /** True when the gate checks this pattern only within the first 2,000
+   *  characters of a command. Optional: an older gateway omits it. */
+  capped?: boolean
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */

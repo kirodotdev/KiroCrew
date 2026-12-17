@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from test_acp_stale_recovery import _SilentQueue
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import ToolCallState
 from kiro_crew.acp.session_handle import (
@@ -313,6 +314,7 @@ async def test_stale_probe_emits_probe_point(
     manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ):
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(check_after_secs=0.01, stale_window_secs=0.05,
                           model_silent_probe_secs=999.0, tool_stall_hard_cap_secs=999.0)
     handle = _handle(watchdog=wd)
@@ -348,6 +350,7 @@ async def test_stale_probe_established_flat_tagged_extended(
     is reversed (300s → 900s extension), but both cases emit window=extended.
     """
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,           # would never fire without established_flat
@@ -385,6 +388,7 @@ async def test_working_deferral_emits_rate_limited_deferral_point(
     """The deferral point rides _log_working_deferral's 10-min rate limit —
     a long WORKING build yields ONE point per interval, not one per tick."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(check_after_secs=0.01)
     handle = _stalling_handle(wd, "shell child 1234 alive", verdict="working", clock=manual_clock)
 

@@ -23,7 +23,7 @@ export function fileTabId(path: string): string {
 }
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
-export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers'
+export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers' | 'background'
 /** All tab kinds: singleton views + on-demand document/terminal tabs. */
 /** `app` hosts an MCP App (a sandboxed iframe with a live JSON-RPC bridge).
  *  It is deliberately a TabKind and NOT a ViewKind: SidePanel unmounts
@@ -108,6 +108,8 @@ export const VIEW_DATA_SOURCE: Record<ViewKind, 'slot' | 'chat-transcript'> = {
   files: 'slot',
   artifacts: 'slot',
   subagents: 'slot',
+  // Its own per-slot read (`BackgroundTasksPanel`).
+  background: 'slot',
   workflows: 'slot',
   logs: 'slot',
   crewlog: 'slot',
@@ -234,6 +236,7 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   links: 'hooks.usePanelTabs.links',
   artifacts: 'hooks.usePanelTabs.artifacts',
   subagents: 'hooks.usePanelTabs.subagents',
+  background: 'pages.chat.backgroundTasks.title',
   workflows: 'hooks.usePanelTabs.workflows',
   logs: 'hooks.usePanelTabs.logs',
   crewlog: 'hooks.usePanelTabs.crewlog',

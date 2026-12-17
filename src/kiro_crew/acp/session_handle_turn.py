@@ -43,6 +43,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -778,8 +779,10 @@ async def _run_turn(
             stale = self._queue.get_nowait()
         except asyncio.QueueEmpty:
             break
+        # Only a watched queue marks a start (``AgentTurnQueue``: claude, and a KAS
+        # chat with background jobs on), so every other session takes nothing.
         _agent_frames = (
-            self._take_agent_turn_frames(stale) if host_checks_sessions(self._runtime) else []
+            self._take_agent_turn_frames(stale) if self._agent_turn_start is not None else []
         )
         if _agent_frames:
             break
@@ -1150,7 +1153,7 @@ async def _run_turn(
                         _method, _params, before_write=prompt_gate
                     )
                 self._prompt_written = True
-                self._first_event_due_since = time.monotonic()
+                self._first_event_due_since = platform_compat.awake_now()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
                 self.prompts_written = getattr(self, "prompts_written", 0) + 1
             else:
@@ -1313,7 +1316,7 @@ async def _run_turn(
                 # charge a consumer-side await to the runtime. Measured at this
                 # single choke point because `_dispatch_events` yields from 15
                 # places and every one of them funnels through this `async for`.
-                self._parked_since = time.monotonic()
+                self._parked_since = platform_compat.awake_now()
                 if event.kind == EVENT_COMPLETE:
                     if not _yielded_terminal:
                         record_turn_ended(
@@ -1360,7 +1363,7 @@ async def _run_turn(
                     # a turn boundary (line ~517) may reset _parked_since before
                     # a lingering generator's finally fires on GC.
                     if self._parked_since is not None:
-                        self._parked_total += time.monotonic() - self._parked_since
+                        self._parked_total += platform_compat.awake_now() - self._parked_since
                         self._parked_since = None
             if _failure is not None:
                 await _dispatch.aclose()
@@ -1429,10 +1432,10 @@ async def _run_turn(
         self._first_event_due_since = None
         if not self._turn_done.is_set():
             self._turn_done.set()
-        # A cycle the agent began while this turn read is handed off now, on a host
-        # whose sessions read such turns (``host_checks_sessions``).
-        if host_checks_sessions(self._runtime):
-            self._rearm_agent_turn()
+        # A cycle the agent began while this turn read is handed off now: a second
+        # Claude cycle, or a second KAS job's wake queued behind the first. A no-op
+        # on a queue that reads no agent-started turn (``_rearm_agent_turn``).
+        self._rearm_agent_turn()
         if _exhausted_clean and not _yielded_terminal:
             # The dispatch loop synthesizes a terminal on every path it knows
             # about (timeout, stale, tool stall, cancel-unacked), so reaching

@@ -22,7 +22,8 @@ needed.
   ask.
 
 Both set the same switch. To make the tool ask again, turn **Always allow** off
-beside it in MCP Servers.
+beside it in MCP Servers: in the server's tool list, or, for a tool that list
+does not show, in the list under the servers table.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For

@@ -696,7 +696,7 @@ describe('Decisions preview card', () => {
     await waitFor(() => {
       expect(screen.getByRole('tabpanel').textContent).toContain('skills.max_triggered')
     })
-    expect(screen.getByRole('tabpanel').textContent).toContain('~/.kiro/crew/config.json')
+    expect(screen.getByRole('tabpanel').textContent).toContain('config.json (in ~/.kiro/crew by default)')
   })
 
   it('offers model.route its three tier pickers, defaulting to inherit', async () => {

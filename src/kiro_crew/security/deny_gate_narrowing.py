@@ -41,7 +41,9 @@ _NC_REDIRECT_SCOPE_MECHANISM = "_NC_REDIRECT_SCOPE"
 _FILE_BODY_SCOPE_MECHANISM = "_FILE_BODY_SCOPE"
 
 
-def _file_body_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
+def _file_body_narrows(
+    pattern: str, raw: str, shipped: frozenset[str], posix_shell_only: bool = False
+) -> bool:
     """Whether the shipped ``-d @`` / ``--data @`` file-body row is narrowed away
     on *raw*.
 
@@ -59,13 +61,16 @@ def _file_body_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
     # under cmd.exe, which reads `'` literally and splits on `&`, so the bash
     # reading this carve-out relies on is the wrong shell. Gating the regex tier
     # here keeps the row fail-closed on Windows without touching the substring
-    # tier's own behaviour.
-    if exfil.platform_compat.IS_WINDOWS:
+    # tier's own behaviour. A remote workspace's command runs in the guest's POSIX
+    # shell (*posix_shell_only*), so it is read there.
+    if exfil.platform_compat.IS_WINDOWS and not posix_shell_only:
         return False
     return exfil._file_body_line_is_inert(raw)
 
 
-def _nc_redirect_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
+def _nc_redirect_narrows(
+    pattern: str, raw: str, shipped: frozenset[str], posix_shell_only: bool = False
+) -> bool:
     """Whether the shipped nc file-redirect row is narrowed away on *raw*.
 
     True only when :func:`~.exfil_bash._nc_redirect_line_allows` reads the whole
@@ -76,7 +81,7 @@ def _nc_redirect_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> boo
     exfil = _submodule("exfil_bash")
     if pattern != exfil._NC_FILE_REDIRECT_PATTERN or pattern not in shipped:
         return False
-    return exfil._nc_redirect_line_allows(raw)
+    return exfil._nc_redirect_line_allows(raw, posix_shell_only=posix_shell_only)
 
 
 def _s3_download_narrows(
@@ -85,6 +90,7 @@ def _s3_download_narrows(
     cache: dict[str, bool],
     raw: str = "",
     shipped: frozenset[str] = frozenset(),
+    posix_shell_only: bool = False,
 ) -> bool:
     """Whether an ``aws s3 cp|mv|sync`` row is narrowed away on *view*.
 
@@ -103,6 +109,6 @@ def _s3_download_narrows(
     key = f"{view}\0{raw}"
     verdict = cache.get(key)
     if verdict is None:
-        verdict = s3._s3_download_only(view, raw)
+        verdict = s3._s3_download_only(view, raw, posix_shell_only=posix_shell_only)
         cache[key] = verdict
     return verdict

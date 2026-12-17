@@ -54,6 +54,7 @@ from kiro_crew.hooks import (
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
 from kiro_crew.llm_helpers import (
@@ -70,6 +71,7 @@ from kiro_crew.permission_floor import (
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform_compat import stdout_renders_escapes
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -87,7 +89,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import safe_terminal_line, streamed_terminal_text
+from kiro_crew.terminal_safe import _is_invisible, safe_terminal_line, streamed_terminal_text
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
@@ -237,6 +239,18 @@ def _for_audit(text: str) -> str:
 _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
+def _hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
 #: Emitted immediately before the permission prompt. Ordered, and every part is
 #: load-bearing:
 #:
@@ -261,18 +275,14 @@ _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
 
 def _terminal_reset() -> str:
-    """The reset to emit before the permission prompt, or ``""`` when not a TTY.
+    """The reset to emit before the permission prompt, or ``""`` off a terminal.
 
     Escape sequences written to a pipe or a redirected file are literal bytes in
-    someone's log, so the reset is emitted only when stdout is a terminal that
-    can act on it.
+    someone's log, and a Windows console without VT processing shows them as
+    characters, so the reset is emitted only when stdout is a terminal that can
+    act on it.
     """
-    try:
-        return _PROMPT_TERMINAL_RESET if sys.stdout.isatty() else ""
-    except (ValueError, OSError):
-        # A detached or closed stream cannot be interrogated; treat it as not a
-        # terminal rather than letting the check itself break the prompt.
-        return ""
+    return _PROMPT_TERMINAL_RESET if stdout_renders_escapes() else ""
 
 
 def _for_consent(text: str, *, stream: object | None = None) -> str:
@@ -289,15 +299,19 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     Each control or lone surrogate becomes a space, then whitespace collapses,
     so the result is always a single line: a prompt is a question, and a title
     that spans lines can push it off screen just as an escape sequence can redraw
-    it. The final text is round-tripped through the destination stream's codec
-    with ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
+    it. Each format or default-ignorable character, such as a bidi override or a
+    zero-width space, becomes a visible ``[U+XXXX]`` marker after redaction, so
+    none of them can reorder or hide part of the line unseen. The final text is
+    round-tripped through the destination stream's codec with
+    ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
     and renders unrepresentable characters as inert ASCII escapes on cp1252 and
     other legacy Windows codepages, even when the stream itself is strict.
 
     This is the authorization surface only. ``_send_and_print`` prints streamed
     model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    rendered = " ".join(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)).split())
+    shown = _hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
         encoding_value = getattr(destination, "encoding", None)
@@ -631,6 +645,20 @@ def _can_prompt(interactive: bool) -> bool:
     return interactive and sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _discard_typed_ahead(fd: int) -> None:
+    """Drop what is already waiting on the terminal *fd*, so a line queued before
+    the question is drawn (the rest of a paste, type-ahead) does not answer it."""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        ctypes.windll.kernel32.FlushConsoleInputBuffer(msvcrt.get_osfhandle(fd))
+    else:
+        import termios
+
+        termios.tcflush(fd, termios.TCIFLUSH)
+
+
 def _read_line_blocking(prompt: str) -> str:
     """Read one line from the controlling terminal. Blocks the calling thread.
 
@@ -641,10 +669,12 @@ def _read_line_blocking(prompt: str) -> str:
     interpreter must acquire to finalize it, aborting the process when it
     cannot. A private buffer is nobody else's to finalize.
     """
+    fd = sys.stdin.fileno()
+    _discard_typed_ahead(fd)
     sys.stdout.write(prompt)
     sys.stdout.flush()
     with open(
-        os.dup(sys.stdin.fileno()),
+        os.dup(fd),
         "r",
         encoding=sys.stdin.encoding or "utf-8",
         errors="replace",
@@ -1278,14 +1308,17 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
             # The KAS spec's own deny-all-but restrictions. Only refusals, so
             # they travel here although the spec's grants do not: dropping them
             # would let an answered prompt run what the spec refuses.
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            session_cwd=getattr(event, "session_cwd", "") or "",
             # Puts a claude NotebookEdit before that write allowlist.
             stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            scratch_binding=getattr(event, "scratch_binding", "") or "",
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.

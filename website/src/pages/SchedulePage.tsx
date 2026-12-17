@@ -16,7 +16,7 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
@@ -72,6 +72,7 @@ import { compareText, fmtDateTimeNumeric } from '../i18n/format'
 import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
+import { useHeldReadError } from '../utils/queryReadFailed'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -308,7 +309,11 @@ export default function SchedulePage() {
   // comes from the shared, WS-invalidated + focus-refetched query rather than
   // useAgents' one-shot value, so the agent-column label's freshness matches
   // the agents rail's — one source of truth (issue #6495).
-  const { data: defaultAgentData, isError: defaultAgentFailed, error: defaultAgentError } = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentRead = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentData = defaultAgentRead.data
+  // Held through the 30s re-read (`refetchWhileFailed`), which clears `error`
+  // while it runs: keyed on `isError`, the notice would blink out for each re-read.
+  const { failed: defaultAgentFailed, error: defaultAgentError } = useHeldReadError(defaultAgentRead)
   const defaultAgent = defaultAgentData ?? ''
   const [cronFilter, setCronFilter] = useState('')
   // "By crewmate": '' lists every job, a crewmate name lists only that
@@ -798,7 +803,7 @@ export default function SchedulePage() {
           {loadError ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <ErrorNotice message={loadError} askAgent className="mb-3" />
-              <Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn>
+              <HiddenWhileWaiting message={loadError}><Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>

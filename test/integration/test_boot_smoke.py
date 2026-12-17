@@ -526,6 +526,11 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The fingerprints of the channel server entries the boot's host started with:
+    # each boot that starts a host replaces the whole map from its own config.
+    ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.

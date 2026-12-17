@@ -53,6 +53,7 @@ from kiro_crew.agent_files import (
     SECURITY_CONDUCTOR_AGENT_FILENAME,
     TEAM_LEAD_AGENT_FILENAME,
 )
+from kiro_crew.dashboard.nest_parent import creator_edge
 
 #: The agent Crew Mode (conductor mode) runs while ``agent.crew_mode_agent`` is unset:
 #: the conductor. A person who set the key keeps their value.
@@ -389,6 +390,16 @@ def persisted_tree_slots() -> frozenset[str] | None:
         return None
 
 
+def _creator_edge(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """*row*'s frame ``parent`` when it is a CREATOR edge, else ``None``.
+
+    An edge with ``via: "nest"`` is the host owner's display nesting
+    (:mod:`~kiro_crew.dashboard.nest_parent`): the parent created nothing, so it holds
+    no worker, roots no tree and steers or closes nothing here.
+    """
+    return creator_edge(row.get("parent"))
+
+
 def _row_is_root(row: Mapping[str, Any]) -> bool:
     """Whether *row* (a slot payload) is a Crew Mode root.
 
@@ -396,7 +407,7 @@ def _row_is_root(row: Mapping[str, Any]) -> bool:
     (the session-control create stamp) and the crew log's ``parent`` edge (which also
     carries an adoption). App-owned and remote rows never conduct here.
     """
-    if row.get("created_by") or row.get("parent") or row.get("app") or row.get("instance_id"):
+    if row.get("created_by") or _creator_edge(row) or row.get("app") or row.get("instance_id"):
         return False
     if (row.get("memory_mode") or "persistent") != "persistent":
         return False
@@ -466,8 +477,8 @@ def _creator_and_source(
     The second value is whether the creator is corroborated: False only when it
     came from *saved*, the metadata line's own claim, which nothing checked.
     """
-    parent = row.get("parent")
-    if isinstance(parent, Mapping):
+    parent = _creator_edge(row)
+    if parent is not None:
         cited = parent.get("slot") or parent.get("key")
         if isinstance(cited, str) and cited:
             return cited, True
@@ -485,8 +496,8 @@ def _live_ancestor_of(row: Mapping[str, Any]) -> str:
     ``parent.key`` is that ancestor's slot key (``lineage_parents`` moves it past a
     closed creator); ``parent.slot`` names the creator itself, open or not.
     """
-    parent = row.get("parent")
-    if isinstance(parent, Mapping):
+    parent = _creator_edge(row)
+    if parent is not None:
         key = parent.get("key")
         if isinstance(key, str):
             return key
@@ -818,8 +829,8 @@ def share_tree_placement(
             known = tree[0]
             untracked = known is not None and key not in known and f"dashboard:{key}" not in known
         creator, corroborated = _creator_and_source(row, settled, saved, untracked)
-        parent = row.get("parent")
-        cited = (parent.get("slot") or parent.get("key")) if isinstance(parent, Mapping) else ""
+        parent = _creator_edge(row)
+        cited = (parent.get("slot") or parent.get("key")) if parent is not None else ""
         if creator and creator == cited:
             # A frame edge must be the projection's current, verified edge.
             edge, edge_verified = persisted(key)

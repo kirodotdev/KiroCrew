@@ -21,13 +21,27 @@ item (``system_notices.is_speech_row``); a system notice, a sub-agent or workflo
 completion envelope, a reply with no visible text, and the empty row that carries a
 turn's file changes do not.
 
-Every other row has no item here: tool calls and approvals (``function_call``,
-``mcp_call`` and ``mcp_approval_request`` are not listed yet), notices, cards, queue
-rows, streaming rows, and the variants other than the shown one. While work holds the
-chat (a turn runs or is reserved, a cron run holds its linked session, or a send waits in
-its queue) the answer is ``409 chat_busy`` with ``Retry-After``: the transcript holds
-no record of which rows a finished turn wrote, so none is listed then, and a reader
-reads again on ``chat.turn.completed``. Every text is redacted
+A tool call is one ``mcp_call`` item, at the place of its first row: every ``tool``
+row of one ``tool_call_id`` within one turn is the same call (an engine may number the
+calls of a later turn afresh), and the latest input and output any of
+them holds are the item's. ``server_label`` is the MCP server that served the tool, or ``builtin`` for
+the agent's own tools; ``name`` is the tool's name, or its title when the agent sent
+none; ``arguments`` and ``output`` are what the dashboard shows the owner, redacted as it
+redacts them. An approval is listed on its call: the ``Approved:`` row adds nothing, and
+a ``Refused:`` row sets ``error`` to its text on the call of its ``tool_call_id``, or is
+an ``mcp_call`` of its own when it names none. A finished approval is never an
+``mcp_approval_request`` item: that item's id is the instance-wide ``apr_`` id, and the
+transcript keeps no link from a finished prompt to it.
+
+Every other row has no item here: notices, cards, queue rows, streaming rows, and the
+variants other than the shown one. While a turn runs, its rows are left out: the
+answer lists the rows up to and including the last row the chat held when the turn
+opened (its prompt, as a rule), which :mod:`crew_api_chat_stream` keeps for each running
+turn. A turn's rows are listed once it ends, and a reader reads again on
+``chat.turn.completed``. The answer is ``409 chat_busy`` with ``Retry-After`` only when
+no such row can be placed: a cron run holds the chat's linked session, a turn started
+or ended during the read, or the row the turn opened at is not in the transcript.
+Every text is redacted
 (``redact_exfiltration_urls`` then ``redact_credentials``, the order the dashboard
 uses). An item's id is a keyed hash of the chat and of its row's own identity
 (``meta.mid``), never of its place, so it stays the same across reads.
@@ -147,15 +161,36 @@ async def _transcript(state: Any, slot: Any) -> list[dict[str, Any]]:
     return shown
 
 
-def _busy(slot: Any) -> bool:
-    """Whether work holds the chat: a turn its own task runs or a send has reserved,
-    a run on its linked cron session, or a send waiting in its queue. While it does,
-    no rule can say which rows belong to a finished turn, so none are listed."""
-    return (
-        slot.running
-        or getattr(slot, "linked_turn_running", False) is True
-        or bool(getattr(slot, "_queue", None))
-    )
+def _held(slot: Any) -> bool:
+    """Whether a cron run holds the chat's linked session: its rows have no turn
+    record here, so no row can be placed where a finished turn ends."""
+    return getattr(slot, "linked_turn_running", False) is True
+
+
+def _turn_start(state: Any, slot: Any) -> tuple[int, str] | None:
+    """The crew-log turn number and the opening row's ``meta.mid`` of the turn
+    running in *slot*, else ``None``."""
+    from kiro_crew.dashboard import crew_api_chat_stream
+
+    return crew_api_chat_stream.turn_start(state, slot.key) if slot.running else None
+
+
+def _finished(
+    rows: list[dict[str, Any]], start: tuple[int, str] | None
+) -> list[dict[str, Any]] | None:
+    """*rows* without the running turn's own rows, or ``None`` when its opening row
+    is not among them. With no running turn, every row."""
+    from kiro_crew.dashboard.state import row_mid
+
+    if start is None:
+        return rows
+    mid = start[1]
+    if not mid:
+        return None
+    for index in range(len(rows) - 1, -1, -1):
+        if row_mid(rows[index]) == mid:
+            return rows[: index + 1]
+    return None
 
 
 def _identity(row: dict[str, Any]) -> str:
@@ -188,18 +223,82 @@ def _message(row: dict[str, Any]) -> dict[str, Any] | None:
     return {"type": "message", "role": role, "status": "completed", "content": [part]}
 
 
+def _tool_text(value: object) -> str | None:
+    return _redacted(value) if isinstance(value, str) else None
+
+
+def _tool_item(row: dict[str, Any]) -> dict[str, Any]:
+    from kiro_crew.tool_row_prefix import strip_tool_row_lead
+
+    raw = row.get("meta")
+    meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    server, name = meta.get("mcp_server"), meta.get("tool_name")
+    title = strip_tool_row_lead(str(row.get("content") or ""))
+    return {
+        "type": "mcp_call",
+        "server_label": _redacted(server) if isinstance(server, str) and server else "builtin",
+        "name": _redacted(name if isinstance(name, str) and name else title),
+        "arguments": _tool_text(meta.get("input")) or "",
+        "output": _tool_text(meta.get("output")),
+        "error": None,
+    }
+
+
+def _call_id(row: dict[str, Any]) -> str:
+    meta = row.get("meta")
+    value = meta.get("tool_call_id") if isinstance(meta, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 def _items(rows: list[dict[str, Any]], key: bytes, history_key: str) -> list[dict[str, Any]]:
-    """The message items of *rows*, oldest first. Blocks: it redacts every text."""
+    """The message and tool call items of *rows*, oldest first. Blocks: it redacts
+    every text."""
+    from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
+
     items: list[dict[str, Any]] = []
-    for row in rows:
-        if row.get("role") not in ("user", "assistant"):
-            continue
-        item = _message(row)
-        if item is None:
-            continue
+    calls: dict[str, dict[str, Any]] = {}
+
+    def _id(prefix: str, row: dict[str, Any]) -> str:
         identity = f"{history_key}\n{_identity(row)}".encode("utf-8", "surrogatepass")
-        digest = hmac.new(key, identity, hashlib.sha256).hexdigest()[:_ID_HEX]
-        items.append({"id": "msg_" + digest, **item})
+        return prefix + hmac.new(key, identity, hashlib.sha256).hexdigest()[:_ID_HEX]
+
+    for row in rows:
+        role = row.get("role")
+        meta = row.get("meta")
+        # shortcut: a drained queued send's turn has no opener row, so an id it reuses
+        # merges with the earlier turn's call; upgrade when the drain records its start.
+        if _opens_turn(role, meta if isinstance(meta, dict) else {}):
+            # A new turn: an engine numbers its calls afresh in a new turn, so an id
+            # seen before is another call.
+            calls = {}
+        if role == "tool":
+            kind = tool_row_kind(str(row.get("content") or ""))
+            call = _call_id(row)
+            if kind == "approved" or kind is None:
+                continue
+            if kind == "refused":
+                error = _redacted(strip_tool_row_lead(str(row.get("content") or "")))
+                if call in calls:
+                    calls[call]["error"] = error
+                    continue
+                item = {"id": _id("mcp_", row), **_tool_item(row), "error": error}
+            elif call in calls:
+                # The same call again (its result landed): what the newer row holds wins.
+                newer = _tool_item(row)
+                calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
+                continue
+            else:
+                item = {"id": _id("mcp_", row), **_tool_item(row)}
+            if call:
+                calls[call] = item
+            items.append(item)
+            continue
+        if role not in ("user", "assistant"):
+            continue
+        message = _message(row)
+        if message is not None:
+            items.append({"id": _id("msg_", row), **message})
     return items
 
 
@@ -260,16 +359,24 @@ async def _list_items(request: web.Request) -> web.Response:
 
 
 async def _read(state: Any, slot: Any, key: bytes, history_key: str) -> list[dict[str, Any]] | str:
-    """The items of *slot*'s rows, or :data:`BUSY` while work holds the chat. The loads
-    and the redaction run off the loop."""
-    if _busy(slot):
+    """The items of *slot*'s finished turns, or :data:`BUSY` when the running turn's
+    rows cannot be told apart. The loads and the redaction run off the loop."""
+    if _held(slot):
         return BUSY
     generation = getattr(slot, "_turn_generation", 0)
+    start = _turn_start(state, slot)
     rows = await _transcript(state, slot)
-    # A turn that starts during the read invalidates the rows even if it ends.
-    if _busy(slot) or getattr(slot, "_turn_generation", 0) != generation:
+    # A turn that starts or ends during the read moves the place its rows begin.
+    if (
+        _held(slot)
+        or getattr(slot, "_turn_generation", 0) != generation
+        or _turn_start(state, slot) != start
+    ):
         return BUSY
-    return await asyncio.to_thread(_items, rows, key, history_key)
+    finished = _finished(rows, start)
+    if finished is None:
+        return BUSY
+    return await asyncio.to_thread(_items, finished, key, history_key)
 
 
 #: GET /v1/crew/chats/{chat_id}/items. The owner gate judges every caller, and refuses

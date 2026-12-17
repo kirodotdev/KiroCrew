@@ -652,7 +652,7 @@ class TestFileRaw:
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/svg+xml"
             assert resp.headers["Content-Security-Policy"] == (
-                "script-src 'none'; style-src 'unsafe-inline'"
+                "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
             )
 
     @pytest.mark.asyncio

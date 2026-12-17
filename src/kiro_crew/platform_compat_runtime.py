@@ -590,6 +590,54 @@ def _soften_non_unicode_posix_streams() -> None:
             pass
 
 
+#: The Windows console mode flags a console needs to act on VT escape sequences.
+_ENABLE_PROCESSED_OUTPUT = 0x0001
+_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_VT_OUTPUT_MODE = _ENABLE_PROCESSED_OUTPUT | _ENABLE_VIRTUAL_TERMINAL_PROCESSING
+_STD_OUTPUT_HANDLE = -11
+_STD_ERROR_HANDLE = -12
+
+
+def _enable_console_vt(std_handle: int) -> bool:
+    """Turn on VT processing for one Windows standard handle; True when it is on.
+
+    A new console window starts with it off, and CPython never sets it, so escape
+    sequences would print as characters. VT processing acts only together with
+    processed output, so both flags are required. Best effort: a handle that is not a
+    console (a pipe, a file, ``NUL``), or a console older than Windows 10 1511 that
+    refuses the flag, answers False and is left as it was.
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel32.GetStdHandle(std_handle))
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if mode.value & _VT_OUTPUT_MODE == _VT_OUTPUT_MODE:
+            return True
+        wanted = ctypes.c_uint32(mode.value | _VT_OUTPUT_MODE)
+        return bool(kernel32.SetConsoleMode(handle, wanted))
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return False
+
+
+def stdout_renders_escapes() -> bool:
+    """True when terminal escape sequences written to ``sys.stdout`` are acted on.
+
+    A pipe or a file would keep them as literal bytes, and a Windows console shows
+    them as characters unless VT processing is on, which this turns on when it
+    can. Callers print plain text when this is False.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return False
+    except (AttributeError, ValueError, OSError):
+        # A detached or closed stream cannot be interrogated.
+        return False
+    return not IS_WINDOWS or _enable_console_vt(_STD_OUTPUT_HANDLE)
+
+
 def ensure_utf8_console() -> None:
     """Keep Kiro Crew's process tree UTF-8 and repair current Windows streams.
 
@@ -607,7 +655,9 @@ def ensure_utf8_console() -> None:
     mode off) keeps its encoding but replaces un-encodable glyphs with ``?``.
     On Windows it also turns off the current-directory program lookup of this
     process, for ``shutil.which`` and for a bare program name alike, without
-    changing ``os.environ`` (see platform-compat.md, "Windows program lookup").
+    changing ``os.environ`` (see platform-compat.md, "Windows program lookup"),
+    and turns on VT processing for a stdout or stderr console, so the escape
+    sequences the CLI writes to a terminal draw instead of printing as characters.
     The CLI and MCP entry points call this first, which is why it lives here.
     Idempotent and safe to call once at startup.
     """
@@ -621,6 +671,8 @@ def ensure_utf8_console() -> None:
         del os.environ[_NO_CWD_LOOKUP]  # also unsets the real variable
     if _NO_CWD_LOOKUP not in os.environ:  # the user set none
         os.putenv(_NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS)  # the real environment only
+    for std_handle in (_STD_OUTPUT_HANDLE, _STD_ERROR_HANDLE):
+        _enable_console_vt(std_handle)
     # Repair the current streams below, and separately make the invariant
     # inheritable by MCP/session children and any later re-exec.  Environment
     # variables affect the next interpreter at construction time; setting them

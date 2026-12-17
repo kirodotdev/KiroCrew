@@ -322,6 +322,33 @@ class TestConfigSave:
         assert data["her_section"] == {"x": 1}
         assert data["computer_use"]["text_limit"] == 42
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("overlay", "body", "key"),
+        [
+            ({"max_tree_nodes": 900}, {"max_tree_nodes": 400}, "computer_use.max_tree_nodes"),
+            ({"live": {"max_fps": 1}}, {"live": {"max_fps": 2}}, "computer_use.live.max_fps"),
+        ],
+        ids=["limit", "live-key"],
+    )
+    async def test_a_limit_config_local_json_sets_is_refused_and_nothing_is_written(
+        self, state_file: Path, config_file: Path, overlay, body, key
+    ):
+        # The overlay merges over config.json, so writing the base file would change
+        # nothing in force. The keystone half of the same save is not written either.
+        from kiro_crew.config.loader import config_dir
+
+        local = json.dumps({"computer_use": overlay})
+        (config_dir() / "config.local.json").write_text(local, encoding="utf-8")
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={**body, "enabled": True})
+            payload = await resp.json()
+        assert resp.status == 409
+        assert payload["code"] == "config_overlay_owned"
+        assert key in payload["error"]
+        assert not config_file.exists()
+        assert not state_file.exists()
+
     def test_limits_write_waits_for_a_concurrent_locked_writer(
         self, config_file: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -506,6 +533,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "agent": "kirocrew",
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -566,6 +594,7 @@ class TestInvoke:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_click", "session_key": "dashboard:slot1"},
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -596,6 +625,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "approval_recorded": True,
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
         assert seen["approval_recorded"] is False
 
@@ -743,7 +773,10 @@ class TestInvokeSecretEnforcement:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_list_apps", "session_key": "dashboard:slot1"},
-                headers={"X-Internal-Secret": "the-real-secret"},
+                headers={
+                    "X-Internal-Secret": "the-real-secret",
+                    "X-Session-Key": "dashboard:slot1",
+                },
             )
             body = await resp.json()
         assert resp.status == 200
@@ -813,7 +846,9 @@ class TestConfigSection:
         # why it is allowed to live here rather than on the keystone. ``refresh_diff``
         # only shapes the reply: the same actions are allowed with it on or off.
         # ``live`` is the owner's live view, a display preference that grants no
-        # capability.
+        # capability. ``desktop_agent`` holds the desktop agent panel's mode and
+        # spoken replies, preferences that grant nothing; its screenshot switch is a
+        # keystone leaf.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -824,6 +859,7 @@ class TestConfigSection:
             "cursor_motion",
             "refresh_diff",
             "live",
+            "desktop_agent",
         }
 
     def test_section_is_known_and_round_trips(self, home):
@@ -892,8 +928,10 @@ class TestErrorCodes:
     def test_the_ratchet_can_actually_fail(self) -> None:
         """Self-check: a scan matching nothing would pass the assertion above vacuously."""
         coded = [f for f in self._findings() if f.bucket == "compliant"]
-        # 21: the twenty-first is the PUT's refusal of a malformed ``live`` object.
-        assert len(coded) == 21, f"scanner reached {len(coded)} coded sites, expected 21"
+        # 23: the twenty-second is the invoke leg's refusal of a body session key the
+        # X-Session-Key header does not name, the twenty-third the PUT's refusal of a
+        # limit config.local.json sets.
+        assert len(coded) == 23, f"scanner reached {len(coded)} coded sites, expected 23"
         # The PUT's keystone-field refusal answers with the code ``keystone_patch``
         # raised (``KeystoneFieldRefused.code``), and its pending-file refusal with
         # ``PendingEditBlocksSave.code``, so those two sites have no literal.

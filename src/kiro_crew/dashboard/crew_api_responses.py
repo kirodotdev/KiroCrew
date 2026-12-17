@@ -27,7 +27,12 @@ What this route serves:
   record, and no ``instructions`` of an earlier turn. Earlier turns and the new input
   together fit one prompt, or the turn is ``413 payload_too_large``. A conversation
   runs one turn at a time: a second one is ``409 response_in_progress``.
-* ``background``, tools and the phase 2 fields answer
+* An ``input_file`` part that names a text file the caller uploaded
+  (``crew_api_file_records``): the agent reads its text as context ahead of the
+  conversation, the part holds its ``[file: <file_id>]`` line, and the record keeps that
+  line alone, never the file's name or text
+  (:func:`_content_text`).
+* ``background``, tools and the other phase 2 fields answer
   ``422 capability_unavailable``: the endpoint exists and this Kiro Crew cannot do
   them yet.
 * A turn charged to its caller. Fair admission (``shared_crew.turn_gate``) judges the
@@ -46,6 +51,7 @@ import asyncio
 import functools
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -56,6 +62,7 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -102,6 +109,8 @@ from kiro_crew.dashboard.crew_api_event_records import (
     TURN_STARTED,
     EventLog,
 )
+from kiro_crew.dashboard.crew_api_file_records import STORE_KEY as FILES_STORE_KEY
+from kiro_crew.dashboard.crew_api_file_records import FileStore
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
@@ -127,10 +136,13 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.openai_compat import (
+    _FENCE_NEUTRALIZED,
     _MAX_MESSAGES,
     _MAX_PROMPT_BYTES,
     _flatten_messages,
+    _neutralize_structural_markers,
     _redact,
+    _scrub_caller_fences,
     _TurnOutcome,
 )
 from kiro_crew.dashboard.state import (
@@ -144,7 +156,12 @@ from kiro_crew.dashboard.turn_dispatch import (
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
-from kiro_crew.prompt_segments import SegmentedPrompt, sole_user_segment
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SegmentedPrompt,
+    segments_of,
+    sole_user_segment,
+)
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -211,7 +228,7 @@ _READ_FIELDS: Final = frozenset(
     }
 )
 _INPUT_ITEMS_NOT_SERVED: Final = frozenset({"function_call_output", "mcp_approval_response"})
-_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image", "input_file"})
+_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image"})
 _TOOLS_NOT_SERVED: Final = frozenset({"function", "mcp"})
 
 
@@ -240,6 +257,22 @@ def _not_served(what: str) -> Refusal:
     return Refusal(422, "capability_unavailable", f"{what} is not available on this Kiro Crew yet")
 
 
+#: What an ``input_file`` part names: the file's name and its UTF-8 text. Raises the
+#: :class:`Refusal` a file id is answered with. ``None`` serves no ``input_file``.
+FileReader = Callable[[str], tuple[str, str]]
+
+# The file block's own fence, kept out of the file's name and text so neither can end
+# its block early. Matched on the raw text, then on the markers module's normalized
+# view, as ``openai_compat._scrub_caller_fences`` matches its fences.
+_FILE_FENCE_RE: Final = re.compile(r"(?<!-)[-]{3,}\s*FILE\b", re.IGNORECASE)
+
+
+def _scrub_file_fences(text: str) -> str:
+    text = _FILE_FENCE_RE.sub(_FENCE_NEUTRALIZED, text)
+    spans = _marker_spans(text, (_FILE_FENCE_RE,), drop_controls=True)
+    return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
+
+
 @dataclass(frozen=True)
 class ParsedRequest:
     """A request this route serves: who runs it, the prompt, and what the answer echoes."""
@@ -249,8 +282,11 @@ class ParsedRequest:
     metadata: dict[str, str] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
     stream: bool = False
-    #: The input items as sent, each its role and its text. ``instructions`` is not one.
+    #: The input items, each its role and its text: an ``input_file`` part is its
+    #: ``[file: <file_id>]`` line. ``instructions`` is not one.
     items: tuple[tuple[str, str], ...] = ()
+    #: File texts as injected context ahead of the conversation, in request order.
+    files: str = ""
     instructions: str = ""
     #: The request's ``conversation`` and ``previous_response_id``, as sent: neither
     #: is known to name anything yet.
@@ -272,7 +308,18 @@ def _switch(body: dict[str, Any], name: str) -> None:
         raise _not_served(f"{name}: true")
 
 
-def _content_text(content: object) -> str:
+def _content_text(
+    content: object, files: FileReader | None, role: str, read: list[int], blocks: list[str]
+) -> str:
+    """The text a message gives the agent and its record keeps.
+
+    An ``input_file`` part is its ``[file: <file_id>]`` line: a gateway-made id, so
+    no path or markup. The file's name and text go into *blocks* as injected
+    context, never a user segment. Only a user message takes one. *read* holds the
+    bytes of file text read so far for the whole request: past the input limit of
+    one turn the request is ``413`` at once, so no request holds more than one
+    file's text over that limit.
+    """
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -282,20 +329,40 @@ def _content_text(content: object) -> str:
         kind = part.get("type") if isinstance(part, dict) else None
         if isinstance(kind, str) and kind in _CONTENT_PARTS_NOT_SERVED:
             raise _not_served(f"an {kind} part")
+        if kind == "input_file":
+            if files is None:
+                raise _not_served("an input_file part")
+            file_id = part.get("file_id")
+            if set(part) != {"type", "file_id"} or not isinstance(file_id, str):
+                raise _invalid("an input_file part takes a file_id string only")
+            if role != "user":
+                raise _invalid("only a user message takes an input_file part")
+            filename, text = files(file_id)
+            read[0] += len(text.encode("utf-8"))
+            if read[0] > _MAX_PROMPT_BYTES:
+                raise Refusal(413, "payload_too_large", "the input is too large")
+            name, body = _scrub_file_fences(filename), _scrub_file_fences(text)
+            block = f"--- FILE {file_id}: {name} BEGIN ---\n{body}\n--- FILE {file_id} END ---\n"
+            blocks.append(_scrub_caller_fences(_neutralize_structural_markers(block)))
+            texts.append(f"[file: {file_id}]")
+            continue
         if kind != "input_text" or not isinstance(part.get("text"), str):
             raise _invalid("a content part must be input_text with a text string")
         texts.append(part["text"])
     return "\n".join(texts)
 
 
-def _messages(given: object) -> list[dict[str, str]]:
+def _messages(given: object, files: FileReader | None, blocks: list[str]) -> list[dict[str, str]]:
+    """The input's messages: each one's role for the prompt, the role it was sent
+    with (``sent_role``) and its text (``content``)."""
     if isinstance(given, str):
-        return [{"role": "user", "content": given}]
+        return [{"role": "user", "sent_role": "user", "content": given}]
     if not isinstance(given, list) or not given:
         raise _invalid("input must be a non-empty string or a non-empty list of items")
     if len(given) > _MAX_MESSAGES:
         raise _invalid(f"input holds too many items (at most {_MAX_MESSAGES})")
     messages: list[dict[str, str]] = []
+    read = [0]
     for item in given:
         if not isinstance(item, dict):
             raise _invalid("each input item must be an object")
@@ -307,7 +374,9 @@ def _messages(given: object) -> list[dict[str, str]]:
             raise _invalid(
                 "an input item must be a message from user, assistant, developer or system"
             )
-        messages.append({"role": role, "content": _content_text(item.get("content"))})
+        sender = str(sender)  # one of _ROLES' keys: checked above
+        text = _content_text(item.get("content"), files, sender, read, blocks)
+        messages.append({"role": role, "sent_role": sender, "content": text})
     return messages
 
 
@@ -351,8 +420,19 @@ def _output_format(body: dict[str, Any]) -> None:
         raise _invalid("text.format.type must be text")
 
 
-def parse_request(body: object) -> ParsedRequest:
-    """*body* as a request this route serves, or the :class:`Refusal` it is answered with."""
+def _with_files(files: str, prompt: str) -> str:
+    """Keep uploaded text out of user segments, including a plain-string prompt."""
+    if not files:
+        return prompt
+    return SegmentedPrompt([(SOURCE_INJECTED, files + "\n"), *segments_of(prompt)])
+
+
+def parse_request(body: object, files: FileReader | None = None) -> ParsedRequest:
+    """*body* as a request this route serves, or the :class:`Refusal` it is answered with.
+
+    *files* reads the caller's own files for ``input_file`` parts; it may block, so a
+    caller that passes one runs this off the event loop.
+    """
     if not isinstance(body, dict):
         raise _invalid("the body must be a JSON object")
     model = body.get("model")
@@ -376,13 +456,17 @@ def parse_request(body: object) -> ParsedRequest:
     instructions = body.get("instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise _invalid("instructions must be a string")
-    messages = _messages(body.get("input"))
+    blocks: list[str] = []
+    messages = _messages(body.get("input"), files, blocks)
+    items = tuple((message["sent_role"], message["content"]) for message in messages)
     if instructions:
         # Context ahead of the conversation: it never replaces the agent's own prompt.
         messages.insert(0, {"role": "system", "content": instructions})
-    prompt = _flatten_messages(messages)
+    prompt = _flatten_messages([{"role": m["role"], "content": m["content"]} for m in messages])
     if not prompt:
         raise _invalid("input must hold a user message with text")
+    file_context = "".join(blocks)
+    prompt = _with_files(file_context, prompt)
     try:
         size = len(prompt.encode("utf-8"))
     except UnicodeEncodeError:
@@ -396,18 +480,12 @@ def parse_request(body: object) -> ParsedRequest:
         metadata=_metadata(body.get("metadata")),
         ignored=sorted(name for name in body if name not in _READ_FIELDS),
         stream=stream,
-        items=_sent_items(body["input"]),
+        items=items,
+        files=file_context,
         instructions=instructions or "",
         conversation=body.get("conversation"),
         previous_response_id=body.get("previous_response_id"),
     )
-
-
-def _sent_items(given: Any) -> tuple[tuple[str, str], ...]:
-    """The roles and texts of an input :func:`_messages` already accepted."""
-    if isinstance(given, str):
-        return (("user", given),)
-    return tuple((item["role"], _content_text(item.get("content"))) for item in given)
 
 
 def _input_items(parsed: ParsedRequest) -> list[dict[str, Any]]:
@@ -892,7 +970,9 @@ def _continued(
         for item in kept["response"]["output"]:
             messages.append({"role": "assistant", "content": item["content"][0]["text"]})
     messages.extend({"role": _ROLES[role], "content": text} for role, text in parsed.items)
-    prompt = _flatten_messages(_replies_after_the_next_question(messages))
+    prompt = _with_files(
+        parsed.files, _flatten_messages(_replies_after_the_next_question(messages))
+    )
     if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
         raise Refusal(
             413,
@@ -1152,12 +1232,46 @@ async def _unkeep(store: ResponseStore, response_id: str) -> None:
         )
 
 
+def _file_reader(request: web.Request) -> FileReader | None:
+    """Reads the caller's own uploads (``POST /v1/files``) for ``input_file`` parts.
+
+    The caller is the verified app credential's grant, or the machine owner. A file
+    another caller uploaded reads as one that does not exist: ``404 not_found``. So
+    does an expired or deleted one. A file whose bytes cannot be read right now, or
+    are not the UTF-8 text the upload checked, is ``503 instance_unavailable``. A
+    file that is not text (an image) is ``422``: no turn takes an image yet.
+    """
+    files = request.app.get(FILES_STORE_KEY)
+    if not isinstance(files, FileStore):
+        return None
+    credential = request.get(CREDENTIAL_KEY)
+    grant = None if credential is None else str(credential.grant_id)
+
+    def read(file_id: str) -> tuple[str, str]:
+        try:
+            found = files.content(file_id, grant)
+        except OSError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+        if found is None:
+            raise Refusal(404, "not_found", "no such file")
+        record, data = found
+        if not str(record["mime_type"]).startswith(("text/", "application/json")):
+            raise _not_served("a file that is not text in an input_file part")
+        try:
+            return str(record["filename"]), data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+
+    return read
+
+
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except ValueError:
         raise _invalid("the body must be JSON") from None
-    parsed = parse_request(body)
+    # Off the loop: an input_file part reads a file from disk.
+    parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
     credential = request.get(CREDENTIAL_KEY)
     grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
