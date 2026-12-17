@@ -5,8 +5,8 @@ author: buluoray
 created: 2026-12-17
 last-audited: 2026-12-17
 audited-at: bb11d2839a
-doc-pr: null
-implementation-prs: []
+doc-pr: 54895
+implementation-prs: [54918]
 tracking-issues: [54407]
 supersedes: [rfc-cron-host-sign-in-option.md]
 superseded-by: []
