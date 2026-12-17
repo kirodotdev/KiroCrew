@@ -1376,7 +1376,9 @@ rather than by convention. The orphan sweep is not part of any open: it runs onl
 `KnowledgeStore.reclaim_orphans()`, which the gateway kicks from a worker thread after
 the listener binds. The trade is that a library behind this schema is
 reported (SEL `schema_behind`, `{"error": "schema_behind"}` under `--json`) and
-not migrated; any migrating open (the gateway, `knowledge dedup --apply`) repairs it. The
+not migrated; any migrating open (the gateway, `knowledge dedup --apply`) repairs it. A
+file SQLite reports damaged is named with the steps to set it aside (SEL `damaged`;
+under `--json`, `{"error": "damaged", "detail": ...}`); the verb moves nothing. The
 MCP twin, `knowledge_list_sources`, opens the file the same way -- its own
 `KnowledgeStore.open_read_only` connection, `mode=ro`, closed after the call --
 rather than borrowing the cached store `local_knowledge_search` builds with the
