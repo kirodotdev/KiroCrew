@@ -155,6 +155,25 @@ def _waiting_drains(writer: Any, task_name: Optional[str] = None) -> _Drains:
     return count
 
 
+async def _backed_up(session: http_front._VirtualSession) -> None:
+    """Write lines serve does not read until the transport itself is over its mark.
+
+    One big write cannot do this: a proactor loop (Windows) takes a send whole when it
+    completes at once, so the buffer reads 0 and the next ``drain`` returns. The yield
+    after each write lets such a send settle, so what is over the mark then is stuck.
+    The bound is far past any socket's buffers, so a miss is a failure, not a hang.
+    """
+    writer = session.writer
+    transport = writer.transport  # type: ignore[union-attr]
+    high = transport.get_write_buffer_limits()[1]
+    for _ in range(4096):
+        writer.write(b'{"n":0}\n' * 8192)  # type: ignore[union-attr]
+        await asyncio.sleep(0)
+        if transport.get_write_buffer_size() > high:
+            return
+    raise AssertionError("the transport never passed its high-water mark")
+
+
 async def _an_hour_on() -> None:
     """Move the loop's clock an hour on and let every timer due sooner fire."""
     loop = asyncio.get_running_loop()
@@ -367,8 +386,7 @@ async def test_a_write_queued_behind_a_parked_drain_fails_as_a_closed_session(
     daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
     session = await _opened(daemon)
     drains = _waiting_drains(session.writer)
-    # Lines serve has not read, past any socket's buffers: the next drain parks.
-    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    await _backed_up(session)  # past any socket's buffers: the next drain parks
     first = asyncio.ensure_future(session._write(_note(1)))
     await async_wait_until(lambda: drains() > 0)
     second = asyncio.ensure_future(session._write({"jsonrpc": "2.0", "method": "n"}))
@@ -395,7 +413,7 @@ async def test_a_write_after_the_close_fails_at_once_behind_a_parked_drain(
     daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
     session = await _opened(daemon)
     drains = _waiting_drains(session.writer)
-    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    await _backed_up(session)  # past any socket's buffers: the next drain parks
     first = asyncio.ensure_future(session._write(_note(1)))
     await async_wait_until(lambda: drains() > 0)
     session.close()
