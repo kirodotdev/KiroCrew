@@ -29,6 +29,7 @@ import kiro_crew.dashboard.change_cards as change_cards
 import kiro_crew.dashboard.handlers.themes as theme_handlers
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard import change_cards_readers as readers
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
@@ -1235,7 +1236,9 @@ def _editor_theme_owns_the_slug(themes_root: Path, tmp_path: Path) -> Path:
 
 
 def _source_is_the_destination(themes_root: Path, tmp_path: Path) -> Path:
-    return _make_theme(themes_root).rename(themes_root / "lcars")
+    dest = themes_root / "lcars"
+    rename_with_retry(_make_theme(themes_root), dest)
+    return dest
 
 
 def _source_is_inside_the_destination(themes_root: Path, tmp_path: Path) -> Path:
@@ -1244,12 +1247,13 @@ def _source_is_inside_the_destination(themes_root: Path, tmp_path: Path) -> Path
 
 def _source_holds_the_themes_directory(themes_root: Path, tmp_path: Path) -> Path:
     for entry in _make_theme(tmp_path / "src").iterdir():
-        entry.rename(themes_root.parent / entry.name)
+        rename_with_retry(entry, themes_root.parent / entry.name)
     return themes_root.parent
 
 
 def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
-    installed = _make_theme(themes_root).rename(themes_root / "lcars")
+    installed = themes_root / "lcars"
+    rename_with_retry(_make_theme(themes_root), installed)
     (installed / "link.json").symlink_to(installed / "theme.json")
     return _make_theme(tmp_path / "src")
 
