@@ -162,3 +162,24 @@ def test_inputs_too_large_for_one_prompt_are_not_cut() -> None:
     big = {"ci": {"log": "x" * (page_summaries.MAX_INPUT_CHARS + 1)}}
     assert page_summaries._prompt(SUMMARY, big) is None
     assert page_summaries._prompt(SUMMARY, {"ci": {"state": "red"}}) is not None
+
+
+def test_the_model_text_is_redacted_before_it_is_shown(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import llm_helpers
+    from kiro_crew.config import loader
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    token = github_classic()
+    cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+
+    async def model(*_a, **_k):
+        return f"CI is green, token {token}"
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    text = asyncio.run(
+        page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "slot-1")
+    )
+    assert text.startswith("CI is green") and token not in text
