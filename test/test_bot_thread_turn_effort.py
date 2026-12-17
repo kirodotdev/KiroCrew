@@ -205,7 +205,8 @@ class TestTheLevelPutBack:
 async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_routing_before_the_prompt(
     monkeypatch,
 ) -> None:
-    """The fallback restore and routing can re-apply a stored level; the push comes after both."""
+    """The fallback restore and routing can re-apply a stored level; the push comes after
+    both and before the session's ``begin_turn``."""
     order: list[str] = []
 
     async def _restore(slot, client) -> None:
@@ -220,6 +221,13 @@ async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_routing
     def _setup(ctx) -> None:
         ctx.slot._active_fallback_model = "fallback-model"
         ctx.slot._fallback_candidate_idx = 0
+        answer = ctx.state.sessions.begin_turn.side_effect
+
+        def _begin_turn(*args, **kwargs):
+            order.append("begin_turn")
+            return answer(*args, **kwargs)
+
+        ctx.state.sessions.begin_turn.side_effect = _begin_turn
 
     monkeypatch.setattr(chat_runner, "_probe_fallback_restore_for_slot", _restore)
     # A person's turn in a slot on "Auto (decision model)" is routed.
@@ -234,7 +242,7 @@ async def test_a_real_turn_sets_the_level_after_the_fallback_restore_and_routing
 
     await run_turn(TurnScript(events=[_DONE], provider=_Provider, setup=_setup))
 
-    assert order == ["fallback_restore", "route", "turn_kind_effort", "stream"]
+    assert order == ["fallback_restore", "route", "turn_kind_effort", "begin_turn", "stream"]
 
 
 class TestOnlyABotThreadsPromptTurnsAreTouched:
@@ -696,3 +704,60 @@ def test_bot_background_is_an_effort_only_role() -> None:
     }
     assert coerce_role_efforts({"bot_background": "nope"}) == {}
     assert "bot_background" not in coerce_role_models({"bot_background": "some-model"})
+
+
+class TestASessionThatCannotTakeATurnsLevel:
+    """``apply_turn_effort`` refuses before it writes or arms anything."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level", [BACKGROUND_LEVEL, ""], ids=["push", "restore"])
+    async def test_kiro_cli_takes_no_level_on_a_config_option(self, tmp_path, level) -> None:
+        """kiro-cli takes effort over ``/effort``, so no turn's level is written there."""
+        from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+        from kiro_crew.providers.acp import AcpProvider
+
+        model = "claude-opus-5.5"
+        provider = AcpProvider(acp_backend=ACP_BACKEND_KIRO, work_dir=tmp_path, model=model)
+        client = provider._client
+        client._acp_config_options = [{**_opus_option(), "id": "effort"}]
+        client.set_config_option = AsyncMock()
+        client.send_command = AsyncMock()
+        provider._effort_per_model = {model: BOT_LEVEL}
+        # Stated so the test cannot pass for the wrong reason: only the channel refuses.
+        assert provider.supports_effort() and client.supports_config_option("effort")
+
+        assert await provider.apply_turn_effort(level) is False
+
+        client.set_config_option.assert_not_awaited()
+        client.send_command.assert_not_awaited()
+        assert provider._turn_effort_client is None
+        assert provider._effort_per_model == {model: BOT_LEVEL}
+
+    @pytest.mark.asyncio
+    async def test_a_level_the_model_does_not_offer_is_not_pushed(self, tmp_path) -> None:
+        from test_effort_not_offered_by_model import SONNET, _sonnet_option
+
+        provider = _pi_provider(tmp_path, SONNET, _sonnet_option())
+        assert not provider.accepts_effort_level("max")
+
+        assert await provider.apply_turn_effort("max") is False
+
+        provider._client.set_config_option.assert_not_awaited()
+        assert provider._turn_effort_client is None
+
+
+@pytest.mark.asyncio
+async def test_a_slash_command_a_person_sends_after_a_background_turn_runs_at_the_bots_level(
+    tmp_path, role_efforts
+) -> None:
+    """Off the Kiro CLI a command goes out as a prompt, at the level the session holds."""
+    role_efforts({"bot_background": BACKGROUND_LEVEL})
+    provider = _bot_provider(tmp_path)
+    slot = _member_slot()
+    await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=False))
+    assert _writes(provider) == [BACKGROUND_LEVEL]
+
+    await chat_runner.apply_turn_kind_effort(_turn(slot, provider, person=True, is_slash=True))
+
+    assert _writes(provider) == [BACKGROUND_LEVEL, BOT_LEVEL]
+    assert provider._turn_effort_client is None

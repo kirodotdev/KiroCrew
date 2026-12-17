@@ -44,14 +44,22 @@ def _background_effort() -> str:
 async def apply_turn_kind_effort(turn: _ChatTurn) -> None:
     """Put a Bot thread's session on the level this turn's kind runs at, before its prompt.
 
-    Only a turn that sends a prompt: a slash command, a turn the agent started and
-    an observed KAS turn send none. A ``/prompts get`` command sends its prompt
+    A turn the agent started and an observed KAS turn send no prompt and are left
+    alone. A slash command a person sent puts the session's own level back: off the
+    Kiro CLI it goes out as a prompt (``AcpProvider.stream_command``), so it runs at
+    the level the session holds. One no person sent is left alone, so the background
+    level is never pushed onto a command. A ``/prompts get`` command sends its prompt
     from the nested turn it opens, which carries the command's origin, so that
     turn is the one set here. Called after the fallback restore and model routing,
     which can re-apply a stored level, and before ``begin_turn``. Never fails the
     turn: a push that cannot run leaves the session on the level it holds.
     """
-    if turn.is_slash or turn._agent_started or turn._kas_observe or not is_member_thread(turn.slot):
+    if (
+        (turn.is_slash and not turn._directive_user_origin)
+        or turn._agent_started
+        or turn._kas_observe
+        or not is_member_thread(turn.slot)
+    ):
         return
     level = "" if turn._directive_user_origin else _background_effort()
     try:
