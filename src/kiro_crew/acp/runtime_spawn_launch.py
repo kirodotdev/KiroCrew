@@ -1659,6 +1659,14 @@ async def _with_mcp_sign_in_storage(runtime: AcpRuntime, base: dict[str, Any]) -
     runtime._mcp_prereg_sent = {}
     if not runtime._harness.opens_external_urls:
         return base
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # The front serves kirocrew-core as an http element; the engine reads a sign-in
+    # for it under an owner-prefixed key the grant store refuses. Remove this when the
+    # store accepts those keys.
+    if runtime_fabric_on():
+        logger.info("AcpRuntime handshake: Crew keeps no remote MCP sign-ins on this spawn")
+        return base
     if not await asyncio.to_thread(kas_secret_storage.persistence_enabled):
         return base
     runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer()
