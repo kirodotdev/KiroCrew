@@ -37,7 +37,7 @@ FRAMES = Path(__file__).resolve().parent / "fixtures" / "acp_frames"
     [
         (CLAUDE, "0.64.9", "0.65.0", "npm i -g @agentclientprotocol/claude-agent-acp"),
         (CLAUDE, "0.61.0", "0.65.0", "npm i -g @agentclientprotocol/claude-agent-acp"),
-        (GOOSE, "1.37.0", "1.38.0", "download_cli.sh | bash"),
+        (GOOSE, "1.37.0", "1.38.0", sdk_backends.ACP_BACKEND_LAUNCH[GOOSE].install_command),
     ],
 )
 def test_below_the_floor_names_installed_minimum_and_fix(backend, version, minimum, fix):
