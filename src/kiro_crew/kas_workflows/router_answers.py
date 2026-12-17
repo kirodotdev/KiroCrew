@@ -289,17 +289,20 @@ async def _switched_on(self: KasWorkflowRouter) -> bool:
     return bool(await asyncio.to_thread(self._workflows_on))
 
 
-async def _send_allow(self: KasWorkflowRouter, claim: AnswerClaim | None, option_id: str) -> bool:
-    """Approve *claim* with the allow *option_id* unless the switch is off now; True when written.
+async def _send_allow(
+    self: KasWorkflowRouter, claim: AnswerClaim | None, option_id: str
+) -> bool | None:
+    """Approve *claim* with the allow *option_id* unless the switch is off now.
 
-    Trust, Trust reads, YOLO and a step grant approve here, the mode sweep's
-    approvals included: the switch is read once, right before the write, so an
-    approval judged before the owner turned the switch off is not sent and the
+    True when written; False when not (its claim gone, or the write failed); None
+    when the switch is off, so nothing was written and the claim is still owed. Trust, Trust reads, YOLO and a step grant approve here, the
+    mode sweep's approvals included: the switch is read once, right before the write,
+    so an approval judged before the owner turned the switch off is not sent and the
     request keeps waiting, for a Stop to answer. A person's allow reads the switch
     in ``router._answer``, before its request leaves the waiting list.
     """
     if not await _switched_on(self):
-        return False
+        return None
     return await _send(self, claim, _selected(option_id))
 
 

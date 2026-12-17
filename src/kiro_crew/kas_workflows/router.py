@@ -834,22 +834,18 @@ class KasWorkflowRouter:
         # and no approval mode answers it. Nor does a call a held rule covers.
         hold = is_plan or resolved.unreadable
         grant_key = None if hold else _step_grant_key(gate_event, command)
-        if (
+        granted = (
             grant_key is not None
             and not gate_held
             and await self._apply_step_grant(
-                claim,
-                owner,
-                command,
-                options,
-                _redact(full_title),
-                grant_key,
-                gate_event,
+                claim, owner, command, options, _redact(full_title), grant_key, gate_event
             )
-        ):
+        )
+        if granted:
             return
         if (
-            not hold
+            granted is False  # None: the grant found the switch off, so it is held now
+            and not hold
             and not gate_held
             and await self._auto_approve(
                 claim, owner, command, options, _redact(full_title), judged, gate_event
@@ -971,7 +967,7 @@ class KasWorkflowRouter:
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step auto-approval not logged; asking", exc_info=True)
             return False
-        return await _r_answers._send_allow(self, claim, option_id)
+        return bool(await _r_answers._send_allow(self, claim, option_id))
 
     async def _apply_step_grant(
         self,
@@ -982,14 +978,15 @@ class KasWorkflowRouter:
         title: str,
         grant_key: str,
         event: Any = None,
-    ) -> bool:
+    ) -> bool | None:
         """Answer a request the person already "always allowed" in this step (gap 21).
 
         The grant is Crew's, not KAS's: it covers exactly this step session and
         this command (or tool). The request has passed every admission check;
         each command it names (the request's and its identity event's) also
         passes the name-grant check, and every use is written to the security
-        event log. Any doubt asks the person again.
+        event log. Any doubt asks the person again. True when sent, False when
+        not granted here, None when the switch was off at the send: it is held.
         """
         if grant_key not in self._step_grants.get(claim.session_id, set()):
             return False

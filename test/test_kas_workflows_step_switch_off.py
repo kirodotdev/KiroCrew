@@ -30,20 +30,23 @@ _OPTIONS = [
     {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
     {"optionId": "no", "kind": "reject_once", "name": "Reject"},
 ]
+_WITH_ALWAYS = [*_OPTIONS, {"optionId": "always", "kind": "allow_always", "name": "Always"}]
 _NOTHING_OFF = soft_confirm.OffState(all_off=False, off_ids=frozenset(), on_ids=frozenset())
 
 
-async def _no_name_refusal(_command: str) -> None:
-    return None
-
-
 class _Chat:
-    """Chat-1's mode, the switch, and when the input screen turns the switch off."""
+    """Chat-1's mode, the switch, and which check turns the switch off while it runs."""
 
     def __init__(self, mode: str) -> None:
         self.mode = mode
         self.on = True
         self.off_in_screen = False
+        self.off_in_name_check = False
+
+    async def name_check(self, _command: str) -> None:
+        if self.off_in_name_check:
+            self.on = False
+        return None
 
     def read_mode(self, _from_channel: bool) -> tuple[str, str]:
         return {"normal": ("normal", ""), "trust": ("trust", "trust")}.get(
@@ -56,11 +59,11 @@ class _Chat:
         return None
 
 
-async def _waiting_step(chat: _Chat, command: str):
-    """Run w0's step in chat-1 asks to run *command*, and its request waits for a person."""
+def _step_router(chat: _Chat, audits: list[dict[str, Any]]):
+    """Run w0 of chat-1 with step a working in session s0; every security-log row in *audits*."""
     router = make_router(
-        audit=lambda **_kw: None,
-        name_grant=_no_name_refusal,
+        audit=lambda **kw: audits.append(kw),
+        name_grant=chat.name_check,
         input_screen=chat.screen,
         workflows_on=lambda: chat.on,
     )
@@ -82,17 +85,28 @@ async def _waiting_step(chat: _Chat, command: str):
         wire.NOTIFY_NODE_START,
         {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
     )
+    return router, rt, sink
+
+
+async def _asks(router, rt: FakeRuntime, sink, rid: int, command: str, options=_OPTIONS) -> None:
+    """Step a asks to run *command*; returns once it is answered or waits for a person."""
     params = {
         "sessionId": "s0",
         "toolCall": {
-            "toolCallId": "tc-1",
+            "toolCallId": f"tc-{rid}",
             "title": f"Run {command}",
             "rawInput": {"command": command},
         },
-        "options": list(_OPTIONS),
+        "options": list(options),
     }
-    sink.on_step_request(1, "s0", _PERM, params)
+    sink.on_step_request(rid, "s0", _PERM, params)
     await async_wait_until(lambda: router.approvals() or rt.responses)
+
+
+async def _waiting_step(chat: _Chat, command: str):
+    """Run w0's step in chat-1 asks to run *command*, and its request waits for a person."""
+    router, rt, sink = _step_router(chat, [])
+    await _asks(router, rt, sink, 1, command)
     assert rt.responses == [] and len(router.approvals()) == 1
     return router, rt
 
@@ -181,3 +195,61 @@ async def test_with_workflows_left_on_the_waiting_step_is_approved(answer, start
 
     # Then: Kiro Agent gets the allow, and nothing waits any more
     assert _sent(rt) == ["yes"] and router.approvals() == []
+
+
+async def _granted_step(chat: _Chat, audits: list[dict[str, Any]]):
+    """Step a's person picked Always for its write, which Kiro Agent was sent as an allow once."""
+    router, rt, sink = _step_router(chat, audits)
+    await _asks(router, rt, sink, 1, _WRITE, _WITH_ALWAYS)
+    await router.answer(router.approvals()[0]["key"], "always")
+    assert _sent(rt) == ["yes"]
+    rt.responses.clear()
+    return router, rt, sink
+
+
+def _auto_approved(audits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in audits if row.get("outcome") == "auto_approved"]
+
+
+async def test_a_step_grant_sends_nothing_once_workflows_go_off_before_its_send():
+    # Given: a Normal chat whose step holds the person's Always for its write
+    chat = _Chat("normal")
+    router, rt, sink = await _granted_step(chat, [])
+
+    # When: the step asks for the same write, and workflows are turned off during the
+    # name-grant check, after the admission's own switch read
+    chat.off_in_name_check = True
+    await _asks(router, rt, sink, 2, _WRITE, _WITH_ALWAYS)
+
+    # Then: no approval reaches Kiro Agent, and the request waits for a person
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+
+
+async def test_a_new_request_under_trust_is_held_once_workflows_go_off_before_its_send():
+    # Given: a Trust chat whose step has not asked yet
+    chat = _Chat("trust")
+    router, rt, sink = _step_router(chat, [])
+
+    # When: the step asks for a write, and workflows are turned off during the
+    # name-grant check, after the admission's own switch read
+    chat.off_in_name_check = True
+    await _asks(router, rt, sink, 1, _WRITE)
+
+    # Then: no approval reaches Kiro Agent, and the request waits for a person
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+
+
+async def test_a_step_grant_that_finds_workflows_off_writes_one_approval_row():
+    # Given: a Trust chat whose step holds the person's Always for its write
+    chat, audits = _Chat("normal"), []
+    router, rt, sink = await _granted_step(chat, audits)
+    chat.mode = "trust"
+
+    # When: the step asks for the same write, and workflows are turned off during the
+    # grant's name-grant check
+    chat.off_in_name_check = True
+    await _asks(router, rt, sink, 2, _WRITE, _WITH_ALWAYS)
+
+    # Then: the request is held at once: one approval row, the grant's, and nothing sent
+    assert [row["metadata"]["reason"] for row in _auto_approved(audits)] == ["step_always"]
+    assert _sent(rt) == [] and len(router.approvals()) == 1

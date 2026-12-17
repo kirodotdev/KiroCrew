@@ -38,9 +38,10 @@ and the install runs before the workflow routes open
 `KIROCREW_READY` without waiting for it. With the switch off, what runs is the runtime sink,
 which folds run notifications into the mirror instead of fanning them out to every
 session on the process, and the reader loop's fail-closed answer to a step request
-nobody claimed. A step request the router claims is refused and none is held
+nobody claimed. A step request the router claims is refused
 (`router_gate._run_refusal`), so no step's call is approved, under Trust or
-otherwise; a request held before the switch went off stays held until Stop.
+otherwise; a request held before the switch went off stays held until Stop, and so
+does a new one whose last switch read, right before its approval is sent, finds it off.
 The switch is read again once the tool gate returns, before a grant, an approval
 mode or a hold, so a request whose PreToolUse hooks were running when it went off
 is refused too. Every approval of a step's request reads the switch once more right

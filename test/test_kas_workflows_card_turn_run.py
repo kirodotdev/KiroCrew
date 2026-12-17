@@ -330,6 +330,19 @@ async def test_a_call_whose_id_is_over_the_id_cap_is_read_as_a_call_with_no_id(c
     assert (_cancels(rt), _sent(rt)) == ([wire.METHOD_CANCEL], ["no"])
 
 
+async def test_a_call_whose_id_is_exactly_the_id_cap_is_kept():
+    # Given: chat-1 on acp-parent, with a person's turn running on it
+    router = _router([])
+    sink = router.sink_for(FakeRuntime())
+    call_id = "t" * asks.MAX_ID_CHARS
+
+    # When: the first frame of its run_workflow call names an id of exactly the cap
+    _run_workflow_begun(sink, call_id=call_id)
+
+    # Then: the call's record is kept under its whole id
+    assert list(router._person_calls) == [("acp-parent", call_id)]
+
+
 async def test_the_record_of_persons_calls_keeps_the_newest_and_leaves_with_its_session():
     # Given: chat-1 on session acp-parent of a Kiro Agent process
     router = _router([])

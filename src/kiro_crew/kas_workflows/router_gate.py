@@ -556,7 +556,8 @@ CARD_RUN_REFUSAL = "card turn: a turn started by a Dashboard card cannot start a
 SWITCHED_OFF_REFUSAL = "Kiro Workflows is turned off"
 #: What a person's allow of a held step shows when the switch is off: nothing was sent.
 SWITCHED_OFF_ANSWER = (
-    "Kiro Workflows is turned off, so this step was not allowed. It waits until you stop its run."
+    "Kiro Workflows is turned off, so this step was not allowed. It waits until you stop "
+    "its run or turn Kiro Workflows back on."
 )
 
 
@@ -572,9 +573,11 @@ async def _run_refusal(self: KasWorkflowRouter, workflow_id: str) -> str | None:
 
     A run a Dashboard card's turn started (:func:`_stop_card_run`), and any run while
     the switch is off, read off the loop: with it off nothing of Kiro Agent's
-    workflows goes on but the reads and Stop of a held run, so no step's request is
-    answered or held. A request held before the switch went off stays held: for a
-    held step, :data:`SWITCHED_OFF_REFUSAL` is not a refusal, and a person's allow
+    workflows goes on but the reads and Stop of a held run, so a new request that
+    reads it off here is refused and none is answered. A new request whose last
+    switch read, right before its approval is sent (``router_answers._send_allow``),
+    finds it off is held. A request held before the switch went off stays held: for
+    a held step, :data:`SWITCHED_OFF_REFUSAL` is not a refusal, and a person's allow
     or the mode sweep that reads it leaves the step waiting for a Stop.
     """
     if workflow_id in self._card_runs:
