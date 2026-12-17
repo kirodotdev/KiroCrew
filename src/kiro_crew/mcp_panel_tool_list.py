@@ -317,6 +317,21 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "the page."
                         ),
                     },
+                    "summaries": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {"type": "object"},
+                        "description": (
+                            "Optional summary fields over your refresh data. Leave it "
+                            "out to keep the stored ones; pass [] to remove them. Each "
+                            'is `{"name", "from", "prompt"}`: `from` lists refresh '
+                            "types, `prompt` (up to 400 characters) says what to say "
+                            "about their latest data. Crew writes the answer as "
+                            "`custom.latest.<name>` (`data.text`, with its `at` to show "
+                            "as of when) and runs a small model only when that data "
+                            "changed."
+                        ),
+                    },
                     "widgets": {
                         "type": "array",
                         "maxItems": 4,
