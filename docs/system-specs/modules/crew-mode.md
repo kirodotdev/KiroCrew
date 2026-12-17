@@ -5018,10 +5018,19 @@ which folds a finished turn's reasoning rows away while it is off. With it
 off, the default, the thinking line is "Thinking…" and the count, with no
 reasoning text, although the main chat's live reasoning row keeps its
 one-line tail either way. The text is masked as the status line masks a tool's
-purpose (`sanitizeLlmOutput`, before the cut), on top of the gateway's own
-redaction: each reasoning frame goes through the same stream redactor as the
-reply's text (`_thinkred` beside `_wsred`), and a reader who is not the owner
-gets both redacted again in full (`redaction_audience._STREAMED_FRAMES`). A
+purpose (`sanitizeLlmOutput`, before the cut), whatever the owner's
+credential-redaction setting is. That setting is off by default
+(`DEFAULT_REDACTION_ENABLED` in `security/redaction_switch.py`) and decides
+what redacts the reasoning on its way to the tab. With it on, the turn's own
+stream redactor (`_thinkred` beside `_wsred` in
+`dashboard/chat_turn/turn_entry.py`) redacts every reasoning frame for every
+reader. With it off, that redactor stands down inside the chat turn's output
+seam (`output_seam(CHAT)` in `dashboard/chat_runner.py`), so the owner's tab
+gets the reasoning as written. A reader who is not the owner gets each
+`chat_thinking` slice through the per-socket streaming redactor in
+`dashboard/redaction_audience.py` (`for_socket`, `_streamed_frame`), which
+runs only while the setting is off. Once the setting is on, a stream that
+began while it was off stays on that redactor until the slot's `chat_done`. A
 URL stays as written and is never a link. After a tool step the caption keeps
 that step on its first row, marked done with a check, and opens a second row
 under it for the thinking line, so the reader sees what the Bot last said it

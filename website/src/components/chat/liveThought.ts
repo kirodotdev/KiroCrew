@@ -9,10 +9,19 @@
  * the caption could only say "Thinking…" for the whole burst, which on a Bot
  * is the longest phase of a turn.
  *
- * The text arrives redacted: the gateway runs every reasoning frame through the
- * same stream redactor as the reply's own text (`_thinkred` beside `_wsred` in
- * `chat_turn/turn_entry.py`), and a reader who is not the owner gets both
- * redacted again in full (`redaction_audience._STREAMED_FRAMES`).
+ * What redacts the reasoning on its way to the tab depends on the owner's
+ * credential-redaction setting, which is off by default
+ * (`DEFAULT_REDACTION_ENABLED` in `security/redaction_switch.py`). With the
+ * setting on, the turn's own stream redactor (`_thinkred` beside `_wsred` in
+ * `dashboard/chat_turn/turn_entry.py`) redacts every reasoning frame for every
+ * reader. With it off, that redactor stands down inside the chat turn's output
+ * seam (`output_seam(CHAT)` in `dashboard/chat_runner.py`), so the owner's tab
+ * gets the reasoning as written. A reader who is not the owner gets each
+ * `chat_thinking` slice through the per-socket streaming redactor in
+ * `dashboard/redaction_audience.py` (`for_socket`, `_streamed_frame`), which
+ * runs only while the setting is off. Once the setting is on, a stream that
+ * began while it was off stays on that redactor until the slot's `chat_done`.
+ * Whatever the setting, `thoughtLine` masks credential values before the cut.
  */
 import type { ChatMessage } from '../../types'
 import { isTurnEnd, opensRunTurn } from '../../pages/chat/groupDisplayItems'
@@ -55,7 +64,7 @@ function paragraphBefore(text: string, end: number): { start: number; body: stri
  *  values masked, whitespace collapsed and clamped. '' for an empty trace.
  *
  *  The mask is the one the status line gives a tool's purpose
- *  (`sanitizeLlmOutput`), on top of the gateway's redaction. It runs before the
+ *  (`sanitizeLlmOutput`), whatever the redaction setting is. It runs before the
  *  clamp, so a cut can never leave part of a credential the mask no longer
  *  recognises. A URL stays as written, as plain text: nothing here is a link. */
 export function thoughtLine(text: string): string {
