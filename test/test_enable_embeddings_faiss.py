@@ -125,7 +125,11 @@ class TestFaissInstallSuccess:
 
             mock_exec.assert_called_once()
             args = mock_exec.call_args[0]
-            assert "faiss-cpu" in args
+            # Only wheels pinned by sha256 in the faiss-cpu hash lock are installed.
+            from kiro_crew.extras import accelerator_pip_args
+
+            assert set(accelerator_pip_args("faiss-cpu")) <= set(args)
+            assert "--require-hashes" in args
             assert "--only-binary=:all:" in args
             # Model already present — no download attempted.
             mgr.ensure_model.assert_not_awaited()
@@ -151,7 +155,7 @@ class TestFaissInstallFailure:
             # Contract of the install seam: a faiss-cpu install on a host with
             # no compatible wheel exits 1 with pip's resolver error on stderr.
             spawned.append(argv)
-            assert "faiss-cpu" in argv
+            assert any(str(a).endswith("faiss-cpu.txt") for a in argv)
             return _mock_proc(
                 1,
                 b"ERROR: Could not find a version that satisfies the requirement faiss-cpu\n"

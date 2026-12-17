@@ -7310,7 +7310,13 @@ with `local` (the default), and through the `memory.index` live-config applier w
 any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs in the
 background, never in a config apply or a recall: the same sandboxed, wheels-only,
 minimal-environment `pip install` as Enable's `faiss-cpu`, with a 300-second bound,
-and never into the desktop app's bundled interpreter. One attempt per switch-on and
+and never into the desktop app's bundled interpreter. Both installs read a hash lock
+shipped in the package (`accelerator_locks/memory-index.txt` with usearch 2.26.6 and
+its native dependency numkong 7.8.6, `accelerator_locks/faiss-cpu.txt` with
+faiss-cpu 1.16.0) through `extras.accelerator_pip_args`: `--require-hashes` installs
+only a wheel whose sha256 the lock lists and refuses any other, and `--no-deps` keeps
+the install to the locked distributions, whose dependencies (numpy, tqdm, packaging)
+are core requirements. One attempt per switch-on and
 per gateway start. A failure (no network, a proxy set only in the environment, a
 read-only or managed interpreter, the desktop bundle, no wheel for the platform) is
 one WARNING in the gateway log with the reason and no notification, because the
