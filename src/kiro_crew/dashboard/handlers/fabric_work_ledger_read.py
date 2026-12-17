@@ -67,16 +67,18 @@ def summary_page(
         for item in shown
         if not item.is_terminal and not item.worker_instance_id
     }
+    starting = work_dispatch_batch.queued_item_ids(key)
+    unbound = {i.item_id for i in items if not i.is_terminal and not i.worker_session_key}
     return work_board_summary.build(
         rows,
         event_tails,
         active=active,
-        starting=work_dispatch_batch.queued_item_ids(key),
+        starting=starting,
         limit=int(options.get("limit", work_board_summary.DEFAULT_PAGE)),
         after=options.get("after"),
         created_total=record.created_total,
         board_total=len(items),  # a filter hides items; it does not lose them
-    )
+    ) | work_dispatch_batch.unfinished(key, unbound - starting)
 
 
 def read_options(
