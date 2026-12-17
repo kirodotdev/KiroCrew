@@ -133,7 +133,11 @@ def due(
         }
         if not inputs:
             continue
-        digest = inputs_hash(inputs)
+        # The prompt and the sources are part of what was summarized: a new prompt
+        # over the same data is a new summary.
+        digest = inputs_hash(
+            {"inputs": inputs, "prompt": summary.get("prompt"), "from": summary.get("from")}
+        )
         last = seen.get(summary["name"]) if isinstance(seen, dict) else None
         last = last if isinstance(last, dict) else {}
         if last.get("hash") == digest:
@@ -219,8 +223,8 @@ async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any]
 
 def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
     """Append the summary to the Bot's crew log as ``custom.latest.<name>``. Blocking."""
-    from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew import agent_panel
+    from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.dashboard.handlers.member_dashboard import _newest_unit
 
     if not crew_log_emit.enabled():

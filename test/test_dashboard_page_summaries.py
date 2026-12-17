@@ -120,3 +120,15 @@ def test_flapping_inputs_cost_one_run_per_window(wired) -> None:
 def test_no_data_yet_runs_nothing(wired) -> None:
     wired["latest"] = {}
     assert _tick() == 0 and wired["calls"] == []
+
+
+def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) -> None:
+    _tick()
+    wired["clock"].advance(3600)
+    monkeypatch.setattr(
+        page_summaries,
+        "applied_summaries",
+        lambda _slug: [{**SUMMARY, "prompt": "Say it shorter."}],
+    )
+    assert _tick() == 1
+    assert len(wired["calls"]) == 2
