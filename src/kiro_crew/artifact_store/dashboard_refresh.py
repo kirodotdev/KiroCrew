@@ -43,8 +43,10 @@ def _defines_refresh(source: str) -> bool:
     """Whether *source* parses and defines a top-level ``def refresh(ctx)``."""
     try:
         # Compiled, not only parsed: a module-level ``return`` parses but does not
-        # compile, and the cron runner compiles the file. Nothing is executed here.
-        compile(source, "<refresh>", "exec")
+        # compile, and the cron runner compiles the file. Its UTF-8 BYTES, as the
+        # runner reads them, so an encoding declaration counts here too. Nothing is
+        # executed here.
+        compile(source.encode("utf-8"), "<refresh>", "exec")
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return False
@@ -52,8 +54,22 @@ def _defines_refresh(source: str) -> bool:
         isinstance(node, ast.FunctionDef)
         and node.name == REFRESH_FUNC
         and _takes_ctx_alone(node.args)
+        # A generator's body runs only when iterated, and the runner calls it once.
+        and not _yields(node)
         for node in tree.body
     )
+
+
+def _yields(func: ast.FunctionDef) -> bool:
+    """Whether *func* is a generator: a ``yield`` in its own body, not a nested one."""
+    stack: list[ast.AST] = list(func.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return True
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+    return False
 
 
 def _takes_ctx_alone(args: ast.arguments) -> bool:

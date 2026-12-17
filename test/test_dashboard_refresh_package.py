@@ -56,6 +56,18 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
         ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),
         ({"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n  (\n"}, "def refresh"),
         (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n    yield 1\n"},
+            "def refresh",
+        ),
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "# -*- coding: ascii -*-\ndef refresh(ctx):\n    x = 'é'\n",
+            },
+            "def refresh",
+        ),
+        (
             {"type": "ci", "every_min": 10, "script": "def refresh(ctx, *, project):\n    pass\n"},
             "def refresh",
         ),
@@ -104,3 +116,8 @@ def test_a_rollback_brings_the_older_script_back():
     live = pkg.dump_package(_canon([{"type": "ci", "every_min": 30, "script": SCRIPT + "# v2\n"}]))
     restored = pkg.parse_package(pkg.revert_package(live, old))
     assert restored["refresh"] == [{"type": "ci", "every_min": 10, "script": SCRIPT}]
+
+
+def test_a_yield_inside_a_nested_function_is_not_a_generator_refresh() -> None:
+    nested = "def refresh(ctx):\n    def pages():\n        yield 1\n    list(pages())\n"
+    assert _canon([{"type": "ci", "every_min": 10, "script": nested}])
