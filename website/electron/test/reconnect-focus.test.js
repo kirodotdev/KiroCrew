@@ -230,7 +230,7 @@ describe("gateway supervisor wiring (source pins)", () => {
     const body = fnBody("showLoadingThenConnect");
     assert.match(
       body,
-      /async function showLoadingThenConnect\([\s\S]*?\{ reconnect = false, initialPath = "" \} = \{\},[\s\S]*?\)/,
+      /async function showLoadingThenConnect\([\s\S]*?\{ reconnect = false, initialPath = "", beforeNavigate \} = \{\},[\s\S]*?\)/,
     );
     assert.match(body, /revealWindowForConnect\(window, \{ reconnect \}\)/);
   });
@@ -544,7 +544,11 @@ describe("gateway supervisor wiring (source pins)", () => {
 
   // The cold-boot path must NOT be flagged — initial launch keeps its raise.
   it("cold launch still raises (boot call carries no reconnect flag)", () => {
-    assert.match(MAIN_JS, /await gateway\.connect\(mainWindow\);/);
+    assert.match(
+      MAIN_JS,
+      /await gateway\.connect\(mainWindow, BACKEND_URL, \{\n    beforeNavigate: async \(\) => \{\n      const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n    \},\n  \}\);/,
+      "the boot call's only option is the upgrade cache hook",
+    );
     assert.match(
       SUPERVISOR_JS,
       /connect: showLoadingThenConnect/,
