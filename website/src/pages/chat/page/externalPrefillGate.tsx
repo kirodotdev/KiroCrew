@@ -67,9 +67,15 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
   const open = marked && held !== null && held.slot === activeSlot
   const armed = useSubmitArmed(open)
   const heldRef = useRef(held); heldRef.current = held
+  const activeSlotRef = useRef(activeSlot); activeSlotRef.current = activeSlot
 
   useEffect(() => {
-    return addExternalPrefillReviewer((slot, run, text) => setHeld({ slot, run, text }))
+    return addExternalPrefillReviewer((slot, run, text) => {
+      // A send for a slot this page is not showing belongs to another page's dialog.
+      if (slot !== activeSlotRef.current) return false
+      setHeld({ slot, run, text })
+      return true
+    })
   }, [])
 
   const close = useCallback(() => setHeld(null), [])

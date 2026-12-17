@@ -82,13 +82,15 @@ export function useExternalPrefill(slotKey: string | null): boolean {
  * to the review dialog instead of going out, and runs only once the person
  * presses Submit. Returns true when the send may go ahead.
  */
-type Reviewer = (slotKey: string, run: () => unknown, text: string) => void
-// Every mounted dialog, newest last. Two chat pages can be mounted for a moment
-// (an app page's embedded chat and the routed one), so each removes only its own.
+/** A mounted review dialog. Returns true when it took the held send (the slot is the one it shows). */
+type Reviewer = (slotKey: string, run: () => unknown, text: string) => boolean
+// Every mounted dialog, newest last. Two chat pages can be mounted at once (an app
+// page's embedded chat and the routed one), so each takes only a send for the slot
+// it shows and each removes only its own.
 const reviewers: Reviewer[] = []
 let confirmedSlot: string | null = null
 
-/** Registers a mounted review dialog; the newest one asks. Returns its removal. */
+/** Registers a mounted review dialog; the newest one showing the slot asks. Returns its removal. */
 export function addExternalPrefillReviewer(next: Reviewer): () => void {
   reviewers.push(next)
   return () => {
@@ -100,8 +102,8 @@ export function addExternalPrefillReviewer(next: Reviewer): () => void {
 export function passExternalPrefillReview(slots: readonly (string | null)[], run: () => unknown, text = ''): boolean {
   const slot = slots.find(s => s !== null && marked.has(s)) ?? null
   if (slot === null || confirmedSlot === slot) return true
-  // With no dialog mounted to ask, the send is refused rather than sent unreviewed.
-  reviewers[reviewers.length - 1]?.(slot, run, text)
+  // With no mounted dialog showing this slot, the send is refused rather than sent unreviewed.
+  for (let at = reviewers.length - 1; at >= 0; at--) if (reviewers[at](slot, run, text)) break
   return false
 }
 
