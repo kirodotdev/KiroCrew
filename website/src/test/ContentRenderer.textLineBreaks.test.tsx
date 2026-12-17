@@ -7,7 +7,7 @@ import { resolveSourcePos } from '../components/markdownPanelSourcePos'
 // soft break, so a three-line note used to read as one paragraph.
 const NOTE = 'Team sync on Thursday\nBring the projector\nStart at nine sharp'
 
-function preview(filePath: string, content = NOTE) {
+function preview(filePath: string, content = NOTE, placeholder = false) {
   return render(
     <ContentRenderer
       isRichType={false}
@@ -23,6 +23,7 @@ function preview(filePath: string, content = NOTE) {
       previewRef={{ current: null }}
       displayContent={content}
       isMarkdown
+      placeholder={placeholder}
     />,
   )
 }
@@ -59,6 +60,12 @@ describe('ContentRenderer plain text preview', () => {
     range.setStart(lines[2].firstChild!, 0)
     range.setEnd(lines[2].firstChild!, 6)
     expect(resolveSourcePos(range, box, text)).toEqual({ line: 3, column: 1 })
+  })
+
+  it('draws the missing-file placeholder of a .txt as markdown', () => {
+    const { container, queryByTestId } = preview('/workspace/project/gone.txt', '_File not found on disk._', true)
+    expect(queryByTestId('plain-text-preview')).toBeNull()
+    expect(container.querySelector('em')?.textContent).toBe('File not found on disk.')
   })
 
   it('still renders a markdown file as markdown', () => {

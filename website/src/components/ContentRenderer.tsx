@@ -70,7 +70,7 @@ export function langFor(ext: string): string {
  * the Pierre editor work entirely from `content` and don't need a path.
  */
 export const ContentRenderer = memo(function ContentRenderer({
-  isRichType: richTypeProp, richSource = false, truncated = false, fileType, filePath, content, editing,
+  isRichType: richTypeProp, richSource = false, truncated = false, placeholder = false, fileType, filePath, content, editing,
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
@@ -84,6 +84,9 @@ export const ContentRenderer = memo(function ContentRenderer({
    *  excalidraw file is then shown as its source: half a document does not
    *  parse, and its viewer would call a valid file broken. */
   truncated?: boolean
+  /** `content` is the host's "file not found" sentence, written as markdown,
+   *  not the file: it is drawn as markdown even for a `.txt` path. */
+  placeholder?: boolean
   fileType: string
   /** Required for `image` / `pdf` (URL construction). Optional otherwise. */
   filePath?: string
@@ -220,7 +223,7 @@ export const ContentRenderer = memo(function ContentRenderer({
       )}
       {!isRichType && !editing && isMarkdown && (
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
-          {isPlainText(filePath) ? (
+          {!placeholder && isPlainText(filePath) ? (
             // `unicode-bidi: plaintext`: each line picks its own direction, so a
             // right-to-left line keeps its punctuation at its end.
             <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">
