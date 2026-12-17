@@ -24,7 +24,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write, on_event_loop
+from kiro_crew.atomic_write import atomic_write, on_event_loop, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
 
 logger = logging.getLogger(__name__)
@@ -46,16 +46,24 @@ def store_path() -> Path:
     return data_home() / STORE_FILENAME
 
 
-def _load(path: Path | None = None) -> dict[str, list[str]]:
-    """``{server: [tool, ...]}``; ``{}`` for a missing, oversized or malformed store."""
+def _load(path: Path | None = None, *, strict: bool = False) -> dict[str, list[str]]:
+    """``{server: [tool, ...]}``; ``{}`` for a missing, oversized or malformed store.
+
+    *strict* is for :func:`record_tool_names`, which rewrites the whole file from
+    this read: a store that is there but cannot be read (on Windows, another program
+    holding it open without read sharing past the retry) raises ``OSError`` instead
+    of reading as ``{}``, which would drop every other server's list.
+    """
     path = path if path is not None else store_path()
     try:
         if path.stat().st_size > _STORE_MAX_BYTES:
             return {}
-        raw: Any = json.loads(path.read_text(encoding="utf-8"))
+        raw: Any = json.loads(read_bytes_with_retry(path).decode("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as exc:
+        if strict and isinstance(exc, OSError):
+            raise
         logger.debug("unreadable %s; treating it as empty", path, exc_info=True)
         return {}
     servers = raw.get("servers") if isinstance(raw, dict) else None
@@ -99,7 +107,7 @@ def record_tool_names_soon(server: str, tools: list[str]) -> None:
 
 
 def record_tool_names(server: str, tools: list[str], path: Path | None = None) -> None:
-    """Keep *tools* as *server*'s listed tools. Best effort: a failed write is logged.
+    """Keep *tools* as *server*'s listed tools. Best effort: a failed read or write is logged.
 
     An unchanged list is not rewritten, since probes repeat. The newest server goes
     last, and past :data:`_MAX_SERVERS` the oldest entry is dropped, as are more of
@@ -111,7 +119,11 @@ def record_tool_names(server: str, tools: list[str], path: Path | None = None) -
     names = names[:_MAX_TOOLS]
     target = path if path is not None else store_path()
     with _LOCK:
-        servers = _load(target)
+        try:
+            servers = _load(target, strict=True)
+        except OSError:
+            logger.warning("could not record MCP tool names for %s", server, exc_info=True)
+            return
         if servers.get(server) == names:
             return
         servers.pop(server, None)
