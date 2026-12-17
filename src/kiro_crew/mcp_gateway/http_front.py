@@ -92,6 +92,8 @@ LOOPBACK = "127.0.0.1"
 _MAX_BODY_BYTES = 64 * 1024 * 1024
 #: How many server-initiated messages wait for a GET stream; the oldest go first.
 _MAX_QUEUED_EVENTS = 256
+#: The name of the task that drains a closed session's socket (:func:`_read_to_eof`).
+_DRAIN_TASK = "mcp-http-drain"
 #: How long a closed session waits for the daemon's serve task to end on its own.
 _SERVE_END_SECS = 5.0
 #: How long a registered virtual connection may take to get its backend.
@@ -948,7 +950,9 @@ class _VirtualSession:
                 pump = next((t for t in self.tasks if t is not self.serve_task), None)
                 loop.call_soon(self._end_writer, writer, pump is not None)
                 if pump is not None and self.reader is not None:
-                    draining = loop.create_task(_read_to_eof(self.reader, writer, pump))
+                    draining = loop.create_task(
+                        _read_to_eof(self.reader, writer, pump), name=_DRAIN_TASK
+                    )
             except RuntimeError:
                 self._end_writer(writer)
         for task in self.tasks:
@@ -998,7 +1002,8 @@ async def _read_to_eof(
         with contextlib.suppress(Exception):  # the bound, or the socket gone
             await asyncio.wait_for(drop(), _SERVE_END_SECS)
     finally:
-        writer.close()
+        with contextlib.suppress(RuntimeError):  # the loop is going away: nothing left to flush
+            writer.close()
 
 
 def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
@@ -1575,6 +1580,11 @@ async def stop() -> None:
         )
     # The refusals counted in the windows still open: the sweep that writes them is gone.
     facade.flush_front_refusals(force=True)
+    # A closed session's drain ends with the listener, not after the loop.
+    drains = [t for t in asyncio.all_tasks() if t.get_name() == _DRAIN_TASK]
+    for drain in drains:
+        drain.cancel()
+    await asyncio.gather(*drains, return_exceptions=True)
     runner = _STATE.get("runner")
     _STATE.update(port=0, runner=None, serve=None, backend_up=None, retreated=None)
     if runner is not None:
