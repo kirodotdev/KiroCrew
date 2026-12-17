@@ -4031,7 +4031,8 @@ branch is rebased past it the merge-base with it is that stale tip and the diff
 charges every base commit since to the PR. `base.sha` stays the fallback for a
 checkout that is not a merge commit of the PR head, and the base-owned scripts
 PR Hygiene runs (`proof_line_check.py`, `adopted_wheel_copy_check.py`,
-`sibling_list_check.py`, `commit_subject_check.py`) are still read from it.
+`sibling_list_check.py`, `pr_evidence_check.py`, `commit_subject_check.py`) are
+still read from it.
 
 A title or body edit starts no Code Review run, so the last scan stays the
 lane's verdict, a failed one included. A base retarget is an `edited` event too,
@@ -4129,7 +4130,18 @@ approving, which re-runs it against the current tip. Last, a
   hand-typed `PROVEN` line passes CI; locally `diff_signals.py --check-body` compares the
   line with the record `prove.py` writes for the same tree and returns exit 24 once
   enforcing. Until `ENFORCE_FROM` in the script names a date it annotates a warning and
-  passes; after it, it fails pull requests opened on or after that date. The first five
+  passes; after it, it fails pull requests opened on or after that date. Another
+  advisory check reads the evidence sections (`.github/scripts/pr_evidence_check.py`,
+  run from the base ref): on a diff that changes a non-test, non-markdown file under
+  `src/kiro_crew/` or `website/src/`, `## Real-machine verification` is not `N/A`
+  (bar `N/A -- comments only` or `types only`) or a not-run note, and its
+  `After (head <sha>)` is this head, a commit after which only files that run nothing
+  changed, or the same change before a rebase (equal `git patch-id`);
+  `## Screenshots / video` holds no "to follow" or TBD, and on a watched frontend diff
+  its first frame block is captioned `head <sha>` by the same rule; an RFC the diff
+  adds or edits that still says `status: draft` or `proposed` needs a body line
+  `RFC status: draft -- <why>`. It warns for pull requests opened before
+  `ENFORCE_FROM` in the script and fails those opened on or after it. The first five
   checks are blocking.
 
 Separately, **`dependency-review.yml`** fails a PR that adds or changes a
