@@ -47,8 +47,9 @@ mrkdwn `text`, cut at rows, since its second half would have no header row.
 A block Slack refuses (`invalid_blocks`, `invalid_blocks_format`) is sent again as
 its text alone. `format: "mrkdwn"` on any of the three sends classic text with no
 blocks; every text-only edit sends `blocks: []`, so the message's old blocks go. A
-split post whose later part fails raises an error that names the parts already
-posted and their `message_ids`, so a retry sends only the rest.
+split post whose later part fails, or whose posting Kiro Crew revokes between parts
+(the grant is checked again before each part), raises an error that names the parts
+already posted and their `message_ids`, so a retry sends only the rest.
 
 `channel-servers/slack-rs/` is a Rust build of the same server: the same
 environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal

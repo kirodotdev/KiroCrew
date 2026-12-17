@@ -36,8 +36,10 @@ def slack() -> Iterator[tuple[FakeSlack, Any]]:
             "SLACK_API_BASE": fake.base + "/api/",
             "SLACK_BOT_TOKEN": "xoxb-fake",
             "CHANNEL_ACTION_KEYS": json.dumps({"act": "momo"}),
+            "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
         }
     )
+    _set_posting(mcp, True)
     try:
         yield fake, mcp
     finally:
@@ -49,6 +51,12 @@ def _call(mcp: Any, tool: str, **args: Any) -> dict[str, Any]:
     ctx = SimpleNamespace(headers={"authorization": "Bearer act"})
     fn = mcp._tool_manager.get_tool(tool).fn
     return anyio.run(lambda: fn(ctx, **args))
+
+
+def _set_posting(mcp: Any, allowed: bool) -> None:
+    ctx = SimpleNamespace(headers={"authorization": "Bearer ev"})
+    fn = mcp._tool_manager.get_tool("set_posting").fn
+    anyio.run(lambda: fn(ctx, allowed=allowed))
 
 
 def _posted(fake: FakeSlack) -> list[dict[str, Any]]:
@@ -303,3 +311,38 @@ def test_a_fence_cut_in_parts_keeps_a_whitespace_only_last_line() -> None:
     body = "x" * 11980 + "\n" + " " * 8 + "\n"
     parts = slack_md.split("```text\n" + body + "```\n")
     assert "".join(p[len("```text\n") : -len("```\n")] for p, _ in parts) == body
+
+
+def test_an_indented_backtick_line_does_not_close_a_fence() -> None:
+    fence = "```text\n" + "a\n" * 7000 + "    ```\n**kept**\n```\n"
+    parts = slack_md.split(fence)
+    assert sum(p.count("    ```\n") for p, _ in parts) == 1
+    assert all(p.startswith("```text\n") and p.endswith("```\n") for p, _ in parts)
+
+
+def test_the_fallback_keeps_a_bare_url_literal() -> None:
+    md = "see https://e.example/search?q=src/**/test and **this**"
+    assert slack_md.to_mrkdwn(md) == "see https://e.example/search?q=src/**/test and *this*"
+
+
+def test_a_leading_blank_line_posts_no_empty_message() -> None:
+    parts = slack_md.split("\n" + "x" * 120, limit=100)
+    assert all(p.strip() for p, _ in parts)
+
+
+def test_a_split_post_stops_when_posting_is_revoked_between_parts(
+    slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, mcp = slack
+    real_api = fake.api
+
+    def revoke_after_first(method: str, a: dict[str, Any]) -> dict[str, Any]:
+        r = real_api(method, a)
+        if method == "chat.postMessage":
+            _set_posting(mcp, False)
+        return r
+
+    monkeypatch.setattr(fake, "api", revoke_after_first)
+    with pytest.raises(Exception, match=r"does not let this bot.*parts 1-1 of 3 were posted"):
+        _call(mcp, "send_message", conversation="C1", text=("x" * 99 + "\n") * 250)
+    assert len(_posted(fake)) == 1

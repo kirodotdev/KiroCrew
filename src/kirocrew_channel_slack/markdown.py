@@ -30,6 +30,8 @@ _MD_LINK = re.compile(
     r"\[((?:\\.|[^\]\\\n])+)\]\((?:<((?:https?|mailto):[^<>\s]+)>|((?:https?|mailto):[^()\s]+))\)"
 )
 _HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
+# A bare URL, held out of the fallback's emphasis rewrite like a link.
+_BARE_URL = re.compile(r"(?:https?|mailto):[^\s<>\0]+")
 
 
 def check_format(fmt: str) -> str:
@@ -49,7 +51,9 @@ def _run(text: str, i: int, char: str) -> int:
 def _closes(line: str, marker: str) -> bool:
     """Whether *line* closes a fence opened by *marker*: a run of at least as many of
     the same character, then only spaces or tabs."""
-    t = line.lstrip(" \t")
+    t = line.lstrip(" ")
+    if len(line) - len(t) > 3:
+        return False  # four spaces of indent make it code, not a fence line
     width = _run(t, 0, marker[0])
     return width >= len(marker) and not t[width:].strip(" \t\r\n")
 
@@ -68,7 +72,7 @@ def _code_spans(text: str) -> list[tuple[int, int]]:
     while i < n:
         if i == 0 or text[i - 1] == "\n":
             j = i
-            while j < n and text[j] in " \t":
+            while j < n and text[j] == " " and j - i < 3:
                 j += 1
             if j < n and text[j] in "`~" and _run(text, j, text[j]) >= 3:
                 marker = text[j] * _run(text, j, text[j])
@@ -125,6 +129,7 @@ def _mrkdwn_prose(span: str) -> str:
     # reaches a URL.
     span = _MD_LINK.sub(hold, span)
     span = _SLACK_TOKEN.sub(lambda m: keep(m.group(0)), span)
+    span = _BARE_URL.sub(lambda m: keep(m.group(0)), span)
     # A heading is one bold line: its own bold markers go, other characters stay.
     span = _HEADING.sub(lambda m: "*" + m.group(1).replace("**", "") + "*", span)
     span = span.replace("**", "*").replace("~~", "~")
@@ -142,7 +147,7 @@ def to_mrkdwn(md: str) -> str:
 
 
 #: A fence's opening line: three or more backticks or tildes, then an info string.
-_FENCE = re.compile(r"^\s*(```+|~~~+)")
+_FENCE = re.compile(r"^ {0,3}(```+|~~~+)")
 
 
 def _is_row(line: str) -> bool:
@@ -254,9 +259,9 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
         if len(current) + len(unit) <= limit:
             current += unit
             continue
-        if current:
+        if current.strip():
             parts.append((current, True))
-            current = ""
+        current = ""
         if len(unit) <= limit:
             current = unit
             continue
@@ -272,7 +277,7 @@ def split(text: str, limit: int = MARKDOWN_MAX) -> list[tuple[str, bool]]:
             # A tail of only line breaks would post an empty message; in a fence
             # (above) such a tail is code and stays.
             parts.extend((piece, kind != "table") for piece in _cut(unit, limit) if piece.strip())
-    if current or not parts:
+    if current.strip() or not parts:
         parts.append((current, True))
     return parts
 

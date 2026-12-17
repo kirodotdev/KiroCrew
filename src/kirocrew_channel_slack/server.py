@@ -439,6 +439,13 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
             raise ToolError(str(exc)) from None
         ids: list[str] = []
         for body in parts:
+            if ids and bot not in posting.allowed:
+                # Kiro Crew revoked posting while the earlier parts were in flight.
+                raise ToolError(
+                    "Kiro Crew's policy does not let this bot use this channel now; "
+                    f"parts 1-{len(ids)} of {len(parts)} were posted first "
+                    f"(message_ids {', '.join(ids)})"
+                )
             try:
                 r = await write("chat.postMessage", body, channel=conversation, thread_ts=thread_id)
             except ToolError as exc:
