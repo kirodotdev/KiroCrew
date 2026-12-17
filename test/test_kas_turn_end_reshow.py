@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from test_kas_step_request_between_turns import (
+    PARENT,
     _kas_parent,
     _outcomes,
     _parent_request,
@@ -286,3 +287,27 @@ async def test_the_hand_off_waits_until_the_old_turn_has_unwound():
             seen.append((handle._agent_turn_reading, handle._turn_done.is_set()))
             break
     assert seen == [(True, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_in_the_step_of_the_engine_s_turn_end_is_handed_off():
+    """Main #54282: the engine's own ``turn_end`` for this session ends a request-opened
+    turn before the quiet poll. A request queued in that step must not be left."""
+    from test_acp_observe_turn import _info
+
+    from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START
+
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    queue.put_nowait(_parent_request(61))
+    await _settle()
+    assert calls == ["turn"]
+    for frame in (_info(KIND_TURN_START), _info(KIND_TURN_END, stopReason="end_turn")):
+        frame["params"]["sessionId"] = PARENT
+        queue.put_nowait(JsonRpcMessage.from_dict(frame))
+    queue.put_nowait(_parent_request(62))
+    kinds = []
+    async for event in handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS):
+        kinds.append(event.kind)
+    await _settle()
+    assert kinds[-1] == EVENT_COMPLETE
+    assert calls == ["turn", "turn"] and handle._agent_turn_start.id == 62
