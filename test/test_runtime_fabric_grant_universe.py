@@ -95,3 +95,29 @@ def test_on_the_universe_adds_only_the_live_listings_extra_names(runtime_fabric_
         expected = _main_universe(server)
         if expected is not None and server != "kirocrew-dashboard":
             assert managed.managed_tool_names_for_policy(server) == expected
+
+
+def test_on_an_unreadable_live_listing_withholds_the_server(runtime_fabric_on, monkeypatch):
+    from kiro_crew import mcp_discovery
+    from kiro_crew import mcp_discovery_managed as managed
+    from kiro_crew.apps.permissions import managed_tool_exclusion
+
+    monkeypatch.setattr(mcp_discovery, "_managed_tools_in_process", lambda name: None)
+    assert managed.managed_tool_names_for_policy("kirocrew-dashboard") is None
+    manifest = AppManifest(
+        name="app",
+        version="1.0.0",
+        displayName="A",
+        description="A",
+        permissions=Permissions(mcpTools=["work_dispatch"]),
+    )
+    assert "kirocrew-dashboard" in managed_tool_exclusion(manifest).servers
+
+
+def test_on_an_empty_live_listing_is_an_answer_that_adds_nothing(runtime_fabric_on, monkeypatch):
+    from kiro_crew import mcp_discovery
+    from kiro_crew import mcp_discovery_managed as managed
+
+    monkeypatch.setattr(mcp_discovery, "_managed_tools_in_process", lambda name: [])
+    names = managed.managed_tool_names_for_policy("kirocrew-dashboard")
+    assert names == _main_universe("kirocrew-dashboard")
