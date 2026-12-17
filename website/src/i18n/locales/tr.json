@@ -14098,7 +14098,10 @@
         "usage_limit_windows": "Kullanım sınırı süreleri",
         "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir.",
         "usage_limit_pause": "Kullanım sınırınız sıfırlanana kadar ajan çalışmasını duraklat",
-        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız."
+        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız.",
+        "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
+        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
+        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

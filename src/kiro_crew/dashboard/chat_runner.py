@@ -167,6 +167,9 @@ from kiro_crew.dashboard.chat_turn.app_agent_binding import (
     _on_app_agent_not_loaded,
     _recover_app_agent_binding,
 )
+from kiro_crew.dashboard.chat_turn.background_compaction import (  # noqa: F401
+    _bg_compact_launch_hold,
+)
 from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     PENDING_CHANNEL_ATTR,
     _crew_log_class,
