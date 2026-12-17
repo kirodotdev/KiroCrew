@@ -1145,6 +1145,27 @@ Wired sites:
   `model` — never prompt/response text or file contents.** All sites are
   best-effort (try/except-Exception, debug log); the Default provider is a no-op
   so standalone is byte-identical.
+  On a KAS turn whose `turn_completion` listed backend request ids, the payload also
+  carries `request_ids` (`list[str]`, the engine's id for each model request whose
+  response opened in the turn, the turn's own and its native sub-agents'; deduped, at
+  most 256 ids of at most 128 id characters, a malformed entry dropped; unioned across
+  the attempts of one turn by `_sum_usage`) and `credits` (`float`, the turn's credit
+  total), plus `request_ids_dropped` (`int`, only when above zero: listed entries
+  the list does not carry, malformed or past the cap, also logged per frame, so a cut
+  list never reads as whole). They are read from the turn's `TurnUsage` the way billing is
+  (`provider_last_turn_usage(..., consume=False)`, or the usage a caller already read
+  and passes as `usage=`), so the usage row still finds its total. A site whose turn
+  can send a timed-out-call continuation without `stream_and_collect` passes the
+  completion's usage, which folds every prompt of the turn (the task runner, the
+  Slack handler's `completion_usage`, and the `TurnDriver.completion_usage` the
+  channel, Telegram and Slack transport sites read); a sub-agent reports each prompt
+  as it ends, so its live stats are that prompt's own;
+  the two background channels pass the usage they accounted. A turn with no
+  listed id, and every other backend (kiro-cli, Claude), carries neither field, so its
+  payload is unchanged. Core never invents an id: a model request the engine names no
+  id for (one that failed before its response opened, an engine-internal retry, a call
+  outside the owned turn) is not in `request_ids`, and an edition provider that wants
+  a row for it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
   checks at exactly two sites: the `gateway` dispatch in `cli.py` (before
