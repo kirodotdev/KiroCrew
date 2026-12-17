@@ -604,7 +604,13 @@ the rest of the process: a volume that mounts later does not move session folder
 the outbox or run directories, and `workspace_root(create=False)` returns the same
 root, so the callers that match paths against it agree. A process that has not
 switched answers `create=False` with the default and creates nothing. Nothing is
-saved, so the next start uses the default again once it can be created. When the
+saved, so the next start uses the default again once it can be created; task runs
+started on a fallback start are then listed only on starts that use the fallback, as
+runs under a saved root are only on starts that use it. The switch belongs to one
+process: a process started after the volume mounts (a CLI command, an MCP backend
+started without the gateway's work dir) resolves the default. Choosing the default
+can fail too (the macOS probe of `/Volumes/workplace` raises when `/Volumes` cannot
+be searched); that error falls back the same way. When the
 fallback cannot be created either, `workspace_root()` raises an `OSError` of the
 default's own type that names both. A root that was chosen keeps its error: an
 override (1) never falls back, and a saved root (2) falls back only to (3), as below.

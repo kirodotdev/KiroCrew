@@ -66,8 +66,13 @@ def test_a_dead_home_workplace_link_falls_back_on_this_platform(
     On macOS that is ``~/workplace`` whenever ``/Volumes/workplace`` is missing,
     which is exactly when a link into that volume is dead.
     """
-    if sys.platform == "darwin" and Path("/Volumes/workplace").is_dir():
-        pytest.skip("this Mac has /Volumes/workplace, so the default does not use ~/workplace")
+    # The volume is gone in the reported case, whatever this host has mounted.
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(
+        Path,
+        "is_dir",
+        lambda self, *a, **k: False if str(self) == "/Volumes/workplace" else real_is_dir(self),
+    )
     user_home = tmp_path / "user"
     user_home.mkdir()
     monkeypatch.setenv("HOME", str(user_home))
@@ -84,6 +89,22 @@ def test_a_dead_home_workplace_link_falls_back_on_this_platform(
     assert str(user_home / "workplace" / loader._WORKSPACE_DIR_NAME) in line
     assert str(root) in line
     assert not (no_choice / "workspace_dir").exists()
+
+
+def test_a_default_that_cannot_even_be_chosen_falls_back(
+    monkeypatch: pytest.MonkeyPatch, no_choice: Path
+) -> None:
+    """The macOS probe of ``/Volumes/workplace`` raises when ``/Volumes`` cannot be searched."""
+
+    def probe() -> Path:
+        raise PermissionError(errno.EACCES, "Permission denied", "/Volumes/workplace")
+
+    monkeypatch.setattr(loader, "_default_workspace_base", probe)
+
+    with pytest.raises(PermissionError):
+        loader.workspace_root(create=False)
+    assert not os.path.lexists(_fallback(no_choice))
+    assert loader.workspace_root() == _fallback(no_choice)
 
 
 def test_a_file_in_the_way_falls_back(

@@ -141,12 +141,17 @@ def workspace_root(*, create: bool = True) -> Path:
         return _resolve_workspace_root(normalize_workspace_path(override), create=create)
     saved = _read_saved_workspace_dir(_workspace_dir_file())
     if not saved:
-        default = _default_workspace_base() / _WORKSPACE_DIR_NAME
         if _fallen_back is not None:
             return _resolve_workspace_root(_fallen_back, create=create)
+        # Choosing the default can fail too: the macOS probe of /Volumes/workplace
+        # raises when /Volumes cannot be searched.
+        default: Path | str = "the default workspace root"
         try:
+            default = _default_workspace_base() / _WORKSPACE_DIR_NAME
             return _resolve_workspace_root(default, create=create)
         except OSError as exc:
+            if not create:
+                raise
             return _fall_back_from(default, exc)
     saved_root = normalize_workspace_path(saved)
     try:
@@ -197,7 +202,7 @@ def fallback_workspace_root() -> Path:
     return home.with_name(f"{home.name}-workspace")
 
 
-def _fall_back_from(default: Path, default_error: OSError) -> Path:
+def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
     """Switch this process to :func:`fallback_workspace_root` and log it once.
 
     Only for an install that chose no root, so a start does not stop on a folder
