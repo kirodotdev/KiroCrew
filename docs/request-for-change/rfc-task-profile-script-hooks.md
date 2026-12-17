@@ -4,7 +4,7 @@ status: draft
 author: rnoack1
 created: 2026-12-17
 last-audited: 2026-12-17
-audited-at: a6911746513
+audited-at: a26d74c57ef
 doc-pr:
 implementation-prs: [54399]
 tracking-issues: [54398]
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Task profiles decide their own agent's script hooks
 
-Status: draft. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399) (head `54311cc5795c`), held for this decision. Nothing is on main. Measured at main `a6911746513`.
+Status: draft. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399) (head `54311cc5795c`), held for this decision. Phase 1 is blocked on open question 1. Nothing is on main. Measured at main `a26d74c57ef`.
 
 ## Summary
 
@@ -118,14 +118,17 @@ decision. The options:
 
 ## Migration plan
 
-1. **Phase 1, #54399.** Ship the names-the-row rule and the replace behaviour,
-   adjusted to the chosen option. Under C, `deciding_agent` also takes the hook's
-   `spec_origin`; for `project`, the check asks twice (no agent, then the agent's
-   `task` profile alone) and refuses when either refuses.
+1. **Phase 1, #54399, blocked on open question 1.** Ship the names-the-row rule
+   and the replace behaviour, adjusted to the chosen option. Under C,
+   `deciding_agent` also takes the hook's `spec_origin`; for `project`, the check
+   asks twice (no agent, then the agent's `task` profile alone) and refuses when
+   either refuses.
    Exit criteria: with a `cron` surface that disables hooks and a `task` profile
    that enables them, a `user` spec hook runs and a `project` spec hook is refused;
    with a `task` profile that omits the row, both follow the surface; a policy that
-   disables hooks refuses both; an LTS build with no policy row refuses both.
+   disables hooks refuses both; an LTS build with no policy row refuses both;
+   a `project` spec that takes the name of an agent whose `task` profile widens
+   hooks has its hooks refused.
 2. **Phase 2 (optional).** A startup or audit warning for a `task` profile whose
    `script_hooks` row widens past its surface, so an owner sees the effect.
    Exit criteria: one warning per such profile per load, naming the profile and
@@ -148,6 +151,12 @@ changes.
 - A hook that runs still meets the shell deny list, the sandbox and the
   `commands` list of whichever profile answers.
 - Audit rows name the agent whose profile decided.
+- A `user` spec and a `project` spec with the same agent name never mix. A session
+  loads one spec per name, and a trusted checkout's spec replaces the user-level
+  one whole (`spec_hooks._agent_spec_with_origin`). Each hook carries its own
+  spec's `spec_origin`, set in memory when the spec is read and never taken from a
+  hook file, so under C a `project` hook reaches `deciding_agent` as `project`, is
+  always intersected, and cannot inherit the widening meant for the `user` spec.
 
 ## Alternatives considered
 
