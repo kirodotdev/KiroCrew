@@ -588,7 +588,7 @@ Type: `mentions`, `all`.
 
 ## ChatItemList
 
-One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1246,6 +1246,16 @@ Arguments and output are summaries only, as in the crew log. A delegated credent
 | `arguments` | string | no | Summary. |
 | `output` | string or null | no | Summary. |
 | `error` | string or null | no |  |
+| `crew` | [McpCallItemCrew](schemas.md#mcpcallitemcrew) | no |  |
+
+## McpCallItemCrew
+
+Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none. |
+| `tool_call_id` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. |
 
 ## McpTool
 
@@ -1278,6 +1288,15 @@ Content is a string, or a list of content parts: `input_text` (phase 1), `input_
 | `role` | `user`, `assistant`, `developer`, `system` | yes | Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item. |
 | `status` | `in_progress`, `completed`, `incomplete` | yes |  |
 | `content` | array of [OutputText](schemas.md#outputtext) or [InputText](schemas.md#inputtext) | yes |  |
+| `crew` | [MessageItemCrew](schemas.md#messageitemcrew) | no |  |
+
+## MessageItemCrew
+
+Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none. |
 
 ## Metadata
 
