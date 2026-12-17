@@ -473,6 +473,7 @@ from kiro_crew.validation import (  # noqa: F401
     validate_tool_args,
 )
 from kiro_crew.workbook_rows import read_workbook_rows  # noqa: F401
+from kiro_crew.workspace_copy import copy_workspace_tree, left_out_line  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_EXPANDED_BYTES as _SHEET_MAX_EXPANDED_BYTES  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_MEMBERS as _SHEET_MAX_MEMBERS  # noqa: F401
 from kiro_crew.zip_vet import (  # noqa: F401
