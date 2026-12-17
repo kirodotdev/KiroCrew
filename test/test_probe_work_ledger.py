@@ -543,6 +543,18 @@ class TestRateFileParsedOncePerWrite:
             assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
         assert path.read_bytes() == before
 
+    def test_a_memo_hit_under_a_refused_read_keeps_every_entry(self, monkeypatch):
+        """The file is the one the memo stamped, so the charge rewrites its own content."""
+        lw.note_wake(CONDUCTOR, ITEM, token="tok-a", watcher="w", now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        before = json.loads(path.read_bytes())
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        with read_sharing_violation(match=str(path), times=10_000):
+            assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is True
+        after = json.loads(path.read_bytes())
+        assert {k: v for k, v in after.items() if k != OTHER_ITEM} == before
+        assert OTHER_ITEM in after
+
     def test_a_charge_never_changes_the_shared_map(self):
         lw.note_wake(CONDUCTOR, ITEM, token="first", watcher="w", now=1000.0)
         shared = ledger_wake_fabric.read_rate_shared(CONDUCTOR)
