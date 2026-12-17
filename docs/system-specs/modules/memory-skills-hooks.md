@@ -300,8 +300,12 @@ mirror or inbound-resume mirror. No app owns the session; the chat's privacy
 mode reads stored memory at all (`persistent` or `incognito`, never `temporary`); and nobody but the local
 operator can reach this Crew (`crew_reachable_by_others`: a network sharing path
 on, an unreadable tailnet login allowlist (`tailnet_identity_unknown` over the
-config's `degraded_sections`), a team binding on the Kiro relay before any teammate
-has been seen, or anyone else seen; it fails closed —
+config's `degraded_sections`), a team on the Kiro relay that can or might reach it
+(`kiro_relay.caller.relay_team_may_reach`: a team binding, or the relay on with no
+binding yet, from boot until the first lease binds and after a dropped connection,
+when the lease config could bind as a team: a team key or a workload identity, not
+the Crew's own Kiro sign-in),
+or anyone else seen; it fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and

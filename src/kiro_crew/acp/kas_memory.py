@@ -86,13 +86,15 @@ def crew_reachable_by_others() -> bool:
     """Withhold personal memories when sharing is configured or cannot be read.
 
     Shared when a network sharing path is on, when the tailnet login allowlist
-    could not be read (the loader then admits any tailnet login), when this Crew
-    holds a team binding on the Kiro relay (a team can reach it before any
-    teammate has been seen), or when anyone but the local operator has been seen.
+    could not be read (the loader then admits any tailnet login), when a team on
+    the Kiro relay can or might reach it (``relay_team_may_reach``: a team binding,
+    or the relay on and not bound yet), or when anyone but the local operator has
+    been seen.
     """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.resolution import tailnet_identity_unknown
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
         from kiro_crew.shared_crew.access import setup_paths_dict
         from kiro_crew.shared_crew.contracts import PrincipalKind, Provenance
         from kiro_crew.shared_crew.crew_mode import network_configured
@@ -102,7 +104,7 @@ def crew_reachable_by_others() -> bool:
             return True
         if tailnet_identity_unknown(KiroCrewConfig.load().degraded_sections):
             return True
-        if _relay_team_bound():
+        if relay_team_may_reach():
             return True
         return any(
             observation.principal.kind is PrincipalKind.HUMAN
@@ -112,21 +114,6 @@ def crew_reachable_by_others() -> bool:
     except Exception:  # noqa: BLE001 -- unreadable sharing state withholds personal memory
         logger.debug("shared crew mode unreadable; withholding memory", exc_info=True)
         return True
-
-
-def _relay_team_bound() -> bool:
-    """Whether the relay client holds a host connection as a team Crew.
-
-    Read through ``sys.modules``, as ``memory_changes.crew_is_shared`` does: a boot
-    with the relay off never loads the relay client, and then no team can reach us.
-    """
-    import sys
-
-    from kiro_crew.dashboard.kiro_relay.caller import CrewKind
-
-    relay = sys.modules.get("kiro_crew.relay_client.provider")
-    binding = getattr(relay.gateway_ingress(), "binding", None) if relay else None
-    return getattr(binding, "crew_kind", None) is CrewKind.TEAM
 
 
 def runtime_memory_mode(backend: str, requested: str | None) -> str:

@@ -90,6 +90,7 @@ def gates(monkeypatch):
             return SimpleNamespace(
                 agent=SimpleNamespace(orchestrator_memory=values["switch"]),
                 degraded_sections=values["degraded"],
+                tunnel=SimpleNamespace(),
             )
 
     monkeypatch.setattr(loader, "KiroCrewConfig", Cfg)
@@ -486,7 +487,16 @@ async def test_an_unreadable_sharing_state_answers_shared(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("handler, path, match", ROUTES)
-@pytest.mark.parametrize("reach", ["private", "tailscale_unreadable", "team_relay"])
+@pytest.mark.parametrize(
+    "reach",
+    [
+        "private",
+        "tailscale_unreadable",
+        "team_relay",
+        "relay_not_bound_yet",
+        "relay_not_bound_personal_sign_in",
+    ],
+)
 async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
     monkeypatch, state, recorder, gates, handler, path, match, reach
 ) -> None:
@@ -500,13 +510,17 @@ async def test_a_relay_team_or_unreadable_tailnet_allowlist_answers_shared(
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", REAL_REACHABLE)
     if reach == "tailscale_unreadable":
         gates["degraded"] = frozenset({"dashboard.tailscale"})
-    elif reach == "team_relay":
-        binding = SimpleNamespace(crew_kind=CrewKind.TEAM)
-        ingress = SimpleNamespace(binding=binding)
+    elif reach in ("team_relay", "relay_not_bound_yet", "relay_not_bound_personal_sign_in"):
+        from kiro_crew.remote_control import hosting
+
+        personal = reach == "relay_not_bound_personal_sign_in"
+        monkeypatch.setattr(hosting, "personal_sign_in", lambda _tunnel: personal)
+        binding = SimpleNamespace(crew_kind=CrewKind.TEAM) if reach == "team_relay" else None
+        ingress = SimpleNamespace(enabled=True, binding=binding)
         fake = SimpleNamespace(gateway_ingress=lambda: ingress)
         monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
     status, body = await body_of(handler, owner_request(state, path, match))
-    if reach == "private":
+    if reach in ("private", "relay_not_bound_personal_sign_in"):
         assert status == 200 and body["available"] is True and len(recorder.sent) == 1
     else:
         assert (status, body) == (200, {"available": False, "reason": "shared"})

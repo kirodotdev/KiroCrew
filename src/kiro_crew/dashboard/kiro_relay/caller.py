@@ -14,6 +14,7 @@ from __future__ import annotations
 import enum
 import hmac
 import re
+import sys
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote_to_bytes
 
@@ -231,3 +232,31 @@ class HostBinding:
             email=display_email(email),
             display_name=display_name if is_display_name(display_name) else "",
         )
+
+
+def relay_team_may_reach() -> bool:
+    """Whether a team on the Kiro relay can reach this Crew, or might.
+
+    True while the relay client holds a team binding. While the relay is on but
+    holds no binding (from boot until the first lease binds, and after a dropped
+    connection until the next), the config decides: a Crew that leases on its own
+    Kiro sign-in is personal (``remote_control.hosting.personal_sign_in``), so it
+    stays private; a team key or a workload identity could bind as a team, so it
+    reads as reachable until the lease says otherwise, and so does a config that
+    cannot be read. A personal binding, or the relay off, is False.
+    Read through ``sys.modules``: a boot with the relay off never loads the client.
+    """
+    relay = sys.modules.get("kiro_crew.relay_client.provider")
+    ingress = relay.gateway_ingress() if relay is not None else None
+    if ingress is None or getattr(ingress, "enabled", False) is not True:
+        return False
+    binding = getattr(ingress, "binding", None)
+    if binding is not None:
+        return getattr(binding, "crew_kind", None) is CrewKind.TEAM
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.remote_control.hosting import personal_sign_in
+
+        return not personal_sign_in(KiroCrewConfig.load().tunnel)
+    except Exception:  # noqa: BLE001 - an unreadable lease config cannot rule a team out
+        return True

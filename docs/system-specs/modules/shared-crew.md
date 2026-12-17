@@ -1366,8 +1366,10 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
-   operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or the relay is on
+   and not bound yet with a lease config that could bind as a team (a team key or a
+   workload identity, not the Crew's own Kiro sign-in; `kiro_relay.caller.relay_team_may_reach`),
+   or anyone but the operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1388,8 +1390,9 @@ One store means a stored fact about a person (`user.name`, `user.email`,
 (`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
 
 Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
-use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
-come in over a network path since the gateway started. No writer is passed, because
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay or the relay is
+on and not bound yet with a team-capable lease config, or a person has come in over a
+network path since the gateway started. No writer is passed, because
 a stored author is the public label and carries no provenance. Unreadable state
 answers false. Consolidation asks its span first (below),
 because the gateway forgets who came in when it restarts and a span is consolidated
