@@ -743,6 +743,10 @@ describe('every api method issues one well-formed /api request', () => {
     if (init?.signal !== undefined) {
       if (DEADLINE_WRAPPED_METHODS.has(name)) {
         expect(init.signal, `${name} dropped its deadline signal`).toBeInstanceOf(AbortSignal)
+      } else if ((init.method ?? 'GET').toUpperCase() === 'GET') {
+        // A read goes out with the transport's own signal, which follows the caller's,
+        // so a socket reconnect can send it again (`api/readResend`).
+        expect(init.signal, `${name} dropped the caller signal`).toBeInstanceOf(AbortSignal)
       } else {
         expect(init.signal, `${name} did not forward the caller signal`).toBe(CALLER_SIGNAL)
       }
