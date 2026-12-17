@@ -859,6 +859,69 @@ class OwnerArtifactVersions(BaseModel):
     versions: list[int]
 
 
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
