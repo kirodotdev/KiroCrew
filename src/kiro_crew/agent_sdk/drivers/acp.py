@@ -841,6 +841,28 @@ def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str
     return _with_default_crew_servers(agent, spec)
 
 
+def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """The entries Crew adds to custom agent *agent*'s *spec* at spawn, and its ``tools``.
+
+    For the overlay rewrite, which wraps them as broker stubs under *agent*'s own
+    identity: only :data:`~kiro_crew.acp.default_crew_servers.DEFAULT_CREW_SERVERS`
+    entries that :func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`
+    reports for the spec as the KAS projection hands it, which are the only ones a
+    session mounts from such a stub. Never raises: unreadable answers ``({}, None)``,
+    and the session then starts them itself, as before.
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, with_default_crew_servers
+
+    try:
+        session = with_default_crew_servers(agent, spec, audit=False, edition_ask_rules=True)
+        names = crew_added_servers(agent, session)
+        servers = session.get("mcpServers") or {}
+        return {name: servers[name] for name in names}, session.get("tools")
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        return {}, None
+
+
 def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
 

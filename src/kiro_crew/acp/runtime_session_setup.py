@@ -202,19 +202,73 @@ def _pooled_session_servers_and_ref_spec(
     """
     scope_dir = None if ref_spec is not None else work_dir
     kas = backend == ACP_BACKEND_KAS
-    worker: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
+    keyed: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
+    user_ref: dict[str, Any] | None = None
+    if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
+        user_ref = user_level_ref_spec(agent, work_dir)
+    if kas and ref_spec is None:
+        # A custom agent's KAS session gets Crew's own servers added at spawn: their
+        # stubs, for the names its spec gets (:func:`_kas_crew_stub_names`).
+        crew = _kas_crew_added(agent, user_ref)
+        if crew:
+            keyed["crew_added"] = crew
     servers = pooled_session_servers(
-        overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
+        overlay, agent, **overlay_project_scope(backend, scope_dir), **keyed
     )
     servers = whole_server_stubs(servers) if kas else servers
+    if keyed.get("crew_added"):
+        # Carried with the array, so the drop set is read off this one answer.
+        servers = _PooledStubs(servers)
+        servers.crew_added = keyed["crew_added"]
     if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
-        ref_spec = user_level_ref_spec(agent, work_dir)
+        ref_spec = user_ref
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
     return (
         servers,
         spec,
         mcp_json_server_names(spec, backend, work_dir),
         spec_dropped_servers(agent, spec),
+    )
+
+
+def _kas_crew_added(agent: str | None, spec: dict[str, Any] | None) -> tuple[str, ...]:
+    """The servers Crew adds to *agent*'s KAS session spec at spawn, or ``()``.
+
+    :func:`~kiro_crew.acp.default_crew_servers.crew_added_servers` of *spec*, the
+    user-level spec (:func:`user_level_ref_spec`), as KAS is handed it
+    (``session_spec_on``). ``()`` for a spec KAS does not run from the user level
+    and on any failure: the session then starts them itself. The KAS projection
+    judges its own read again (``harness.kas``).
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, session_spec_on
+
+    try:
+        if not agent or not isinstance(spec, dict):
+            return ()
+        return crew_added_servers(agent, session_spec_on(ACP_BACKEND_KAS, agent, spec))
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        return ()
+
+
+class _PooledStubs(list):  # type: ignore[type-arg]
+    """The session array's stubs, with the names they were asked for as Crew's added ones."""
+
+    crew_added: tuple[str, ...] = ()
+
+
+def _kas_crew_stub_names(backend: str, pooled: list[dict[str, Any]]) -> frozenset[str]:
+    """The stubs of Crew's added servers in *pooled*, which a KAS projection drops.
+
+    *pooled* is the array :func:`_pooled_session_servers_and_ref_spec` returned,
+    with the names it asked for (:func:`_kas_crew_added`): those among the stubs it
+    carries. So the projection drops from the agent block exactly the Crew servers
+    that arrive as stubs. A Crew server with no stub stays in the block and KAS
+    starts it, as before. Empty for every other host.
+    """
+    added = getattr(pooled, "crew_added", ()) if backend == ACP_BACKEND_KAS else ()
+    return frozenset(
+        str(e["name"]) for e in pooled if isinstance(e, dict) and e.get("name") in added
     )
 
 
@@ -585,8 +639,12 @@ async def _kas_custom_agents(
     session_key: str = "",
     worker_stub_names: frozenset[str] | None = None,
     session_cwd: str | Path | None = None,
+    crew_stub_names: frozenset[str] = frozenset(),
 ) -> SessionExtras:
     """The per-session payload for a wire-registered host, and what built it.
+
+    *crew_stub_names* is :func:`_kas_crew_stub_names`' answer: the stubs of Crew's
+    added servers that ``session/new`` sends, which the projection drops.
 
     ``custom_agents`` is None when the host took its agent at spawn time.
     ``derived_spec_snapshot`` is the generation that payload was built from, and the
@@ -638,6 +696,8 @@ async def _kas_custom_agents(
         governance_app=governance_app,
         **worker,
         **remote,
+        # Like *remote*: KAS alone is handed it, and only when there is one.
+        **({"crew_stub_names": crew_stub_names} if crew_stub_names else {}),
     )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:

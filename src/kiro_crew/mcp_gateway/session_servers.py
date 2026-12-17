@@ -59,7 +59,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 from kiro_crew.config.paths import spec_dir_for
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
@@ -73,7 +73,7 @@ from kiro_crew.mcp_gateway.hashing import (
 )
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT, worker_overlay_spec
 from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
-from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
+from kiro_crew.mcp_gateway.rewriter_spec import CREW_ADDED_KEY, is_unpoolable
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
 logger = logging.getLogger(__name__)
@@ -667,8 +667,17 @@ def pooled_session_servers(
     markdown_specs: bool = False,
     dispatchable_only: bool = True,
     worker_session_key: str | None = None,
+    crew_added: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """Return ACP ``session/new`` entries for *agent*'s broker stubs.
+
+    ``crew_added`` names the servers Crew added to THIS session's own spec at
+    spawn (``acp.default_crew_servers.crew_added_servers``). Their stubs sit apart
+    in the overlay (``rewriter_spec.CREW_ADDED_KEY``) and are returned for exactly
+    these names, never for a name the overlay's ``mcpServers`` already answers: a
+    stub mounts its server whatever ``tools`` says, so a host that adds none of
+    them passes nothing and gets nothing new. A name with no such stub (an overlay
+    written before the agent became custom) is left to the spec, which launches it.
 
     ``overlay_dir`` is the rewriter's output directory (usually
     ``<config_dir>/mcp-gateway/agents/``); it is ``None`` when the shared
@@ -720,6 +729,12 @@ def pooled_session_servers(
     servers = spec.get("mcpServers")
     if not isinstance(servers, dict):
         return []
+    added = spec.get(CREW_ADDED_KEY) if crew_added else None
+    if isinstance(added, dict):
+        servers = {
+            **servers,
+            **{n: e for n, e in added.items() if n in crew_added and n not in servers},
+        }
     out: list[dict[str, Any]] = []
     exempt = _registry_ceiling_exemptions()
     for name, entry in sorted(servers.items()):

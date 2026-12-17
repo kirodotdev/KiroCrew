@@ -120,6 +120,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     ),
     "drivers.acp": (
         "context_provider_of",
+        "crew_added_server_entries",
         "finish_suspended_spawn",
         "kas_engine_gap",
         "kas_engine_start_verdict",
@@ -178,6 +179,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.agent_sdk.drivers.acp import (
         context_provider_of,
+        crew_added_server_entries,
         finish_suspended_spawn,
         kas_engine_gap,
         kas_engine_start_verdict,
@@ -398,6 +400,7 @@ class AgentTurnUsage(Protocol):
 __all__ = [
     "published_stderr_tail",
     "kas_session_spec",
+    "crew_added_server_entries",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
     "CODEX_CLI_ADAPTER_MISSING",

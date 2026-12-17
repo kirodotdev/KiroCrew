@@ -964,8 +964,14 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
+        crew_stub_names: frozenset[str] = frozenset(),
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
+
+        *crew_stub_names* names the stubs of the servers Crew added to a custom
+        agent's spec that ``session/new`` sends (``runtime_session_setup``): they
+        join the names the projection drops from the agent block, so KAS reaches
+        them through the gateway rather than starting its own.
 
         KAS registers client agents per session and has no ``--agent`` flag, so a
         session that is not handed them advertises only the modes it finds on
@@ -1186,6 +1192,9 @@ class KasHarness(MembershipHarness):
                     exc_info=True,
                 )
                 stubbed = frozenset()
+            # The overlay keeps those stubs apart, so the by-name lookup above does
+            # not name them; the caller read them off the array it sends.
+            stubbed = frozenset(stubbed) | crew_stub_names
             # The MCP config scopes, read once for this whole projection: the worker
             # withdrawal, the agent block and the declared names all answer from it.
             from kiro_crew import mcp_cleanup
@@ -1220,6 +1229,16 @@ class KasHarness(MembershipHarness):
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.
                 withdrawn = muted_stubs(spec, stubbed)
+                if crew_stub_names:
+                    # Judged again on the spec this projection consumes: a name Crew
+                    # does not add to it (the author declares their own entry) loses
+                    # its stub, so the author's entry runs as written.
+                    from kiro_crew.acp.default_crew_servers import crew_added_servers
+
+                    gone = crew_stub_names - frozenset(crew_added_servers(agent, spec))
+                    gone -= withdrawn
+                    stubbed = frozenset(stubbed) - gone
+                    withdrawn = frozenset(withdrawn) | gone
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an

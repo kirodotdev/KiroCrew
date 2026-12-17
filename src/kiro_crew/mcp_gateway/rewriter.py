@@ -82,9 +82,11 @@ from kiro_crew.mcp_gateway.rewriter_overlay import (
     env_sidecar_dir_for_stubs,
 )
 from kiro_crew.mcp_gateway.rewriter_spec import (
+    CREW_ADDED_KEY,
     _injectable_settings_servers,
     _note_declared,
     _rewrite_single_spec,
+    crew_added_stubs,
 )
 from kiro_crew.user_json import loads_user_json
 
@@ -126,7 +128,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 19: a server that opts into the per-session label is not wrapped.
 # 20: a stub for a server ``tools`` grants one tool at a time carries
 # ``--granted-tools``.
-_FINGERPRINT_SCHEMA = 20
+# 21: a custom agent's overlay stubs the servers Crew adds to it at spawn, under
+# ``CREW_ADDED_KEY``.
+_FINGERPRINT_SCHEMA = 21
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -421,9 +425,14 @@ def _cached_rewrite_result(
                     entry.get(_WRAPPER_MARKER) is True or entry.get(_WRAPPER_MARKER_LEGACY) is True
                 )
             )
+            # In the full pass's order: the declared servers, then Crew's added ones.
+            crew = spec.get(CREW_ADDED_KEY) if isinstance(spec, dict) else None
+            crew = crew if isinstance(crew, dict) else {}
+            wrapped += len(crew)
             if wrapped:
                 results[name] = wrapped
             _collect_target_env(servers, target_env, target_key_owners)
+            _collect_target_env(crew, target_env, target_key_owners)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
 
@@ -755,6 +764,12 @@ def rewrite_agents(
     # Keep the configured roster and its managed launches fixed for live refresh;
     # observed roots only invalidate cached overlays, not the broker's policy.
     current_inputs["roots_excluded"] = sorted(roots_excluded)
+    # shortcut: whether an agent is custom (``CREW_ADDED_KEY``) also reads its saved
+    # capability state and app ownership, which are not signed here. A stale answer
+    # is safe both ways, since the session decides what it mounts from that key
+    # (``session_servers.pooled_session_servers``): a key it does not ask for is
+    # ignored, and a missing one leaves the spec to launch the server, as before.
+    # Sign them if a custom agent's sessions are seen launching their own copies.
     if folder_pass:
         # JSON-native (lists, not tuples): compared with the stored copy.
         current_inputs["folder_answers"] = [
@@ -1088,27 +1103,38 @@ def rewrite_agents(
             # The crewmate service specs: a session can write that folder.
             withhold_vault_launches(approvals, spec)
         try:
+            wrap_kwargs: dict[str, Any] = {
+                "stubs_dir": stubs_dir,
+                "socket_path": socket_path,
+                "work_dir": work_dir,
+                "sandbox_mode": sandbox_mode,
+                "approval_mode": approval_mode,
+                "stub_servers": configured_stub_set,
+                "roots_excluded": roots_excluded,
+                "pooling_enabled": pooling_enabled,
+                "forward_env": forward_env,
+                "identity_keys": identity_keys,
+                "read_buffer_limit": read_buffer_limit,
+                "target_env": target_env,
+                "sidecars_written": written_sidecars,
+                "notes": notes,
+                "approvals": approvals,
+                "scope_muted": scope_muted,
+            }
             new_spec, wrapped = _rewrite_single_spec(
-                spec,
-                stubs_dir=stubs_dir,
-                socket_path=socket_path,
-                work_dir=work_dir,
-                sandbox_mode=sandbox_mode,
-                approval_mode=approval_mode,
-                stub_servers=configured_stub_set,
-                roots_excluded=roots_excluded,
-                pooling_enabled=pooling_enabled,
-                forward_env=forward_env,
-                identity_keys=identity_keys,
-                read_buffer_limit=read_buffer_limit,
-                inject_servers=settings_poolable,
-                target_env=target_env,
-                sidecars_written=written_sidecars,
-                notes=notes,
-                approvals=approvals,
-                scope_muted=scope_muted,
+                spec, **wrap_kwargs, inject_servers=settings_poolable
             )
             _collect_target_env(new_spec.get("mcpServers", {}), target_env, target_key_owners)
+            # A custom agent's session gets Crew's own servers added at spawn, which
+            # its file does not declare: stubbed apart, under its own identity, for
+            # the hosts that add them (``crew_added_stubs``). A Bot's file is not one.
+            crew_stubs = (
+                {} if path.parent == mate_source_dir else crew_added_stubs(spec, wrap_kwargs)
+            )
+            if crew_stubs:
+                new_spec[CREW_ADDED_KEY] = crew_stubs
+                wrapped += len(crew_stubs)
+                _collect_target_env(crew_stubs, target_env, target_key_owners)
             target = overlay_dir / overlay_name
             try:
                 # Atomic + owner-only: temp-file + os.replace (via atomic_write) so a
@@ -1322,9 +1348,10 @@ def rewrite_agents(
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
         if isinstance(kept_spec, dict):
-            servers = kept_spec.get("mcpServers", {})
-            if isinstance(servers, dict):
-                _collect_target_env(servers, target_env, target_key_owners)
+            for key in ("mcpServers", CREW_ADDED_KEY):
+                servers = kept_spec.get(key, {})
+                if isinstance(servers, dict):
+                    _collect_target_env(servers, target_env, target_key_owners)
 
     # Prune stale env sidecars (server removed / renamed / flipped
     # non-poolable) so old credential files don't accumulate on disk.

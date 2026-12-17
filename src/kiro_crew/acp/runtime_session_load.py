@@ -73,6 +73,7 @@ from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
+    _kas_crew_stub_names,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
@@ -336,8 +337,10 @@ async def load_session(
     # step, nothing to unwind, no shared coroutine that could grow a failure mode
     # later. A membership read is the sanctioned form of that comparison.
     mirrored = None
-    # The KAS crewmate worker's stub names, set beside its one overlay lookup.
+    # The KAS crewmate worker's stub names, set beside its one overlay lookup; and
+    # the stubs of Crew's added servers, which KAS drops from the agent block.
     worker_stubs: frozenset[str] | None = None
+    crew_stubs: frozenset[str] = frozenset()
     member_withheld = False
     if member_session_key:
         # circular import: members' module graph is heavy; resolved at call
@@ -399,6 +402,7 @@ async def load_session(
         worker_stubs = _kas_worker_stub_names(
             self.acp_backend, pool_agent, session_key or "", pooled
         )
+        crew_stubs = _kas_crew_stub_names(self.acp_backend, pooled)
         mcp_servers, stub_token = await self._own_stub_session(
             mcp_servers, session_key, session_work_dir
         )
@@ -546,6 +550,7 @@ async def load_session(
             session_key=session_key,
             session_cwd=session_work_dir,
             **({} if worker_stubs is None else {"worker_stub_names": worker_stubs}),
+            **({"crew_stub_names": crew_stubs} if crew_stubs else {}),
         )
         kas_agents = kas_extras.custom_agents
         helper_parent = getattr(kas_extras, "shipped_helper_parent", "")
