@@ -771,7 +771,9 @@ land is a miss (below): it is tried again, and the bell rings from the
   `unfinished` reasons of 300 characters, neither key when none is kept; the
   `work_dispatch` tool prints the same lines under its `retry_unbound` answer. A bound
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
-  is bound, queued again or closed, and a conductor with none keeps no entry. It is
+  is bound, queued again or closed, and a conductor with none keeps no entry. A bound
+  item's reason stays until that item is closed, also when the conductor seeds it by
+  hand, and the close takes effect at the next summary read or `retry_unbound`. It is
   memory only: a restart forgets
   it, and the item then reads open with no worker until the start pass or
   `retry_unbound` starts it again.

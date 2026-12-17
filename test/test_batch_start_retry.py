@@ -499,6 +499,25 @@ def test_the_tool_text_names_the_unfinished_starts_bounded() -> None:
     assert max(len(line) for line in lines[2:]) <= len("- it_000: ") + 300
 
 
+def test_the_tool_text_says_the_total_not_the_shown_count() -> None:
+    shown = {f"it_{n:03d}": "why" for n in range(20)}  # the route cut 30 to 20
+    text = _tool_text(
+        {"retried": 0, "queued_before": 0, "unfinished_total": 30, "unfinished": shown}
+    )
+    assert text.splitlines()[1] == "Unfinished starts, reason not on the item: 30"
+
+
+def test_the_tool_text_masks_a_credential_in_a_reason() -> None:
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    value = synth(32, seed=29)
+    reason = {"it_001": f"bind refused: api_key={value}"}
+    text = _tool_text(
+        {"retried": 0, "queued_before": 0, "unfinished_total": 1, "unfinished": reason}
+    )
+    assert "- it_001: bind refused: api_key=" in text and value not in text
+
+
 def test_a_create_refused_and_undone_is_tried_again(monkeypatch) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
