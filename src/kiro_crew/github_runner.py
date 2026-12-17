@@ -1131,6 +1131,8 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
 
     On Windows the drive-less POSIX dirs are left out: there ``/usr/bin/gh``
     resolves against the current drive, to a folder any local account can create.
+    On macOS Linuxbrew's ``/home`` prefix is left out: ``/home`` is the automount
+    point there, so each probe of it is a directory-service lookup.
 
     Resolution inside a directory is delegated to :func:`shutil.which`, which
     applies whatever the platform defines as "runnable there": ``PATHEXT`` on
@@ -1167,6 +1169,8 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
     wellknown = PROVIDER_EXECUTABLE_CANDIDATES.get(executable, ())
     if sys.platform == "win32":
         wellknown = tuple(c for c in wellknown if not c.startswith("/"))
+    elif sys.platform == "darwin":
+        wellknown = tuple(c for c in wellknown if not c.startswith("/home/"))
     ordered: dict[str, None] = dict.fromkeys(wellknown)
     searched = list(_wellknown_windows_dirs(executable))
     if not strict_provider_bins():
