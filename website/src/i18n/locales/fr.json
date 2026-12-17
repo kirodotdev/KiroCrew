@@ -21655,7 +21655,8 @@
         "ask_fix": "Le script d'actualisation de {{source}} de mon tableau de bord échoue avec : {{error}}. Corrige le script et applique de nouveau la page.",
         "read_failed": "Impossible de lire l'état d'actualisation. Nouvel essai bientôt.",
         "press_failed": "Impossible d'exécuter les scripts d'actualisation. Réessaie.",
-        "not_started": "Aucun script d'actualisation n'a pu démarrer : chacun est en pause ou déjà en cours."
+        "not_started": "Aucun script d'actualisation n'a pu démarrer : chacun est en pause ou déjà en cours.",
+        "off": "{{source}} · désactivé : active-le dans Planification"
       }
     },
     "tasksCapacityCard": {

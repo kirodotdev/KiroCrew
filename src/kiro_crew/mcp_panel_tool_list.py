@@ -300,8 +300,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "`ctx.crew_log_append(<type>, data, max_age_s=...)`; the "
                             "page binds `custom.latest.<type>`. It runs every "
                             "`every_min` minutes (5-1440), on each Heartbeat and on "
-                            "the tab's Refresh button, and only once the page is "
-                            "applied: it is versioned with the page."
+                            "the tab's Refresh button, once the page is applied and "
+                            "its owner has turned it on in Schedule (a new or "
+                            "changed script waits for that): it is versioned with "
+                            "the page."
                         ),
                     },
                     "widgets": {

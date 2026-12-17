@@ -1067,6 +1067,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,
         # feeding the same dashboard HTTP surface the registered sink already covers.
+        # The Dashboard tab's Refresh bar scrubs each refresh script's field label and
+        # error text before its owner-or-teammate HTTP read returns them, like the
+        # Schedule board (cron_runs.py, below); it opens no other output path.
+        "dashboard/handlers/member_dashboard_refresh.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",

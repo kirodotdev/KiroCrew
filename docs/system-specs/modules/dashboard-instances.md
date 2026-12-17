@@ -99,9 +99,12 @@ per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot
 running every `every_min` minutes, and removes every other job and file of that Bot.
 A template page or a released package has no list, so it leaves no job. Jobs are
 matched by their key, script and interval: their stored `member_id` is the cron store's
-resolved id for the Bot, and a paused or auto-paused job stays paused with its history;
-when its script changes, the replacement is added paused too, and a run of a retired job
-is stopped (`end_removed_runs`). Files no entry names are deleted last, so a sync that
+resolved id for the Bot, and a paused or auto-paused job stays paused with its history.
+A new or changed script's job is added OFF: a Bot-written script runs on the gateway
+host, so it runs only once the owner turns it on (the Schedule page, an owner-only
+write), as a `cron_add` script waits for its approval card; an unchanged script keeps
+its job and with it the owner's earlier yes. A run of a retired job is stopped
+(`end_removed_runs`). Files no entry names are deleted last, so a sync that
 fails part-way leaves each remaining job its file; Keep's reply names such a failure
 under `refresh`. The state read is gated like the page read (owner or relay teammate),
 and a record written by a retired job keeps its data but not its failure.
@@ -116,8 +119,8 @@ The jobs run on their schedule, on each Heartbeat (`run_page_refresh`), and when
 person presses the Dashboard tab's Refresh button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
-field that shows it, and the seconds left before the next press). A press that starts
-no job (each paused or already running) answers 409 `refresh_not_started` and does not
+field that shows it, and the seconds left before the next press). The state read marks an off job `off`, and the bar says it waits to be turned on in
+Schedule. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
 

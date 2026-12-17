@@ -15976,7 +15976,8 @@
         "ask_fix": "Panomdaki {{source}} yenileme betiği şu hatayla başarısız oluyor: {{error}}. Betiği düzelt ve sayfayı yeniden uygula.",
         "read_failed": "Yenileme durumu okunamadı. Yeniden denenecek.",
         "press_failed": "Yenileme betikleri çalıştırılamadı. Tekrar deneyin.",
-        "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor."
+        "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor.",
+        "off": "{{source}} · Zamanlama'da açana kadar kapalı"
       }
     },
     "migrationPage": {

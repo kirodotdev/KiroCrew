@@ -90,10 +90,15 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     monkeypatch.setattr(
         projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
     )
-    rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom"})}
+    rows = {
+        r["type"]: r
+        for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom", "off:boom": "boom"})
+    }
     assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
     # A source is named by the label of the field that shows it, else by its type.
     assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
+    # An off job (new or changed, waiting for the owner) is said so.
+    assert rows["boom"]["off"] is True and rows["ci"]["off"] is False
     assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
     assert rows["boom"]["last_error"] == "upstream 503"
 

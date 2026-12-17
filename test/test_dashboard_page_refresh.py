@@ -187,17 +187,23 @@ def test_a_new_version_keeps_an_unchanged_script_and_replaces_a_changed_one(
     assert left[0].read_text() == _SRC + "# v5\n"
 
 
-def test_a_paused_source_stays_paused_when_its_script_changes(monkeypatch, tmp_path) -> None:
+def test_a_new_or_changed_script_waits_for_the_owner_and_an_unchanged_one_keeps_its_yes(
+    monkeypatch, tmp_path
+) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    store.jobs[0].enabled = False
+    assert store.jobs[0].enabled is False  # a Bot-written script does not run unapproved
+    store.jobs[0].enabled = True  # the owner turns it on in Schedule
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert store.jobs[0].id == "j1" and store.jobs[0].enabled is True
     _applied(
-        monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _SRC + "# fix\n"}]
+        monkeypatch, tmp_path, 5, [{"type": "ci", "every_min": 10, "script": _SRC + "# new\n"}]
     )
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     (job,) = store.jobs
-    assert job.id == "j2" and job.enabled is False
+    assert job.id == "j2" and job.enabled is False  # changed: asked again
 
 
 def test_a_page_without_refresh_leaves_no_job_and_no_file(monkeypatch, tmp_path) -> None:

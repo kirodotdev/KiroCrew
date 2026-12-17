@@ -21655,7 +21655,8 @@
         "ask_fix": "O script de atualização de {{source}} do meu painel falha com: {{error}}. Corrija o script e aplique a página de novo.",
         "read_failed": "Não foi possível ler o estado da atualização. Vai tentar de novo.",
         "press_failed": "Não foi possível executar os scripts de atualização. Tente de novo.",
-        "not_started": "Nenhum script de atualização pôde iniciar: cada um está pausado ou já em execução."
+        "not_started": "Nenhum script de atualização pôde iniciar: cada um está pausado ou já em execução.",
+        "off": "{{source}} · desligado até você ativar em Agendamento"
       }
     },
     "tasksCapacityCard": {

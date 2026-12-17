@@ -11,7 +11,9 @@ The scripts live in the page's package (its ``refresh`` list,
 :func:`sync` makes the cron store match the APPLIED version: each entry's source is
 written to its own file, named by the hash of its source
 (``crons/dashboard-refresh/<slug>/<type>_<sha12>.py``), and one job per entry
-runs that file every ``every_min`` minutes. Apply, rollback and a template adopt
+runs that file every ``every_min`` minutes. A new or changed script is
+added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
+script runs on the gateway host, so a person approves it, as ``cron_add`` asks. Apply, rollback and a template adopt
 call it, so a saved draft runs nothing, a rollback runs the older version's script,
 and a page that leaves the Bot leaves no job behind.
 
@@ -265,7 +267,6 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     # on would drop files that jobs still in the store run.
     crons.raise_if_store_unreadable()
     kept: set[str] = set()
-    paused: set[str] = set()
     removed: list[str] = []
     for job in jobs:
         type_name = job.managed_by[len(prefix) :]
@@ -274,10 +275,6 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             kept.add(type_name)
             counts["kept"] += 1
             continue
-        if getattr(job, "enabled", True) is False:
-            # The person's pause, or the cron service's auto-pause, outlives a new
-            # definition of the same source: the replacement is added paused.
-            paused.add(type_name)
         await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
         removed.append(job.id)
         counts["removed"] += 1
@@ -293,7 +290,10 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         await crons.add_managed_job_async(
             managed_key(slug, type_name),
             name=f"Dashboard refresh: {label or slug} {type_name}"[:200],
-            message=f"Refresh the {type_name} data on {label or slug}'s Dashboard page.",
+            message=(
+                f"Refresh the {type_name} data on {label or slug}'s Dashboard page. "
+                "Written by the Bot: turn it on here to let it run."
+            ),
             every_secs=every_secs,
             script=script,
             member_id=member,
@@ -301,9 +301,13 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             hide_in_chat=True,
             persistent_session=False,
             minimal_context=True,
-            # Stored paused from its first write, so no press or Heartbeat can run it
-            # between an add and a separate pause.
-            enabled=type_name not in paused,
+            # OFF until the owner turns it on (the Schedule page, an owner-only
+            # write): a script a Bot wrote runs on the gateway host, so a new or
+            # changed one waits for a person, as a `cron_add` script waits for the
+            # approval card. Stored off from its first write, so no press, Heartbeat
+            # or schedule can run it before then. An unchanged script keeps its job,
+            # and with it the owner's earlier yes.
+            enabled=False,
         )
         counts["added"] += 1
     # Last, so a sync that fails above leaves every file a remaining job still runs.

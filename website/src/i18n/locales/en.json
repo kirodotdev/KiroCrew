@@ -6929,7 +6929,8 @@
         "ask_fix": "My Dashboard refresh script for {{source}} fails with: {{error}}. Fix the script and apply the page again.",
         "read_failed": "Couldn't read the refresh state. It will try again.",
         "press_failed": "Couldn't run the refresh scripts. Try again.",
-        "not_started": "No refresh script could start: each one is paused or already running."
+        "not_started": "No refresh script could start: each one is paused or already running.",
+        "off": "{{source}} · off until you turn it on in Schedule"
       }
     },
     "migrationPage": {

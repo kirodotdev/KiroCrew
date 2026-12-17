@@ -121,6 +121,7 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
         out.append(
             {
                 "type": entry["type"],
+                "off": f"off:{entry['type']}" in (job_types or {}),
                 # The label is the Bot's own text: scrubbed like any value it wrote.
                 "label": _scrub(labels.get(entry["type"]) or entry["type"]),
                 "every_min": entry["every_min"],
@@ -134,17 +135,22 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
 
 
 async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
-    """``{job id: type}`` for Bot *slug*'s refresh jobs; ``{}`` when unreadable."""
+    """``{job id: type}`` for Bot *slug*'s refresh jobs, plus ``{"off:<type>": type}``
+    for each one that is off; ``{}`` when unreadable."""
     crons = getattr(request.app.get("state"), "crons", None)
     if crons is None:
         return {}
     prefix = f"{page_refresh.MANAGED_PREFIX}{slug}:"
     try:
-        return {
-            j.id: j.managed_by[len(prefix) :] for j in await page_refresh.refresh_jobs(crons, slug)
-        }
+        jobs = await page_refresh.refresh_jobs(crons, slug)
     except Exception:
         return {}
+    off = {j.managed_by[len(prefix) :] for j in jobs if getattr(j, "enabled", True) is False}
+    out = {j.id: j.managed_by[len(prefix) :] for j in jobs}
+    # The types whose job is off (new or changed, waiting for the owner, or paused),
+    # under a key no job id can take.
+    out.update({f"off:{t}": t for t in off})
+    return out
 
 
 async def api_member_dashboard_refresh_read(request: web.Request) -> web.Response:
@@ -204,8 +210,9 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "no refresh script could start: each one is paused or already "
-                    "running; resume a paused one on the Schedule page"
+                    "no refresh script could start: each one is off (a new or changed "
+                    "script waits for you to turn it on on the Schedule page) or already "
+                    "running"
                 ),
                 "code": "refresh_not_started",
                 "wait_s": 0,

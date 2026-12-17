@@ -435,6 +435,8 @@ export interface DashboardRefreshSource {
   type: string
   /** The label of the page field that shows this source, else its type. */
   label?: string
+  /** Its job is off: a new or changed script waits for the owner to turn it on. */
+  off?: boolean
   every_min: number
   /** When its data last landed (ISO), or null when it never has. */
   at: string | null

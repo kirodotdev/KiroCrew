@@ -14,6 +14,7 @@ const POLL_MS = 60_000
 
 function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Record<string, unknown>) => string): string {
   const name = source.label || source.type
+  if (source.off) return t('pages.membersPage.dashboardRefresh.off', { source: name })
   const at = source.at ? Date.parse(source.at) : NaN
   if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
   return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })

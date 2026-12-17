@@ -28,7 +28,7 @@ describe('DashboardRefreshBar', () => {
 
   it('shows each source and holds the button after a press', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
+      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('alarms', { off: true }), source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
       wait_s: 0,
     })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
@@ -37,6 +37,7 @@ describe('DashboardRefreshBar', () => {
     expect(lines.map((l) => l.textContent)).toEqual([
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
+      'alarms · off until you turn it on in Schedule',
     ])
     // A failing script is an error notice, with its error and the agent hand-off.
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
