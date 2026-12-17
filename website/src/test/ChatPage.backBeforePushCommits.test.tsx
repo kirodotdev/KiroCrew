@@ -338,6 +338,30 @@ describe('one Back entry per session open, none per close', () => {
     await traverseTo(store, 'back', ORIGIN.key)
   })
 
+  it('adds one entry when an open navigates while a same-session slug replace is uncommitted', async () => {
+    const OLD = { key: 'chat-9-900', title: 'Older' }
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+    const push = vi.spyOn(window.history, 'pushState')
+
+    router.hold()
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(window.location.pathname).toBe('/chat/alpha-two')
+    await act(async () => {
+      void store.dispatch(resumeFromHistory(OLD))
+      router.history.push('/chat')
+    })
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OLD.key))
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(idx()).toBe(1)
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
   it('names the session still on screen once a resume that navigated fails', async () => {
     let answer!: (v: unknown) => void
     vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)

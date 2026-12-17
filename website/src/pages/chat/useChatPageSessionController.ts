@@ -28,7 +28,7 @@ import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
-import { callerPushedOpen, isTopLevelDocument, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
+import { callerPushedOpen, isTopLevelDocument, liveEntrySid, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
 import type { UseChatPageSessionControllerArgs } from './useChatPageSessionControllerArgs'
 import { sessionShortNameFrom, shortNameMatches, type ShortNameMatch } from '../../utils/sessionKeys'
 import { focusComposer } from './composerFocus'
@@ -1172,7 +1172,15 @@ export function useChatPageSessionController({
     // session is the same, as when the title lands and the slug changes. A
     // different session is a further switch, decided below against the written
     // entry.
-    if (inFlight) {
+    // See `callerPushedOpen`: that push is the switch, so this write names the
+    // session in it instead of pushing again. Mobile replaces every switch anyway.
+    // A push over our uncommitted write is the caller's too: our writes always
+    // name a session, so a live entry naming another one (or none) is not ours,
+    // and amending it in place would overwrite the caller's entry.
+    const openedByCaller = !isMobile && !embedMode
+      && callerPushedOpen({ renderedKey: locationKey, basePath, activeSlot })
+      && (!inFlight || liveEntrySid() !== inFlight.sid)
+    if (inFlight && !openedByCaller) {
       if (inFlight.url === url) return
       if (inFlight.sid === activeSlot) {
         inFlight.url = url
@@ -1219,10 +1227,6 @@ export function useChatPageSessionController({
       closeLandingRef.current ??= { sid: current, landing: activeSlot }
       if (activeSlot === closeLandingRef.current.landing) return
     }
-    // See `callerPushedOpen`: that push is the switch, so this write names the
-    // session in it instead of pushing again. Mobile replaces every switch anyway.
-    const openedByCaller = !isMobile && !embedMode && !inFlight
-      && callerPushedOpen({ renderedKey: locationKey, basePath, activeSlot })
     // A resume or create leaves `activeSlot` alone until it lands, so the entry
     // its caller pushed would be filled with the session being left, and the
     // landing would push again. Wait for the landing (or the failure, which

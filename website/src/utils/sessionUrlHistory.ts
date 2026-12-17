@@ -79,6 +79,12 @@ export function liveHistoryKey(): string {
   return typeof state?.key === 'string' && state.key ? state.key : 'default'
 }
 
+/** The session the live address bar names, legacy `?slot=` included. */
+export function liveEntrySid(): string | null {
+  const live = new URLSearchParams(window.location.search)
+  return live.get('sid') || live.get('slot')
+}
+
 /** Names this document. A reload or a duplicated tab keeps every entry's
  *  state but starts a new document, and the entries under the current one then
  *  belong to the earlier document: a Back onto one loads the whole page. Not a
@@ -133,9 +139,8 @@ export function callerPushedOpen({
   activeSlot,
 }: { renderedKey: string; basePath: string; activeSlot: string }): boolean {
   if (liveHistoryKey() === renderedKey) return false
-  const live = new URL(window.location.href)
-  const sid = live.searchParams.get('sid') || live.searchParams.get('slot')
-  const path = appPathname(live.pathname)
+  const sid = liveEntrySid()
+  const path = appPathname(window.location.pathname)
   const onChatRoute = path === basePath || path.startsWith(`${basePath}/`)
   return onChatRoute && (!sid || sid === activeSlot)
 }
