@@ -25,6 +25,10 @@ seams the turn already passes once each:
 * :func:`close_turn` right after the turn's end frame (``queue_cycle``,
   ``announce_turn_end``), with its result.
 
+:func:`open_turn` also keeps the ``meta.mid`` of the last row the chat held when the turn
+opened, until :func:`close_turn`; :func:`turn_start` reads it for
+``crew_api_chat_items``, which leaves the running turn's own rows out.
+
 The window rows and the slot's delivery queue (``_pending``) are never read: chunk
 rows leave the window when their segment ends, and the queue belongs to the one
 reader that drains it. Each seam call only appends to the record and never raises
@@ -115,6 +119,10 @@ class _Turn:
 class _Book:
     turns: dict[str, _Turn] = field(default_factory=dict)
     readers: int = 0
+    #: Per slot key, the running turn's crew-log number and the ``meta.mid`` of the
+    #: last row the chat held when it opened. Kept apart from ``turns``: a record
+    #: past its text bound leaves ``turns`` while the turn runs on.
+    starts: dict[str, tuple[int, str]] = field(default_factory=dict)
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -137,14 +145,24 @@ def running(state: Any, key: str) -> _Turn | None:
     return records.turns.get(key) if records is not None else None
 
 
-def open_turn(state: Any, slot: Any, turn: int) -> None:
-    """Open the record of crew-log turn *turn* of *slot*. Never raises."""
+def turn_start(state: Any, key: str) -> tuple[int, str] | None:
+    """The crew-log number of the turn running in the slot *key* and the ``meta.mid``
+    of the last row the chat held when it opened (``""`` for none), or ``None``.
+    ``crew_api_chat_items`` lists the rows up to that one while the turn runs."""
+    records = book(state)
+    return records.starts.get(key) if records is not None else None
+
+
+def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+    """Open the record of crew-log turn *turn* of *slot*, whose last row when the
+    turn opened has the ``meta.mid`` *start_mid*. Never raises."""
     try:
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
         records = book(state)
         if records is None:
             return
+        records.starts[slot.key] = (turn, start_mid if isinstance(start_mid, str) else "")
         older = records.turns.get(slot.key)
         if older is not None:
             # Its end never came: it ends here so no reader waits on it.
@@ -203,6 +221,8 @@ def close_turn(state: Any, key: str, turn: int, result: str | None) -> None:
     """End the record of turn *turn* of slot *key* with *result*. Never raises."""
     try:
         records = book(state)
+        if records is not None and records.starts.get(key, (None,))[0] == turn:
+            del records.starts[key]
         record = records.turns.get(key) if records is not None else None
         if records is None or record is None or record.turn != turn:
             return

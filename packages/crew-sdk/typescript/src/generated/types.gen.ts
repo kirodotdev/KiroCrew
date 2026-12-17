@@ -359,10 +359,10 @@ export type ChatInstance = {
 };
 
 /**
- * One page of a chat's message items. Amendment, 2026-12-15, proposed.
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
  */
 export type ChatItemList = {
-    data: Array<MessageItem>;
+    data: Array<MessageItem | McpCallItem>;
     first_id?: string | null;
     has_more: boolean;
     last_id?: string | null;
@@ -1221,7 +1221,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
  */
 export type McpCallItem = {
     /**
@@ -3322,7 +3322,7 @@ export type ListChatItemsErrors = {
      */
     404: Error;
     /**
-     * 409: chat_busy (amendment, 2026-12-15, proposed), work holds the chat: a turn runs or is reserved, a run holds its linked cron session, or a send waits in its queue. Read again after chat.turn.completed, or after Retry-After seconds.
+     * 409: chat_busy (amendment, 2026-12-15, proposed; changed 2026-12-16), the rows of the running turn cannot be told apart: a run holds the chat's linked cron session, a turn started or ended during the read, or the row the running turn opened at is not in the transcript. Read again after chat.turn.completed, or after Retry-After seconds.
      */
     409: Error;
     /**

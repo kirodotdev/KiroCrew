@@ -449,8 +449,8 @@ async def _run(events: list[Any]) -> tuple[TurnRecord, list[stream._Turn]]:
     opened: list[stream._Turn] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int) -> None:
-        real(state, slot, turn)
+    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+        real(state, slot, turn, start_mid)
         found = stream.running(state, slot.key)
         if found is not None:
             opened.append(found)
@@ -1167,6 +1167,42 @@ TURN_STARTS = {
     ): "monitor nudge: opens",
     ("slack/handler_runtime/inbound.py", "_route_linked_thread"): "a channel chat: not listed",
 }
+
+
+@pytest.mark.asyncio
+async def test_a_turn_keeps_the_row_it_opened_at_until_it_ends() -> None:
+    from kiro_crew.dashboard.state import row_mid
+
+    seen: list[tuple[Any, ...]] = []
+    real = stream.open_turn
+
+    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+        real(state, slot, turn, start_mid)
+        last = row_mid(slot.messages[-1]) if slot.messages else ""
+        seen.append((stream.turn_start(state, slot.key), turn, last, state, slot.key))
+
+    stream.open_turn = _spy  # type: ignore[assignment]
+    try:
+        await run_turn(TurnScript(events=[AcpEvent(kind=EVENT_TEXT_CHUNK, text="hello"), _DONE]))
+    finally:
+        stream.open_turn = real  # type: ignore[assignment]
+    ((start, turn, last, state, key),) = seen
+    assert start == (turn, last) and last
+    # Closed with the turn.
+    assert stream.turn_start(state, key) is None
+
+
+def test_a_record_past_its_text_bound_keeps_its_opening_row(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 3)
+    state = _State()
+    stream.open_turn(state, state.slot, 4, "m-9")
+    stream.note_text(state, "chat-1", "longer than three")
+    assert stream.running(state, "chat-1") is None
+    assert stream.turn_start(state, "chat-1") == (4, "m-9")
+    stream.close_turn(state, "chat-1", 3, "completed")
+    assert stream.turn_start(state, "chat-1") == (4, "m-9")
+    stream.close_turn(state, "chat-1", 4, "completed")
+    assert stream.turn_start(state, "chat-1") is None
 
 
 def test_every_turn_start_is_in_the_table() -> None:
