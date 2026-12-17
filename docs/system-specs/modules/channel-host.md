@@ -32,6 +32,17 @@ they ask for one it does not use. Its unit tests are `test/channel_slack/`; the 
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
+`send_message`, `reply_in_thread` and `update_message` post a bot's text as one Block
+Kit `markdown` block, so standard Markdown and pipe tables render, with the same text
+in `text` for notifications, search and clients without blocks (`markdown.py`). An
+mrkdwn `<url|label>` link becomes `[label](url)` outside code; `<@U…>`, `<#C…>` and
+`<!here>` pass unchanged. Slack caps a payload's `markdown` blocks at 12,000
+characters, so a longer post is cut at line breaks into several messages in the
+same place (`message_ids` lists them), and a longer edit goes out as mrkdwn `text`.
+A block Slack refuses (`invalid_blocks`, `invalid_blocks_format`) is sent again as
+its text alone. `format: "mrkdwn"` on any of the three sends classic text with no
+blocks; an edit sent so drops the message's blocks.
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for

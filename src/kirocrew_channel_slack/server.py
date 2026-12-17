@@ -65,6 +65,7 @@ from slack_sdk.http_retry.builtin_handlers import (
 from slack_sdk.web import WebClient
 
 from kirocrew_channel_slack import files as slack_files
+from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
@@ -88,6 +89,9 @@ INSTRUCTIONS = (
     "Reply in the thread a message came from. A thread is about one topic: post news "
     "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
+    "Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, "
+    "code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work "
+    "too. A message past 12,000 characters is posted as several messages. "
     "{session}"
     "A person's attached file shows as a (file) line with its id; download_file saves it "
     "in your work dir's received/ folder, and upload_file posts a file from your work dir, "
@@ -411,38 +415,88 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
             raise ToolError("this caller is not allowed to use this channel")
         return who[0]
 
+    async def write(method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
+        """One post or edit; a block Slack refuses is sent again as its text alone."""
+        try:
+            return await api.web_call(method, **where, **body)
+        except ToolError as exc:
+            if "blocks" not in body or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS:
+                raise
+            return await api.web_call(method, **where, text=body["text"])
+
+    async def post(
+        bot: str, conversation: str, text: str, fmt: str, thread_id: str | None = None
+    ) -> list[str]:
+        """Post *text*, cut into several messages when it passes the block cap."""
+        try:
+            parts = slack_md.bodies(text, fmt)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        ids: list[str] = []
+        for body in parts:
+            r = await write("chat.postMessage", body, channel=conversation, thread_ts=thread_id)
+            ids.append(str(r.get("ts")))
+            grants.own(bot, conversation, ids[-1])
+        return ids
+
+    fmt_help = (
+        " format: markdown (default; standard Markdown, tables render) or mrkdwn "
+        "(Slack's classic text)."
+    )
+
     @mcp.tool(
         description="Post a new top-level message in a Slack conversation."
         + (" Only where a person wrote." if reply_only else "")
+        + fmt_help
     )
-    async def send_message(ctx: Context, conversation: str, text: str) -> dict[str, Any]:
+    async def send_message(
+        ctx: Context, conversation: str, text: str, format: str = slack_md.FORMAT_MARKDOWN
+    ) -> dict[str, Any]:
         bot = bot_of(ctx)
         _check(bot, "send", conversation, "")
-        r = await api.web_call("chat.postMessage", channel=conversation, text=text)
-        grants.own(bot, conversation, str(r.get("ts")))
-        return {"message_id": r.get("ts"), "conversation": conversation}
+        ids = await post(bot, conversation, text, format)
+        out: dict[str, Any] = {"message_id": ids[0], "conversation": conversation}
+        if len(ids) > 1:
+            out["message_ids"] = ids
+        return out
 
     @mcp.tool(
         description="Reply in a Slack thread. thread_id is the id of the thread's top-level message; "
-        "passing a top-level message that has no thread yet opens one under it."
+        "passing a top-level message that has no thread yet opens one under it." + fmt_help
     )
     async def reply_in_thread(
-        ctx: Context, conversation: str, thread_id: str, text: str
+        ctx: Context,
+        conversation: str,
+        thread_id: str,
+        text: str,
+        format: str = slack_md.FORMAT_MARKDOWN,
     ) -> dict[str, Any]:
         bot = bot_of(ctx)
         _check(bot, "reply", conversation, thread_id)
-        r = await api.web_call(
-            "chat.postMessage", channel=conversation, text=text, thread_ts=thread_id
-        )
-        grants.own(bot, conversation, str(r.get("ts")))
-        return {"message_id": r.get("ts"), "conversation": conversation, "thread_id": thread_id}
+        ids = await post(bot, conversation, text, format, thread_id)
+        out: dict[str, Any] = {
+            "message_id": ids[0],
+            "conversation": conversation,
+            "thread_id": thread_id,
+        }
+        if len(ids) > 1:
+            out["message_ids"] = ids
+        return out
 
-    @mcp.tool(description="Edit a message this bot posted.")
+    @mcp.tool(description="Edit a message this bot posted." + fmt_help)
     async def update_message(
-        ctx: Context, conversation: str, message_id: str, text: str
+        ctx: Context,
+        conversation: str,
+        message_id: str,
+        text: str,
+        format: str = slack_md.FORMAT_MARKDOWN,
     ) -> dict[str, Any]:
         _check(bot_of(ctx), "edit", conversation, message_id)
-        await api.web_call("chat.update", channel=conversation, ts=message_id, text=text)
+        try:
+            body = slack_md.update_body(text, format)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        await write("chat.update", body, channel=conversation, ts=message_id)
         return {"ok": True}
 
     @mcp.tool(
