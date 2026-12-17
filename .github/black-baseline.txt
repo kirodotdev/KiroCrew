@@ -20,7 +20,6 @@ src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_checks.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_spine_scope_cov80.py
-src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-playwright.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py
@@ -281,8 +280,6 @@ test/test_deploy_web_iam.py
 test/test_deploy_web_lifecycle.py
 test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
-test/test_dev_fleet_node_toolchain.py
-test/test_dev_fleet_server_more_coverage.py
 test/test_display_time_redaction.py
 test/test_doc_parser.py
 test/test_docker_entrypoint.py
@@ -302,7 +299,6 @@ test/test_file_search.py
 test/test_file_search_dirs.py
 test/test_file_send_channel.py
 test/test_file_send_units.py
-test/test_file_sheet.py
 test/test_file_stream.py
 test/test_fire_tool_hooks.py
 test/test_fixtures_helper.py
@@ -321,7 +317,6 @@ test/test_heartbeat_retention.py
 test/test_history.py
 test/test_history_atomic_rewrite.py
 test/test_history_race.py
-test/test_hook_matcher_modes.py
 test/test_hooks_json_shared_file.py
 test/test_host_service_guard.py
 test/test_image_artifacts.py
@@ -410,7 +405,6 @@ test/test_perf_memory_quickwins.py
 test/test_perf_sampler.py
 test/test_persist_off_loop.py
 test/test_playwright_e2e.py
-test/test_pod_e2e_video_guard.py
 test/test_port_reclaim.py
 test/test_port_reclaim_cov80.py
 test/test_portability.py

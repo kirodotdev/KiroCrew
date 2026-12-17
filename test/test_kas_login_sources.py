@@ -129,6 +129,26 @@ async def test_nothing_stored(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_where_nothing_runs_kiro_cli_its_name_is_not_read(world) -> None:
+    """KAS on Crew's own engine: kiro-cli's sign-in is reported by presence, no whoami."""
+    from kiro_crew.config.loader import KiroCrewConfig, config_path
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"agent": {"acp_backend": "kas", "kas_bundle": True}}), "utf-8")
+    KiroCrewConfig.load()
+    world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", arn=_ARN), True)
+    world["relay"] = False
+    world["whoami"] = {"account_type": "BuilderId", "email": _EMAIL}
+
+    body = await _get(_FakeRequest())
+
+    assert world["whoami_calls"] == 0
+    assert body["kiro_cli"] == {"stored": True}
+    assert body["name_pending"] is False
+
+
+@pytest.mark.asyncio
 async def test_only_kiro_cli_is_the_one_in_use_and_is_named(world) -> None:
     world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", arn=_ARN), True)
     world["whoami"] = {

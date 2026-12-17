@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
 from app_backend_helpers import _make_app_with_backend
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 from test_update_provider import _UNALLOCATABLE_PID
 
 from conftest import requires_symlinks
@@ -110,7 +111,9 @@ def _sandbox_can_spawn() -> bool:
             cleanup = None
             try:
                 owned = _own_probe_sel(empty_home)
-                argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
+                # At collection, before the per-test guard keeps the tmux directory off the host.
+                with no_host_tmux_socket_dir():
+                    argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
             finally:
                 for name, value in saved.items():
                     if value is None:

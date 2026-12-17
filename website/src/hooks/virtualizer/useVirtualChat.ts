@@ -133,6 +133,7 @@ export function useVirtualChat<T>(
     heightScopeKey,
     canMeasure,
     estimatedHeight = DEFAULT_ESTIMATED,
+    rowHeightModel,
     overscan = DEFAULT_OVERSCAN,
     followOutput = true,
     initialPlacement = 'bottom',
@@ -178,6 +179,8 @@ export function useVirtualChat<T>(
   // Live items array (lets imperative callbacks read current state).
   const itemsRef = useRef(items)
   itemsRef.current = items
+  const rowHeightModelRef = useRef(rowHeightModel)
+  rowHeightModelRef.current = rowHeightModel
   const getKeyRef = useRef(getKey)
   getKeyRef.current = getKey
 
@@ -258,7 +261,7 @@ export function useVirtualChat<T>(
   // owner below.
   const shift = useShiftCapture({
     items, getKey, sessionId, heightScopeKey, itemCount, onTopReached, windowRange, windowRangeRef,
-    scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, anchorIdOf, follow,
+    scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, getAltIdRef, anchorIdOf, follow,
   })
   // TRIGGER 1 re-base in the capture render itself. Rendering the prepend with
   // the PREVIOUS range mounts the rows that now sit at those indices -- the
@@ -308,7 +311,7 @@ export function useVirtualChat<T>(
   // geometry this render reads. Its store subscription registers the first
   // passive effects after the option-ref sync above.
   const heights = useHeightOwner({
-    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, windowRange, shift,
+    sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange, shift,
   })
   const { heightIndexRef, heightIndex, getH, offsetIndex, heightCommit, totalHeight, offsetBefore, offsetAfter, paintedHeightsRef } = heights
 
@@ -331,6 +334,7 @@ export function useVirtualChat<T>(
   const measurement = useRowMeasurement({
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
     trailingRef, heightIndexRef, canMeasure, windowRangeRef, scrollerRef, grace, sync, follow, firedAnchorRef,
+    getStableIdRef, getAltIdRef,
   })
 
   // Layout effects, pre-paint: the shift compensation's consumers, then
@@ -531,8 +535,10 @@ export function useVirtualChat<T>(
 
   return {
     farmIsMeasured: measurement.farmIsMeasured,
+    farmScope: heightScopeKey ?? sessionId,
     farmRecord: measurement.farmRecord,
     farmRowMounted: measurement.farmRowMounted,
+    farmInReach: measurement.farmInReach,
     scrollerRef,
     contentRef,
     topSentinelRef,

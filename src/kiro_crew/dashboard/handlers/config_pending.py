@@ -10,7 +10,8 @@ owner see the changed keys and decide:
 * ``POST /api/security/config-pending/{leaf}/apply`` -- endorse the on-disk version;
 * ``POST /api/security/config-pending/{leaf}/discard`` -- restore the endorsed copy.
 
-Apply and discard name the reviewed version (``{"signature": ...}``) and refuse with
+Apply and discard name the reviewed version (``{"signature": ...}``, a body read by
+``read_bounded_json``, so one not declared JSON is ``415``) and refuse with
 409 when the file changed since, so a different edit can never ride the owner's click.
 Discard checks only that version, so an edit that is not valid JSON, or a file that was
 deleted (signature ``removed``), can always be discarded; Apply of a deleted file is
@@ -249,10 +250,12 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
     if leaf not in lp.PROTECTED_LEAVES:
         _audit(request, op, "denied", "unknown_leaf")
         return web.json_response({"error": "unknown file", "code": "unknown_leaf"}, status=404)
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
+    from kiro_crew.dashboard.handlers._shared import read_bounded_json
+
+    body, bad_body = await read_bounded_json(request)
+    if bad_body is not None:
+        _audit(request, op, "denied", f"{leaf}=bad_body")
+        return bad_body
     signature = body.get("signature") if isinstance(body, dict) else None
     if not isinstance(signature, str) or not signature:
         _audit(request, op, "denied", f"{leaf}=bad_signature")

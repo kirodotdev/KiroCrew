@@ -255,6 +255,8 @@ jobs:
               - 'website/electron/home-dir.js'
               # Loaded by the feed lane: shell-quotes the manual install command.
               - 'website/electron/sandbox-profile.js'
+              # Loaded by the managed update path: resolves the Windows system root.
+              - 'website/electron/find-bin.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -1224,7 +1226,11 @@ jobs:
         # uv resolves/installs the heavy deps far faster than pip and caches
         # across runs. --system targets the setup-python interpreter (no venv);
         # --group pulls [dependency-groups].dev from pyproject.
-        run: uv pip install --system -e ".[voice]" --group dev
+        # voice-codex brings aiortc and PyAV, which ship typed stubs; without
+        # them mypy reads every av/aiortc name as Any, and a stub change there
+        # breaks mypy for anyone with the extra while this job stays green.
+        # This job runs on Linux only, where both publish wheels.
+        run: uv pip install --system -e ".[voice,voice-codex]" --group dev
 
       # Python vulnerability visibility. The repository had none: the step this
       # replaces ran an unpinned `pip install pip-audit`, and pip-audit is now
@@ -3550,6 +3556,7 @@ jobs:
             test/test_cron_store_sandbox_seal.py \
             test/test_app_sources_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
+            test/test_update_approval_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
@@ -5100,6 +5107,9 @@ jobs:
   # managed-exec-real-tree.test.js runs a real command under the pinned cmd.exe
   # to prove a managed update timeout ends the whole tree; it also needs only
   # the stdlib.
+  # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
+  # gateway child is gone once stopGatewayGracefully resolves; no other job
+  # runs that case.
   electron-test-windows:
     name: Electron Shell Tests (Windows port identity)
     needs: [changes, await-fast-gate, lint-gate]
@@ -5121,7 +5131,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js
 
   frontend-test:
     name: Frontend Tests

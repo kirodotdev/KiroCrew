@@ -956,6 +956,11 @@ async def _retry_failed_run(
                 # Like model and the context groups: a retry must run at the SAME
                 # effort as the run it replaces, or it is a different experiment.
                 reasoning_effort=old.reasoning_effort,
+                # And as the same kind of work: without it the retry loses the
+                # owner's pins for that kind's role (``subagent_<kind>`` in
+                # ``agent.role_models`` / ``role_efforts``). The follow-up branch
+                # above takes it from the record (``_settings_from``).
+                **({"task_kind": old.task_kind} if getattr(old, "task_kind", "") else {}),
                 # And on the same backend: a retry on the default harness would be a
                 # different experiment, and a quiet one.
                 backend=getattr(old, "backend", None),
@@ -984,6 +989,8 @@ async def _retry_failed_run(
                 # the parent's record is gone and admission cannot read it.
                 _depth=getattr(old, "depth", None),
                 _root_session_key=getattr(old, "root_session_key", None),
+                # And what a person approved for that backend (``subagent_backend_guards``).
+                _guard_consent=getattr(old, "guard_consent", None),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib

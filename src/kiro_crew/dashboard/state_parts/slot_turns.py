@@ -25,7 +25,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
 ``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
-``_rejection_reasons``, ``_responsive``, ``_side``,
+``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
@@ -276,6 +276,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._task_started_at = None
     # ``run_clock.wall_now()`` read with that stamp; None while none is.
     self._task_started_wall = None
+    # The start of the turn the task the ``task`` setter last replaced ran, which
+    # that turn's own retry keeps (``_ChatSlot.turn_started_wall``).
+    self._replaced_turn_started_wall = None
     # ``(generation, first generation)`` of the latest dispatch that was a turn's
     # own retry (``queue_drain``), so it counts as that turn, not a new one.
     self._turn_lineage = (0, 0)
@@ -879,6 +882,7 @@ def enqueue_or_run_prompt(
     author: dict[str, Any] | None = None,
     gateway_prompt_kind: str = "",
     at_head: bool = False,
+    behind_waiting: bool = False,
 ) -> bool:
     """Queue *prompt* if busy, otherwise start an agent turn.
 
@@ -895,7 +899,10 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The
+    immediately has no queue entry and no later drain to tell anything to. The one
+    exception is the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    user row carries it on either arm, so a regenerate or continue of that row stays
+    an untrusted turn. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -914,6 +921,10 @@ def enqueue_or_run_prompt(
     peer steer its turn outlived: steers outrank queued messages, as the
     unconsumed-steer requeue (``_requeue_unconsumed_steers``) has them.
     Ignored on the run arm.
+
+    *behind_waiting* also queues *prompt* on an idle slot whose queue already
+    holds entries (a held queue, or a held steer a failed turn handed on), so it
+    never runs ahead of them. The caller then starts the queue's drain.
 
     Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
     run synchronously on the asyncio event loop with no ``await`` between them,
@@ -934,7 +945,7 @@ def enqueue_or_run_prompt(
     # whether the slot is idle or busy.
     if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
         raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-    if self.running or crew_pause.holds_slot(self):
+    if self.running or crew_pause.holds_slot(self) or (behind_waiting and self._queue):
         # circular import: session_control imports this module at module level.
         from kiro_crew.dashboard.chat_delivery import start_queue_persist
         from kiro_crew.dashboard.session_control import containment_meta
@@ -993,6 +1004,11 @@ def enqueue_or_run_prompt(
         # The run arm has no queue entry, so the relay facts are applied directly
         # to the user row it appends (``extra_meta`` is queue-only).
         row_meta: dict[str, Any] = {}
+        # Function-local, as this function's other dashboard imports are.
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+        if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
+            row_meta[CARD_ORIGIN_META_KEY] = True
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:

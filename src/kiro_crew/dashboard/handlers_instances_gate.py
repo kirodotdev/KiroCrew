@@ -114,7 +114,7 @@ def _is_slack_origin(request: web.Request) -> bool:
     return sk.startswith("slack:")
 
 
-def _guard(request: web.Request, operation: str) -> web.Response | None:
+async def _guard(request: web.Request, operation: str) -> web.Response | None:
     """Shared gate: enabled-check + owner-only (non-Slack). Returns a denial
     Response to short-circuit, or None to proceed. Audits every denial."""
     if _is_slack_origin(request):
@@ -140,7 +140,9 @@ def _guard(request: web.Request, operation: str) -> web.Response | None:
     if not is_owner_dashboard_request(request):
         _audit(operation, "denied", error="non-owner identity rejected")
         return _owner_denial_response(request)
-    cfg = KiroCrewConfig.load()
+    # In a thread: loading stats the config files, and on a disk whose scanner holds a
+    # just-written file that stat can take tens of seconds on the event loop.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.enabled:
         _audit(operation, "denied", error="feature disabled")
         # Carries a ``code`` because this is the ONE denial on this route the

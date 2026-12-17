@@ -35,7 +35,7 @@ administrator to list it.
 
 Routing is the required gate: the gateway daemon intercepts a routed server's tool result and resolves its `ui://` resource. Backend sharing is a separate optional pool-wide setting; neither requires hand-editing config.
 
-> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and a named pipe on Windows.
+> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and, on Windows, a named pipe that accepts local connections only.
 
 ### From the dashboard
 

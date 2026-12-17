@@ -368,6 +368,7 @@ refused.
 | `timeout_secs` | number | Seconds one run may take in total, within 1..86400. `0` or omitted uses the scheduler default. On a `command` or `script` cron it must cover `timeout` (or that default) plus 5s of cleanup, so a script that runs 40s needs both, e.g. `"timeout": 60, "timeout_secs": 65`. A value the cron SDK would refuse is rejected at manifest validation |
 | `strict_schedule` | boolean | Default `false`. When `true` the job fires exactly on its schedule instead of after the scheduler's random start delay, which spreads jobs out and on a daily job can reach 59 minutes. Use it for a time the user chose on purpose, such as a report wanted ready at 06:50. Must be a JSON boolean; any other type is rejected at manifest validation |
 | `auto_pause_after_failures` | number | Failed runs in a row before the scheduler pauses the job, a whole number within 0..10000. Omitted uses the scheduler default, 5. `0` means never pause: use it only for a job the app cannot recover without, such as one that resumes the app's other jobs. A job that keeps failing is still retried less often, up to an hour apart, until a run succeeds. Must be a JSON whole number; any other type or a value out of range is rejected at manifest validation |
+| `alert_after_failures` | number | Failed runs in a row before the scheduler sends the failure alert, a whole number within 1..10000. Omitted uses the scheduler default, 1: every failed run alerts. Use a higher count for a job whose next run retries a missed one, such as a job that runs every few minutes. `0` is refused: a job that should never alert sets `silent`. Must be a JSON whole number; any other type or a value out of range is rejected at manifest validation |
 | `enabled` | boolean | Default `true`. Must be a JSON boolean — any other type is rejected at manifest validation. When `false` the cron is registered **paused** (visible in the Schedule view, resumable) instead of firing on install/enable — for jobs that need user configuration first |
 
 A manifest that declares any `crons` must also declare `"cron": true` under
@@ -864,7 +865,9 @@ contribute nothing: the key is only added to the payload when non-empty.
 ### `contributes.sessionControls` — A Per-Chat Control in the Composer
 
 A session control is a compact chip the dashboard renders in the composer bar,
-beside the agent, model and project chips. Opening it mounts the app's own ESM
+beside the agent, model and project chips. It shows in an ordinary chat and in a
+Bot's thread on the Bots page, where it is bound to that thread's session; a
+split-view pane draws none. Opening it mounts the app's own ESM
 module and hands it **the identity of the chat the user is currently in** -- which
 is the reason the slot exists, because nothing else in the app surface reports
 that. `ui.pages` is routed and session-blind, so a per-chat setting placed there
@@ -1224,7 +1227,12 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered.
+No app code runs until a link on one of the provider's `hosts` is hovered or held, or a
+`textPatterns` match is hovered or tapped. On a touch screen a quick tap on a link stays a
+click and opens no card. A finger held on a link for the 300 ms hover delay, within
+10 px and with nothing scrolling, shows its card the way a tap on a `textPatterns` match
+does (below): every `modifiers` key false, and the lift does not end it or follow the link.
+A tap on a `textPatterns` match opens its card (below).
 
 ```json
 {
@@ -1260,7 +1268,7 @@ its fetches are refused.
 At most **one** provider per app; a link goes to the first enabled app whose
 `hosts` claim it.
 
-**Where the module runs.** Never in the dashboard's document. On the first hover
+**Where the module runs.** Never in the dashboard's document. On the first hover or tap
 the dashboard creates an iframe for the provider that is `sandbox="allow-scripts"`
 with no `allow-same-origin`, and loads a frame document the gateway serves at
 `/app-frame/<app>/linkPreviews/<id>/…` with its own `Content-Security-Policy: sandbox
@@ -1301,7 +1309,7 @@ export function activate(ctx: {
       dock(edge: 'left' | 'right' | null): void
     }
   }): void
-  leave(): void              // the pointer left the link; the card may hold itself open
+  leave(): void              // the pointer left the link, or a tap ended a tapped card; the card may hold itself open
   hide(reason: string): void // 'scroll' | 'escape' | 'blur' | 'other-provider' | 'disabled'
   theme?(theme: 'dark' | 'light'): void
   dispose?(): void           // the app was disabled
@@ -1318,7 +1326,7 @@ Two ways to draw:
   at most 8 cards stay pinned. `card.dragBy` moves it (use `screenX`/`screenY`
   deltas: the frame moves under the pointer) and `card.dock` sticks it to an edge.
   A scroll inside the card stays in the frame and never closes it. A scroll
-  elsewhere never closes a card that is already open, even when it moves the
+  elsewhere never closes a hovered card that is already open, even when it moves the
   hovered link (a streaming reply pulling the chat along): the card stays where
   it is, and the module gets `leave` on the first pointer move outside the card
   and the link. A scroll that moves the link while its show is still in the
@@ -1357,7 +1365,7 @@ logs the error and draws its own card where the app's card would be. The card
 says which of the three happened (it took too long, the app reported an error,
 the app is not available) and has **Retry**, which disposes that provider's
 failed frame and loads a new one for the same link, and a close button; Escape
-closes it too. Without Retry, the next hover at least 30 seconds later tries
+closes it too. Without Retry, the next hover or tap at least 30 seconds later tries
 again. When the app is disabled the host sends `hide('disabled')`
 and `dispose`, then removes the frame.
 
@@ -1410,7 +1418,15 @@ open the app's card:
   text, so a span written in raw message HTML reaches nothing a pattern would not.
 - `ctx.setTextPatternsOff(ids)` reports which ids the app's own settings turn off.
   The host remembers it across reloads, so the first paint after a reload already
-  follows the app's settings although the module only loads on the first hover.
+  follows the app's settings although the module only loads on the first hover or tap.
+- A tap is a touch pointer's, read from the tap itself, so a mouse or pen on a
+  touch screen still hovers. A tap on the span calls `show` at once, without the
+  hover delay and with every `modifiers` key false, and the end of the tap is not a
+  `leave`. The module gets `leave` on a tap outside the card and the span or a
+  second tap on the span while its card shows (after it closed the card, a tap sends
+  `leave` and a new `show`; after it pinned it, a tap opens a fresh card), and `hide`
+  on Escape, blur or a scroll that moves the span. A press held past half a second,
+  one that drags, one with a second finger down, or one in a scroll is no tap.
 - A pattern must compile with its flags and must not match the empty string. It is
   never run on the dashboard's thread, not even for that check: matching and the
   empty-string test happen in a Web Worker, one batch per render, with a hard budget
@@ -1987,6 +2003,14 @@ dependencies, since `setup.onInstall` does not run for one. A failed
 
 App backends are accessible through the Gateway's reverse proxy at
 `/apps/{name}/api/{path}`, which avoids CORS issues for dashboard UI pages.
+A response there is served on the dashboard's own origin and counts as part of
+the app's page, so the route is for the UI's own `fetch()` calls. Never return
+bytes the app did not author (a workspace file, a proxied site, an upload) there
+as `text/html`, SVG or XML. Send them as `application/octet-stream` or with
+`Content-Disposition: attachment`, add the app's own
+`Content-Security-Policy: sandbox` (the proxy keeps the backend's own value of
+each of these headers), or serve such pages on `backend.webOrigin`, which by
+design cannot script the dashboard.
 
 `backend.signedPrincipal` grants the app no new access. It passes on an identity
 the gateway already authenticated. Only a request that a dashboard session cookie
@@ -2106,8 +2130,10 @@ install (which clones the app's git source) runs `pip install .` (or
 into the Gateway's own interpreter — the one that imports your hooks (see the
 publishing guide's install flow) — but only when the app's source directory
 (the `subdirectory` when one is declared) has no `package.json`, which takes
-precedence and routes the build to npm instead. Two caveats: a failed `pip` run
-fails the install, and **the desktop app's bundled interpreter cannot be
+precedence and routes the build to npm instead. That `pip` run takes the version
+ranges the Gateway's own dependencies declare as constraints, so a dependency that
+needs a release outside them fails the build instead of replacing the copy the
+Gateway runs on. Two caveats: a failed `pip` run fails the install, and **the desktop app's bundled interpreter cannot be
 installed into at all** — it lives inside the signed application bundle, so on
 that build the step is refused with a loud error for anything that would have to
 land in the Gateway's interpreter (`pyproject.toml`, `setup.py`). A Gateway
@@ -2272,7 +2298,7 @@ packages at all.
 | `permissions.sessionApproval` | boolean | Controls existing local user sessions: send messages (including generated response-option choices, but not a change to the session's agent binding, persona settings, or a harness slash command), approve or deny pending tool requests, and change approval modes within the limits below |
 | `permissions.memberThreads` | boolean | Widens `sessionApproval` to a Bot's pinned DM thread (the live `member-*` slot the owner opened): the same actions, nothing else about the Bot. Grants nothing without `sessionApproval`; see [the scope below](#permissionsmemberthreads--a-bots-own-thread) |
 | `permissions.spawn` | boolean | May start a background agent through the host's subagent manager (`ctx.spawn`) |
-| `permissions.harnessRequirements` | string[] | Harness guarantees its background agents may require through `ctx.spawn.run(require=...)`; today only `"tools_allowlist"`. Shown in the CLI's install summary. An install approves nothing in it and an update that adds a name holds that name, both until the owner approves it; an approval stored before the host knew the key approves nothing in it. A name this host does not know is kept and grants nothing. Seam level 64; see [Required harness guarantees](api-reference.md#required-harness-guarantees) |
+| `permissions.harnessRequirements` | string[] | Harness guarantees its background agents may require through `ctx.spawn.run(require=...)`; today only `"tools_allowlist"`. Shown in the CLI's install summary and the dashboard's install and update screens; the owner approves it on the app's page. An install approves nothing in it and an update that adds a name holds that name, both until the owner approves it; an approval stored before the host knew the key approves nothing in it. A name this host does not know is kept and grants nothing. Seam level 64; see [Required harness guarantees](api-reference.md#required-harness-guarantees) |
 | `permissions.jobs` | boolean | May run durable background work through `ctx.job` and the app-owned `_jobs/*` routes |
 | `permissions.bots` | string[] | Bot scopes, `"read"`, `"wake"` and `"tools"`; any other entry is dropped. `read` lists the Bots the owner ticked for this app with their status and goals; `wake` sends one of them a fixed line the gateway writes; `tools` (behind the `bot_chat_app_tools` feature preview) mounts the servers in [`contributes.botChatServers`](#contributesbotchatservers--tools-in-a-bots-own-chat) on each ticked Bot's own chat. The owner ticks Bots in the app's detail page, and a fresh install reaches none. Also declare `/api/members` in `permissions.api` for `read` and `wake`. A scope an update adds waits for the owner's approval. Never reaches a Bot's chats, briefing or rules. Called from the app's backend with its app token ([api-reference](api-reference.md#bots-permissionsbots-from-your-backend)) |
 | `permissions.proposeCrewmate` | boolean | **Preview, switched off**: `ctx.crewmate` stays `None` until an owner view lists the cards. May propose one Bot from a `.crewmate` bundle through `ctx.crewmate`. Gates a real capability like `spawn`: `ctx.crewmate` is absent unless the value is literally `true`. Each proposal is an owner change card; only the owner's press creates the Bot ([api-reference](api-reference.md#bot-proposals-ctxcrewmate)) |

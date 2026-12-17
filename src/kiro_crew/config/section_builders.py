@@ -73,6 +73,7 @@ from kiro_crew.config.memory_sections import (
     SkillsConfig,
     _coerce_embedding_provider,
     _read_auto_add_documents,
+    consolidation_selection_mode_from,
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
@@ -104,6 +105,7 @@ from kiro_crew.config.sections import (
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
@@ -447,6 +449,9 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
+        consolidation_selection=consolidation_selection_mode_from(
+            section.get("consolidation_selection")
+        ),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
@@ -460,6 +465,13 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
         index=MemoryIndexConfig.from_raw(memory_data.get("index")),
+    )
+
+
+def coerce_extraction_pool_size(raw: object, default: int) -> int:
+    """``knowledge.extraction_pool_size`` clamped to 1..10; the extraction pool reads it here."""
+    return max(
+        EXTRACTION_POOL_SIZE_MIN, _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX)
     )
 
 
@@ -505,12 +517,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
-            "extraction_pool_size",
-            lambda raw, default: max(
-                EXTRACTION_POOL_SIZE_MIN,
-                _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX),
-            ),
-            unclamped=_safe_nonnegative_int,
+            "extraction_pool_size", coerce_extraction_pool_size, unclamped=_safe_nonnegative_int
         ),
         extraction_effort=coerce_effort(section.get("extraction_effort")),
     )
@@ -862,6 +869,9 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False for the same reason: an unreadable value sends the whole tree.
         refresh_diff=section.read("refresh_diff", _safe_bool),
         live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
+        desktop_agent=ComputerUseDesktopAgentConfig.from_raw(
+            computer_use_data.get("desktop_agent")
+        ),
     )
 
 

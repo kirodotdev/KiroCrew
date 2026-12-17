@@ -26,7 +26,7 @@ import logging
 import os
 import re
 import zipfile
-from typing import IO, Any, Iterator
+from typing import IO, Any, Iterator, Sequence
 
 from kiro_crew.doc_parser import (
     _read_zip_entry,
@@ -64,6 +64,54 @@ _MC_NS = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _HEADING_RE = re.compile(r"^heading([1-9])$")
 
 Block = dict[str, Any]
+#: A run's line breaks and tabs, as the separator each is in a laid-out text.
+_SEPARATORS = {f"{_W_NS}br": "\n", f"{_W_NS}cr": "\n", f"{_W_NS}tab": "\t", f"{_W_NS}ptab": "\t"}
+_MOVE_FROM = f"{_W_NS}moveFrom"
+
+
+class LaidText(str):
+    """Glued text, as every reader gets it, carrying where Word breaks it: *breaks* holds
+    ``(offset, separator)``, the newline (``w:br``, ``w:cr``) or tab (``w:tab``, ``w:ptab``)
+    a run puts before the text at *offset*: one per gap, a newline outranking a tab, and
+    none before the first text kept or after the last. *removed* holds the ``(start, end)``
+    of each part Word shows only as a change: a tracked move's old place (``w:moveFrom``);
+    *held*, the separator an old place ends with, before this text if it stays.
+    """
+
+    breaks: tuple[tuple[int, str], ...]
+    removed: tuple[tuple[int, int], ...]
+    held: str
+
+    def __new__(cls, text: str, breaks: Any = (), removed: Any = (), held: str = "") -> LaidText:
+        self = super().__new__(cls, text)
+        self.breaks, self.removed, self.held = tuple(breaks), tuple(removed), held
+        return self
+
+
+def join_laid(texts: Sequence[str], sep: str = "") -> str:
+    """*texts* joined by *sep*, each one's breaks and removed parts moved to their offsets in
+    it; a text removed whole takes the *sep* before it after a text kept, else the one after."""
+    breaks: list[tuple[int, str]] = []
+    removed: list[tuple[int, int]] = []
+    total = sum(map(len, texts)) + len(sep) * max(len(texts) - 1, 0)
+    at, kept = 0, False
+    for text in texts:
+        breaks.extend((at + k, gap) for k, gap in getattr(text, "breaks", ()))
+        parts = getattr(text, "removed", ())
+        whole = parts == ((0, len(text)),)
+        for start, end in parts:
+            start, end = at + start, at + end
+            if whole:
+                start, end = (
+                    (start - len(sep), end) if kept else (start, min(end + len(sep), total))
+                )
+            if removed and removed[-1][1] >= start:  # one part where two touch
+                start = removed.pop()[0]
+            removed.append((start, end))
+        kept = kept or not whole
+        at += len(text) + len(sep)
+    joined = sep.join(texts)
+    return LaidText(joined, breaks, removed) if breaks or removed else joined
 
 
 class _Budget:
@@ -216,6 +264,8 @@ def extract_blocks(
     path: str,
     filename: str = "",
     fileobj: IO[bytes] | None = None,
+    *,
+    layout: bool = False,
 ) -> tuple[list[Block], bool]:
     """Extract a structured block list from a .docx.
 
@@ -228,6 +278,9 @@ def extract_blocks(
     instead of re-opening *path*, so a caller that stat-gates the file parses
     exactly the bytes it measured (no stat→open TOCTOU window). *path* is still
     used for the sensitive-path screen, format detection and logging.
+
+    *layout* makes each text a break, tab or old place splits a :class:`LaidText`; nothing else
+    changes.
     """
     if is_sensitive_path(path):
         logger.warning("Refusing to read sensitive path: %s", path)
@@ -247,31 +300,32 @@ def extract_blocks(
     budget = _Budget()
     try:
         with zipfile.ZipFile(fileobj if fileobj is not None else path, "r") as zf:
-            blocks = _docx_blocks(zf, budget)
+            blocks = _docx_blocks(zf, budget, layout)
     except Exception:
         logger.warning("Failed to extract blocks from %s", path, exc_info=True)
         return [], False
     return blocks, budget.truncated
 
 
-def docx_text(zf: zipfile.ZipFile, max_chars: int | None = None) -> str:
+def docx_text(zf: zipfile.ZipFile, max_chars: int | None = None, layout: bool = False) -> str:
     """The .docx body as plain text: the block walk, flattened.
 
     One line per paragraph, heading and list item, and one per non-empty table
     cell, row by row. This is what :func:`kiro_crew.doc_parser.extract_text`
     returns for a .docx; that function owns admission and the archive vet.
+    *layout* makes it a :class:`LaidText` when a break, a tab or a move's old place splits it.
     """
     lines: list[str] = []
-    for block in _docx_blocks(zf, _TextBudget(max_chars)):
+    for block in _docx_blocks(zf, _TextBudget(max_chars), layout):
         if block["type"] == "paragraph":
-            lines.append("".join(run["text"] for run in block["runs"]))
+            lines.append(join_laid([run["text"] for run in block["runs"]]))
         elif block["type"] == "heading":
             lines.append(block["text"])
         elif block["type"] == "list":
             lines.extend(block["items"])
         elif block["type"] == "table":
             lines.extend(cell for row in block["rows"] for cell in row if cell)
-    return "\n".join(lines)
+    return join_laid(lines, "\n")
 
 
 # ── Shared helpers ──
@@ -516,7 +570,7 @@ def _run_format(run: Any) -> tuple[bool, bool]:
     return _toggle_on(props, f"{_W_NS}b"), _toggle_on(props, f"{_W_NS}i")
 
 
-def _para_texts(para: Any) -> Iterator[tuple[tuple[bool, bool], str]]:
+def _para_texts(para: Any, layout: bool = False) -> Iterator[tuple[tuple[bool, bool], str]]:
     """``((bold, italic), text)`` for every ``w:t`` under *para*, in document order.
 
     Each text takes the formatting of its nearest ``w:r``, read once per run as
@@ -528,35 +582,86 @@ def _para_texts(para: Any) -> Iterator[tuple[tuple[bool, bool], str]]:
     the boundary the redactor matches on. Alternate content is read once
     (:func:`_read_once`). A loop over a stack of levels, not recursion, for the
     reason :func:`_sdt_children` gives.
+
+    *layout* yields a text a separator comes before as a :class:`LaidText`. A separator
+    counts only as a run's own child, through alternate content (a ``w:pPr`` tab stop is
+    not one), outside ``w:del``.
+    One in a tracked move's old place goes before the old place's next text, or is *held* by
+    the next text kept; each text there is a :class:`LaidText` removed whole, with the newline
+    a nested paragraph puts before it (which goes before the next text kept instead); that
+    newline is removed before the first text kept too.
     """
-    # Each level is (children, their run's format, whether it is a nested w:p).
-    levels: list[tuple[Iterator[Any], tuple[bool, bool], bool]] = [
-        (_read_once(para), (False, False), False)
+    # Each level: (children, their run's format, nested w:p?, a run's?, deleted?, moved?).
+    levels: list[tuple[Iterator[Any], tuple[bool, bool], bool, bool, bool, bool]] = [
+        (_read_once(para), (False, False), False, False, False, False)
     ]
-    started = pending_break = False
+    started = pending_break = kept = False
+    gap = held = ""  # the separator waiting for the next text kept, and one in an old place
     while levels:
-        children, fmt, nested_para = levels[-1]
+        children, fmt, nested_para, in_run, deleted, moved = levels[-1]
         node = next(children, None)
         if node is None:
             levels.pop()
             pending_break = pending_break or nested_para
         elif node.tag == f"{_W_NS}t":
             if node.text:
-                if pending_break and started:
-                    yield fmt, "\n"
+                gone = layout and moved
+                if pending_break and started:  # removed too before the first text kept
+                    yield fmt, LaidText("\n", removed=[(0, 1)]) if gone or not kept else "\n"
+                    gap = "\n" if gone else ""  # a newline removed goes before the next text kept
                 pending_break = False
                 started = True
-                yield fmt, node.text
+                if gone:
+                    seps, held = [(0, held)] if held else [], ""
+                    yield fmt, LaidText(node.text, seps, [(0, len(node.text))])
+                    continue
+                seps = [(0, gap)] if gap and kept else []
+                text = LaidText(node.text, seps, held=held) if seps or held else node.text
+                gap, held, kept = "", "", True
+                yield fmt, text
         elif node.tag == f"{_W_NS}p":
             pending_break = True
-            levels.append((_read_once(node), fmt, True))
+            levels.append((_read_once(node), fmt, True, False, deleted, moved))
         else:
             if node.tag == f"{_W_NS}r":
                 fmt = _run_format(node)
-            levels.append((_read_once(node), fmt, False))
+            elif layout and in_run and moved and not deleted and node.tag in _SEPARATORS:
+                held = max(held, _SEPARATORS[node.tag])  # "\n" sorts after "\t": one per gap
+            elif layout and in_run and not deleted and node.tag in _SEPARATORS and gap != "\n":
+                gap = _SEPARATORS[node.tag]
+            run = node.tag == f"{_W_NS}r" or (in_run and node.tag == f"{_MC_NS}AlternateContent")
+            moved = moved or node.tag == _MOVE_FROM
+            deleted = deleted or node.tag == f"{_W_NS}del"
+            levels.append((_read_once(node), fmt, False, run, deleted, moved))
 
 
-def _docx_para_runs(para: Any, budget: _Budget) -> list[Block]:
+def _kept_apart(texts: list[str]) -> list[str]:
+    """One paragraph's *texts* (:func:`_para_texts`), each stretch in a move's old place kept
+    with its separators where taking it out would join the text kept before it to the next
+    one with no blank or separator between (no two words become one); else they go."""
+    out, first = list(texts), -1
+    for i, text in enumerate([*texts, ""]):
+        if getattr(text, "removed", ()) == ((0, len(text)),):
+            first = i if first < 0 else first
+            continue
+        held = getattr(text, "held", "")
+        if first >= 0:
+            start = first
+        elif held:
+            start = i  # a separator moved alone
+        else:
+            start = -1
+        joins = start > 0 and texts[start - 1][-1:].strip() and text[:1].strip()
+        if joins and not getattr(text, "breaks", ()):
+            out[start:i] = [LaidText(t, getattr(t, "breaks", ())) for t in texts[start:i]]
+            out[i] = LaidText(text, [(0, held)]) if held else text
+        elif first >= 0:  # taken out: its separators go too, even where a mask keeps its text
+            out[first:i] = [LaidText(t, (), [(0, len(t))]) for t in texts[first:i]]
+        first = -1
+    return out
+
+
+def _docx_para_runs(para: Any, budget: _Budget, layout: bool = False) -> list[Block]:
     """Formatted runs of one ``w:p``, bold/italic preserved.
 
     The paragraph is charged as ONE unit -- its joined text and the elements its
@@ -580,7 +685,7 @@ def _docx_para_runs(para: Any, budget: _Budget) -> list[Block]:
     # the end, since concatenating onto a growing string per run is quadratic.
     runs: list[tuple[bool, bool, list[str]]] = []
     chars = 0
-    for (bold, italic), text in _para_texts(para):
+    for (bold, italic), text in _para_texts(para, layout):
         if runs and runs[-1][0] == bold and runs[-1][1] == italic:
             runs[-1][2].append(text)
         else:
@@ -594,7 +699,8 @@ def _docx_para_runs(para: Any, budget: _Budget) -> list[Block]:
             return []
     if not runs:
         return []
-    texts = ["".join(parts) for _, _, parts in runs]
+    kept = iter(_kept_apart([part for _, _, parts in runs for part in parts]))
+    texts = [join_laid([next(kept) for _ in parts]) for _, _, parts in runs]
     if not budget.spend("".join(texts), len(texts)):
         return []
     return [
@@ -616,21 +722,19 @@ def _docx_heading_level(para: Any) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _cell_text(cell: Any) -> str:
+def _cell_text(cell: Any, layout: bool = False) -> str:
     """Flattened text of one table cell, paragraphs joined by newline.
 
     A cell's own paragraph structure is not representable in a row-major grid,
     and a nested table's text rides along on the same descendant walk rather
     than being lost.
     """
-    return "\n".join(
-        line
-        for line in ("".join(text for _, text in _para_texts(para)) for para in _cell_paras(cell))
-        if line
-    )
+    paras = ([t for _, t in _para_texts(para, layout)] for para in _cell_paras(cell))
+    lines = (join_laid(_kept_apart(texts)) for texts in paras)
+    return join_laid([line for line in lines if line], "\n")
 
 
-def _table_block(table: Any, out: list[Block], budget: _Budget) -> None:
+def _table_block(table: Any, out: list[Block], budget: _Budget, layout: bool = False) -> None:
     """Emit one ``w:tbl`` into *out* as a row-major grid of cell text.
 
     The block is emitted together with its FIRST row, as one unit, and later rows
@@ -655,7 +759,7 @@ def _table_block(table: Any, out: list[Block], budget: _Budget) -> None:
         # the silent omission this docstring exists to prevent.
         if not cells:
             continue
-        texts = [_cell_text(cell) for cell in cells[: budget.max_cols]]
+        texts = [_cell_text(cell, layout) for cell in cells[: budget.max_cols]]
         if block is None:
             block = {"type": "table", "rows": [texts], "truncated_cols": False}
             if not budget.emit(out, block, "".join(texts), len(texts) + 1):
@@ -673,7 +777,7 @@ def _table_block(table: Any, out: list[Block], budget: _Budget) -> None:
             block["truncated_cols"] = True
 
 
-def _docx_blocks(zf: zipfile.ZipFile, budget: _Budget) -> list[Block]:
+def _docx_blocks(zf: zipfile.ZipFile, budget: _Budget, layout: bool = False) -> list[Block]:
     """Walk ``word/document.xml``'s body in document order."""
     root = _parse_member(zf, "word/document.xml")
     body = root.find(f"{_W_NS}body") if root is not None else None
@@ -688,14 +792,14 @@ def _docx_blocks(zf: zipfile.ZipFile, budget: _Budget) -> list[Block]:
             break
         if child.tag == f"{_W_NS}tbl":
             lists.flush()
-            _table_block(child, blocks, budget)
+            _table_block(child, blocks, budget, layout)
             continue
         if child.tag != f"{_W_NS}p":
             continue
         props = child.find(f"{_W_NS}pPr")
         num_id = _docx_list_num_id(props, style_nums)
-        runs = _docx_para_runs(child, budget)
-        text = "".join(run["text"] for run in runs)
+        runs = _docx_para_runs(child, budget, layout)
+        text = join_laid([run["text"] for run in runs])
         if num_id and text:
             lists.add(text, ordered.get(num_id, False), blocks, budget)
             continue

@@ -70,7 +70,7 @@ _CREW_HOME_PREFIXES: tuple[str, ...] = (".kiro/crew", ".kirocrew")
 #: That backend is a sandboxed spawn whose ``npm ci`` / build children run inside the same
 #: namespace (a nested sandbox is denied by design), so any leaf it could reach, a
 #: worktree's lifecycle script could reach too. The cutover therefore runs in the gateway
-#: process (``dev_fleet/gateway_routes.py``) and the mask here stays whole; what this
+#: process (``dashboard/handlers/gateway_cutover.py``) and the mask here stays whole; what this
 #: module adds is a MOUNT TARGET for it (:func:`_materialize_live_target_mask_target`), so
 #: the mask is never vacuous on a host that has not pinned a target yet. Spelled here
 #: rather than imported from ``service.live_target`` to keep this low-level module free of
@@ -211,6 +211,14 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # the spool write and the notice pass happen in the GATEWAY process, which
     # opens the paths directly.
     "inbound-spool",
+    # The private desktop of a Linux gateway with no screen
+    # (``computer_use.private_desktop``): each start's X server cookie copy, its session
+    # bus and accessibility bus sockets, and the home and temp directories its apps run
+    # with, all outside the sandbox. Masked in every mode so a sandboxed process can
+    # neither open the display or a bus nor plant a file an app reads. Only the
+    # gateway creates and reads it. A TOP-LEVEL leaf, never removed or renamed while
+    # the gateway runs, so the mask a running sandbox holds stays on it.
+    "computer-use-desktop",
     # Resource-subscription records carry server-defined URIs, which may be
     # credentials, and choose which session/server holder the unsandboxed gateway
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
@@ -444,6 +452,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     _AUTH_STORE_STAGING_LEAF,
     # The self-update engine's wheel download directory (see ``_UPDATE_STAGING_LEAF``).
     _UPDATE_STAGING_LEAF,
+    # The in-app update's pending approval nonce (``platform.update_stepup``). Only the
+    # gateway and the host-run ``kirocrew update approve`` read it; an agent that could
+    # would approve the update it was asked to arm. Not under ``trust/``, which stays
+    # sandbox read-write for SEL. Whole directory: the nonce publishes through a temp.
+    "update-approval",
     # Gateway-only import spool and extraction: a sandboxed writer must not swap a
     # directory between archive validation, path rewriting and installation into the
     # data home, nor read the uploaded archive, a data home export, while it waits.
@@ -984,10 +997,17 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # absent until the first spawn prepares a view, and a link at the name would seal
     # the referent and leave the name replaceable.
     "skill-projection",
-    # The checkouts every installed app EXECUTES from (``apps.registry.app_source_dir``).
-    # A sandboxed shell that could write one would change the code an app runs, with
-    # that app's privileges, on its next launch; the file-edit tool gate already refuses
-    # the same write. Read-only, not hidden: apps and the file viewer read the source.
+    # The registry checkouts (``apps.registry.app_source_dir``) that an install or
+    # update clones, builds and copies from, and that the install script runs in. The
+    # gateway runs a gateway-managed app from its installed copy under ``apps/<name>/``,
+    # which is not sealed apart from its ``app.json``, the fences its manifest declares
+    # and the app data leaves listed above (security.md, "App-sources checkouts"). A
+    # self-managed entry (``resources: "app"``) is not copied, and the ``openCommand``
+    # the gateway runs when the owner opens it may start code from its checkout. Each
+    # install or update clones a fresh checkout; a sandboxed shell that could write it
+    # would change what the build runs and what the install copies, and what such an
+    # ``openCommand`` starts. The file-edit tool gate already refuses the same write.
+    # Read-only, not hidden: apps and the file viewer read the source.
     # The registry installer (git clone, checkout, install script) is the one
     # sandboxed writer, and it names the ONE checkout it is installing as an
     # ``extra_writable_dirs`` carve-out (``sandbox_plan.writable_carveouts``), so

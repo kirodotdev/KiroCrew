@@ -530,6 +530,13 @@ def _sandbox_unavailable_response(
 # ── read endpoints ───────────────────────────────────────────────────────
 
 
+def _named_components(refusal: ssm.PluginRefusal | None) -> list[dict[str, str]]:
+    """``ssm.refused_components_to_name`` as JSON rows, [] without a refusal."""
+    if refusal is None:
+        return []
+    return [{"path": p, "reason": r} for p, r in ssm.refused_components_to_name(refusal)]
+
+
 async def api_cloud_preflight(request: web.Request) -> web.Response:
     """GET /api/cloud/preflight — doctor-as-JSON for the Set-up tab checklist."""
     denied = _guard(request, "preflight")
@@ -575,6 +582,9 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
             "session_manager_plugin_refused_code": refusal.code if refusal else "",
             "session_manager_plugin_refused_owner": refusal.owner if refusal else "",
             "session_manager_plugin_refused_owner_uid": refusal.owner_uid if refusal else None,
+            # Every file and folder the ownership check refuses on the way, each with its
+            # path and the check's own reason; empty when the reason names the only one.
+            "session_manager_plugin_refused_components": _named_components(refusal),
             "session_manager_plugin_left_off_path": left_off.path if left_off else "",
             "session_manager_plugin_left_off_folder": left_off.directory if left_off else "",
             "session_manager_plugin_left_off_reason": left_off.reason if left_off else "",
@@ -587,6 +597,7 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
             "aws_cli_refused_code": cli_refusal.code if cli_refusal else "",
             "aws_cli_refused_owner": cli_refusal.owner if cli_refusal else "",
             "aws_cli_refused_owner_uid": cli_refusal.owner_uid if cli_refusal else None,
+            "aws_cli_refused_components": _named_components(cli_refusal),
         }
     )
 
@@ -1159,7 +1170,14 @@ def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     registered with an instance to probe, and not already signed in. Never a job
     a worker is driving, and never a signed-in one: this is one probe per unsigned
     crew the owner is looking at, not a poll of every job.
+
+    Only on the built-in lane: the probe asks over SSM with the job's
+    ``instance_id`` and ``profile``, which hold an EC2 instance and an AWS profile
+    only there. Another lane stores its own values in them, so the probe could
+    only fail, and that lane's crew is signed in again through its own engine.
     """
+    if job.provider_id != BUILTIN_PROVISIONER_ID:
+        return False
     if not job.terminal or job.signin_detected or not job.instance_id:
         return False
     if lj.target_is_unreadable(job):

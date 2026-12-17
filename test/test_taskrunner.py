@@ -792,6 +792,39 @@ class TestWorkflowRunIntegration:
         assert restored._runs == {}
 
     @pytest.mark.asyncio
+    async def test_saved_task_plan_refused_by_a_draining_gateway_says_so(
+        self, tmp_path: Path
+    ) -> None:
+        sessions = _make_mock_sessions()
+        workflows = WorkflowService(sessions=sessions, persist=False)
+        runner = TaskRunner(
+            sessions=sessions,
+            auto_test=False,
+            work_dir=tmp_path,
+            workflow_service=workflows,
+        )
+        plan = runner.plan
+
+        async def plan_then_drain(*args, **kwargs):
+            run = await plan(*args, **kwargs)
+            sessions.admission_closed = True
+            return run
+
+        runner.plan = plan_then_drain  # type: ignore[method-assign]
+        definition = {
+            "id": "wfd_test",
+            "slug": "test-project",
+            "name": "Test project",
+            "revision": 1,
+            "source": "agents:\n  test:\n    prompt: run tests\n",
+        }
+
+        started = await runner.start_workflow_definition(definition)
+
+        assert started == {"error": "gateway admission is closed", "admission_closed": True}
+        assert runner._runs == {}
+
+    @pytest.mark.asyncio
     async def test_concurrent_plans_get_distinct_ids_when_the_clock_repeats(
         self, tmp_path: Path
     ) -> None:

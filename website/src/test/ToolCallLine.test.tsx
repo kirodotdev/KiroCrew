@@ -40,6 +40,15 @@ function toolMsg(overrides: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('ToolCallLine simplifiedToolNames', () => {
+  it('isolates Hebrew purpose labels from the English tool controls', () => {
+    localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
+    const message = toolMsg({ meta: { tool_call_id: 'tc_he', purpose: 'בדיקת AWS (123)' } })
+    const store = createTestStore({ chat: { messages: [message], toolLog: [], slotRunning: false } as unknown as ChatState })
+    renderWithProviders(<ToolCallLine message={message} />, { store })
+    expect(screen.getByTestId('tool-pill-label')).toHaveAttribute('dir', 'auto')
+    expect(screen.getByTestId('tool-pill-label')).toHaveTextContent('בדיקת AWS (123)')
+  })
+
   it('shows purpose text when simplifiedToolNames is enabled', () => {
     localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
     const store = createTestStore({
@@ -616,6 +625,30 @@ describe('ToolCallLine file-open icon', () => {
     renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
     expect(screen.queryByTitle(/in side panel$/)).toBeNull()
+  })
+
+  it('does not probe a running write tool path until the call returns', async () => {
+    // Probed while the write is still running, the path reads `missing`, and
+    // that verdict is shared with every chip that names the same path.
+    let written = false
+    const fetchMock = stubPathKinds(() => (written ? 'file' : null))
+    const msg = fileMsg({ content: '🔧 Write /x/new.md', meta: { tool_call_id: 'tc_write', purpose: 'Write a file' } })
+    const store = createTestStore({
+      chat: {
+        activeSlot: 'S',
+        messages: [msg],
+        toolLog: [{ type: 'tool', text: 'Write /x/new.md', purpose: 'Write a file', tool_call_id: 'tc_write', input: '{"path":"/x/new.md"}', ts: 1 }],
+        slotRunning: true,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={msg} onFileOpen={vi.fn()} />, { store })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(probedPaths(fetchMock)).toEqual([])
+
+    written = true
+    act(() => { store.dispatch(sseToolResult({ slot: 'S', output: 'ok', tool_call_id: 'tc_write' })) })
+    await screen.findByTitle('Open /x/new.md in side panel')
+    expect(probedPaths(fetchMock)).toEqual(['/x/new.md'])
   })
 })
 

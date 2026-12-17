@@ -14,6 +14,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
+from kiro_crew.dashboard.background_tasks import is_kas_wake_slot
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.deny_override import note_turn_opener
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
@@ -374,10 +375,16 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent)
+        note_turn_opener(
+            slot,
+            _crew_log_actor,
+            slot._turn_owner_sent,
+            background=turn._agent_started and is_kas_wake_slot(state, slot),
+        )
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
         slot._turn_agent_started = turn._agent_started
+        slot._turn_kas_wake_sid = ""
         slot._turn_wrote_text = False
         # A new turn means the slot has moved past any approval that timed out
         # in an earlier one: no prompt is open now. End a loop's approval hold
@@ -585,6 +592,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set after the session claim when this turn reads a turn KAS started on its
     # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
     turn._kas_observe = False
+    # Set when this agent-started turn is one KAS began for a background job
+    # (``dashboard.background_tasks``); read by the approval gate.
+    turn._kas_wake = False
     # Continues the slot's counter rather than starting at 0: seqs are ordered
     # across turns so a client floor from an earlier turn sits below every
     # chunk of this one (see _ChatSlot._chunk_seq).
@@ -745,6 +755,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # tool_call_id -> what the call's PostToolUse SPEC hooks match on
     # (``spec_hooks.PostToolIdentity``), only where Crew fires them.
     turn._pending_tool_ids = {}
+    # tool_call_id -> the call's PostToolUse ``tool_input``: what its PreToolUse got
+    # (``hooks.hook_tool_input``), from its tool_call frame or permission request.
+    turn._pending_tool_inputs = {}
     # The `ts` of every row ALREADY in this slot when the turn began, so a row
     # this turn appended can be told from one that predates it.
     #

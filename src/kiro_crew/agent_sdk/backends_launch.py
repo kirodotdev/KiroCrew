@@ -189,23 +189,53 @@ COPILOT_VERIFIED_VERSION = "1.0.100"
 #: ``session/request_permission`` and refuses a non-empty ``session/new``
 #: ``mcpServers`` array, and its worker reads the project and session overrides the
 #: gate module depends on (``session={"id", "dir"}`` passed to ``create_agent``).
-#: Measured on 0.6.0. The install hint pins it; another release is named
+#: Measured on 0.7.0. The install hint pins it; another release is named
 #: at the handshake (``acp.harness.strands``). Re-measure against a fresh capture
 #: before raising it to a release whose code differs.
-STRANDS_VERIFIED_VERSION = "0.6.0"
+STRANDS_VERIFIED_VERSION = "0.7.0"
 #: The Python packages the Strands CLI's project worker imports, at the versions the
 #: gate was measured on. Installed into the project environment Crew runs Strands in.
 #: strands-harness loads each provider's SDK only through its own extra, so the
 #: requirement carries one extra for every ``agent.strands_provider`` but ``bedrock``
 #: (``openai`` serves both ``openai`` and ``bedrock-mantle``, ``gemini`` serves
 #: ``google``).
-STRANDS_PYTHON_REQUIREMENT = "strands-harness[anthropic,gemini,litellm,ollama,openai]==0.6.0"
+STRANDS_PYTHON_REQUIREMENT = "strands-harness[anthropic,gemini,litellm,ollama,openai]==0.7.0"
+#: The strands-agents release the gate was measured on, the one
+#: ``test/real_adapters/strands-requirements.in`` locks. strands-harness accepts any
+#: ``>=1.67.0,<2``, so without this pin a user gets whatever is newest. A constant of
+#: its own: the harness-release check reads the part of the line above after ``==``.
+STRANDS_AGENTS_REQUIREMENT = "strands-agents==1.69.0"
 #: botocore's CRT extra, installed beside it: boto3's credential chain refuses an AWS
 #: profile using the ``login`` provider without it, and the worker dies before it
 #: loads the gate.
 STRANDS_PYTHON_CRT_REQUIREMENT = "botocore[crt]"
 #: The CLI's own ``engines.node`` floor.
 STRANDS_NODE_FLOOR = (22, 12, 0)
+
+#: The goose release Crew's goose contract was recorded on: the goose capture README
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.62.0 for every capture,
+#: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
+#: VERIFIED RANGE 1.62.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
+#: every goose capture to the lane pin. The goose install hint below pins it, and the
+#: tested-range notice (``acp/client_turn_control.py``) names that command.
+GOOSE_TESTED_VERSION = "1.62.0"
+GOOSE_TESTED_RANGE = ((1, 62, 0), (1, 63, 0))
+
+#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.8.0), which the
+#: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
+#: release. Here, so the pi install command (``acp/harness/pi.py``) and the tested-range
+#: notice read it without an import cycle.
+PI_ACP_TESTED_VERSION = "0.0.35"
+PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
+
+#: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
+#: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
+#: it. codex-acp numbers its releases by semver, so the tested range is its major. Here,
+#: so the not-found message (``acp/client_spawn_env.py``) reads the install command
+#: below without importing the turn-control module, which sits above it.
+CODEX_ACP_TESTED_VERSION = "2.13.0"
+CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary
 #: serves ACP.
@@ -250,9 +280,11 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         binary="goose",
         acp_args=("acp",),
         bin_env_var="GOOSE_BIN",
+        # Pinned to the tested release: the installer's default is the latest
+        # stable release, which the tested-range notice would then warn about.
         install_command=(
             "curl -fsSL https://raw.githubusercontent.com/block/goose/main/"
-            "download_cli.sh | bash"
+            f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash"
         ),
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
@@ -383,6 +415,13 @@ ACP_BACKEND_NODE_ADAPTER_PACKAGES: Mapping[str, str] = {
     ACP_BACKEND_CODEX: "@agentclientprotocol/codex-acp",
     ACP_BACKEND_PI: "pi-acp",
 }
+
+#: The command that installs codex-acp's tested major, which the tested-range notice,
+#: the install row and the not-found message all name.
+CODEX_ACP_TESTED_INSTALL = (
+    f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CODEX]}"
+    f"@{CODEX_ACP_TESTED_RANGE[0][0]}"
+)
 
 #: The entry script inside such a package, as every resolver builds it.
 NODE_ADAPTER_ENTRY_SEGMENTS: tuple[str, ...] = ("dist", "index.js")

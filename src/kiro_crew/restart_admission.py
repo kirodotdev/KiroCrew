@@ -149,3 +149,34 @@ def wire(state: Any, orchestrator: Any) -> None:
     state._quiescence_probe = lambda *, quiet_window_secs: quiescence.assess(
         orchestrator, quiet_window_secs=quiet_window_secs
     )
+    state._cron_claims = lambda: cron_claims(orchestrator)
+    state._hold_cron_claims = lambda held: hold_cron_claims(orchestrator, held)
+
+
+def hold_cron_claims(orchestrator: Any, held: bool) -> None:
+    """Hold back, or let through again, every new cron run claim (``CronService.hold_claims``)."""
+    hold = getattr(getattr(orchestrator, "cron_svc", None), "hold_claims", None)
+    if callable(hold):
+        hold(held)
+
+
+def cron_claims(orchestrator: Any) -> int:
+    """Cron runs a stop would cut that the in-flight census leaves out.
+
+    Every cron fire for its whole span (a reminder's send included), a message
+    run's task, and every claimed run from its claim on: one still waiting out
+    its jitter has not reached the callback, and a restart's cron stop cancels
+    it. Nothing reruns any of them.
+    """
+    fires = {
+        id(task): task
+        for task in (
+            *getattr(orchestrator, "_cron_fires_in_flight", ()),
+            *getattr(orchestrator, "_cron_runs_holding", ()),
+        )
+    }
+    count = sum(1 for task in list(fires.values()) if not task.done())
+    claimed = getattr(orchestrator.cron_svc, "claimed_run_count", None)
+    if callable(claimed):
+        count += max(0, int(claimed()))
+    return count

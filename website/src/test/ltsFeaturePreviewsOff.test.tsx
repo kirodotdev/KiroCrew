@@ -206,8 +206,22 @@ describe('LTS: Feature Previews off', () => {
     for (const entry of entries) expect(settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
+  it('Settings search offers no Give each bot its own Slack app and full Slack tools card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.give-each-bot-its-own-slack-app-and-full-slack-tools')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
   it('Settings search offers no Worker status under the reply card', () => {
     const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.worker-status-under-the-reply')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Artifacts via Crew API card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.artifacts-via-crew-api')
     expect(entry).toBeDefined()
     lockLts()
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)

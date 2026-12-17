@@ -862,13 +862,29 @@ class ChatSlotSDK:
         self._discard_queued(slot, self._state(None))
 
     def _discard_queued(self, slot: Any, state: Any) -> None:
-        """:meth:`discard_queued` with the dashboard *state* a held steer's notice needs."""
+        """:meth:`discard_queued` with the dashboard *state* a held steer's notice needs.
+
+        A sub-agent report it drops, queued or held, has its delivery settled as the
+        dashboard's own discards settle it, so a restart does not announce it again.
+        """
         if getattr(slot, "_deferred_steers", None):
             try:
                 self._discard_held_steers(state, slot)
             except Exception:
                 logger.debug("%s: could not discard held steers", self._app, exc_info=True)
         self._forget_pending_steers(slot)
+        # Reports as a Stop's hold reads them: the ledger is keyed by a report's text.
+        queue_drain = "kiro_crew.dashboard.chat_turn.queue_drain"
+        kind = _host("kiro_crew.dashboard.chat_utils", "SUBAGENT_COMPLETION_KIND")
+        replays = _host(queue_drain, "_REPLAYS_COMPLETION_KEY")
+        dropped = [
+            item["content"]
+            for attr in ("_queue", "_held_reports")
+            for item in getattr(slot, attr, None) or ()
+            if isinstance(item, dict)
+            and (item.get("kind") == kind or item.get(replays) is True)
+            and isinstance(item.get("content"), str)
+        ]
         # ``_held_reports``: the sub-agent reports a person's Stop set aside.
         for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
@@ -878,6 +894,11 @@ class ChatSlotSDK:
                 seq.clear()
             except Exception:
                 logger.debug("%s: could not clear %s", self._app, attr, exc_info=True)
+        if dropped:
+            try:
+                _host(queue_drain, "settle_drained_subagent_notices")(state, slot, dropped)
+            except Exception:
+                logger.debug("%s: could not settle the dropped reports", self._app, exc_info=True)
         try:
             slot._pending_synthesis = False
         except Exception:

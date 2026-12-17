@@ -638,6 +638,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(staged.html, body.get("html")),
             )
         )
         if rendered is not None:
@@ -688,6 +689,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(record.html, body.get("html")),
             )
         )
         if rendered is not None:

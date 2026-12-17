@@ -101,6 +101,7 @@ class _ChatSlot:
         "_run_started_turns",
         "_task_started_at",
         "_task_started_wall",
+        "_replaced_turn_started_wall",
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
@@ -161,6 +162,8 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_nest_parent",
+        "_nest_minted",
         "_reports_to_creator",
         "_work_aggregate",
         "_revived_by",
@@ -398,6 +401,7 @@ class _ChatSlot:
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_agent_started",
+        "_turn_kas_wake_sid",
         "_turn_wrote_text",
         "_turn_row",
         "_steer_admissions",
@@ -424,6 +428,7 @@ class _ChatSlot:
         "_end_wait_by",
         "_wait_last_ping",
         "_wait_steer_baseline",
+        "_wait_queue_seen",
         "_wait_contested",
         "_question_pending",
         "_embed_question_polled_at",
@@ -531,6 +536,8 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _nest_parent: str
+    _nest_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
@@ -613,7 +620,7 @@ class _ChatSlot:
     # None between runs; the run's final ``chat_done`` reads and clears it.
     _run_started_at: float | None
     # ``run_clock.wall_now()`` read with ``_run_started_at``: the epoch second the
-    # chat's live clock counts up from.
+    # run started, which the row carries as ``run_started_ts``.
     _run_started_wall: float | None
     # ``_turns_started`` when ``_run_started_at`` was stamped. While the two are
     # equal no turn of the run has passed the dispatch gates yet.
@@ -622,6 +629,9 @@ class _ChatSlot:
     _task_started_at: float | None
     # ``run_clock.wall_now()`` read with ``_task_started_at``.
     _task_started_wall: float | None
+    # :meth:`turn_started_wall` of the task the ``task`` setter last replaced: the
+    # start that task's own retry keeps.
+    _replaced_turn_started_wall: float | None
     # ``(generation, first generation)`` of a dispatch that retried the turn
     # before it (``queue_drain``); read through :meth:`_turn_lineage_generation`.
     _turn_lineage: tuple[int, int]
@@ -820,6 +830,9 @@ class _ChatSlot:
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool
+    # The ACP session of a turn KAS started for a background job, else "": its
+    # reply row names why (``agent_started.agent_origin_meta``).
+    _turn_kas_wake_sid: str
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -862,6 +875,7 @@ class _ChatSlot:
     _end_wait_by: str
     _wait_last_ping: float
     _wait_steer_baseline: float
+    _wait_queue_seen: frozenset[str]
     _wait_contested: bool
 
     # Initialised by state_parts/slot_transcript.py.
@@ -1310,6 +1324,7 @@ class _ChatSlot:
             if self._run_started_turns == self._turns_started:
                 self._run_started_at = None
                 self._run_started_wall = None
+            self._replaced_turn_started_wall = self.turn_started_wall()
             self._task_started_at = None
             self._task_started_wall = None
             if value is not None:
@@ -1332,6 +1347,22 @@ class _ChatSlot:
         self._run_started_at = started
         self._run_started_wall = started_wall
         self._run_started_turns = self._turns_started
+
+    def turn_started_wall(self) -> float | None:
+        """The epoch second (``run_clock.wall_now()``) the running turn started, the
+        start the chat's live clock counts up from; None while no task holds the slot.
+
+        The turn is the task holding the slot, unless that dispatch is an own
+        retry of the turn before it (``_turn_lineage``), which is that turn again
+        and keeps its start. A loop's wake and a person's message are turns of
+        their own, whether their run continues or restarts (``_run_started_at``).
+        """
+        if self._task is None:
+            return None
+        generation, _first = self._turn_lineage
+        if generation == self._turn_generation and self._replaced_turn_started_wall is not None:
+            return self._replaced_turn_started_wall
+        return self._task_started_wall
 
     def _turn_lineage_generation(self) -> int:
         """The generation that started the turn of the latest dispatch: that

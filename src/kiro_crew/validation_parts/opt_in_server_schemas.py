@@ -25,6 +25,8 @@ from kiro_crew.work_vocab import (
     WORK_BLOCKED_REASONS,
     WORK_CONDUCTOR_RETIRE_REASONS,
     WORK_ITEM_STATES,
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_REASON_STATUSES,
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
@@ -251,6 +253,15 @@ WORK_REPORT_SCHEMA = ToolSchema(
         # Where a hosted discussion stands. Its parts and their caps are the store's
         # check (``_require_discussion``), which names the part that failed.
         FieldSpec("discussion", dict),
+        # Files or links the person asked for, the moment they exist. Whether each is
+        # an absolute path or a URL is the store's check (``_require_deliverables``).
+        FieldSpec(
+            "deliverables",
+            list,
+            max_items=WORK_MAX_DELIVERABLES,
+            item_type=str,
+            item_max_len=WORK_MAX_DELIVERABLE_CHARS,
+        ),
     ],
     custom_validator=lambda cleaned: _validate_work_report(cleaned),
 )
@@ -430,10 +441,12 @@ PANEL_PUBLISH_SCHEMA = ToolSchema(
 # would pass it through unvalidated.
 PANEL_TEMPLATES_SCHEMA = ToolSchema(tool_name="panel_templates")
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason: the tool takes no
-#: arguments, and an empty registered schema REJECTS an unexpected one where no
-#: schema at all would pass it through unvalidated.
-DASHBOARD_FIELDS_SCHEMA = ToolSchema(tool_name="dashboard_fields")
+#: ``names`` narrows the read to the fields a crewmate is about to write; each name is
+#: capped like ``dashboard_write``'s ``field``.
+DASHBOARD_FIELDS_SCHEMA = ToolSchema(
+    tool_name="dashboard_fields",
+    fields=[FieldSpec("names", list, item_type=str, item_max_len=64)],
+)
 
 DASHBOARD_WRITE_SCHEMA = ToolSchema(
     tool_name="dashboard_write",

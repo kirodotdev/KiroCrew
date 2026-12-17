@@ -508,7 +508,7 @@ class CuaBackend(ComputerUseBackend):
 
         Never starts or calls the driver (this runs in short-lived probe processes).
         """
-        return PermissionProbe(PERMISSION_UNSUPPORTED, PERMISSION_UNSUPPORTED, "")
+        return PermissionProbe(PERMISSION_UNSUPPORTED, PERMISSION_UNSUPPORTED)
 
     # ── windows ──
 

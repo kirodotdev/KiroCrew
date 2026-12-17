@@ -33,7 +33,7 @@ from kiro_crew.acp.oversized_request_errors import (
 )
 from kiro_crew.acp.plain_throttle_errors import _RE_4XX_NOT_429, plain_word_throttle
 from kiro_crew.acp.proxy_refusal import _is_proxy_refusal, drop_proxy_refusal_lines
-from kiro_crew.acp.structured_error_data import provider_data_text
+from kiro_crew.acp.structured_error_data import _RE_KAS_NETWORK_ERROR, provider_data_text
 from kiro_crew.acp.transport_errors_model import (
     _RE_MODEL_TEMP_UNAVAILABLE,
     _RE_MODEL_UNAVAILABLE,
@@ -324,7 +324,8 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
     credential-propagation(transient) → auth(terminal) →
     session-expiry(terminal) → connection failure(transient) → generic 5xx /
     pre-stream generation failure → unknown(terminal). Every step mirrors
-    :func:`_format_acp_error`'s if/elif order EXCEPT the structural branches:
+    :func:`_format_acp_error`'s if/elif order EXCEPT KAS's network ``errorType``
+    (the formatter keeps KAS's own sentence for it) and the structural branches:
     that formatter checks malformed-request LAST and has no oversized-request
     branch at all (the provider's own sentence is shown verbatim), while this
     classifier deliberately hoists all three above the 5xx family so a
@@ -427,7 +428,11 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
     if _is_session_expired(haystack):
         # Session expiry is terminal — retrying can't refresh an expired login.
         return False
-    if _RE_CONNECTION.search(haystack) or _is_proxy_refusal(haystack):
+    if (
+        _RE_CONNECTION.search(haystack)
+        or _RE_KAS_NETWORK_ERROR.search(haystack)
+        or _is_proxy_refusal(haystack)
+    ):
         # A temporary endpoint failure is safe for the bounded retry ladder.
         return True
     return bool(
@@ -485,7 +490,8 @@ def classify_provider_error(haystack: str, *, data: str | None = None) -> Provid
     Precedence mirrors :func:`_is_transient_raw_error` exactly: usage-limit →
     malformed-request → model-unavailable → throttle → credential-propagation →
     auth → session-expiry → connection (including a connector dispatch
-    failure, which the formatter words as a 5xx) → 5xx (named / status / retry
+    failure, which the formatter words as a 5xx, and KAS's network
+    ``errorType``) → 5xx (named / status / retry
     hint) → unknown. ``unknown`` is terminal. This is the public face of the private
     ``_RE_*`` patterns: the dependency coordinator's ACP adapter and any other
     reader classify through it so a third copy of the vocabulary cannot drift.
@@ -510,7 +516,11 @@ def classify_provider_error(haystack: str, *, data: str | None = None) -> Provid
         return ProviderErrorClass(PROVIDER_ERROR_AUTH, False, match.group(0))
     if _is_session_expired(text):
         return ProviderErrorClass(PROVIDER_ERROR_SESSION_EXPIRED, False, "session expired")
-    match = _RE_CONNECTION.search(text) or _RE_CONNECTOR_FAILURE.search(text)
+    match = (
+        _RE_CONNECTION.search(text)
+        or _RE_CONNECTOR_FAILURE.search(text)
+        or _RE_KAS_NETWORK_ERROR.search(text)
+    )
     if match:
         return ProviderErrorClass(PROVIDER_ERROR_CONNECTION, True, match.group(0))
     if _is_proxy_refusal(text):

@@ -51,6 +51,7 @@ from typing import Any
 
 from kiro_crew.apps.browser_sdk import GRANT_FAMILY as BROWSER_KEY
 from kiro_crew.apps.browser_sdk import declared_verbs as declared_browser_verbs
+from kiro_crew.apps.builtin_adoption_pins import AdoptionPin, adoption_pin
 from kiro_crew.apps.chat_launch import MANIFEST_KEY as CHAT_LAUNCH_KEY
 from kiro_crew.apps.chat_launch import parse_chat_launch
 from kiro_crew.apps.desktop_capabilities import GRANT_FAMILY as DESKTOP_CAPABILITIES_KEY
@@ -573,7 +574,8 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
+    (``apps/kiro_operations.py``), ``harnessRequirements`` a list of the guarantee
+    names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
     commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
     (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
     (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
@@ -606,6 +608,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.harness_requirements import GRANT_KEY as HARNESS_REQUIREMENTS_KEY
+    from kiro_crew.apps.harness_requirements import declared_requirements
+
+    if requirements := declared_requirements(permissions.get(HARNESS_REQUIREMENTS_KEY)):
+        disclosed[HARNESS_REQUIREMENTS_KEY] = requirements
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
     from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
@@ -780,6 +787,63 @@ def _coordinates(source: Any) -> dict[str, str] | None:
     return {"url": url, "commit": commit, "subdirectory": subdir or ""}
 
 
+def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | None:
+    """This build's adoption pin for *name* when it is newer than the catalog row, else None.
+
+    The catalog lists what the newest STABLE release pins: its gate refuses a ref
+    whose ``app.json`` needs a newer Kiro Crew. So on a newer build the row can name
+    an older version than the pin this wheel ships, and installing or updating from
+    the row would put that older version back. The pin is a constant of this build,
+    so it is trusted as far as the wheel is. It applies only to the same repository
+    at its root, and only when this build's App Kit level meets the pin's minimum.
+    The install still reads the pinned commit's own ``minKiroCrewVersion`` before it
+    builds anything. A row with no readable ``version`` never takes the pin
+    (``_version_newer`` answers False), which keeps the catalog's commit.
+
+    Only a pin that carries its ``disclosure`` is taken. The row's trust card then
+    shows that disclosure (:func:`pinned_manifest`) instead of the catalog's, which
+    describes the older version, so the card lists what the install approves.
+    """
+    pinned = adoption_pin(name)
+    if pinned is None or not pinned.disclosure:
+        return None
+    if not isinstance(source, dict) or source.get("subdir"):
+        return None
+    if source.get("url") != pinned.repository:
+        return None
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+    from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+    if pinned.min_app_sdk_level > APP_SDK_LEVEL or not _version_newer(pinned.version, version):
+        return None
+    return pinned
+
+
+def pin_disclosure(app_json: dict[str, Any]) -> dict[str, Any]:
+    """What a pin row's ``disclosure`` holds for the pinned *app_json*.
+
+    The catalog's own projection (:func:`_disclosed_permissions_manifest`), so the card
+    reads a pinned row exactly as it reads a catalog row; ``{}`` when it discloses
+    nothing. ``scripts/adoption_pin.py`` writes and verifies it from the pinned tree.
+    """
+    return _disclosed_permissions_manifest(app_json) or {}
+
+
+def pinned_manifest(pinned: AdoptionPin) -> dict[str, Any] | None:
+    """The row ``manifest`` for a store row that took *pinned*, or None when it discloses nothing."""
+    disclosure = json.loads(pinned.disclosure)
+    return disclosure or None
+
+
+def _take_pin(row: dict[str, Any], pinned: AdoptionPin) -> None:
+    """Point *row* at *pinned*'s version and disclosure, in place."""
+    row["version"] = pinned.version
+    if manifest := pinned_manifest(pinned):
+        row["manifest"] = manifest
+    else:
+        row.pop("manifest", None)
+
+
 def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Materialise installable rows from the catalog's ``git`` entries.
 
@@ -854,6 +918,7 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["subdirectory"] = coords["subdirectory"]
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        pinned = newer_adoption_pin(name, entry.get("source"), row.get("version", ""))
         if display := _curated_str(entry.get("displayName")):
             row["displayName"] = display
         if summary := _curated_str(entry.get("summary")):
@@ -862,6 +927,9 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned:
+            row["commit"] = pinned.commit
+            _take_pin(row, pinned)
         # `author` is deliberately NOT set here even though the catalog states one.
         # `list_registry` snapshots `_index_author = entry["author"]`
         # unconditionally, and `_apply_trust_fields` derives the first-party
@@ -1192,6 +1260,11 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            # The catalog's floor is the older version's. The install reads the
+            # pinned commit's own floor before it builds anything.
+            row.pop("minKiroCrewVersion", None)
+            _take_pin(row, pinned)
         author = entry.get("author")
         if isinstance(author, dict) and (author_name := _curated_str(author.get("name"))):
             row["author"] = author_name

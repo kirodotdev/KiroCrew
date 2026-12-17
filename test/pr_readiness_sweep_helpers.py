@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-readiness-sweep.yml"
 SCANNER = REPO_ROOT / ".github" / "scripts" / "readiness_sweep_scan.py"
 REPUBLISHER = REPO_ROOT / ".github" / "scripts" / "republish_withheld_verdict.py"
+STRANDED_RERUNNER = REPO_ROOT / ".github" / "scripts" / "rerun_stranded_fork_lanes.py"
 
 
 def _gnu_date() -> bool:
@@ -360,6 +361,14 @@ def install_scanner(fixtures: Path, work: Path) -> None:
     (scripts / REPUBLISHER.name).write_text(
         REPUBLISHER.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    # The stranded fork lane re-runner, for the same reason: its reads fail on
+    # the stub, so a routing test sees only that the sweep reached it. Its own
+    # logic is unit-tested in test_rerun_stranded_fork_lanes.py. A tree without
+    # it (one that predates it) copies nothing, as the sweep there calls nothing.
+    if STRANDED_RERUNNER.exists():
+        (scripts / STRANDED_RERUNNER.name).write_text(
+            STRANDED_RERUNNER.read_text(encoding="utf-8"), encoding="utf-8"
+        )
     (fixtures / "graphql_stub.py").write_text(GRAPHQL_STUB, encoding="utf-8")
 
 
@@ -390,6 +399,7 @@ class Runner:
             "MAX_DISPATCH": "10",
             "RATE_RESERVE_PERCENT": "20",
             "DISPATCH_COST": "25",
+            "GITHUB_OUTPUT": str(self.work / "github-output"),
         }
 
     def sweep(
@@ -595,6 +605,8 @@ class Runner:
         self.comments_read.unlink(missing_ok=True)
         self.status_read = self.fixtures / "status_read.txt"
         self.status_read.unlink(missing_ok=True)
+        output = Path(self.env["GITHUB_OUTPUT"])
+        output.unlink(missing_ok=True)
 
         proc = subprocess.run(  # noqa: S603 - fixed argv, test-local stub
             ["bash", "-c", self.script],
@@ -608,6 +620,7 @@ class Runner:
         assert proc.returncode == 0, proc.stderr
         self.last_stdout = proc.stdout
         self.last_stderr = proc.stderr
+        self.last_output = output.read_text(encoding="utf-8") if output.exists() else ""
         if not applied.exists():
             return []
         return applied.read_text().splitlines()

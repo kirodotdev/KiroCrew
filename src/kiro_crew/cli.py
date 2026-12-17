@@ -441,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(
@@ -1305,7 +1307,8 @@ def main() -> None:
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home
@@ -1376,7 +1379,9 @@ def main() -> None:
 
         _logs_cmd(args)
     elif args.command == "token":
-        from kiro_crew.cli_server import _token
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
 
         _token(args)
     elif args.command == "grants":
@@ -1403,7 +1408,8 @@ def main() -> None:
         else:
             _logout(port, link)
     elif args.command == "status":
-        from kiro_crew.cli_server import _status
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
 
         _status(args)
     elif args.command == "usage":
@@ -1603,6 +1609,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
         _forget_at_shutdown,
         _held_back_by,
         _kept_on_console,
@@ -1616,7 +1624,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_console_queue_listener,
         _stop_file_log_listener,
         _stop_log_queue_listener,
+        _under_kiro_crew,
         drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401

@@ -590,49 +590,17 @@ _CRON_CREATOR_PREFIX = "cron:"
 
 
 def _read_created_by(r: _Read) -> None:
-    # Creator attribution, so the member ownership boundary in session-control
-    # authorization survives a restart. A sandboxed shell can write this line, so
-    # ``created_by`` is only a claim. A claim naming a session is kept when the crew
-    # log's creation records, which no sandboxed process can write, name the same
-    # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
-    # the rule a revive applies. A cron's stamp names no session, so the crew log
-    # holds no edge to check it against, and it is kept as written, except on a
-    # slot under a name the gateway gives its own tabs: no cron's chat route opens
-    # one there (``cron_creator_admission``), so that claim is fenced like any
-    # other the records do not back, and the tab stays its job's or run's.
-    # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
-    claimed = r.meta.get("created_by")
-    if claimed:
-        # circular import: session control imports the chat persistence facade.
-        from kiro_crew.dashboard.session_control_parts.caller_access import (
-            UNATTENDED_SLOT_PREFIXES,
-        )
-        from kiro_crew.dashboard.session_control_parts.session_revive import (
-            UNVERIFIED_CREATOR,
-            _creation_parent,
-        )
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-        claimed = str(claimed)
-        if claimed.startswith(_CRON_CREATOR_PREFIX):
-            verified = not r.slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
-        else:
-            verified = _creation_parent(r.slot.key) == claimed
-        r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
-        # A fence here is a verdict on what the tree held at THIS moment. The tree can
-        # learn the creation record later in the same process, so the claim is kept for
-        # ``session_revive.reconfirm_restored_creators``, which re-checks it on each tree
-        # change and lifts the fence only when the crew log names this creator.
-        r.slot._unconfirmed_creator = "" if verified else claimed
-        # A worker a Bot's own thread created is thread-born (``members.worker_conducts``);
-        # only the verified creator says so, so an unverified claim marks nothing here,
-        # and ``reconfirm_restored_creators`` marks it if the tree confirms it later.
-        from kiro_crew import members as members_mod  # members imports artifacts: see cp
+    cp._restore_created_by(r.slot, r.meta)
 
-        members_mod.note_worker_lineage(r.slot.key, r.slot._created_by)
-        # A mode a person set on this session lived in memory and did not survive,
-        # so the session follows its creator's next mode change again. A raise
-        # still needs the crew log's creation record (``approval_inheritance``).
-        r.slot._posture_inherited = True
+
+def _read_nest_parent(r: _Read) -> None:
+    # The owner-named sidebar parent, kept as a CLAIM so the next save writes it back.
+    # ``_nest_minted`` stays False, so the lineage join never nests on it.
+    claimed = r.meta.get("nest_parent")
+    if isinstance(claimed, str) and claimed:
+        r.slot._nest_parent = claimed
 
 
 def _creator_line(slot: Any) -> str:
@@ -863,9 +831,9 @@ def _read_queued_prompts(r: _Read) -> None:
         # the startup purposes do. Use the slot key for the log either way.
         name = slot.key if isinstance(r.purpose, Resume) else r.purpose.name
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
-    # Stamped whatever was restored, so the first flush re-persists only a queue
-    # that actually changed.
-    slot._queue_persisted_sig = sqr.queue_persist_signature(slot.durable_queue_entries())
+    # Stamped as written, unless the line carried entries the writer would not
+    # keep: then the first flush rewrites it with what fits.
+    slot._queue_persisted_sig = sqr.restored_queue_signature(slot.durable_source())
 
 
 def _read_memory_mode(r: _Read) -> None:
@@ -1249,6 +1217,15 @@ FIELDS: tuple[Field, ...] = (
             "RECENT keep it only when the crew log's creation records do, and an "
             "unconfirmed claim is written back as read"
         ),
+    ),
+    Field(
+        "nest_parent",
+        _STARTUP,
+        attr="_nest_parent",
+        line=_truthy(lambda s: s._nest_parent),
+        merge=_truthy(lambda s: s._nest_parent),
+        read=_read_nest_parent,
+        why="RESUME adopts a transcript with no parent; RESTORE and RECENT keep the claim",
     ),
     # Shared Crew session creator. Write-once: the slot holds the first value
     # stamped or read (``shared_crew.attribution``), and no writer owns the key,
@@ -1687,6 +1664,7 @@ LINE_ORDER: tuple[str, ...] = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "artifact",
@@ -1758,6 +1736,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "linked_session_key",

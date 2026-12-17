@@ -124,7 +124,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 17: roots-requesting servers with vault references keep their gateway stubs.
 # 18: a routed name's own folder decision wins over its alias twin's.
 # 19: a server that opts into the per-session label is not wrapped.
-_FINGERPRINT_SCHEMA = 19
+# 20: a stub for a server ``tools`` grants one tool at a time carries
+# ``--granted-tools``.
+_FINGERPRINT_SCHEMA = 20
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -570,6 +572,7 @@ def rewrite_agents(
     cwd_answers: Mapping[str, str] | None = None,
     cwd_bindings: Mapping[str, str] | None = None,
     folder_free: frozenset[str] = frozenset(),
+    per_chat: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Populate ``overlay_dir`` with rewritten copies of ``source_dir/*.json``.
 
@@ -613,6 +616,9 @@ def rewrite_agents(
             unapproved target is discarded for a full pass, and the object
             records what the pass captured and refused for the caller to
             persist. ``None`` enforces nothing.
+        per_chat: Names the edition keeps in each chat
+            (``folder_use.edition_per_chat``): never wrapped, whatever
+            *stub_servers* says.
 
     Returns:
         A ``(results, target_env)`` tuple:
@@ -629,13 +635,13 @@ def rewrite_agents(
     from kiro_crew.agent_discovery import read_agent_spec_strict
 
     # Compute the name-wide outcome before either wrapping site or the cache.
-    # Probes still resolve every launch, regardless of the folder decision.
+    # Probes still resolve every launch, regardless of the folder decision or
+    # the edition's per-chat list.
     from kiro_crew.mcp_gateway.folder_use import read_declarations, roots_requesting
 
     configured_stub_set = stub_servers or frozenset()
-    observed_roots = (
-        frozenset() if getattr(approvals, "probe", False) else roots_requesting(socket_path)
-    )
+    probe = getattr(approvals, "probe", False)
+    observed_roots = frozenset() if probe else roots_requesting(socket_path)
     roots_excluded = (
         read_declarations(source_dir, mate_source_dir).per_chat(
             configured_stub_set,
@@ -646,7 +652,7 @@ def rewrite_agents(
         )
         if observed_roots
         else frozenset()
-    )
+    ) | (frozenset() if probe else per_chat)
     # The gateway start's pass records every launch with no review, so on that
     # pass a launch that names the chat's folder stays per chat on every start,
     # not only when it is first shared: only a ``not_used`` answer given for this
@@ -655,7 +661,7 @@ def rewrite_agents(
     # reads are added to it on every wrapping pass. The app refresh's probe and
     # rewrite carry the start's ``auto`` policy (``_refresh_mcp_overlays``), so
     # the live refresh wraps exactly what the start wrapped.
-    folder_pass = bool(configured_stub_set) and not getattr(approvals, "probe", False)
+    folder_pass = bool(configured_stub_set) and not probe
     folder_census = folder_pass and getattr(approvals, "auto", False)
 
     # An install upgraded from an older release can still carry a settings
@@ -1483,7 +1489,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
-    from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs  # noqa: F401
+    from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants  # noqa: F401
     from kiro_crew.config.paths import config_dir  # noqa: F401
     from kiro_crew.env import saved_command_casing, spec_path_key  # noqa: F401
     from kiro_crew.mcp_cleanup import (  # noqa: F401

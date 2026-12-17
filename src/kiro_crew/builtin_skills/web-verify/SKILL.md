@@ -89,9 +89,12 @@ to the other two backends unchanged; only the navigate and screenshot calls diff
 1. **Get a loopback URL serving your change.** Never the live gateway. For the
    Kiro Crew repo that means an isolated instance from the worktree you edited
    (`./dev-backend.sh`, or a pod: from an agent session call the `pod_up` MCP tool
-   for a `{base_url, token}` handle, since `kirocrew pod up <worktree> --json`
+   for a `{base_url, port, checkout}` handle, since `kirocrew pod up <worktree> --json`
    fails with `Permission denied` behind a sandbox that denies the systemd user
-   bus; see the `kirocrew-worktree-dev` and `pod-e2e` skills). For a user's own
+   bus; see the `kirocrew-worktree-dev` and `pod-e2e` skills). The handle carries no
+   token, so a browser you open on the pod is not signed in: read the pod's API with
+   the `pod_api` tool, and the owner opens a signed-in pod from its Dev Fleet card's
+   Open button. For a user's own
    project it is their dev server (`npm run dev`, and so
    on). Rebuild the frontend first if the server serves a built bundle, otherwise
    you will screenshot the old UI and pass it off as the new one.

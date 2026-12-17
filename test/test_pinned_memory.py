@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew import memory_record_metadata
 from kiro_crew import pinned_memory as pm
 from kiro_crew.config.memory_sections import pinned_memory_mode_from
 from kiro_crew.memory_provider.resolver import BUILTIN_ROUTE, MemoryRoute
@@ -235,6 +236,35 @@ class TestSend:
         assert "something unrelated" not in pm.compaction_block(_KEY)
         assert pm.load(_KEY).pins == ()
         assert world.log.notices() == [pm.SAID_DELETED]
+
+    def test_keys_an_older_release_saved_again_after_a_delete_are_deleted_pins(
+        self, world, monkeypatch
+    ):
+        store = world.store("")
+        for key in ("user.a", "user.b", "user.c", "user.d"):
+            _pin_now(world, "fact", _fact(store, key, f"{key} as pinned"))
+        pinned = {pin.id: pin.incarnation for pin in pm.load(_KEY).pins}
+        with monkeypatch.context() as older:
+            # Kiro Crew 0.14.3 and older write the same rows and metadata, and no life id.
+            older.setattr(memory_record_metadata, "_begin_life", lambda *_args: None)
+            for key in ("user.a", "user.b", "user.d"):
+                store.delete_semantic(key, "user_explicit")
+            _fact(store, "user.a", "something unrelated")
+            _fact(store, "user.b", "user.b as pinned")
+            _fact(store, "user.c", "user.c as edited")
+        before_reconcile = pm.read_record(store, "fact", "user.a").incarnation
+        # This build's next starts reconcile what the older release wrote.
+        for _start in range(2):
+            with store.db:
+                memory_record_metadata.reconcile(store.db, full=True)
+
+        block = pm.compaction_block(_KEY)
+
+        assert "- [fact user.c] user.c: user.c as edited" in block
+        assert "something unrelated" not in block and "user.b" not in block
+        assert [pin.id for pin in pm.load(_KEY).pins] == ["user.c"]
+        assert world.log.notices() == [pm.SAID_DELETED] * 3
+        assert before_reconcile != pinned["user.a"]
 
     def test_a_replaced_lesson_is_followed_once(self, world):
         store = world.store("")
@@ -467,7 +497,7 @@ def _route_call(world, monkeypatch, body, *, blocks_reads=False, restricted=Fals
         "POST",
         "/api/pinned-memory",
         headers={"X-Session-Key": _KEY},
-        app={"state": SimpleNamespace(conversation_log=world.log)},
+        app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
     )
     request["internal_auth"] = True
     response = asyncio.run(route.api_pinned_memory(request))
@@ -717,7 +747,7 @@ class TestRouteSafety:
             "POST",
             "/api/pinned-memory",
             headers={"X-Session-Key": session_key},
-            app={"state": SimpleNamespace(conversation_log=world.log)},
+            app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
         )
         request["internal_auth"] = True
         return request
@@ -977,6 +1007,35 @@ class TestMidTurnSteer:
         assert asyncio.run(_run()) is bool(calls)
         assert len(seen) == calls
         assert turn.state._background_tasks == set()
+
+    @pytest.mark.parametrize("compact_command,calls", [(True, 0), (False, 1)])
+    def test_a_compact_command_turn_is_not_steered(self, monkeypatch, compact_command, calls):
+        """A person's /compact runs no prompt, so a steer would land in the next turn
+        as their message (with a Steered chip); that turn sends the block anyway."""
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_turn import session_events
+
+        seen: list[object] = []
+
+        async def _steer(turn):
+            seen.append(turn)
+            return True
+
+        monkeypatch.setattr(chat_runner, "_steer_pinned_memory", _steer)
+        turn = SimpleNamespace(
+            state=SimpleNamespace(_background_tasks=set()),
+            slot=SimpleNamespace(_compact_command_turn=compact_command),
+        )
+        event = SimpleNamespace(text="completed", synthesized=False)
+
+        async def _run():
+            scheduled = session_events._schedule_pinned_memory(turn, event)
+            for task in list(turn.state._background_tasks):
+                await asyncio.wait_for(task, timeout=30)
+            return scheduled
+
+        assert asyncio.run(_run()) is bool(calls)
+        assert len(seen) == calls
 
 
 class TestSteerOrigin:

@@ -51,6 +51,7 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 from kiro_crew.user_json import wide_bom_reason
 
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
         DashboardState,
         _ChatSlot,
@@ -66,6 +68,8 @@ if TYPE_CHECKING:
         _get_skills,
         _maybe_inject_persona,
         _MemoryUnavailable,
+        _share_as_drive,
+        capabilities_of,
         context_omissions,
         embed_startup_query,
         injection_receipts,
@@ -417,7 +421,7 @@ def _resolve_prompt_mention(
     # by that name would return — so a project shipping
     # ``.kiro/prompts/creds.md -> ~/.aws/credentials`` would pass a check on the
     # link and have its target injected into the turn.
-    resolved = validate_file_path(match["path"])
+    resolved = validate_file_path(_share_as_drive(match["path"]))
     if resolved is None:
         return message, "blocked", ""
 
@@ -447,7 +451,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
     try:
         raw = safe_read_file_bytes_nolink(
-            resolved,
+            _share_as_drive(resolved),
             within_root=read_root,
             max_bytes=MAX_PROMPT_BYTES,
         )
@@ -1339,6 +1343,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _slack_user_kwargs: dict[str, Any] = (
             {"user_display_name": _slack_user} if _slack_user else {}
         )
+        if _slack_user:
+            # A Slack message opened this turn: its sender's role line and block,
+            # and the owner's one notice that the people they share with are guests.
+            # A row whose fields name different people names nobody.
+            from kiro_crew.slack import roles_notice
+            from kiro_crew.slack.turn_requester import row_sender_id
+
+            _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
+            await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
@@ -1368,7 +1381,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 _context_is_new,
                 session_key,
                 _admission_held=turn._admission_slot,
-                agent=kiro_agent or slot.agent or None,
+                agent=requested_start_agent(kiro_agent, None, slot.agent),
                 resumed=_provider_has_history,
                 workspace=slot.workspace or None,
                 project=_turn_project or None,
@@ -1503,12 +1516,22 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
     since settling here also drops the persisted mark the next record would read.
     A refused turn the backend did keep pays one extra copy, never a lost one.
+
+    A cancel the harness keeps (``keeps_history_on_cancel``: KAS, Claude Code) is
+    landed once the model answered the prompt: the conversation holds the prompt
+    and its copy, and the next turn runs on it. That is the cancel a Bot's
+    responsive steer sends after its grace (``responsive_chat``) as well as a Stop.
     """
+    if _native_session_lacks_the_prompt(turn):
+        return False
     if (
-        not turn._turn_landed
-        or turn._empty_verdict_left_prompt_unanswered
-        or _native_session_lacks_the_prompt(turn)
+        turn._saw_terminal_event
+        and turn._stop_reason == STOP_REASON_CANCELLED
+        and turn._turn_emitted
+        and capabilities_of(turn.client).keeps_history_on_cancel
     ):
+        return True
+    if not turn._turn_landed or turn._empty_verdict_left_prompt_unanswered:
         return False
     return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
 
@@ -1698,8 +1721,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
     _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
-    # By the same rule, the kept agentSpawn output a first observe turn owed.
-    if turn._agent_spawn_context_resent and _first_turn_history_delivered:
+    # By the same rule, the kept agentSpawn output a first observe turn, or a
+    # rewound prompt, owed.
+    if turn._agent_spawn_context_sent and _first_turn_history_delivered:
         state.sessions.consume_agent_spawn_context_owed(session_key)
     if turn._first_turn_history_assembled and _first_turn_history_delivered:
         try:

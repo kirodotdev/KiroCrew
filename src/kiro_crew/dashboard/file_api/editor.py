@@ -97,7 +97,9 @@ async def api_file_read(request: web.Request) -> web.Response:
                 stall_path=_project_relative_stall_path(raw_path),
             )
         except _PathProbeBusy:
-            return _probe_busy_response(resource=raw_path, tool_name="file_read")
+            return _probe_busy_response(
+                resource=raw_path, tool_name="file_read", tool_kind="file_viewer"
+            )
         if _resolve_err == "cannot_resolve":
             return web.json_response(
                 {"error": "cannot resolve: no project dir configured"},
@@ -115,6 +117,7 @@ async def api_file_read(request: web.Request) -> web.Response:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="denied",
             resources=raw_path,
         )
@@ -134,12 +137,15 @@ async def api_file_read(request: web.Request) -> web.Response:
             transfer=request.method != "HEAD",
         )
     except _PathProbeBusy:
-        return _probe_busy_response(resource=raw_path, tool_name="file_read")
+        return _probe_busy_response(
+            resource=raw_path, tool_name="file_read", tool_kind="file_viewer"
+        )
     path = outcome.path
     if outcome.kind == "invalid":
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="denied",
             resources=raw_path,
         )
@@ -180,6 +186,7 @@ async def api_file_read(request: web.Request) -> web.Response:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="failure",
             resources=path,
             error="file_busy",
@@ -278,7 +285,11 @@ async def api_file_read(request: web.Request) -> web.Response:
     except Exception:
         logging.getLogger(__name__).exception("file_read failed for %s", path)
         _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="file_read", outcome="failure", resources=path
+            session_key="dashboard",
+            tool_name="file_read",
+            tool_kind="file_viewer",
+            outcome="failure",
+            resources=path,
         )
         return web.json_response({"error": "failed to read file"}, status=500)
 
@@ -359,7 +370,10 @@ async def api_file_raw(request: web.Request) -> web.Response:
         "Content-Disposition": f"inline; filename*=UTF-8''{safe_name}",
     }
     if content_type == "image/svg+xml":
-        headers["Content-Security-Policy"] = "script-src 'none'; style-src 'unsafe-inline'"
+        # `sandbox` and `form-action 'none'` keep a form or link in the markup inert too.
+        headers["Content-Security-Policy"] = (
+            "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
+        )
     return web.Response(body=data, headers=headers)
 
 
@@ -756,7 +770,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     new_file=result.get("status") == "untracked",
                     redact_fn=redact_fn,
                 )
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError, _PathProbeBusy):
                 # Fail closed: no patch at all beats a raw one.
                 result["status"] = "error"
         return result

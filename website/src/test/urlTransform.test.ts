@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
 import { urlTransform, decodeLocalPath, WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
+import { mdImageDest } from '../utils/fileTokens'
 
 describe('urlTransform', () => {
   it('allows vscode remote SSH URL', () => {
@@ -122,6 +125,27 @@ describe('urlTransform', () => {
       // NUL, so the decode is refused and the raw (harmless) form is kept.
       expect(decodeLocalPath('/tmp/x%00.png')).toBe('/tmp/x%00.png')
       expect(decodeLocalPath('/tmp/x%0a.png')).toBe('/tmp/x%0a.png')
+    })
+  })
+
+  // The dashboard reads an mdImageDest destination as the whole path: `#` and
+  // `?` in a folder or file name are not URL syntax, and `%` comes back once.
+  describe('mdImageDest round trip through the markdown parser', () => {
+    const parsedSrc = (markdown: string): string => {
+      const tree = unified().use(remarkParse).parse(markdown) as unknown as { children: { children: { url: string }[] }[] }
+      return urlTransform(tree.children[0].children[0].url, 'src')
+    }
+
+    it.each([
+      '/home/me/C#/shot.png',
+      '/home/me/q?x/shot.png',
+      '/home/me/a%b/shot.png',
+      '/home/me/m#?%n/shot.png',
+      '/home/me/x%23y/shot.png',
+      '/home/me/a %b#c/shot.png',
+      'C:/Users/me/C#/shot.png',
+    ])('reads %s back as written', (p) => {
+      expect(decodeLocalPath(parsedSrc(`![image](${mdImageDest(p)})`))).toBe(p)
     })
   })
 })

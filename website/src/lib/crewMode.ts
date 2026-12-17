@@ -24,6 +24,7 @@ import { tabStatus } from './sessionTabs'
 import type { ProfileTab } from '../pages/members/CrewProfilePanel'
 import type { ViewKind } from '../hooks/usePanelTabs'
 import { registerModuleStateReset } from './moduleStateReset'
+import { creatorParent } from './creatorParent'
 
 /** Whether this build offers conductor mode: every build but LTS, the one that
  *  turns every Feature Preview off. Off until the gateway's lock is known (a cached
@@ -290,12 +291,12 @@ export const BOARD_VIEWS: readonly ViewKind[] = ['workers']
  *  Incognito or Temporary chat included, already keeps its picker. */
 export function conductorDefaultPicker(slot: {
   agent?: string; agent_kind?: string; crew_mode_agent?: string; crew_mode_root?: boolean; crew_root?: string | null
-  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: unknown
+  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: { via?: string } | null
 } | undefined, defaultAgent: string): boolean {
   if (!slot || !gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return false
   if (!memoryModeAllowsCrewMode(slot.memory_mode) || !runsConductor(defaultAgent, 'template') || !showsAsCrewMode(slot)) return false
   // `isRootSession` (command-center/model.ts) imports this module, so not reused here.
-  return !slot.created_by && !slot.parent
+  return !slot.created_by && !creatorParent(slot.parent)
 }
 
 /** Rows of a normal chat's agent picker: every conductor left out, since the

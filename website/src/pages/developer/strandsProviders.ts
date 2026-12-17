@@ -102,6 +102,145 @@ export function readStrandsModel(cfg: unknown): string {
   return model === STRANDS_MODEL_AUTO ? '' : model
 }
 
+/** The config path of the user's own provider list (`agent.strands_providers`). */
+export const STRANDS_PROVIDERS_KEY = 'agent.strands_providers'
+
+/** How a list entry talks to its vendor. The first three carry a base URL; the
+ *  last three are the built-in prefixes, so OpenAI, Anthropic, Bedrock and Gemini
+ *  can be entries too. */
+export type StrandsWire = 'openai-responses' | 'openai-chat' | 'anthropic' | 'bedrock' | 'bedrock-mantle' | 'google'
+
+export const STRANDS_WIRES: readonly StrandsWire[] = [
+  'openai-responses', 'openai-chat', 'anthropic', 'bedrock', 'bedrock-mantle', 'google',
+]
+
+/** One entry of `agent.strands_providers`, in the config's own spelling. */
+export interface StrandsProviderEntry {
+  /** Slug; a chat picks `<id>/<model>`. */
+  id: string
+  /** The preset it was made from, or `custom`. */
+  preset: string
+  wire: StrandsWire
+  /** Empty for the wires that take none. */
+  base_url: string
+  /** `secret://<name>`, or empty (a loopback server with no key). */
+  key: string
+  models: string[]
+  /** Only for the two Bedrock wires. */
+  region: string
+  /** Extra request headers, name to `secret://<name>`; only on the base-URL wires. */
+  headers: Record<string, string>
+}
+
+/** The most extra headers one entry may send. */
+export const STRANDS_MAX_HEADERS = 8
+
+// The gateway's rule (`config/strands_providers.py`); this only answers before the round trip.
+const HEADER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/
+const RESERVED_HEADER_NAMES = new Set([
+  'authorization', 'proxy-authorization', 'x-api-key', 'api-key', 'cookie', 'host',
+  'content-type', 'content-length', 'transfer-encoding', 'connection', 'keep-alive',
+  'te', 'trailer', 'upgrade',
+])
+const RESERVED_HEADER_PREFIXES = ['anthropic-', 'openai-', 'x-stainless-', 'proxy-', 'sec-']
+
+/** Why *name* cannot be one of an entry's extra headers, or null. *others* are the
+ *  entry's other header names. */
+export function strandsHeaderNameProblem(name: string, others: readonly string[]): 'format' | 'reserved' | 'taken' | null {
+  if (!HEADER_NAME_RE.test(name)) return 'format'
+  const lowered = name.toLowerCase()
+  if (RESERVED_HEADER_NAMES.has(lowered) || RESERVED_HEADER_PREFIXES.some(p => lowered.startsWith(p))) return 'reserved'
+  if (others.some(o => o.toLowerCase() === lowered)) return 'taken'
+  return null
+}
+
+/** Whether *value* can be sent as a header: one line of printable ASCII, up to 4096
+ *  characters, with no space at either end. The gateway checks the same rule. */
+export function strandsHeaderValueOk(value: string): boolean {
+  return /^[\x21-\x7e](?:[\x20-\x7e]{0,4094}[\x21-\x7e])?$/.test(value)
+}
+
+/** The vault entry a new header value for entry *id* goes under: the first
+ *  `STRANDS_P_<id>_HEADER_<n>` the vault does not hold (*taken*), so a save never
+ *  overwrites a value something still reads. */
+export function strandsHeaderVaultName(id: string, taken: readonly string[]): string {
+  for (let n = 1; ; n++) {
+    const name = ['STRANDS_P', id, 'HEADER', String(n)].join('_')
+    if (!taken.includes(name)) return name
+  }
+}
+
+/** Whether *wire* sends to a base URL the user names. */
+export function wireTakesBaseUrl(wire: StrandsWire): boolean {
+  return wire === 'openai-responses' || wire === 'openai-chat' || wire === 'anthropic'
+}
+
+/** Whether *wire* needs a region. */
+export function wireNeedsRegion(wire: StrandsWire): boolean {
+  return wire === 'bedrock' || wire === 'bedrock-mantle'
+}
+
+function text(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+function readHeaders(v: unknown): Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+  const out: Record<string, string> = {}
+  for (const [name, ref] of Object.entries(v as Record<string, unknown>)) {
+    if (name.trim()) out[name.trim()] = text(ref)
+  }
+  return out
+}
+
+/** `agent.strands_providers` as entries; a malformed row is skipped. */
+export function readStrandsProviderEntries(cfg: unknown): StrandsProviderEntry[] {
+  const agent = (cfg as { agent?: unknown } | undefined)?.agent
+  const raw = (agent as { strands_providers?: unknown } | undefined)?.strands_providers
+  if (!Array.isArray(raw)) return []
+  const out: StrandsProviderEntry[] = []
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue
+    const r = row as Record<string, unknown>
+    const id = text(r.id)
+    const wire = text(r.wire) as StrandsWire
+    if (!id || !STRANDS_WIRES.includes(wire)) continue
+    out.push({
+      id,
+      preset: text(r.preset),
+      wire,
+      base_url: text(r.base_url),
+      key: text(r.key),
+      models: Array.isArray(r.models) ? r.models.map(text).filter(Boolean) : [],
+      region: text(r.region),
+      headers: readHeaders(r.headers),
+    })
+  }
+  return out
+}
+
+/** The vault entry a new key for entry *id* goes under: the first of
+ *  `STRANDS_P_<id>_KEY`, `..._KEY_2`, `..._KEY_3`, ... that the vault does not hold
+ *  (*taken*). A save never overwrites a vault entry, so neither the key the entry
+ *  names now nor one another setting still reads can be lost to a refused save. */
+export function strandsEntryVaultName(id: string, taken: readonly string[] = []): string {
+  const first = ['STRANDS_P', id, 'KEY'].join('_')
+  if (!taken.includes(first)) return first
+  for (let n = 2; ; n++) {
+    const name = `${first}_${n}`
+    if (!taken.includes(name)) return name
+  }
+}
+
+/** Why *id* cannot name a new entry, or null. The gateway checks the same rules;
+ *  this only answers before the round trip. */
+export function strandsEntryIdProblem(id: string, taken: readonly string[]): 'format' | 'builtin' | 'taken' | null {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) return 'format'
+  if (STRANDS_PROVIDERS.some(p => p.id === id)) return 'builtin'
+  if (taken.includes(id)) return 'taken'
+  return null
+}
+
 /**
  * Whether new sessions need a model named for *provider*. With `auto` the backend
  * passes no `--model`, and the project then runs its own default, a Bedrock model,

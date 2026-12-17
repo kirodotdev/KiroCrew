@@ -229,7 +229,8 @@ def agent_spawn_context(self: SessionManager, key: str) -> tuple[str, ...]:
 def mark_agent_spawn_context_owed(self: SessionManager, key: str) -> None:
     """Owe a live session's kept ``agentSpawn`` output to its next prompt.
 
-    For a first turn that ran the hooks and sent no prompt. The mark lives on the
+    For a first turn that ran the hooks and sent no prompt, and for a prompt that
+    sent the output and that a retry's rewind then dropped. The mark lives on the
     session, so a later session under *key* starts without it.
     """
     session = self._sessions.get(self._fold_key(key))

@@ -157,6 +157,10 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # The agent noted for the cron turn streaming on the parent key when this run
+    # registered (``cron_turn_agents``); the report turn into that cron session
+    # is judged as it. "" when no cron turn was noted then.
+    parent_agent: str = field(default="", kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""
@@ -502,15 +506,14 @@ class SubagentInfo:
     # completion too. Surfaced on the subagent WS frames and completion meta so a
     # model-pinned review's actual model is auditable.
     resolved_model: str = ""
-    # The EFFECTIVE requested model — the per-spawn pin (``model``) OR, when that
-    # is empty, the ``agent.role_models['subagent']`` config pin
-    # (docs/system-specs/common/model-selection.md names
-    # the config pin as *the* way to pin a subagent model). This is the side the
-    # downgrade comparison must use: a config-pinned run served a different model
-    # is exactly the "unverifiable pin" this feature exists to catch, and keying
-    # off the bare per-spawn ``model`` would miss it.
-    # ``"auto"`` ⇒ unpinned (no per-spawn pin, no role pin — the provider picks
-    # the model). Resolved once at spawn.
+    # The EFFECTIVE requested model: the per-spawn pin (``model``), else the
+    # role pin of the kind of work the spawn names (``subagent_<kind>``), else the
+    # ``agent.role_models['subagent']`` config pin or routed tier. This is the
+    # side the downgrade comparison must use: any owner-pinned run served a
+    # different model is exactly the "unverifiable pin" this feature exists to
+    # catch, and keying off the bare per-spawn ``model`` would miss it.
+    # ``"auto"`` means none of those tiers pinned a model and the provider picks
+    # it. Resolved once at spawn.
     requested_model: str = ""
     # The model ``model.route`` picked for an UNPINNED start and the tier it ran
     # at; both "" when the start was not routed. Kept apart from ``model``, which
@@ -524,6 +527,12 @@ class SubagentInfo:
     # Wins over the ``role_efforts['subagent']`` pin; ``""`` defers to it.
     # Like ``model``, a non-empty value forces the dedicated-process path.
     reasoning_effort: str = ""
+    # The KIND of work the caller named (spawn_run ``task_kind``, one of
+    # ``config.TASK_KINDS``). It selects the role ``subagent_<kind>`` in the
+    # owner's ``agent.role_models`` / ``role_efforts``: the caller never names a
+    # model or level through it, and an unpinned kind changes nothing. A pin it
+    # selects is placed like any other pin.
+    task_kind: str = ""
     # Per-call backend (spawn_run ``backend``): the harness this run starts on
     # instead of the gateway default. ``None`` = the default; ``""`` is Kiro's
     # own id. Like ``model``, a value forces the dedicated-process path -- the
@@ -759,6 +768,12 @@ class SubagentInfo:
     # chain member can start. ``""`` when no runtime hop is in flight.
     _failover_verdict: str = ""
     _failover_detail: str = ""
+    # The running execution deadline (``asyncio.timeout`` around ``_run_inner``),
+    # so a wait for a spent usage limit's reset can move it out by the time it parks
+    # (``subagent_manager/usage_limit_park``). ``None`` while not executing.
+    _exec_timeout: Any = None
+    # True while the run waits for a spent usage limit's reset: the stall flag skips it.
+    _usage_limit_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -913,6 +928,16 @@ class SubagentInfo:
     # the whole array. Recorded when the session is established; "" when the
     # tools were delivered.
     crew_tools_withheld: str = ""
+    # What a person approved on this run's spawn card when its backend runs without
+    # guards of its agent's own file: ``(agent, backend, guards)``. A continuation
+    # and a retry carry it (``subagent_backend_guards.consent_covers``).
+    guard_consent: tuple | None = field(default=None, kw_only=True)
+    # The line saying this run's backend runs without its agent's guards, when no
+    # dashboard tab of its origin could show it; its completion carries it.
+    guard_note: str = ""
+    # The (agent, backend, guards) set of that line until the run's outcome reaches
+    # its parent, which records it as said (``subagent_backend_guards.note_reached``).
+    _guard_said: tuple | None = None
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).

@@ -31,6 +31,7 @@ from kiro_crew import platform_compat, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.claude_transcripts import (
+    claude_project_dir_name,
     delete_claude_session_files,
     is_claude_provider_label,
 )
@@ -646,7 +647,7 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
 #: Sessions each run folder records: agent id -> (its evidence, ``_run_sessions``).
-_RUN_SESSIONS: dict[str, tuple[tuple[object, ...], list[tuple[str, bool | None]]]] = {}
+_RUN_SESSIONS: dict[str, tuple[tuple[object, ...], list[tuple[str, object, bool | None]]]] = {}
 
 #: Runs whose folder a prune kept because their scratch binding's parent could not
 #: be recorded; each is warned about once.
@@ -738,14 +739,27 @@ def _identity_cleanup_has_route(provider: str, codex_home: str = "") -> bool:
     return _provider_cleanup_has_route(provider)
 
 
-def _run_sessions(run: Path, reader: _CleanupIdentitySweepReader) -> list[tuple[str, bool | None]]:
-    """(session id, trusted) for each KAS session run folder *run* records. Blocking.
+def _session_store(provider: str, cwd: str, codex_home: str) -> object:
+    """Where *provider* keeps a session: Claude Code's per project, Codex's per home, else one.
+
+    Each is compared by the location it resolves to, not by how it was spelled. Blocking."""
+    if is_claude_provider_label(provider):
+        return provider, claude_project_dir_name(cwd)
+    if is_codex_provider_label(provider) and codex_home:
+        return provider, os.path.realpath(codex_home)
+    return provider, ""
+
+
+def _run_sessions(
+    run: Path, reader: _CleanupIdentitySweepReader
+) -> list[tuple[str, object, bool | None]]:
+    """(session id, store, trusted) for each session run folder *run* records. Blocking.
 
     Trusted: one its protected record names; None: one only this process published, or any while
     that record cannot be read (read again next sweep, a read one once its sample changes). An
     ended run, which gains no session, is sampled once a sweep (``reader.ended``) and counts,
-    untrusted, by a session only its ``state.json`` names (a live run publishes first): the run
-    can write that file, even in place, so it only delays a cleanup."""
+    untrusted and with no store, by a session only its ``state.json`` names (a live run publishes
+    first): the run can write that file, even in place, so it only delays a cleanup."""
     if (known := reader.ended.get(run.name)) is not None:
         return known
     evidence = _unreclaimable_evidence(run, reader)
@@ -762,12 +776,26 @@ def _run_sessions(run: Path, reader: _CleanupIdentitySweepReader) -> list[tuple[
         durable = None
     named = _tombstone_cleanup_identities(run.name, durable or [])
     recorded = dict.fromkeys((r.get("session_id") for r in durable or []), True)
-    found = [(s, recorded.get(s)) for s, p, *_ in named if p == ACP_BACKEND_KAS]
+    found = [(s, _session_store(p, c, h), recorded.get(s)) for s, p, c, h in named]
     if state_sid and all(s != state_sid for s, *_ in named):
-        found.append((state_sid, None if durable is None else False))
+        found.append((state_sid, None, None if durable is None else False))
     if durable is not None:
         _RUN_SESSIONS[run.name] = (sampled, found)
     return reader.ended.setdefault(run.name, found) if ended else found
+
+
+def _held_elsewhere(
+    identity: tuple[str, str, str, str], run_dir: Path, reader: _CleanupIdentitySweepReader
+) -> set[bool | None]:
+    """How the other run folders, listed afresh, hold *identity*'s session if still there once read.
+
+    *identity* is ``(session id, provider, cwd, codex home)``; a folder holds it by the same id in
+    the same store, or by the same id with no store. Blocking.
+    """
+    sid, store = identity[0], _session_store(*identity[1:])
+    others = (o for o in run_dir.parent.iterdir() if o != run_dir)
+    sessions = ((o, s, st, t) for o in others for s, st, t in _run_sessions(o, reader))
+    return {t for o, s, st, t in sessions if s == sid and st in (None, store) and o.is_dir()}
 
 
 def prune_stale_tombstones(
@@ -803,12 +831,6 @@ def prune_stale_tombstones(
         identity_reader = _CleanupIdentitySweepReader(subagents_root)
     except (FileNotFoundError, OSError):
         return 0
-
-    def held_elsewhere(session_id: str, run_dir: Path) -> set[bool | None]:
-        # How other folders, listed afresh per decision, hold *session_id* if still there once read.
-        others = (o for o in subagents_root.iterdir() if o != run_dir)
-        sessions = ((o, s, t) for o in others for s, t in _run_sessions(o, identity_reader))
-        return {t for o, s, t in sessions if s == session_id and o.is_dir()}
 
     seen: set[str] = set()
     for d in dirs:
@@ -999,23 +1021,53 @@ def prune_stale_tombstones(
                             # as a record or a publication, which the evidence sees.
                             _UNRECLAIMABLE_MEMO[d.name] = (evidence, retry_until)
                         continue
-                    # Any folder recording a KAS session can be continued: the last one cleans it.
-                    kas = [i[0] for i in cleanup_identities if i[1] == ACP_BACKEND_KAS]
-                    holders = {sid: held_elsewhere(sid, d) for sid in kas}
+                    # Any folder recording a session can be continued: the last one cleans it.
+                    holders = {
+                        i: _held_elsewhere(i, d, identity_reader) for i in cleanup_identities
+                    }
                     # It waits only if its record names all it has: a restart forgets the rest.
                     own = {r.get("session_id") for r in durable}
                     waits = [*holders.values()] if own >= {i[0] for i in cleanup_identities} else []
                     if within_retry_window and any(None in h or h == {False} for h in waits):
                         continue  # held by state alone, or by a record unread or unwritten
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before any session goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
+                    # The session a continue resumes goes last, and a failure inside the
+                    # window stops the rest: a folder kept for another try still has it.
                     cleanup_succeeded = True
-                    for (
-                        cleanup_sid,
-                        cleanup_provider,
-                        cleanup_cwd,
-                        cleanup_codex_home,
-                    ) in cleanup_identities:
-                        if True in holders.get(cleanup_sid, set()):
+                    for identity in sorted(cleanup_identities, key=lambda i: i[0] == session_id):
+                        if not cleanup_succeeded and within_retry_window:
+                            break
+                        if True in holders[identity]:
                             continue
+                        cleanup_sid, cleanup_provider, cleanup_cwd, cleanup_codex_home = identity
                         # Only a Codex generation records a store. Other calls keep their shape.
                         store = {"codex_home": cleanup_codex_home} if cleanup_codex_home else {}
                         try:
@@ -1054,37 +1106,8 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
-                    # The record is the last place a scratch binding's spawn parent
-                    # is read from; carry it into the parent row before it goes.
-                    parent = state.get("parent_session") if isinstance(state, dict) else None
-                    if isinstance(parent, str) and parent:
-                        from kiro_crew import agent_scratch_trees
-
-                        # A continuation binds its scratch under its record's key.
-                        bound_key = str(conversation_key or "")
-                        if subagent_id_from_conversation_key(bound_key) is None:
-                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
-                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
-                            if within_retry_window:
-                                # The record is the only place the binding's parent is
-                                # read from: keep the folder until a sweep records it,
-                                # for at most the retry window.
-                                if d.name not in _BACKFILL_HELD:
-                                    _BACKFILL_HELD.add(d.name)
-                                    logger.warning(
-                                        "prune: kept subagent %s's run folder: its scratch "
-                                        "binding's parent could not be recorded",
-                                        d.name,
-                                    )
-                                continue
-                            logger.warning(
-                                "prune: removing subagent %s's run folder past its retry "
-                                "window; its scratch binding keeps no recorded parent",
-                                d.name,
-                            )
-                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:

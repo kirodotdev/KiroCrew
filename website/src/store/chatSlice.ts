@@ -15,6 +15,7 @@ import { createSlice, createAsyncThunk, isDraft, original, type PayloadAction } 
 import { streamFlush, type StreamFlushPayload } from './streamFlush'
 import { jsonEqual } from '../utils/structuralEqual'
 import { whenScrollQuiet } from '../lib/scrollQuiet'
+import { withDeadline } from '../lib/withDeadline'
 import { nextActiveAfterClose } from '../lib/sessionTabs'
 import { api } from '../api/client'
 import { abortPendingSends, settleCancelledSends } from '../chat-core/transport/sendTurn'
@@ -33,7 +34,8 @@ import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
-import { OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
+import { olderPageDeadlines } from '../lib/olderPageDeadlines'
+import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
 import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
 import { pruneDeliveredAttempts } from './chat/sendAttempts'
@@ -196,6 +198,26 @@ function stopCardStoppedTurn(meta: ChatFrame['meta']): boolean {
   return s === 'stopped' || s === 'force_stopped' || s === 'stop_failed_reset'
 }
 
+/** A held row list as PLAIN store rows, for a read that only LOOKS.
+ *
+ *  A whole-list scan over the Immer draft mints a proxy per row it touches,
+ *  and another for that row's `meta`, so the same scan costs several times
+ *  what it costs over the base array -- paid again on every live frame, for
+ *  every row the tab holds. The reducers that rebuild the list wholesale read
+ *  it this way already; the live-frame appliers read it per scan.
+ *
+ *  Two rules make it safe, and both are the caller's:
+ *   - Only a read whose answer cannot have changed earlier in the SAME
+ *     dispatch. The base array carries no row appended, spliced or mutated
+ *     through the draft since the dispatch began -- `streamFlush` lands a
+ *     reasoning chunk and a content chunk for one slot in a single dispatch,
+ *     so a scan over `thinking` row CONTENT must stay on the draft.
+ *   - Take it at the read site. A view taken once per applier goes stale at
+ *     the first write, and the thinking filter REPLACES `state.messages`.
+ *
+ *  Writes always go through the draft. */
+const plainRows = (rows: ChatMessage[]): ChatMessage[] => (isDraft(rows) ? original(rows) ?? rows : rows)
+
 /**
  * Path B (native session grid): apply a WS chat frame for a NON-active slot
  * into the per-slot store so a pane rendering that slot streams live. The
@@ -239,7 +261,10 @@ function applyNonActiveFrame(
     run.lastChunkSeq = floorForGen(run.lastChunkSeq, run.lastChunkGen, gen)
     if (gen !== undefined) run.lastChunkGen = gen
     if (batched && parts) {
-      const opensRow = !msgs.some(m => m.role === 'streaming')
+      // Plain rows: the only writer that can precede this in one dispatch is
+      // `sseThinkingChunk`, which adds or extends a `thinking` row, so the
+      // base array answers "is a streaming row open" exactly as the draft does.
+      const opensRow = !plainRows(msgs).some(m => m.role === 'streaming')
       const kept = batchedTextAboveFloor(parts, run.lastChunkSeq, opensRow)
       if (kept === undefined) return
       content = kept
@@ -254,6 +279,10 @@ function applyNonActiveFrame(
     // `applyActiveFrame` path below), keeping content-bearing reasoning
     // blocks so a background pane's hydrated reasoning isn't silently deleted by
     // the next streamed chunk.
+    // On the DRAFT, not `plainRows`: one `streamFlush` dispatch lands this
+    // slot's reasoning chunk before its content chunk, and that chunk fills an
+    // empty placeholder in place, so the base array still reads it as empty and
+    // the filter would delete the reasoning that just arrived.
     if (msgs.some(m => m.role === 'thinking' && !m.content)) {
       const filtered = msgs.filter(m => !(m.role === 'thinking' && !m.content))
       msgs.length = 0
@@ -314,7 +343,9 @@ function applyNonActiveFrame(
   // Idempotent append — ONE chokepoint that dominates every branch below, which
   // is the point: each of those branches creates or mutates a row and returns,
   // so a guard placed after any of them is a guard some frame slips past.
-  if (isRedeliveredMessage(msgs, effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
+  // Plain rows: a frame reaching this guard arrives as its own dispatch, so
+  // nothing has written this slot's rows yet (see `plainRows`).
+  if (isRedeliveredMessage(plainRows(msgs), effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
@@ -345,7 +376,7 @@ function applyNonActiveFrame(
     return
   }
   if (role === 'thinking') {
-    if (!msgs.some(m => m.role === 'thinking')) msgs.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
+    if (!plainRows(msgs).some(m => m.role === 'thinking')) msgs.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
     return
   }
   if (role === 'assistant') {
@@ -382,7 +413,10 @@ function applyNonActiveFrame(
     if (echoSendId && meta?.mid) {
       // A correlated echo proves delivery (see `pruneDeliveredAttempts`).
       pruneDeliveredAttempts(state, slot, rowSendIds(meta))
-      if (reconcileOptimisticEcho(msgs, echoSendId, meta as Record<string, unknown>, ts)) return
+      // The scan reads plain rows and the match is rewritten through the draft:
+      // the permission sweep above touched only `permission` rows, so no write
+      // of this dispatch is one the scan's predicate reads.
+      if (reconcileOptimisticEcho(msgs, echoSendId, meta as Record<string, unknown>, ts, plainRows(msgs))) return
     } else if (meta?.mid) {
       // Fallback: no sendId on the echo — use tail content match for paths
       // that don't generate a sendId (split-pane, queued promotions).
@@ -443,7 +477,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     if (batched && parts) {
       // A chunk that opens a streaming row has no text before it to have a
       // hole in; see `batchedTextAboveFloor`.
-      const opensRow = !state.messages.some(m => m.role === 'streaming')
+      // Plain rows, as on the background path: only `sseThinkingChunk` can
+      // precede this in one dispatch, and it never opens a streaming row.
+      const opensRow = !plainRows(state.messages).some(m => m.role === 'streaming')
       const kept = batchedTextAboveFloor(parts, state.lastChunkSeq, opensRow)
       if (kept === undefined) return
       content = kept
@@ -462,6 +498,10 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     // Drop only the empty "Thinking…" placeholder; keep content-bearing
     // reasoning blocks (from chat_thinking) so they persist as a collapsible
     // trace directly above the streamed answer.
+    // On the DRAFT, not `plainRows`: `streamFlush` lands this slot's reasoning
+    // chunk in the same dispatch, just before this frame, and it fills an empty
+    // placeholder in place -- the base array still reads that row as empty, so
+    // the filter would delete the reasoning that just arrived.
     if (state.messages.some(m => m.role === 'thinking' && !m.content)) {
       state.messages = state.messages.filter(m => !(m.role === 'thinking' && !m.content))
     }
@@ -536,7 +576,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   // past. The `assistant` branch is the sharpest case: it overwrites the
   // trailing `streaming` row, so a late redelivery of an OLD assistant frame
   // would clobber the live content of a NEW segment already streaming.
-  if (isRedeliveredMessage(state.messages, effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
+  // Plain rows: a frame reaching this guard arrives as its own dispatch, so
+  // nothing has written the transcript yet (see `plainRows`).
+  if (isRedeliveredMessage(plainRows(state.messages), effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
   countLiveFrame(state)
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
@@ -575,7 +617,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   }
   // Thinking — deduplicate, only keep one
   if (role === 'thinking') {
-    if (state.messages.some(m => m.role === 'thinking')) return
+    if (plainRows(state.messages).some(m => m.role === 'thinking')) return
     state.messages.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
     return
   }
@@ -617,7 +659,10 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     if (echoSendId && meta?.mid) {
       // A correlated echo proves delivery (see `pruneDeliveredAttempts`).
       pruneDeliveredAttempts(state, slot, rowSendIds(meta))
-      if (reconcileOptimisticEcho(state.messages, echoSendId, meta as Record<string, unknown>, ts)) return
+      // The scan reads plain rows and the match is rewritten through the draft:
+      // the permission sweep above touched only `permission` rows, so no write
+      // of this dispatch is one the scan's predicate reads.
+      if (reconcileOptimisticEcho(state.messages, echoSendId, meta as Record<string, unknown>, ts, plainRows(state.messages))) return
     } else if (meta?.mid) {
       // Fallback: no sendId on the echo — use tail content match for paths
       // that don't generate a sendId (split-pane, queued promotions).
@@ -850,7 +895,10 @@ export const loadOlderMessages = createAsyncThunk(
       const isNarrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         && window.matchMedia('(max-width: 640px)').matches
       const walkLimit = isNarrow ? OLDER_PAGE_LIMIT : OLDER_WALK_PAGE_LIMIT
-      const d = await api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, controller.signal)
+      // Bounded: a read that never answers is a failed page, not one still loading.
+      // A reconnect sends the read again and starts the count over.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, controller.signal,
+        signal => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal), olderPageDeadlines)
       // LANDING BUFFER: the fetch overlaps the reader's gesture, but the
       // MUTATION must not -- splicing rows mid-glide races the pre-paint
       // anchor machinery against the gesture's own pixel-addressed window
@@ -899,7 +947,8 @@ export const loadOlderSlotMessages = createAsyncThunk(
     const state = (getState() as { chat: ChatState }).chat
     const before = state.slotPaneNextBefore?.[safeKey(slot)] ?? 0
     try {
-      const d = await api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before)
+      // The same bound as the active walk: a stuck read leaves the pane's bar loading for good.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal), olderPageDeadlines)
       return { slot, before, nextBefore: d.next_before || 0, messages: filterMessages(d.messages || []), hasMore: d.has_more || false }
     } catch {
       return rejectWithValue({ slot })
@@ -1174,12 +1223,21 @@ const chatSlice = createSlice({
         // Became active mid-fetch: the switch owns the transcript and its cursor.
         if (slot === state.activeSlot) return
         if ((state.slotPaneNextBefore?.[k] ?? 0) !== before) return
-        const cur = state.slotMessages[k] ?? []
+        // The pane's rows as plain store rows, as the active walk reads them:
+        // through the Immer draft each row becomes a draft of its own, and the
+        // duplicate check below scanned the whole pane once per page row, so
+        // every press cost more than the last as the pane's history piled up.
+        const cur = plainRows(state.slotMessages[k] ?? [])
         // The backend never stores `meta.pastes`, so re-collapse this page's sent pastes first.
         const restored = mergePreservedPastes(cur, messages)
         // Identity is meta.mid only, as for the active walk: an overlapping
         // page must not reach the list as a duplicate row key.
-        const fresh = restored.filter(m => !isRedeliveredMessage(cur, m.meta))
+        const loadedMids = new Set<unknown>()
+        for (const m of cur) {
+          const mid = m.meta?.mid
+          if (typeof mid === 'string' && mid) loadedMids.add(mid)
+        }
+        const fresh = restored.filter(m => !loadedMids.has(m.meta?.mid))
         const merged = [...fresh, ...cur]
         // Paging older is exactly when a parked block's anchor becomes loaded,
         // as on the active walk; without this a split pane showed the restored
@@ -1438,5 +1496,6 @@ export { wireTurnIdentity } from './chat/runState'
 export { WINDOW_WALK_MAX_PAGES } from './chat/windowWalk'
 export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, type ForkOrigin } from './chat/lifecycle'
 export { openCreatedSlot } from './chat/openCreatedSlot'
+export { isBootChat, primeBootChat } from './chat/bootChat'
 
 export default withRefreshRevision(chatSlice.reducer)

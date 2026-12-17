@@ -361,7 +361,7 @@ class LLMProvider(ABC):
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the backend last sent anything for this session.
+        """Monotonic time the backend last sent a frame for this session that can mean work.
 
         The session's own clock moves only when a turn is dispatched, but a
         backend and the children it spawned keep working between turns. The
@@ -1313,6 +1313,12 @@ class LLMProvider(ABC):
     async def change_effort(self, level: str) -> bool:
         """Change reasoning effort live for the current model. Returns True on success,
         False when effort is unsupported. Default False."""
+        return False
+
+    async def apply_turn_effort(self, level: str) -> bool:
+        """Run the next turn at *level* live and store nothing; ``""`` puts the session's
+        own level back. Returns True when that ran, False when the session cannot take a
+        turn's level. Default False."""
         return False
 
     async def clear_effort(self) -> bool | None:

@@ -39,6 +39,18 @@ EXPECTED_DOCUMENTS = 4
 EXPECTED_ITEMS = 8
 
 
+def _verb_exit(call):
+    """The exit code *call* returns, failing the test when SQLite's own error escapes it.
+
+    The defect under test is that escape (a traceback naming no file), so it is
+    reported as a failed assertion, not as an error mid-test.
+    """
+    try:
+        return call()
+    except (store_module.sqlite3.Error, sqlite3.Error) as escaped:
+        pytest.fail(f"SQLite's error escaped the verb as a traceback: {escaped!r}")
+
+
 def _library_fingerprint(db_path) -> tuple:
     """Every row identity the stats surfaces read, via a read-only connection.
 
@@ -247,7 +259,7 @@ class TestCliStatsVerb:
             patch("kiro_crew.cli.config_dir", return_value=home),
             patch("kiro_crew.cli.sel", return_value=MagicMock()),
         ):
-            cli._knowledge(args)
+            return cli._knowledge(args)
 
     def test_human_output_carries_totals_and_a_row_per_source(self, seeded_home, capsys):
         self._run(seeded_home)
@@ -351,6 +363,21 @@ class TestCliStatsVerb:
             check.close()
         assert cols == {"id", "source_id", "status"}, "the verb added no column"
 
+    def test_a_damaged_library_is_one_error_line_not_a_traceback(self, tmp_path, capsys):
+        db_path = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+        db_path.parent.mkdir(parents=True)
+        damaged = b"not a sqlite database\n" * 256
+        db_path.write_bytes(damaged)
+        assert _verb_exit(lambda: self._run(tmp_path)) == 1
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and f"{db_path} is damaged" in out
+        assert _verb_exit(lambda: self._run(tmp_path, as_json=True)) == 1
+        assert json.loads(capsys.readouterr().out) == {
+            "error": "damaged",
+            "detail": "file is not a database",
+        }
+        assert db_path.read_bytes() == damaged
+
 
 class TestCliDedupDryRun:
     """``kirocrew knowledge dedup`` without ``--apply`` previews and writes nothing."""
@@ -388,6 +415,25 @@ class TestCliDedupDryRun:
         finally:
             sweeper.db.close()
         assert "ghost" not in {name for _sid, name in _library_fingerprint(db_path)[1]}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_dedup_on_a_damaged_library_is_one_error_line_not_a_traceback(tmp_path, capsys, apply):
+    from kiro_crew import cli
+
+    db_path = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+    db_path.parent.mkdir(parents=True)
+    damaged = b"not a sqlite database\n" * 256
+    db_path.write_bytes(damaged)
+    with (
+        patch("kiro_crew.cli.config_dir", return_value=tmp_path),
+        patch("kiro_crew.cli.sel", return_value=MagicMock()),
+    ):
+        args = SimpleNamespace(knowledge_action="dedup", apply=apply)
+        assert _verb_exit(lambda: cli._knowledge(args)) == 1
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and f"{db_path} is damaged" in out
+    assert db_path.read_bytes() == damaged
 
 
 class TestMcpParity:

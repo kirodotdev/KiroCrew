@@ -365,7 +365,11 @@ other; single quotes group nothing under `cmd.exe`.
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
-on `UserPromptSubmit`, `assistant_text` on `Stop`. On `PostToolUse`,
+on `UserPromptSubmit`, `assistant_text` on `Stop`. On Windows, also keep
+`%KIROCREW_HOOK_CONTEXT%` out of the command line and out of any `.bat` or
+`.cmd` file: cmd.exe puts the value into the line before it parses the line,
+so a `&` or a `"` in the event's text would be read as part of the command. A
+Python or PowerShell script the command starts reads stdin as data. On `PostToolUse`,
 `tool_response.output` holds at most the first 2,000 characters of the redacted
 tool output: `truncated` says whether it was cut, and `output_length` is the
 length of the text it was cut from, which is no more than about 8,000 for a tool
@@ -390,6 +394,13 @@ them with a default: `session_key` is the firing session's own key (a dashboard
 chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
+
+On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
+the same way, so a hook can tell which file or command a result belongs to. A call
+that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets
+the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
+`tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
+carries it only when that call asked for permission.
 
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
@@ -469,7 +480,9 @@ The form knows this and hides the mode control for those two events. On
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
-pipe-delimited substrings.
+pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
+characters; a longer text, an invalid pattern or a match that takes over 2 seconds
+counts as no match and logs a warning.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that
@@ -766,9 +779,16 @@ The hooks directory is yours, not the agent's. An agent's file tools are refused
 there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
 agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
 `KIRO_HOME/hooks` kiro-cli reads. In the sandbox, the file a hook links to outside
-the folder is read-only too (the file tools are not refused there, so with the sandbox
-off it stays writable). A hook file with a second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file.
+the folder is read-only too, and so is the whole folder a folder link there reaches,
+such as `~/.kiro/hooks/lib -> ~/dotfiles/lib`, with the links inside it followed the
+same way (the file tools are not refused there, so with the sandbox off it stays
+writable). Every existing file in that folder becomes read-only in the sandbox, and no
+file can be added to it, so link a folder that holds only hook scripts, not a whole
+repository or your project. A folder link to a folder that holds a hooks folder or Kiro
+Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
+and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
+and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
+for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.

@@ -20,8 +20,10 @@ both read fresh on every call because either can change while the process runs:
 The answers are a closed set of cause codes, the keys of :data:`CAUSE_TEXT`, each with
 its own sentence. Two readers:
 
-* setup, through ``desktop_session.detect_macos``: either input refuses, so
-  the setup document never reads ready for a session no call can use;
+* setup, through ``desktop_session.detect_macos``: either input refuses, so the
+  setup document never reads ready for a session no call can use, and the cause
+  code travels as the document's ``session.cause``, from which the dialog picks
+  its own words;
 * ``macos_driver.MacOSBackend.session_refusal``, which the dispatch chokepoint asks
   before any window is listed. It refuses only when the window server answers no
   session (:func:`dispatch_cause`): with no session no window list, tree, capture or

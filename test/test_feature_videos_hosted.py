@@ -56,7 +56,7 @@ from feature_videos_hosted_helpers import (
 from kiro_crew import asset_downloader
 from kiro_crew import feature_videos_cache as cache_mod
 from kiro_crew import feature_videos_manifest as manifest_mod
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.platform import feed_trust
 
 # ── fixtures ──
@@ -85,13 +85,15 @@ def _fixture_key_id() -> str:
 def _pin(monkeypatch: pytest.MonkeyPatch, public: Path, key_id: str) -> str:
     """``fixture.pin_fixture_key`` with the key id already known.
 
-    The same three pins, in the same order, minus the per-call ``openssl pkey``
-    spawn that derives the id — the callers above hold a cached one. The openssl
-    pin stays: production resolves it from fixed system directories, and a host
-    whose openssl lives elsewhere would otherwise fail every positive case for a
-    reason unrelated to what it tests.
+    The same pins, in the same order, minus the per-call ``openssl pkey`` spawn
+    that derives the id — the callers above hold a cached one. The openssl pins
+    stay: production resolves openssl from fixed directories, Git for Windows'
+    first on Windows, and a host whose openssl lives elsewhere would otherwise
+    fail every positive case, or test another binary, for a reason unrelated to
+    what it tests.
     """
     monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: fixture.openssl_or_skip())
+    monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", ())
     monkeypatch.setattr(
         feed_trust,
         "PINNED_PUBLIC_KEY_B64",

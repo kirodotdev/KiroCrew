@@ -239,6 +239,41 @@ READER_CHECKS = [
         ["agent.yolo must be a real boolean", "Ignoring stt.custom_model_path"],
         id="skip-permissions-stt-path",
     ),
+    pytest.param(
+        {"agent": {"acp_backend": "typo"}},
+        ["Ignoring agent.acp_backend 'typo'"],
+        id="acp-backend",
+    ),
+    pytest.param(
+        {"agent": {"spec_pins": {"x": "a/b.json"}}},
+        ["agent.spec_pins: ignoring the entry 'x'"],
+        id="spec-pins",
+    ),
+    pytest.param(
+        {"agent": {"member_branch_prefix": "bad..prefix"}},
+        ["agent.member_branch_prefix 'bad..prefix'"],
+        id="member-branch-prefix",
+    ),
+    pytest.param(
+        {"aws": {"project_profiles": {"rel/dir": "p"}}},
+        ["aws.project_profiles: ignoring an entry"],
+        id="aws-project-profiles",
+    ),
+    pytest.param(
+        {
+            "session_environments": {
+                "coder_url": "ftp://x",
+                "default_profile": "-",
+                "profiles": [{}],
+            }
+        },
+        [
+            "session_environments: coder_url must be an http or https URL",
+            "session_environments: default_profile must be a profile id",
+            "session_environments: profiles[0] is missing",
+        ],
+        id="session-environments",
+    ),
 ]
 
 

@@ -81,7 +81,22 @@ def update_desktop_install() -> None:
     print("  ℹ  Desktop install without the desktop app: updating from the release feed.")
     failed = desktop.read_result()
     if failed and failed.get("ok") is False and isinstance(failed.get("error"), str):
-        print(f"  ⚠  The last update attempt failed: {failed['error']}")
+        # Only the next hand-off, or a headless start still holding the arm, clears
+        # this record; a start the desktop app hosts on the armed version clears the
+        # arm alone. So a record for a version this install has reached, its arm gone,
+        # is that start's leftover. While the arm waits no start has run, and an
+        # installer that stopped part-way can have left this version's files, so it
+        # shows, as do a version with no order to read (none, garbage, more digits than
+        # int() takes) and the helper's timeout, whose installer can still be writing.
+        failed_version = str(failed.get("version") or "")
+        try:
+            reached = desktop.is_newer(failed_version, running) is False
+        except ValueError:
+            reached = False
+        arm = update_next_start.read()
+        waiting = arm.armed and arm.armed_version == failed_version
+        if not reached or waiting or "the installer is still running" in failed["error"]:
+            print(f"  ⚠  The last update attempt failed: {failed['error']}")
     try:
         prepared = asyncio.run(desktop.prepare(running))
     except desktop.DesktopUpdateError as exc:

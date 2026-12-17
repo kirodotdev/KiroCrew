@@ -25,7 +25,7 @@ import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './No
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
-
+import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -656,7 +656,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 const settled = retired || (n.kind === 'approval' && dismissFailed)
                 const panelBorder = silenced || settled ? 'border-l-muted' : prio === 'critical' ? 'border-l-danger' : km.borderColor
                 const promptChannel = promptTsSet.has(n.ts) && n.channel && n.source
-                  ? { channel: n.channel, label: `${n.source} / ${n.channel.startsWith(`${n.source}.`) ? n.channel.slice(n.source.length + 1) : n.channel}` }
+                  // The Crew API channel carries every connected app's notes under a
+                  // per-grant source id, which names no one: name the channel instead.
+                  ? { channel: n.channel, label: n.channel === CREW_API_CHANNEL ? i18nT('pages.settings.notificationsPanel.channel_crew_api') : `${n.source} / ${n.channel.startsWith(`${n.source}.`) ? n.channel.slice(n.source.length + 1) : n.channel}` }
                   : null
                 // Inline actions: approval approve/reject, plus generic
                 // actions that render only with a safe dashboard-internal url
@@ -699,8 +701,11 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // makes the lines wrap, so nothing is clipped, clamped or
                 // hidden. One definition for both variants: the mac card's
                 // own excerpt is a two-line clamp, so it takes this instead.
+                // A spawn's reason, whole, ahead of the body: the title names the task only.
+                const approvalReason = n.kind === 'approval' && typeof n.approval_reason === 'string' ? n.approval_reason : ''
                 const approvalBody = n.kind === 'approval' ? (
                   <div className={`msg-content text-[12px] text-muted break-words ${mac ? 'mt-1 leading-snug' : 'mt-1'}`} data-testid="approval-body">
+                    {approvalReason && <p data-testid="approval-reason" className="text-warn break-words">{approvalReason}</p>}
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>
@@ -906,6 +911,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         {member ? <CrewmateNoteFace member={member} size={18} fallback={kindIcon} /> : kindIcon}
                         <div className="flex-1 min-w-0">
                           {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight" />}
+                          {!member && crewApiAppOf(n) && <div className="block text-[11px] text-muted truncate leading-tight" title={crewApiAppOf(n)}>{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</div>}
                           <div className={`text-[13px] font-semibold truncate leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
                           {approvalBody ?? (
                             <div className="text-[12px] text-muted mt-0.5 truncate">{stripMd(bodyText).slice(0, 80)}</div>

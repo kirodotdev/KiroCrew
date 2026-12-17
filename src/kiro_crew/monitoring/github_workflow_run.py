@@ -42,6 +42,7 @@ from kiro_crew.github_runner import (
 from kiro_crew.monitoring.github_provider_errors import (
     PROVIDER_REASON_BY_KIND,
     REASON_SHARED_COOLDOWN,
+    SharedCooldown,
     classify_cli_error,
     provider_exception_kind,
     shared_cooldown,
@@ -361,18 +362,18 @@ def _process_failure(
     return _provider_error(kind, PROVIDER_REASON_BY_KIND[kind])
 
 
-# ``gh`` stderr classification and the process-wide ``github:api`` cooldown are
+# ``gh`` stderr classification and the process-wide GitHub cooldowns are
 # shared with the sibling monitor (``monitoring.github_provider_errors``); the
 # module-level names stay so tests and callers address them per monitor.
 _classify_cli_error = classify_cli_error
 _shared_cooldown = shared_cooldown
 
 
-def _shared_cooldown_result(retry_at: float) -> GitHubWorkflowRunProbeResult:
+def _shared_cooldown_result(cooldown: SharedCooldown) -> GitHubWorkflowRunProbeResult:
     return _provider_error(
         ProviderErrorKind.RATE_LIMITED,
         REASON_SHARED_COOLDOWN,
-        summary=shared_cooldown_summary(retry_at),
+        summary=shared_cooldown_summary(cooldown),
     )
 
 

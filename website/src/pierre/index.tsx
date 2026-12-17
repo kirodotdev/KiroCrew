@@ -238,40 +238,39 @@ function WarmSwap({ fallback, header, heldHint = true, children, warmKey, onVisi
   // Height floor for a KNOWN surface's warm-up (see warmSwapHeights).
   const knownH = warmKey !== undefined ? warmSwapHeights.get(warmKey) : undefined
   useEffect(() => {
-    if (farm) return
-    if (painted) {
-      // Record the surface's real painted height for future remounts. The
-      // wrapper is the impl's own, so scrollHeight is the impl height.
-      if (warmKey !== undefined) {
-        const el = implRef.current
-        const h = el ? el.scrollHeight : 0
-        if (h > WARM_PAINT_MIN_PX) {
-          if (warmSwapHeights.size >= WARM_SWAP_DONE_CAP && !warmSwapHeights.has(warmKey)) warmSwapHeights.clear()
-          warmSwapHeights.set(warmKey, h)
-        }
-      }
-      return
-    }
+    if (farm || painted) return
     // The impl's own in-flow height (see the note above): 0 until it paints.
     const el = implRef.current
     if (!el || typeof ResizeObserver === 'undefined') {
       setPainted(true)
       return
     }
-    if (el.scrollHeight > WARM_PAINT_MIN_PX) {
+    // Record the surface's real painted height for future remounts. The
+    // wrapper is the impl's own, so scrollHeight is the impl height.
+    const release = (h: number) => {
+      if (warmKey !== undefined) {
+        if (warmSwapHeights.size >= WARM_SWAP_DONE_CAP && !warmSwapHeights.has(warmKey)) warmSwapHeights.clear()
+        warmSwapHeights.set(warmKey, h)
+      }
       setPainted(true)
-      return
     }
+    // No synchronous read here: this effect runs in the commit that mounts the
+    // row, and a `scrollHeight` read there forces style and layout of the whole
+    // new block in the middle of it. A new observer delivers once on its own,
+    // after the browser's layout and before paint, where the read is free.
     const ro = new ResizeObserver(() => {
-      if (el.scrollHeight > WARM_PAINT_MIN_PX) {
-        setPainted(true)
+      const h = el.scrollHeight
+      if (h > WARM_PAINT_MIN_PX) {
         ro.disconnect()
+        release(h)
       }
     })
     ro.observe(el)
     const deadline = setTimeout(() => {
-      if (el.scrollHeight > WARM_PAINT_MIN_PX) {
-        setPainted(true)
+      const h = el.scrollHeight
+      if (h > WARM_PAINT_MIN_PX) {
+        ro.disconnect()
+        release(h)
         return
       }
       const fallbackH = holdRef.current ? holdRef.current.scrollHeight : 0

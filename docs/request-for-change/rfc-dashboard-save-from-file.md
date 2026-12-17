@@ -1,6 +1,6 @@
 ---
 title: Bot Dashboard pages bigger than one tool call, and a template field cap that keeps the card
-status: draft
+status: accepted
 author: buluoray (drafted with an agent session)
 created: 2026-12-09
 last-audited: 2026-12-09
@@ -14,7 +14,11 @@ superseded-by: []
 
 # RFC: Bot Dashboard pages bigger than one tool call
 
-Status: draft. Nothing is built; this document changes no code. It answers
+Status: accepted. Accepted on 2026-12-16 by maintainer bolichen97 in
+[his sign-off](https://github.com/kirodotdev/KiroCrew/pull/49752#issuecomment-7758920291), with the answers in §5 as proposed and one condition for the
+build: the `view_file` roots are the chat's working directory and the session's
+own scratch allocation only, never the browser snapshot directory that
+`outbound_files.approved_roots` also returns. Nothing is built yet. It answers
 [#49739](https://github.com/kirodotdev/KiroCrew/issues/49739).
 
 Every code reference was read at `becee8762a` (origin/main,

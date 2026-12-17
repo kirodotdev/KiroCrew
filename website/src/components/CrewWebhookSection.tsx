@@ -89,7 +89,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
   })
   const tokens: WebhookTokenEntry[] = data?.tokens || []
   const killSwitchOff = !!data && data.switch_on === false
-  const bound = tokens.filter(t => webhookBoundToCrew(t, crew))
+  const bound = tokens.filter(t => webhookBoundToCrew(t, crew, data?.contexts))
   // Only tokens that can actually call in belong in the any-crew warning: a
   // silenced unbound token — its own switch or the global one — cannot in fact
   // wake anything, and warning about it two lines under "nothing can call in"
