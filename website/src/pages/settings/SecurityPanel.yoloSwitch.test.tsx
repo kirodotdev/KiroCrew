@@ -88,6 +88,21 @@ describe('YoloDurationCard Turn on / Turn off', () => {
     expect(screen.getByText('Every chat keeps its own Normal, Reads or Trust.')).toBeTruthy()
   })
 
+  it('the card and its confirmation say, once and in the danger color, that YOLO also passes unlocked deny rules', async () => {
+    renderCard(httpStatus())
+    const note = /YOLO also passes your unlocked deny rules/
+
+    const onCard = await screen.findAllByText(note)
+    expect(onCard).toHaveLength(1)
+    expect(onCard[0].className).toContain('text-danger')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+
+    const inConfirm = screen.getAllByText(note)
+    expect(inConfirm).toHaveLength(1)
+    expect(inConfirm[0].className).toContain('text-danger')
+  })
+
   it('Cancel closes the confirmation and posts nothing', async () => {
     renderCard(httpStatus())
 

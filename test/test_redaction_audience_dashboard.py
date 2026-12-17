@@ -897,3 +897,26 @@ async def test_a_socket_that_joins_mid_card_hides_the_value_the_cards_next_slice
     assert list(bounded.get(held_by)) == [("native:alone", _SLOT)]
     withheld = bounded.get(redaction_audience._CARD_WITHHELD_WS_KEY)
     assert withheld == {("native:in-batch", _SLOT): True}
+
+
+def test_one_join_seeds_at_most_its_budget_and_withholds_the_rest(monkeypatch) -> None:
+    """Without the budget every one of the six full tails is fed on the loop."""
+    monkeypatch.setattr(redaction_seams, "_redaction_off", True)
+    tail = "x" * 40_000
+    cards = [
+        {"id": f"native:c{n}", "slot": _SLOT, "done": False, "streaming": tail} for n in range(6)
+    ]
+    socket = _Socket()
+    redaction_audience.seed_card_streams(socket, cards)
+    streams = socket.get(redaction_audience._CARD_STREAMS_WS_KEY)
+    withheld = socket.get(redaction_audience._CARD_WITHHELD_WS_KEY)
+    assert [card for card, _ in streams] == [f"native:c{n}" for n in range(4)]
+    assert withheld == {("native:c4", _SLOT): True, ("native:c5", _SLOT): True}
+    # A withheld card sends no live text, and its done frame, with the result, still goes.
+    ids = {"id": "native:c5", "slot": _SLOT}
+    chunk = {"type": "subagent_chunk", "data": {**ids, "text": "more"}}
+    assert redaction_audience.for_socket(socket, json.dumps(chunk), owner=False) is None
+    done = {"type": "subagent_done", "data": {**ids, "result": "finished"}}
+    shown = redaction_audience.for_socket(socket, json.dumps(done), owner=False)
+    assert shown is not None and json.loads(shown)["data"]["result"] == "finished"
+    assert ("native:c5", _SLOT) not in withheld

@@ -106,8 +106,8 @@ url, scenarios).
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew token` | Print a dashboard URL with auth token (TTL: 20h) |
-| `kirocrew token --ttl 1h` | Token with custom TTL (e.g. 1h, 30m) |
+| `kirocrew token` | Print a sign-in link; open it within 5 min |
+| `kirocrew token --ttl 1h` | Credential lifetime (default 20h), not sign-in time |
 | `kirocrew logout` | Revoke all active dashboard sessions |
 | `kirocrew desktop tunnel --host HOST` | Keep the desktop app's SSH forward to a remote crew alive (client-only mode); `--local-port` is the loopback port the app connects to, `--remote-port` the one the crew listens on over there |
 | `kirocrew manifest` | Generate Slack app manifest with your alias |
@@ -123,7 +123,7 @@ url, scenarios).
 | `kirocrew chat` | Interactive chat (REPL mode) |
 | `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from stdin (up to 1 MiB); `--json` prints one result object |
 | `kirocrew chat --model MODEL_ID` | Use a specific model (`kirocrew models` lists the names) |
-| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's running gateway and exit with a result code; never reads the terminal. `--message-file PATH` reads the seed from a file, `--mode conductor`, `--approval-mode trust`, `--until-done` (with `--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 hours, 0 = no cap), `--budget CREDITS` (exit 5), `--json`. A request for a person ends the run (exit 3). Refused (exit 2) inside an agent session: run it from a normal terminal, or use `spawn_run` |
+| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's gateway, exit with a result code; never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs; the gateway keeps the run. Exit 2 in an agent session: use a normal terminal or `spawn_run` |
 
 When `kirocrew chat` asks to run a tool, answer `y` to allow that call once or
 `n` to deny it, the same keys `kiro-cli chat` uses. `o` denies it and lets you
@@ -162,7 +162,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
-| `kirocrew cron add NAME MESSAGE --every 3600` | Add job with interval (seconds) |
+| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * MON-FRI"` | Add job with cron expression |
 | `kirocrew cron add NAME MESSAGE --agent myagent` | Add job for specific agent |
 | `kirocrew cron add NAME MESSAGE --approval-mode auto` | Add job with auto tool approval |
@@ -227,12 +227,13 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory carve --store <name>` | Filter or count a crew store's memory by carve facets (`--scope`, `--surface`, `--crew`, `--session-key`) |
 | `kirocrew memory retired [--restore ID]` | List episodes a semantic write superseded, and restore one |
 | `kirocrew memory forget KEY` | Delete one semantic memory key after you confirm it (owner only; needs a terminal and the running gateway; not on native Windows). `--superseded-by KEY` records the live key that replaces it |
-| `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line, `pref.*` and `lesson.*` alike) after one confirmation: it shows each key with a short preview and you type how many there are. A key whose value changed after it was shown is kept. Same owner-only limits as the single-key form |
+| `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line) after one confirmation where you type the count; a key changed since it was shown is kept. Owner-only |
 | `kirocrew memory show [preferences\|projects\|history]` | Show the markdown memory layer (default: all three; `--format md\|json`, `--since YYYY-MM-DD` for history) |
 | `kirocrew memory dream list` | Print the Dreaming approval list (read-only) |
 | `kirocrew memory dream run` | Ask the gateway for a Dreaming run now |
 | `kirocrew memory dream label` | Mark sampled proposals agree/disagree; `--report` for precision |
 | `kirocrew memory shadow report` | Per shadow memory stage, show its flag, window, days, sessions and would-change rate, read-only (`--stage`, `--since YYYY-MM-DD` or `<n>d`, `--store`, `--json`) |
+| `kirocrew memory shown` | Lessons no recorded prompt carried, read-only (`--since`, `--store`, `--limit`, `--json`) |
 | `kirocrew knowledge stats` | Count sources, documents and items in the knowledge library (read-only; `--json` for JSON) |
 | `kirocrew knowledge dedup` | Preview cross-source duplicate knowledge documents (dry-run) |
 | `kirocrew knowledge dedup --apply` | Actually collapse the duplicates |

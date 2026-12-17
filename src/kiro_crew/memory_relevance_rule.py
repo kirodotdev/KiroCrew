@@ -91,7 +91,7 @@ def fact_terms(query_text: str) -> frozenset[str]:
 
 def fact_text(label: str, value_json: str) -> str:
     """A fact as the private store's evidence gate reads it: its label words, then its value."""
-    return f"{label.replace('.', ' ').replace('_', ' ')} {memory_v2.visible_json(value_json)}"
+    return f"{label.replace('.', ' ').replace('_', ' ')} {memory_v2.visible_text(value_json)}"
 
 
 def fact_admitted(

@@ -35,6 +35,17 @@ path. The rules for it, each a refusal before anything is prepared:
   case on a case-insensitive filesystem) refuses too;
 * a working directory outside the data home opens no window and is passed resolved.
 
+``hide_kiro_home=True`` beside it (seam level 94) adds kiro-cli's own folders to the
+candidates: ``~/.kiro`` and the folder ``KIRO_HOME`` names, read through
+``config.paths.kiro_home`` (:func:`kiro_folders`). Each is taken as the ``apps`` folder
+is, a root when it resolves to a directory and never a data home, so the outermost root
+is the mask, the ceilings stay readable at every data home beneath it, and a working
+directory in one of them is judged as one in the data home. A folder that is or holds the
+home directory refuses with ``SandboxUnavailableError``; one that is absent is skipped. A
+name of the live data home (``config_dir()`` as written, or a default home that resolves
+to it) that passes through a link inside one of the roots (``~/.kiro/crew`` linked to a
+relocated data home) refuses too: the root's mask drops that link.
+
 A layout the launcher could not mask by name (the data home reached through a link the
 sandbox folds onto a link) and a ceiling that is not a plain file or directory refuse
 with ``SandboxUnavailableError``. Every resolution here reads the filesystem, so it
@@ -74,47 +85,181 @@ def _resolved(path: str) -> str | None:
         raise _unavailable(f"{path} could not be resolved") from exc
 
 
-def data_home_roots() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+def _absolute(name: str) -> str:
+    """*name* made absolute without folding it: each ``..`` stays where it was written.
+
+    ``os.path.abspath`` folds ``a/link/../b`` to ``a/b`` before any link is read, while
+    the kernel climbs from where ``link`` leads, so a folded name can reach another folder.
+    """
+    return name if os.path.isabs(name) else os.path.join(os.getcwd(), name)
+
+
+def kiro_folders() -> tuple[str, ...]:
+    """kiro-cli's own folders, as absolute paths: ``~/.kiro`` and the one ``KIRO_HOME`` names.
+
+    ``config.paths.kiro_home`` reads ``KIRO_HOME``, as the gateway's own kiro-cli readers
+    do: an unset value, or one it refuses (a filesystem root or a system directory),
+    answers ``~/.kiro``, so the two are one folder then. ``~/.kiro`` keeps ``HOME`` as
+    written, a ``..`` in it unfolded, and ``kiro_home`` returns ``KIRO_HOME`` resolved, so
+    each is the folder the kernel reaches.
+    """
+    from kiro_crew.config.paths import KIRO_BASE_DIR_NAME, kiro_home
+
+    try:
+        folders = (Path.home() / KIRO_BASE_DIR_NAME, kiro_home())
+    except Exception as exc:  # noqa: BLE001 - a folder that cannot be located refuses
+        raise _unavailable("kiro-cli's folder could not be located") from exc
+    return tuple(dict.fromkeys(_absolute(str(folder)) for folder in folders))
+
+
+def _refuse_a_folder_over_home(folder: str, user_home: str) -> None:
+    """Refuse a kiro-cli folder that is, or holds, the home directory.
+
+    Judged by directory identity against the home directory and each of its ancestors,
+    so another spelling of the same directory (another case on a case-insensitive
+    filesystem) refuses too.
+    """
+    try:
+        info = os.stat(folder)
+    except OSError as exc:
+        raise _unavailable(f"{folder} could not be read") from exc
+    mine = (info.st_dev, info.st_ino)
+    current = os.path.realpath(user_home)
+    while True:
+        try:
+            found: os.stat_result | None = os.stat(current)
+        except OSError:
+            found = None
+        if found is not None and (found.st_dev, found.st_ino) == mine:
+            raise _unavailable("kiro-cli's folder is or holds the home directory")
+        parent = os.path.dirname(current)
+        if parent == current:
+            return
+        current = parent
+
+
+#: Links followed on the way from the live data home's names before the walk refuses:
+#: the limit Linux puts on the links in one path lookup.
+_MAX_LINK_STEPS = 40
+
+
+def _refuse_a_home_link_in_a_root(names: Iterable[str], roots: tuple[str, ...]) -> None:
+    """Refuse when a name of the live data home passes through a link inside one of the *roots*.
+
+    *names* are the live data home's names: ``config_dir()`` as written, ``KIROCREW_HOME``
+    as the child inherits it, and each default home that resolves to the live data home.
+    A root's mask is a stand-in that holds none of the root's own entries, so in the child
+    such a link is absent and the name reaches nothing. For a crew-home alias, the
+    launcher's check that it still names the data home once the masks are placed
+    (``confirm_crew_home_aliases``) stops the child; for ``config_dir()`` itself, the
+    gateway's own spelling of the data home reaches none of its ceilings. ``~/.kiro/crew``
+    linked to a relocated data home is that layout, and so is a ``KIROCREW_HOME`` that
+    names a link inside ``~/.kiro``, directly or by way of another link: each link a name
+    meets is followed, so a link inside a root on the path the name takes is found wherever
+    it sits. A name is walked as written, made absolute but never folded, so a ``..`` after
+    a link climbs from where the link leads, as the kernel reads it. A link above every
+    root, as a linked ``~/.kiro`` is, stays in the child's view, and a default home that
+    resolves elsewhere, or nowhere, is not a name of the live data home. More than
+    :data:`_MAX_LINK_STEPS` links refuses, as a link loop would.
+    """
+    pending = [_absolute(name) for name in names]
+    seen = set(pending)
+    followed_links = 0
+    while pending:
+        full = pending.pop()
+        current, parent = full, os.path.dirname(full)
+        while parent != current:
+            if os.path.islink(current):
+                real_parent = os.path.realpath(parent)
+                held = [root for root in roots if spawn._within(real_parent, root)]
+                if held:
+                    raise _unavailable(
+                        f"the link {current} leads to it from inside {held[0]}, which is masked"
+                    )
+                try:
+                    target = os.readlink(current)
+                except OSError as exc:
+                    raise _unavailable(f"the link {current} could not be read") from exc
+                # The path the name takes from here: the link's target, read from the link's
+                # own folder, then the rest of the name below the link as written, so a ``..``
+                # in either climbs from where the link leads, as the kernel's lookup does.
+                followed = os.path.join(real_parent, target)
+                rest = full[len(current) :].lstrip(os.sep)
+                if rest:
+                    followed = os.path.join(followed, rest)
+                if followed not in seen:
+                    followed_links += 1
+                    if followed_links > _MAX_LINK_STEPS:
+                        raise _unavailable(f"{full} passes through too many links")
+                    seen.add(followed)
+                    pending.append(followed)
+            current, parent = parent, os.path.dirname(parent)
+
+
+def data_home_roots(
+    hide_kiro_home: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """``(roots, homes, spellings)`` of the data home, or the refusal.
 
     The candidates are the live ``config_dir()``, its ``apps`` folder and each default
-    home under ``$HOME`` (``security.crew_home_prefixes()``), each taken on its own.
-    *roots* are the outermost resolved directories among them, which the mask covers.
-    They are told apart by resolved path, never by directory identity: a default home
-    that is a bind mount of the live one has its identity and is still a second path to
-    it, so it is masked too. *homes* are the resolved data homes (the ``apps`` folder is
-    not one), where the ceilings sit. *spellings* are every candidate as written and as
-    resolved, for telling whether a working directory is in the data home.
+    home under ``$HOME`` (``security.crew_home_prefixes()``), each taken on its own, and
+    with *hide_kiro_home* kiro-cli's own folders (:func:`kiro_folders`), taken as the ``apps``
+    folder is. *roots* are the outermost resolved directories among them, which the mask
+    covers. They are told apart by resolved path, never by directory identity: a default
+    home that is a bind mount of the live one has its identity and is still a second path
+    to it, so it is masked too. *homes* are the resolved data homes (neither the ``apps``
+    folder nor a kiro-cli folder is one), where the ceilings sit. *spellings* are every
+    candidate as written and as resolved, for telling whether a working directory is in
+    the data home.
     """
     from kiro_crew import security
     from kiro_crew.config.paths import config_dir
 
     try:
-        live = os.path.abspath(str(config_dir()))
+        live = _absolute(str(config_dir()))
         user_home = str(Path.home())
     except Exception as exc:  # noqa: BLE001 - a data home that cannot be located refuses
         raise _unavailable("the data home could not be located") from exc
     live_root = _resolved(live)
     if live_root is None or not os.path.isdir(live_root):
         raise _unavailable("the data home is not a directory")
-    candidates = [(os.path.join(live, "apps"), False)] + [
-        (os.path.join(user_home, prefix), True) for prefix in security.crew_home_prefixes()
+    kiro = kiro_folders() if hide_kiro_home else ()
+    candidates = [
+        (os.path.join(live, "apps"), False),
+        *((os.path.join(user_home, prefix), True) for prefix in security.crew_home_prefixes()),
+        *((folder, False) for folder in kiro),
     ]
     found, homes, spellings = [live_root], [live_root], [live, live_root]
+    # The live data home's names: as config_dir() writes it, KIROCREW_HOME as the child
+    # inherits it (config_dir() returns it resolved, so a link in it is not seen there),
+    # and each default home that resolves to it.
+    live_names = [live]
+    override = os.environ.get("KIROCREW_HOME") if kiro else None
+    if override:
+        spelled = _absolute(os.path.expanduser(override))
+        if _resolved(spelled) == live_root:
+            live_names.append(spelled)
     for name, is_home in candidates:
         spellings.append(os.path.normpath(name))
         real = _resolved(name)
         if real is None or not os.path.isdir(real):
             continue
+        if name in kiro:
+            # A mask over the home directory would hold every mask the tier places.
+            _refuse_a_folder_over_home(real, user_home)
         spellings.append(real)
         found.append(real)
         if is_home:
             homes.append(real)
+            if real == live_root:
+                live_names.append(name)
     roots = [
         root
         for root in dict.fromkeys(found)
         if not any(other != root and spawn._within(root, other) for other in found)
     ]
+    if kiro:
+        _refuse_a_home_link_in_a_root(live_names, tuple(roots))
     return (
         tuple(roots),
         tuple(dict.fromkeys(homes)),
@@ -318,18 +463,23 @@ def _overlaps_by_identity(
 
 
 def whole_data_home(
-    hidden: tuple[str, ...], cwd: Any, caller: tuple[str, Path | None] | None
+    hidden: tuple[str, ...],
+    cwd: Any,
+    caller: tuple[str, Path | None] | None,
+    *,
+    hide_kiro_home: bool = False,
 ) -> spawn.SpawnMasks:
     """The masks for one ``hide_data_home`` spawn, or the refusal (module docstring).
 
     *hidden* is the caller's checked paths with the data home's secrets; the data home
-    roots are added after them. A context given as the value must name its app's own
-    ``data_dir`` whether or not there is a *cwd*. It reads the filesystem, so it blocks.
+    roots, kiro-cli's folders among them with *hide_kiro_home*, are added after them. A
+    context given as the value must name its app's own ``data_dir`` whether or not there
+    is a *cwd*. It reads the filesystem, so it blocks.
     """
     if caller is not None and caller[1] is not None:
         # A context passed as the value is checked on every spawn, a cwd or none.
         _own_data_dir(caller)
-    roots, homes, spellings = data_home_roots()
+    roots, homes, spellings = data_home_roots(hide_kiro_home)
     _refuse_linked_layout(roots)
     files, readonly, readonly_ids = _ceilings(homes)
     work_dir: str | None = None

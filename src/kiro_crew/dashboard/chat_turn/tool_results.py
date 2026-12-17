@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_entry import (
         _directive_producer_is_channel,
         _directive_reply_optional,
+        _directive_reply_owed,
     )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _record_terminal_directive,
@@ -505,6 +506,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 producer_is_self_wake=_directive_self_wake,
                 producer_is_channel=_directive_producer_is_channel(turn),
                 producer_reply_optional=_directive_reply_optional(turn),
+                producer_reply_owed=_directive_reply_owed(turn),
                 producer_wake_loop_id=_directive_loop_id,
                 producer_turn_actor=_turn_actor,
             )
@@ -594,6 +596,19 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     session_key,
                     event.tool_call_id,
                 )
+            # The SEL row and the warnings above reach an operator. A
+            # directive tool whose identity this backend dropped returns
+            # only its own non-committal text, so the AGENT would read a
+            # directive this build cannot carry as one that landed. A
+            # shell's stdout or another server's result is shown as is.
+            _seen_server, _seen_name = _seen_tool_identity.get(event.tool_call_id, ("", ""))
+            if not _seen_server and _seen_name in session_directive.DIRECTIVE_TOOLS:
+                _out = _redact_tool_field(
+                    session_directive.strip_marker(_out)
+                    + "\n\n"
+                    + unverified_directive_notice(_seen_name)
+                )
+                _dir_consumed_out[event.tool_call_id] = _out
     if not _dir_tool and event.tool_call_id in _dir_consumed_out:
         # A LATER frame for a directive we already consumed: replay
         # the output we produced instead of letting the raw marker
@@ -731,6 +746,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     producer_is_self_wake=_directive_self_wake,
                     producer_is_channel=_directive_producer_is_channel(turn),
                     producer_reply_optional=_directive_reply_optional(turn),
+                    producer_reply_owed=_directive_reply_owed(turn),
                     producer_wake_loop_id=_directive_loop_id,
                     producer_turn_actor=_turn_actor,
                 )
@@ -985,6 +1001,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # The spec's own hooks match a tool in kiro-cli's names, which KAS's
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
+        _post_input = turn._pending_tool_inputs.pop(event.tool_call_id, None)
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
@@ -1005,6 +1022,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
+                tool_input=_post_input,
                 tool_response=bounded_hook_output(_redacted_out),
                 extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
@@ -1080,6 +1098,8 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
+            # What the call's permission request gave its PreToolUse, if it raised one.
+            tool_input=turn._pending_tool_inputs.pop(event.tool_call_id, None),
             tool_response=bounded_hook_output(_output),
             extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,

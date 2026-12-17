@@ -1,8 +1,9 @@
 """The shard retry's record: one JSON line per retried test.
 
-`scripts/ci_shard_retry.py` writes it in a Windows backend shard and prints it
-on the shard's job summary page; `scripts/ci_shard_retry_ledger.py` reads the
-copies the shards upload (`windows-shard-retry-<group>`) for the nightly
+`scripts/ci_shard_retry.py` writes it in a Linux or Windows backend shard and
+prints it on a Windows shard's job summary page;
+`scripts/ci_shard_retry_ledger.py` reads the copies the shards upload
+(`linux-shard-retry-<group>`, `windows-shard-retry-<group>`) for the nightly
 test-selection ledger. All three go through these functions, so a field the
 writer changes is the field both readers see. Standard library only: the
 ledger's runner has no pytest.

@@ -3,8 +3,9 @@
 The ABI constants and structures; the two declarative tables, :data:`_FN_SPECS` for the
 flat Win32 functions and :data:`_VTABLE`, the one place a COM slot index may appear; the
 library loader and :func:`vcall`; the COM reference discipline (:func:`release`,
-:func:`owned`); and the per-thread apartment and ``IUIAutomation`` client, with the
-cross-thread release a backend ``close()`` needs.
+:func:`owned`); and the per-thread apartment and UI Automation client (an
+``IUIAutomation2`` with its call timeouts where the system's client supports it), with
+the cross-thread release a backend ``close()`` needs.
 
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here. The hazards the comments below cite by number ("hazard 6 in the
@@ -47,6 +48,21 @@ CLSCTX_INPROC_SERVER = 0x1
 # RPC_E_CHANGED_MODE: this thread already has an apartment of the other kind.
 # Not an error for us — the thread is usable, we simply must not uninitialize it.
 RPC_E_CHANGED_MODE = 0x80010106
+#: ``UIA_E_TIMEOUT`` (0x80131505) as the signed ``c_long`` a call returns: the provider
+#: did not answer within the client's connection or transaction timeout.
+UIA_E_TIMEOUT = -2146233083
+
+#: How long an ``IUIAutomation2`` client waits for a provider to accept a connection,
+#: and for one call to answer once connected. The ``IUIAutomation2`` defaults are 2 s
+#: and 20 s. The connection bound stays at its default; the transaction bound is cut to
+#: 5 s, so a provider that stops answering mid-walk or mid-action gives the worker back
+#: with ``UIA_E_TIMEOUT``. Measured on a Windows Server 2025 host: both puts answer
+#: ``S_OK`` and read back these values, and ``ElementFromHandle`` into a hung window
+#: returned ``UIA_E_TIMEOUT`` about 1 s after a 1000 ms connection bound, where the
+#: older ``CUIAutomation`` class ignored the setting and waited on. The fallback client
+#: (:func:`_create_client`) has neither setting.
+UIA_CONNECTION_TIMEOUT_MS = 2000
+UIA_TRANSACTION_TIMEOUT_MS = 5000
 
 # VARIANT type tags, the only ones a UIA property read can return here.
 VT_EMPTY = 0
@@ -92,6 +108,11 @@ UIA_SelectionItemIsSelectedPropertyId = 30079
 #: read ``Collapsed`` and ``Expanded`` while every non-expandable element in the same
 #: window answered ``VT_UNKNOWN``.
 UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
+#: ``Toggle.ToggleState``: whether a check box or toggle switch is on. Rendered as
+#: the row's value, ``1`` or ``0`` as the macOS walk shows ``AXValue`` on a check
+#: box, so a model reads the state before it toggles rather than after. Read
+#: TRI-STATE: ``Indeterminate`` and the not-supported sentinel render nothing.
+UIA_ToggleToggleStatePropertyId = 30086
 #: ``Is<Pattern>PatternAvailable`` — which control patterns an element implements,
 #: readable as ordinary CACHED properties. This is what makes ``ElementRec.actions``
 #: publishable at all: probing a pattern with ``GetCurrentPattern`` is a live
@@ -123,6 +144,10 @@ UIA_IsPasswordPropertyId = 30019
 #: climb past a scroll bar instead of stopping there. Only an explicit False skips an
 #: element in ``point_hit_windows``: the property's default is True.
 UIA_IsControlElementPropertyId = 30016
+#: ``NativeWindowHandle``: the window handle an element stands for, 0 for one with no window
+#: of its own. Read LIVE and only on a ``Window`` element (``snapshot_windows``), never
+#: cached: the cached walk would pay a fetch for it on every node.
+UIA_NativeWindowHandlePropertyId = 30020
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -155,6 +180,11 @@ ExpandCollapseState_Expanded = 1
 ExpandCollapseState_PartiallyExpanded = 2
 ExpandCollapseState_LeafNode = 3
 
+#: ``ToggleState``. ``Indeterminate`` (2) is a mixed tri-state check box, which is
+#: neither on nor off, so it renders no value.
+ToggleState_Off = 0
+ToggleState_On = 1
+
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass
 #: it for the other rather than a zero, which is ``LargeDecrement``.
@@ -181,6 +211,14 @@ DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 
 # ── Win32 misc ──
 GA_ROOT = 2
+#: ``GetAncestor``: the window at the end of the owner chain, the window itself when
+#: nothing owns it.
+GA_ROOTOWNER = 3
+#: ``GetWindowLongW`` index of a window's style bits, and the bit of a window that takes
+#: no input. Windows sets it on the window that owns a modal dialog while the dialog is
+#: open.
+GWL_STYLE = -16
+WS_DISABLED = 0x08000000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
@@ -327,8 +365,27 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)],
     ),
     ("user32", "GetAncestor", ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]),
+    # The responsiveness probe; see ``windows_ffi_window.window_responds``. The result
+    # out parameter is a ``PDWORD_PTR``, pointer-sized on both bitnesses.
+    (
+        "user32",
+        "SendMessageTimeoutW",
+        wintypes.LPARAM,
+        [
+            ctypes.c_void_p,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ],
+    ),
     ("user32", "GetWindowRect", wintypes.BOOL, [ctypes.c_void_p, ctypes.POINTER(RECT)]),
     ("user32", "WindowFromPoint", ctypes.c_void_p, [POINT]),
+    # The z-order step below the agent cursor's own window. See
+    # :func:`root_window_beneath`.
+    ("user32", "GetWindow", ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]),
     ("user32", "SetThreadDpiAwarenessContext", ctypes.c_void_p, [ctypes.c_void_p]),
     # The DPI pair below exists for ONE purpose: sizing a capture buffer. See
     # :func:`window_render_scale`.
@@ -358,6 +415,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # applied, which is the safe failure but silent if the return value is dropped.
     ("user32", "SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]),
     ("user32", "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
+    # The extended-style read that keeps a layered window away from PrintWindow. See
+    # :func:`window_is_layered`.
     ("user32", "GetWindowLongW", ctypes.c_long, [ctypes.c_void_p, ctypes.c_int]),
     ("user32", "GetWindowDC", ctypes.c_void_p, [ctypes.c_void_p]),
     ("user32", "ReleaseDC", ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p]),
@@ -463,6 +522,13 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
         ctypes.c_long,
         [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
     ),
+    # IUIAutomation2, which extends IUIAutomation after its last slot (57). Checked
+    # against the UIAutomationClient type library and read back live: slot 61 sets the
+    # connection timeout and slot 63 the transaction timeout, in milliseconds. Their
+    # getters (60, 62) sit beside them, so a wrong index would read rather than set.
+    # ``vcall`` resolves these only on a client created as IUIAutomation2.
+    ("IUIAutomation2", "put_ConnectionTimeout"): (61, ctypes.c_long, [wintypes.DWORD]),
+    ("IUIAutomation2", "put_TransactionTimeout"): (63, ctypes.c_long, [wintypes.DWORD]),
     # IUIAutomationElement
     ("IUIAutomationElement", "BuildUpdatedCache"): (
         9,
@@ -648,6 +714,10 @@ _clients: "list[Any]" = []
 #: violation no ``try`` can catch. The counter is the only signal that survives the
 #: release, and it is read under ``_clients_lock``.
 _clients_generation = 0
+#: Whether :func:`_create_client` has fallen back to ``CUIAutomation`` in this process,
+#: so the warning is logged once rather than once per worker and backend swap. Guarded
+#: by ``_clients_lock``.
+_fallback_logged = False
 
 
 def _bind(lib: Any, symbol: str, restype: Any, argtypes: "Sequence[Any] | None") -> None:
@@ -725,6 +795,15 @@ def _guid(text: str) -> GUID:
     return out
 
 
+#: ``CUIAutomation8`` asked for ``IUIAutomation2``: the client that honours the
+#: timeouts above. Microsoft documents both from Windows 8, but an earlier measurement on
+#: a Windows 11 host recorded ``E_NOINTERFACE`` for this pair, so it is tried first and
+#: never required.
+CLSID_CUIAutomation8_STR = "{e22ad333-b25f-460c-83d0-0581107395c9}"
+IID_IUIAutomation2_STR = "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"
+#: ``CUIAutomation`` asked for ``IUIAutomation``: the client where the pair above does
+#: not answer, with UI Automation's own defaults. Its table ends at slot 57, so the
+#: ``IUIAutomation2`` slots do not exist on it.
 CLSID_CUIAutomation_STR = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
 IID_IUIAutomation_STR = "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"
 
@@ -737,11 +816,17 @@ def vcall(ptr: Any, interface: str, method: str) -> Any:
     access violation with no traceback, and two of the slots in this package's
     working set have a neighbour that returns ``S_OK`` while doing something
     else entirely.
+
+    An ``IUIAutomation2`` slot resolves only on a client created as that interface
+    (:func:`_is_iuiautomation2`): on the fallback ``IUIAutomation`` client its index
+    lies past the end of the table, so it is refused before the table is read.
     """
     try:
         slot, restype, argtypes = _VTABLE[(interface, method)]
     except KeyError:
         raise ComputerUseUnsupported(f"no vtable entry for {interface}::{method}") from None
+    if interface == "IUIAutomation2" and not _is_iuiautomation2(ptr):
+        raise ComputerUseUnsupported(f"{method} needs an IUIAutomation2 client")
     vtable = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0]
     fn_ptr = ctypes.cast(vtable, ctypes.POINTER(ctypes.c_void_p))[slot]
     proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)  # type: ignore[attr-defined]
@@ -806,8 +891,49 @@ def _ensure_apartment() -> None:
     _thread_state.com_ready = True
 
 
+def _is_iuiautomation2(ptr: Any) -> bool:
+    """Whether *ptr* is this thread's client and was created as ``IUIAutomation2``.
+
+    The fact is recorded per client when :func:`_create_client` builds it, as the
+    client's address on the thread that owns it, and read by :func:`vcall` before it
+    resolves an ``IUIAutomation2`` slot.
+    """
+    address = getattr(ptr, "value", ptr)
+    return bool(address) and address == getattr(_thread_state, "iuiautomation2", None)
+
+
+def _set_timeouts(client: Any) -> None:
+    """Bound *client*'s connections and calls (:data:`UIA_TRANSACTION_TIMEOUT_MS`).
+
+    Only for an ``IUIAutomation2`` client. A put that fails is logged and the client
+    kept: it still carries the interface's own defaults, which bound a call too, only
+    later.
+    """
+    for method, millis in (
+        ("put_ConnectionTimeout", UIA_CONNECTION_TIMEOUT_MS),
+        ("put_TransactionTimeout", UIA_TRANSACTION_TIMEOUT_MS),
+    ):
+        hr = int(vcall(client, "IUIAutomation2", method)(client, millis))
+        if hr != S_OK:
+            logger.warning(
+                "UI Automation %s(%d) failed (0x%08X); the client keeps its default",
+                method,
+                millis,
+                hr & 0xFFFFFFFF,
+            )
+
+
 def automation() -> Any:
-    """The per-thread ``IUIAutomation`` client.
+    """The per-thread UI Automation client, with bounded calls where the system allows.
+
+    Where the system's client supports it, this is ``CUIAutomation8`` asked for
+    ``IUIAutomation2`` directly, given its connection and transaction timeouts
+    (:func:`_set_timeouts`), so no call into a provider waits longer than
+    :data:`UIA_TRANSACTION_TIMEOUT_MS` for an answer: it returns :data:`UIA_E_TIMEOUT`
+    instead. Elsewhere it is ``CUIAutomation`` as ``IUIAutomation`` with UI
+    Automation's own defaults, and a call into a provider that never answers holds its
+    worker until it does (:func:`_create_client`). ``IUIAutomation2`` extends
+    ``IUIAutomation``, so every ``IUIAutomation`` slot reads the same on either.
 
     Cached per thread alongside the apartment: a COM interface pointer obtained
     in one apartment must not be used from another, so a process-wide singleton
@@ -860,19 +986,7 @@ def _thread_client(*, hold: bool) -> Any:
     # would be on freed memory.
     _thread_state.automation = None
     _ensure_apartment()
-    libs = _libraries()
-    out = ctypes.c_void_p()
-    hr = libs["ole32"].CoCreateInstance(
-        ctypes.byref(_guid(CLSID_CUIAutomation_STR)),
-        None,
-        CLSCTX_INPROC_SERVER,
-        ctypes.byref(_guid(IID_IUIAutomation_STR)),
-        ctypes.byref(out),
-    )
-    if hr != S_OK or not out:
-        raise ComputerUseUnsupported(
-            f"CoCreateInstance(CUIAutomation) failed (0x{hr & 0xFFFFFFFF:08X})"
-        )
+    out = _create_client()
     _thread_state.automation = out
     with _clients_lock:
         _clients.append(out)
@@ -880,6 +994,69 @@ def _thread_client(*, hold: bool) -> Any:
         if hold:
             add_ref(out)
     return out
+
+
+def _co_create(libs: "dict[str, Any]", clsid: str, iid: str) -> "tuple[Any, int]":
+    """``CoCreateInstance`` of *clsid* as *iid*: the pointer, or ``None``, and the HRESULT."""
+    out = ctypes.c_void_p()
+    hr = int(
+        libs["ole32"].CoCreateInstance(
+            ctypes.byref(_guid(clsid)),
+            None,
+            CLSCTX_INPROC_SERVER,
+            ctypes.byref(_guid(iid)),
+            ctypes.byref(out),
+        )
+    )
+    return (out if hr == S_OK and out else None), hr
+
+
+def _failure(hr: int) -> str:
+    """How a ``CoCreateInstance`` failed: its HRESULT, or that ``S_OK`` brought no object."""
+    return "S_OK with no object" if hr == S_OK else f"0x{hr & 0xFFFFFFFF:08X}"
+
+
+def _create_client() -> Any:
+    """A new client for this thread, recording which interface it is.
+
+    ``CUIAutomation8`` as ``IUIAutomation2`` first, given its timeouts. When that pair
+    fails (a failing HRESULT, or ``S_OK`` with no object), the client is ``CUIAutomation``
+    as ``IUIAutomation``, with UI Automation's own defaults and no timeout put: a call
+    into a provider that never answers then holds its worker until it answers, and no
+    call returns :data:`UIA_E_TIMEOUT`. The fallback is logged once per process, at
+    warning, with the HRESULT. When neither answers this raises
+    :class:`ComputerUseUnsupported` naming both.
+    """
+    global _fallback_logged
+    libs = _libraries()
+    _thread_state.iuiautomation2 = None
+    bounded, hr = _co_create(libs, CLSID_CUIAutomation8_STR, IID_IUIAutomation2_STR)
+    if bounded is not None:
+        _thread_state.iuiautomation2 = bounded.value
+        try:
+            _set_timeouts(bounded)
+        except BaseException:
+            _thread_state.iuiautomation2 = None
+            release(bounded)
+            raise
+        return bounded
+    plain, plain_hr = _co_create(libs, CLSID_CUIAutomation_STR, IID_IUIAutomation_STR)
+    if plain is None:
+        raise ComputerUseUnsupported(
+            f"CoCreateInstance failed for CUIAutomation8 as IUIAutomation2 ({_failure(hr)}) "
+            f"and for CUIAutomation as IUIAutomation ({_failure(plain_hr)})"
+        )
+    with _clients_lock:
+        first = not _fallback_logged
+        _fallback_logged = True
+    if first:
+        logger.warning(
+            "UI Automation: CoCreateInstance for CUIAutomation8 as IUIAutomation2 "
+            "failed (%s); using CUIAutomation as IUIAutomation with its default "
+            "timeouts, so a call into a window that does not answer waits until it does",
+            _failure(hr),
+        )
+    return plain
 
 
 def reset_thread_state() -> None:
@@ -892,6 +1069,7 @@ def reset_thread_state() -> None:
                 _clients.remove(ptr)
     _thread_state.automation = None
     _thread_state.automation_generation = -1
+    _thread_state.iuiautomation2 = None
     _thread_state.com_ready = False
 
 

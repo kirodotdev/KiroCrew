@@ -157,7 +157,7 @@ def sign_in_hint() -> str:
     return f"`{vault_sign_in_command()}` followed by your organisation's start URL"
 
 
-_START_URL_RE = re.compile(r"^https://[^\s\"'`$\\<>|;&()]+$")
+_START_URL_RE = re.compile(r"^https://[^\s\"'`$\\<>|;&()]+\Z")
 #: The region grammar ``auth.service.begin_device`` accepts (its ``_REGION_RE``).
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 
@@ -873,7 +873,7 @@ def sign_in_command() -> tuple[str, bool]:
     except Exception:  # noqa: BLE001 - a status read never raises
         logger.debug("LTS sign-in command: vault unreadable", exc_info=True)
         start_url = region = ""
-    if not (start_url and _START_URL_RE.match(start_url)):
+    if not (start_url and _START_URL_RE.fullmatch(start_url)):
         return vault_sign_in_command(), False
     # Without the stored region, `kas login` starts the sign-in in the Builder ID
     # region, the wrong one for an Identity Center outside us-east-1.

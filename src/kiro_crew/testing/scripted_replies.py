@@ -13,6 +13,7 @@ The file is one object with a ``replies`` list. Each entry is an object::
     {"text": "Running the tests.", "tools": [{"title": "Run tests",
         "kind": "execute", "input": {"command": "pytest"}, "status": "completed"}]}
     {"error": "model unavailable"}
+    {"error": {"code": -32000, "message": "limit reached", "data": {"errorType": "X"}}}
 
 * ``when`` -- answer every prompt whose text contains this string (plain,
   case-sensitive substring). The first such entry wins, every time it matches.
@@ -23,10 +24,16 @@ The file is one object with a ``replies`` list. Each entry is an object::
 * ``text`` -- the reply, streamed as one message chunk.
 * ``tools`` -- tool calls streamed before the reply: ``title`` (required),
   ``kind`` (default ``other``), ``input`` (an object, default empty) and
-  ``status`` (``completed`` or ``failed``, default ``completed``).
+  ``status`` (``completed`` or ``failed``, default ``completed``). Optional:
+  ``name``, the tool's own name as kiro-cli stamps it in ``_meta`` (``todo_list``
+  makes the result the agent's plan); ``output``, an object sent as the result's
+  ``rawOutput``; ``ask``, ``true`` to ask the host's approval first and wait for it
+  (bounded by the fake's permission wait), a refusal failing the call.
 * ``stop`` -- ``end_turn`` (default), ``max_tokens`` or ``refusal``.
-* ``error`` -- fail the turn with a JSON-RPC error carrying this message
-  instead of replying; it cannot be combined with ``text`` or ``tools``.
+* ``error`` -- fail the turn with a JSON-RPC error instead of replying: a
+  string is its message; an object is the error itself, a string ``message``
+  with an optional integer ``code`` and an optional ``data`` object. It cannot
+  be combined with ``text`` or ``tools``.
 
 A tool call or an error message is one protocol frame and cannot be split, so
 one whose serialized form passes ``MAX_FRAME_CHARS`` is dropped with a warning
@@ -58,7 +65,8 @@ TOOL_STATUSES = ("completed", "failed")
 #: these frames discard a line past 10 MiB, so this stays well under it.
 MAX_FRAME_CHARS = 1024 * 1024
 _ENTRY_KEYS = frozenset({"when", "text", "tools", "stop", "error"})
-_TOOL_KEYS = frozenset({"title", "kind", "input", "status"})
+_TOOL_KEYS = frozenset({"title", "kind", "input", "status", "name", "output", "ask"})
+_ERROR_KEYS = frozenset({"code", "message", "data"})
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,9 @@ class ScriptedTool:
     kind: str = "other"
     input: dict[str, Any] = field(default_factory=dict)
     status: str = "completed"
+    name: str = ""
+    output: dict[str, Any] | None = None
+    ask: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +86,9 @@ class ScriptedReply:
     tools: tuple[ScriptedTool, ...] = ()
     stop: str = "end_turn"
     error: str | None = None
+    #: The error object's ``code`` and ``data``, when the entry gave them.
+    error_code: int | None = None
+    error_data: dict[str, Any] | None = None
 
 
 @dataclass
@@ -122,10 +136,46 @@ def _parse_tool(raw: Any, where: str, warnings: list[str]) -> ScriptedTool | Non
     if status not in TOOL_STATUSES:
         warnings.append(f"{where}: 'status' is not one of {TOOL_STATUSES}, used 'completed'")
         status = "completed"
-    if _oversized(raw["title"], kind, tool_input):
+    name = raw.get("name", "")
+    if not isinstance(name, str):
+        warnings.append(f"{where}: 'name' is not a string, sent none")
+        name = ""
+    output = raw.get("output")
+    if output is not None and not isinstance(output, dict):
+        warnings.append(f"{where}: 'output' is not an object, sent none")
+        output = None
+    ask = raw.get("ask", False)
+    if not isinstance(ask, bool):
+        warnings.append(f"{where}: 'ask' is not true or false, asked nothing")
+        ask = False
+    if _oversized(raw["title"], kind, tool_input, name, output):
         warnings.append(f"{where}: dropped, its frame would pass {MAX_FRAME_CHARS} characters")
         return None
-    return ScriptedTool(title=raw["title"], kind=kind, input=tool_input, status=status)
+    return ScriptedTool(
+        title=raw["title"],
+        kind=kind,
+        input=tool_input,
+        status=status,
+        name=name,
+        output=output,
+        ask=ask,
+    )
+
+
+def _parse_error(error: Any) -> ScriptedReply | None:
+    """The reply an ``error`` value asks for, or ``None`` when it breaks the rule."""
+    if isinstance(error, str):
+        return ScriptedReply(error=error)
+    if not isinstance(error, dict) or set(error) - _ERROR_KEYS:
+        return None
+    message, code, data = error.get("message"), error.get("code"), error.get("data")
+    if not isinstance(message, str):
+        return None
+    if code is not None and (isinstance(code, bool) or not isinstance(code, int)):
+        return None
+    if data is not None and not isinstance(data, dict):
+        return None
+    return ScriptedReply(error=message, error_code=code, error_data=data)
 
 
 def _parse_entry(raw: Any, where: str, warnings: list[str]) -> ScriptedReply | None:
@@ -136,13 +186,16 @@ def _parse_entry(raw: Any, where: str, warnings: list[str]) -> ScriptedReply | N
         warnings.append(f"{where}: ignored unknown key {key!r}")
     error = raw.get("error")
     if error is not None:
-        if not isinstance(error, str) or "text" in raw or "tools" in raw:
-            warnings.append(f"{where}: dropped, 'error' must be a string and stand alone")
+        reply = _parse_error(error)
+        if reply is None or "text" in raw or "tools" in raw:
+            warnings.append(
+                f"{where}: dropped, 'error' must be a string or an error object and stand alone"
+            )
             return None
         if _oversized(error):
             warnings.append(f"{where}: dropped, its frame would pass {MAX_FRAME_CHARS} characters")
             return None
-        return ScriptedReply(error=error)
+        return reply
     text = raw.get("text", "")
     if not isinstance(text, str):
         warnings.append(f"{where}: dropped, 'text' must be a string")

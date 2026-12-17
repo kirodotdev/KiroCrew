@@ -962,7 +962,7 @@ def run_cycle(
         # that IS there and makes the cycle incomplete, so the next cycle -- once both
         # writers have flushed -- publishes a whole pair into a generation a reader can
         # reach, and the exit code names the wait instead of hiding it.
-        absent = [name for name in keys.AUTHORITY_NAMES if name in set(plan.authority_gone)]
+        absent = [name for name in keys.AUTHORITY_NAMES if name in plan.authority_gone]
         missing = absent or ["an authority file"]
         for name in missing:
             result.record_refused(

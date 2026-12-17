@@ -66,7 +66,7 @@ def _slow_capability(monkeypatch, clock, store):
 
 
 def _slow_hook_policy(monkeypatch, clock, store):
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += _SLOW_SECS
         return None
 
@@ -150,7 +150,7 @@ def test_a_hop_splits_pool_wait_from_work_and_loop_resume():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("secs, warnings", [(1.0, 1), (0.999, 0)])
 async def test_the_threshold_is_inclusive(secs, warnings, clock, store, monkeypatch, caplog):
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += secs
         return None
 
@@ -211,7 +211,7 @@ async def test_a_slow_fire_cancelled_mid_hook_still_logs(clock, store, monkeypat
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += _SLOW_SECS
         loop.call_soon_threadsafe(started.set)
         release.wait(30)
@@ -248,7 +248,7 @@ def _add_guards(hook_store: ScriptHookStore, count: int) -> None:
 
 
 def _each_hook_takes(monkeypatch: pytest.MonkeyPatch, clock: _Clock, secs: float) -> None:
-    def slow(_session_key, _hook):
+    def slow(_session_key, _hook, _command=None):
         clock.now += secs
         return None
 
@@ -321,7 +321,7 @@ async def test_one_slow_hook_among_several_logs_the_event_line(
 ):
     _add_guards(store, 1)
 
-    def one_is_slow(_session_key, hook):
+    def one_is_slow(_session_key, hook, _command=None):
         clock.now += _SLOW_SECS if hook.name == slow_hook else 0.1
         return None
 
@@ -405,7 +405,7 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, hook):
+    def slow(_session_key, hook, _command=None):
         if hook.name == "guard":
             clock.now += 0.5
             return None
@@ -505,3 +505,36 @@ async def test_a_script_hook_prepare_runs_on_its_own_pool_in_the_callers_scope(m
     assert unscoped_thread == scoped_thread
     assert scope is not None and scoped_seen is scope
     assert unscoped_seen is None
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_status_write_leaves_the_hook_hop_pool_free(store, monkeypatch):
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+    # A hop pool of one worker, so a status write on it would hold the whole pool.
+    # Not raising keeps a tree without the save's own pool reaching the assertion.
+    monkeypatch.setattr(hook_fire_timing, "_MAX_HOOK_HOP_WORKERS", 1)
+    monkeypatch.setattr(hook_fire_timing, "_pool", None)
+    monkeypatch.setattr(hook_fire_timing, "_persist_pool", None, raising=False)
+    started = threading.Event()
+    release = threading.Event()
+
+    def stuck() -> None:
+        started.set()
+        release.wait(2 * FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(store, "_persist_current", stuck)
+    fire = asyncio.ensure_future(store.fire(HOOK_EVENT_PRE_TOOL_USE, "tool context"))
+    try:
+        await async_wait_until(started.is_set, timeout=FALLBACK_TIMEOUT_SECS)
+        timing = hook_fire_timing.HookFireTiming("other", HOOK_EVENT_PRE_TOOL_USE)
+        probe = asyncio.ensure_future(timing.hop("gov_hook", lambda: "ran"))
+        done, _ = await asyncio.wait({probe}, timeout=FALLBACK_TIMEOUT_SECS)
+    finally:
+        release.set()
+        await asyncio.wait_for(fire, FALLBACK_TIMEOUT_SECS)
+        for name in ("_pool", "_persist_pool"):
+            pool = getattr(hook_fire_timing, name, None)
+            if pool is not None:
+                pool.shutdown(wait=True)
+    assert probe in done and probe.result() == "ran"

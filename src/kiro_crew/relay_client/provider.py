@@ -24,7 +24,7 @@ import ipaddress
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from kiro_crew.relay_client.client import (
     STATE_CONNECTED,
@@ -99,6 +99,9 @@ class RelaySettings:
     #: leaves it stopped with a WARNING, not an error
     #: (``remote_control.hosting.personal_by_default``).
     personal_default: bool = False
+    #: Service sources the Crew offers the relay (``relay_client.services``):
+    #: ``slack`` while ``slack.transport`` is ``relay``, none otherwise.
+    services: Tuple[str, ...] = ()
 
     @classmethod
     def from_config(cls, cfg: Any) -> "RelaySettings":
@@ -114,6 +117,7 @@ class RelaySettings:
             lease_credential=_setting_text(tunnel, "relay_lease_credential"),
             lease_token_type=_setting_text(tunnel, "relay_lease_token_type"),
             lease_region=_setting_text(tunnel, "relay_lease_region"),
+            services=_offered_services(cfg),
         )
 
     def validate(self) -> None:
@@ -303,6 +307,13 @@ def _setting_text(tunnel: Any, name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _offered_services(cfg: Any) -> Tuple[str, ...]:
+    """The service sources the settings ask the relay for: Slack in relay mode only."""
+    transport = getattr(getattr(cfg, "slack", None), "transport", "")
+    # ``==`` on a string: a stand-in config object answers any attribute with an object.
+    return ("slack",) if isinstance(transport, str) and transport == "relay" else ()
+
+
 def _same_path(a: str, b: str) -> bool:
     """Whether *a* and *b* name one path, as written (``~`` expanded, ``..`` folded)."""
     return os.path.normpath(os.path.expanduser(a)) == os.path.normpath(os.path.expanduser(b))
@@ -464,6 +475,7 @@ class RelayTunnelProvider:
             token_source=self._tokens,
             ingress=ingress,
             client_version=self._client_version or _crew_version(),
+            services=self._settings.services,
         )
         client.register_callbacks(on_connect=self._on_connect, on_disconnect=self._on_disconnect)
         self._client = client
@@ -507,7 +519,16 @@ class RelayTunnelProvider:
 
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:
-            return self._client.snapshot()
+            snapshot = self._client.snapshot()
+            # Only while the issuer's key set cannot be fetched: relayed tokens are
+            # then refused ``key_set_unreachable``, and this names the URL to reach.
+            # Kept out of ``state`` and ``error``, which say whether the host
+            # connection is up, and that does not change.
+            ingress = self._ingress
+            check = ingress.access_check() if isinstance(ingress, LoopbackIngress) else None
+            if check is not None:
+                snapshot["access_check"] = check
+            return snapshot
         if self._error:
             return {
                 "state": self._error_state,

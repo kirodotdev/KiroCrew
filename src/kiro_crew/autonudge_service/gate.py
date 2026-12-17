@@ -28,6 +28,11 @@ from kiro_crew.autonudge_service.model import (
     NudgeLoop,
     is_channel_key,
 )
+from kiro_crew.autonudge_service.patrol_floor import (
+    _PATROL_BACKSTOP_SECS,
+    _floor_check_is_quiet,
+    _patrol_backstop,
+)
 from kiro_crew.autonudge_service.subject import (
     _JUDGE_PR_SEEN_REMARKS,
     _PR_FACTS_STILL_COMPUTING,
@@ -94,7 +99,9 @@ _JUDGE_QUIET_STREAK_FLOOR_DEFAULT = _MAX_QUIET_STREAK
 #: since the last delivered turn. Equal to the shipped floor (10 ticks, about
 #: hourly): the conductor's goal skill treats that turn as an active check of each
 #: open item, so it is worth having on the shipped cadence. A worker's report and a
-#: stalled worker are still WAKEs the probe raises on its own.
+#: stalled worker are still WAKEs the probe raises on its own. At the floor the code
+#: check (:mod:`kiro_crew.probes.ledger_floor_check`) runs first and the turn is spent
+#: only when it finds something, or when :data:`_PATROL_BACKSTOP_SECS` has passed.
 _IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK
 
 #: Quiet ticks before the floor turn of a pull-request watch that only waits on a
@@ -913,6 +920,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         worker_closed=self._worker_closed,
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
+        worker_background=self._worker_background,
     )
     if probe is None:
         return False
@@ -1488,7 +1496,27 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         monitor.quiet_ticks += 1
         monitor.quiet_streak += 1
         monitor.last_observed_at = time.time()
-        if monitor.quiet_streak >= _quiet_floor(loop, monitor):
+        backstop = _patrol_backstop(loop, monitor)
+        if backstop == "due":
+            logger.info(
+                "AutoNudge: loop %s delivered no turn for %d s -- the patrol backstop "
+                "delivers this tick",
+                loop.id,
+                _PATROL_BACKSTOP_SECS,
+            )
+        floor_reached = monitor.quiet_streak >= _quiet_floor(loop, monitor)
+        if (
+            floor_reached
+            and backstop == "clear"
+            and await _floor_check_is_quiet(self, loop, monitor, _ledger_is_idle(loop, monitor))
+        ):
+            # The code check found nothing the floor turn would act on. The streak
+            # restarts, so the check runs again one floor later, and the backstop
+            # above bounds how long this can repeat.
+            monitor.quiet_streak = 0
+            self._persist_soon()
+            return True
+        if floor_reached or backstop == "due":
             # Floor reached: deliver anyway. The gate can only see the
             # SUBJECT, and a loop whose duty is to act while the subject is
             # quiet -- refresh a heartbeat, chase a silent reviewer, rebase
@@ -1524,11 +1552,12 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             # the store keeps the pre-increment streak and the next quiet tick
             # reaches the floor again.
             monitor.floor_fire_pending = True
-            logger.info(
-                "AutoNudge: loop %s hit the quiet-streak floor after %d quiet ticks",
-                loop.id,
-                _quiet_floor(loop, monitor),
-            )
+            if floor_reached:
+                logger.info(
+                    "AutoNudge: loop %s hit the quiet-streak floor after %d quiet ticks",
+                    loop.id,
+                    _quiet_floor(loop, monitor),
+                )
             # Persisted AFTER the reset, not before it: a restart reading a
             # streak that was never reset would deliver one extra turn and
             # under-count the floor.
@@ -1874,6 +1903,7 @@ async def _terminal_still_holds(
         worker_closed=self._worker_closed,
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
+        worker_background=self._worker_background,
     )
     if (
         target is None

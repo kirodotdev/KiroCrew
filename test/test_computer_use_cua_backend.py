@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import floors, screencast, windows_desktop
+from kiro_crew.computer_use import desktop_session, effect, floors, screencast, windows_desktop
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend, is_secure_element
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_MACOS, OS_WINDOWS
@@ -425,14 +425,24 @@ class TestActions:
         assert not drag.ok and "outside" in drag.text
         assert all(tool not in ("click", "drag") for tool, _ in fake.calls)
 
-    def test_unconfirmed_effect_is_reported_as_unverified(self) -> None:
+    @pytest.mark.parametrize("claimed", ["confirmed", "unverifiable", "suspected_noop", ""])
+    def test_the_driver_s_own_effect_claim_reads_the_default_effect_line(
+        self, claimed: str
+    ) -> None:
+        """This backend takes no readback of its own, so no claim of the driver's is
+        evidence: a ``confirmed`` reads like every other, and the old unverified suffix
+        is gone in favour of the one Effect line the service adds."""
         backend, fake = _backend()
         _read(backend)
         fake.action_reply = {
-            "structuredContent": {"effect": "unverifiable", "summary": "Clicked element [0]."}
+            "structuredContent": {"effect": claimed, "summary": "Clicked element [0]."}
         }
         result = backend.click(APP, BUTTON, ClickRequest(method="accessibility"))
-        assert result.ok and "could not confirm" in result.text
+        assert result.ok and result.effect is None
+        assert result.text == "Clicked element [0]."
+        svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
+        text = svc.click(APP, BUTTON, ClickRequest(method="accessibility"), session_key=None)
+        assert text == f"Clicked element [0].\n{effect.line(None)}"
 
     def test_no_effect_is_not_done(self) -> None:
         backend, fake = _backend()
@@ -440,6 +450,10 @@ class TestActions:
         fake.action_reply = {"structuredContent": {"effect": "none"}}
         result = backend.set_value(APP, FIELD, "1")
         assert not result.ok and "no effect" in result.text
+        svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
+        with pytest.raises(ComputerUseError) as refused:
+            svc.set_value(APP, FIELD, "1")
+        assert effect.EFFECT_PREFIX not in str(refused.value), "a refusal carries no Effect line"
 
     def test_press_key_maps_the_spec(self) -> None:
         backend, fake = _backend()
@@ -523,7 +537,7 @@ class TestSessionGate:
     ) -> None:
         # The same fact and sentence as the built-in driver, refused in ``_call``.
         monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
-        backend, fake = _backend(OS_WINDOWS, session=session_mod.detect_windows)
+        backend, fake = _backend(OS_WINDOWS, session=desktop_session.detect_windows)
         result = backend.list_apps()
         assert not result.ok and fake.calls == []
         assert result.text == (
@@ -579,7 +593,7 @@ class TestLaunch:
     def test_a_running_flatpak_app_is_found_by_its_app_id(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from kiro_crew.computer_use.driver_runtime import linux_apps
+        from kiro_crew.computer_use import launch_linux
 
         spawned: list[str] = []
         backend, fake = _backend(
@@ -588,7 +602,7 @@ class TestLaunch:
                     "/usr/bin/flatpak\0/usr/bin/flatpak\0run\0--command=gnome-calculator\0org.gnome.Calculator",
                     "Calculator",
                 ),
-                "identity": linux_apps.target_identity,
+                "identity": launch_linux.target_identity,
                 "spawn": spawned.append,
             },
             launch_timeout=0.0,
@@ -603,7 +617,7 @@ class TestLaunch:
             }
         ]
         monkeypatch.setattr(
-            linux_apps, "flatpak_app_id", lambda pid: "org.gnome.Calculator" if pid == 9 else ""
+            launch_linux, "flatpak_app_id", lambda pid: "org.gnome.Calculator" if pid == 9 else ""
         )
         result = backend.launch_app("Calculator")
         assert not result.ok and "already" in result.text.lower()
@@ -664,14 +678,16 @@ class TestFloorsThroughTheService:
         svc.snapshot(APP, REQ, session_key="s")
         n = len(fake.calls)
         with pytest.raises(ComputerUseError, match="outside"):
-            svc.click(APP, None, ClickRequest(method="app_post", point=(5.0, 5.0)))
+            svc.click(
+                APP, None, ClickRequest(method="app_post", point=(5.0, 5.0)), session_key=None
+            )
         assert len(fake.calls) == n
 
     def test_point_with_unknown_bounds_fails_closed(self) -> None:
         backend, fake = _backend()
         with pytest.raises(ComputerUseError, match="unknown"):
             self._svc(backend).click(
-                APP, None, ClickRequest(method="app_post", point=(150.0, 80.0))
+                APP, None, ClickRequest(method="app_post", point=(150.0, 80.0)), session_key=None
             )
         assert fake.calls == []
 
@@ -710,7 +726,7 @@ class TestSession:
         info = session_mod.detect_linux(
             {"DISPLAY": ":1", "DBUS_SESSION_BUS_ADDRESS": "unix:x"}, uinput=True
         )
-        assert info.kind == session_mod.KIND_X11 and info.supported
+        assert info.kind == desktop_session.KIND_X11 and info.supported
         assert info.capabilities["background_input"]
 
     def test_x11_without_uinput_does_not_claim_raw_background_input(self) -> None:
@@ -738,7 +754,7 @@ class TestSession:
             "DBUS_SESSION_BUS_ADDRESS": "unix:x",
         }
         info = session_mod.detect_linux({**base, **env}, uinput=False)
-        assert info.kind == session_mod.KIND_WAYLAND and info.compositor == compositor
+        assert info.kind == desktop_session.KIND_WAYLAND and info.compositor == compositor
         assert info.supported and not info.capabilities["background_input"]
         assert any("XWayland" in limit for limit in info.limitations)
 
@@ -751,12 +767,12 @@ class TestSession:
     def test_no_display_and_no_bus(self) -> None:
         assert not session_mod.detect_linux({}, uinput=True).supported
         info = session_mod.detect_linux({"DISPLAY": ":1"}, uinput=True)
-        assert info.atspi == session_mod.ATSPI_MISSING and not info.supported
+        assert info.atspi == desktop_session.ATSPI_MISSING and not info.supported
 
     def test_windows_session0_is_refused(self) -> None:
-        info = session_mod.detect_windows(0)
-        assert info.kind == session_mod.KIND_SESSION0 and not info.supported
-        assert session_mod.detect_windows(1).kind == session_mod.KIND_WINDOWS_INTERACTIVE
+        info = desktop_session.detect_windows(0)
+        assert info.kind == desktop_session.KIND_SESSION0 and not info.supported
+        assert desktop_session.detect_windows(1).kind == desktop_session.KIND_WINDOWS_INTERACTIVE
 
 
 class TestWindowsPasswordProof:

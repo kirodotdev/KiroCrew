@@ -14,7 +14,9 @@ from __future__ import annotations
 import functools
 
 import pytest
+from windows_sim import read_sharing_violation, read_text_sharing_violation
 
+from kiro_crew import atomic_write
 from kiro_crew import ledger_wake as lw
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger
@@ -182,6 +184,25 @@ class TestRateLimit:
         lw.note_wake(CONDUCTOR, ITEM, now=1000.0)
         lw._rate_path(CONDUCTOR).write_text("[]", encoding="utf-8")
         assert lw.within_rate_limit(CONDUCTOR, ITEM, now=1000.0)
+
+    def test_a_rate_file_that_cannot_be_read_is_not_written_over(self, monkeypatch):
+        """A refused read is not an empty map: a rewrite from one drops every other item."""
+        lw.note_wake(CONDUCTOR, ITEM, token="tok-a", now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        before = path.read_bytes()
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        # Held open by another program for longer than the read retry waits.
+        with (
+            read_sharing_violation(match=str(path), times=10_000),
+            read_text_sharing_violation(match=str(path), times=10_000),
+        ):
+            assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
+            assert lw.forget_items(CONDUCTOR, [ITEM]) is False
+        assert path.read_bytes() == before
+        # Once the hold ends, the charge lands beside the other item's.
+        assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is True
+        assert lw.already_woke(CONDUCTOR, ITEM, "tok-a")
+        assert set(lw._read_rate(CONDUCTOR)) == {ITEM, OTHER_ITEM}
 
     def test_the_budget_lives_in_watch_state_not_in_fenced_control_state(self):
         """Disposable state must not sit where deletion is deliberately prevented.
@@ -373,8 +394,8 @@ class TestTwoWatchesShareOneRateFile:
         armed = [True]
         answers: list[bool] = []
 
-        def read(conductor_key):
-            snapshot = real_read(conductor_key)
+        def read(conductor_key, **kwargs):
+            snapshot = real_read(conductor_key, **kwargs)
             if armed:
                 armed.clear()
                 answers.append(other_watch())
@@ -477,6 +498,23 @@ class TestBriefs:
         text = lw.stall_brief(item_id=ITEM, status=None)
         assert "reason=stall" in text
         assert "last_status=(none yet)" in text
+
+    def test_a_stall_brief_says_whether_the_worker_is_closed_or_idle(self):
+        assert lw.stall_brief(item_id=ITEM, status="progress").endswith(" worker=idle")
+        closed = lw.stall_brief(item_id=ITEM, status="progress", closed=True)
+        assert closed.endswith(" worker=closed")
+
+    def test_a_stall_brief_names_an_idle_workers_newest_background_launch(self):
+        text = lw.stall_brief(item_id=ITEM, status="progress", background_launch_secs=1530.0)
+        assert text.endswith(" worker=idle background_launched=25m_ago")
+
+    def test_a_closed_worker_or_an_unusable_age_names_no_launch(self):
+        closed = lw.stall_brief(
+            item_id=ITEM, status="progress", closed=True, background_launch_secs=60.0
+        )
+        assert "background" not in closed
+        nan = lw.stall_brief(item_id=ITEM, status="progress", background_launch_secs=float("nan"))
+        assert "background" not in nan
 
 
 class TestLivenessIsNotReimplemented:
@@ -969,8 +1007,8 @@ def test_progress_reports_that_keep_the_status_raise_one_stall(monkeypatch):
     assert sum(f"item={item} status=blocked" in brief for brief in briefs) == 1
     stalls = [brief for brief in briefs if f"item={item} reason=stall" in brief]
     assert stalls == [
-        f"[work-ledger wake] item={item} reason=stall last_status=blocked",
-        f"[work-ledger wake] item={item} reason=stall last_status=progress",
+        f"[work-ledger wake] item={item} reason=stall last_status=blocked worker=idle",
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=idle",
     ]
 
 
@@ -1031,6 +1069,55 @@ def test_a_closed_session_re_arms_the_stall(monkeypatch):
     assert _stalls(item) == []
     gone = WorkLedgerProbe(worker_closed=lambda _k: True)
     assert len(_stalls(item, gone)) == 1, "the session ending is news"
+
+
+def _bind(item: str, worker: str = "chat-worker") -> None:
+    work_ledger.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key=worker)
+
+
+def test_a_stall_names_the_idle_workers_background_launch(monkeypatch):
+    """A worker parked on its own backgrounded command still stalls, and the wake
+    says how long ago it launched that command, so the conductor can tell it from a
+    worker that died."""
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
+    _open_ledger()
+    item = _create()
+    _bind(item)
+    _report(item, "progress", summary="running the suite in the background")
+    asked: list[str] = []
+
+    def background(key: str) -> float:
+        asked.append(key)
+        return 600.0
+
+    stalls = _stalls(item, WorkLedgerProbe(worker_background=background))
+    assert stalls == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress "
+        "worker=idle background_launched=10m_ago"
+    ]
+    assert asked == ["chat-worker"]
+
+
+def test_a_closed_worker_or_a_failed_background_read_still_stalls(monkeypatch):
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    def broken(_key: str) -> float:
+        raise RuntimeError("no session")
+
+    monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
+    _open_ledger()
+    item = _create()
+    _bind(item)
+    _report(item, "progress", summary="working")
+    assert _stalls(item, WorkLedgerProbe(worker_background=broken)) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=idle"
+    ]
+    gone = WorkLedgerProbe(worker_closed=lambda _k: True, worker_background=lambda _k: 60.0)
+    assert _stalls(item, gone) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=closed"
+    ]
 
 
 def test_an_item_waiting_on_a_person_raises_no_stall(monkeypatch):

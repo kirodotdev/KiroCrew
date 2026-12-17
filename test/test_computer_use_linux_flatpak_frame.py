@@ -16,9 +16,9 @@ import pytest
 from computer_use_atspi_fake import FakeAtspiBus
 from test_computer_use_linux_driver import CALC_PID, NO_IMAGE, Desk
 
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use.atspi_tree import AtspiNoFrame
-from kiro_crew.computer_use.driver_runtime import linux_apps
 
 APP_ID = "org.gnome.Calculator"
 LABEL = "gnome-calculator"
@@ -40,8 +40,8 @@ def desk(tmp_path: Path) -> Iterator[Desk]:
 def test_the_flatpak_id_is_read_under_the_given_proc_root(tmp_path: Path) -> None:
     proc_root = str(tmp_path / "proc")
     _flatpak_info(proc_root, 4242, APP_ID)
-    assert linux_apps.flatpak_app_id(4242, proc_root=proc_root) == APP_ID
-    assert linux_apps.flatpak_app_id(4243, proc_root=proc_root) == ""
+    assert launch_linux.flatpak_app_id(4242, proc_root=proc_root) == APP_ID
+    assert launch_linux.flatpak_app_id(4243, proc_root=proc_root) == ""
 
 
 def test_a_flatpak_window_with_no_frame_says_the_proxy_hides_it(desk: Desk) -> None:

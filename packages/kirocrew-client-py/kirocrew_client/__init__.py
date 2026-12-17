@@ -33,11 +33,11 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "1.0.0a0"
+__version__ = "1.0.0a1"
 
 if TYPE_CHECKING:
     from ._crew import AsyncCrew, Crew
-    from ._errors import CrewApiError, CrewError, CrewResponseError
+    from ._errors import CrewApiError, CrewError, CrewResponseError, StreamClosedError
     from ._generated import async_operations as aio
     from ._generated import models
     from ._generated import operations as api
@@ -46,9 +46,11 @@ if TYPE_CHECKING:
     from .errors import ErrorCode, KiroCrewError
     from .streaming import (
         aresume_response,
+        astream_chat,
         astream_events,
         astream_response,
         resume_response,
+        stream_chat,
         stream_events,
         stream_response,
     )
@@ -78,13 +80,16 @@ _LAZY: dict[str, tuple[str, str | None]] = {
     "CrewApiError": ("_errors", "CrewApiError"),
     "CrewError": ("_errors", "CrewError"),
     "CrewResponseError": ("_errors", "CrewResponseError"),
+    "StreamClosedError": ("_errors", "StreamClosedError"),
     "aio": ("_generated.async_operations", None),
     "api": ("_generated.operations", None),
     "models": ("_generated.models", None),
     "aresume_response": ("streaming", "aresume_response"),
+    "astream_chat": ("streaming", "astream_chat"),
     "astream_events": ("streaming", "astream_events"),
     "astream_response": ("streaming", "astream_response"),
     "resume_response": ("streaming", "resume_response"),
+    "stream_chat": ("streaming", "stream_chat"),
     "stream_events": ("streaming", "stream_events"),
     "stream_response": ("streaming", "stream_response"),
 }
@@ -114,13 +119,16 @@ __all__ = [
     "CrewApiError",
     "CrewError",
     "CrewResponseError",
+    "StreamClosedError",
     "aio",
     "api",
     "aresume_response",
+    "astream_chat",
     "astream_events",
     "astream_response",
     "models",
     "resume_response",
+    "stream_chat",
     "stream_events",
     "stream_response",
 ]

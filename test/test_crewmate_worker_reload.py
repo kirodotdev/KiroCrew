@@ -6,9 +6,7 @@ workers, so a card applied (or the user adding one in advanced settings) changes
 what the next spawn of each worker mounts. The gateway then reloads that same
 worker session onto the rebuilt spec, conversation kept, and opens no new one
 (``dashboard/crewmate_worker_reload.py``). Only an idle worker is reloaded; a
-busy one is reloaded once its turn ends. The card that lets a crewmate ask for
-tools (``mate_tool_access``) reloads its conductor onto the request tools and
-wakes it to raise the capabilities card.
+busy one is reloaded once its turn ends.
 """
 
 from __future__ import annotations
@@ -259,7 +257,7 @@ def test_the_capabilities_route_schedules_the_reload(monkeypatch):
     assert scheduled == ["scout"]
 
 
-# ── card 1 (ask for tools) applied -> the conductor can raise card 2 ──
+# ── an applied capabilities card wakes its crewmate ──
 
 
 def _complete(monkeypatch, kind, params):
@@ -277,13 +275,6 @@ def _complete(monkeypatch, kind, params):
     monkeypatch.setattr(change_cards.cards, "after_shows_the_write", lambda *a: True)
     monkeypatch.setattr(catalog, "applied_write_count", lambda *a: 1)
     monkeypatch.setattr(catalog, "build_undo", lambda *a: (None, "x"))
-    monkeypatch.setattr(
-        goal_setup,
-        "schedule_tool_access_nudge",
-        lambda s, k, *, app, session_key, card_member: nudged.append(
-            ("tool_access", k, session_key, card_member)
-        ),
-    )
     monkeypatch.setattr(
         goal_setup,
         "schedule_capabilities_nudge",
@@ -304,100 +295,13 @@ def _complete(monkeypatch, kind, params):
     return nudged
 
 
-def test_applying_card_1_wakes_the_conductor_for_card_2(monkeypatch):
-    fields = {"dynamic_capabilities": True}
-    got = _complete(monkeypatch, catalog.KIND_CREWMATE_UPDATE, {"name": "scout", "fields": fields})
-    assert got == [("tool_access", "member-scout", "dashboard:member-scout", "scout")]
-    # Any other crewmate update wakes nobody.
-    other = {"name": "scout", "fields": {"model": "x"}}
-    assert _complete(monkeypatch, catalog.KIND_CREWMATE_UPDATE, other) == []
-
-
-def test_a_card_turning_on_another_crewmate_wakes_nobody_in_this_thread(monkeypatch):
-    """Scout raised a card for Briar: Scout's held request and session stay as they are."""
-    from kiro_crew.dashboard import goal_setup
-    from kiro_crew.dashboard.handlers import member_self
-
-    conductor = SimpleNamespace(key="member-scout", agent="scout")
-    state = SimpleNamespace(get_slot=lambda key: conductor if key == "member-scout" else None)
-
-    async def never(*_a):
-        raise AssertionError("raised a held request")
-
-    monkeypatch.setattr(member_self, "continue_after_opt_in", never)
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.mate_thread_wakes.is_crewmate_thread", lambda slot: True
-    )
-
-    async def go():
-        goal_setup.schedule_tool_access_nudge(
-            state,
-            "member-scout",
-            app=object(),
-            session_key="dashboard:member-scout",
-            card_member="briar",
-        )
-        assert not goal_setup._tasks(state)
-
-    asyncio.run(go())
-
-
-@pytest.mark.parametrize("held_raised", [True, False], ids=["raised", "not_raised"])
-def test_turn_on_raises_the_held_request_then_reloads_and_wakes(monkeypatch, held_raised):
-    from kiro_crew.dashboard import goal_setup
-    from kiro_crew.dashboard.handlers import member_self
-
-    order: list[str] = []
-    conductor = SimpleNamespace(key="member-scout", agent="scout")
-    state = SimpleNamespace(get_slot=lambda key: conductor if key == "member-scout" else None)
-
-    async def fake_reload(st, slot):
-        order.append("reload:" + slot.key)
-        return reload_mod.RELOADED
-
-    async def fake_continue(app, slot_key, sk, member):
-        order.append(f"raise:{slot_key}:{sk}:{member}")
-        return "" if held_raised else "not_on_gateway"
-
-    monkeypatch.setattr(member_self, "continue_after_opt_in", fake_continue)
-
-    def fake_schedule(st, key, slug, member, build, label):
-        order.append("wake:" + build({}, True))
-
-    monkeypatch.setattr(reload_mod, "reload_if_idle", fake_reload)
-    monkeypatch.setattr(goal_setup, "_schedule", fake_schedule)
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.mate_thread_wakes.is_crewmate_thread", lambda slot: True
-    )
-    monkeypatch.setattr("kiro_crew.members.member_slug", lambda m: m)
-
-    async def go():
-        goal_setup.schedule_tool_access_nudge(
-            state,
-            "member-scout",
-            app=object(),
-            session_key="dashboard:member-scout",
-            card_member="scout",
-        )
-        await asyncio.gather(*list(goal_setup._tasks(state).values()))
-
-    asyncio.run(go())
-    assert order[0] == "raise:member-scout:dashboard:member-scout:scout"
-    assert order[1] == "reload:member-scout"
-    assert "[Tool access on]" in order[2] and "still needs their approval" in order[2]
-    if held_raised:
-        assert "do not raise it again" in order[2]
-    else:
-        assert "request_capabilities" in order[2] and "find_capabilities" in order[2]
-
-
-def test_card_2_is_the_unchanged_capabilities_card(monkeypatch):
-    """Card 2 is ``request_capabilities``' own card: its kind and its nudge, untouched."""
-    from kiro_crew import crewmate_dynamic_capabilities as dyn
-
-    dyn._override = True
+def test_an_applied_capabilities_card_wakes_its_crewmate(monkeypatch):
+    """``request_capabilities``' own card: its kind and its nudge."""
     got = _complete(monkeypatch, catalog.KIND_CREWMATE_CAPABILITIES, {"member": "scout"})
     assert got == [("caps", "member-scout", "scout")]
+    # A crewmate update wakes nobody.
+    other = {"name": "scout", "fields": {"model": "x"}}
+    assert _complete(monkeypatch, catalog.KIND_CREWMATE_UPDATE, other) == []
     text = crewmate_prompts.text("goal_setup.capabilities_added")
     assert "SAME worker" in text and "session_send" in text and "session_create" not in text
 

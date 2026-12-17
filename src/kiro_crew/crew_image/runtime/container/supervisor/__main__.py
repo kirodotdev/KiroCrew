@@ -62,14 +62,12 @@ from .process import ProcessGroup, spawn_process_group
 
 log = logging.getLogger("container.supervisor")
 
-# Drain windows. The backend gets the longest so an in-flight turn can finish.
 # Drain windows. The backend gets the longest, and the length is load-bearing:
-# a kiro-cli worker spawns with start_new_session (acp/runtime.py:1321), so it
+# a kiro-cli worker spawns with start_new_session (``acp.launch.launch``), so it
 # setsid's into its OWN process group and is NOT in the backend's group. Our
 # group SIGKILL therefore cannot reach a worker; only the backend's own SIGTERM
 # shutdown reaps it. Too short a drain here would SIGKILL the backend before it
-# finishes reaping, orphaning workers that go on to finish their turn. Verified
-# confirmed by reading the real source and booting the real backend.
+# finishes reaping, orphaning workers that go on to finish their turn.
 #
 # The three windows and their sum live in ``common/config.py``, because the sum is a
 # contract this process shares with the task definition the control plane registers:
@@ -1170,7 +1168,6 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
         # defaults on block exit the supervise handlers already own the signals -- no instant
         # is left unguarded.
         watched = [child for child in (backend, front, sidecar) if child is not None]
-        sidecar_status: int | None = None
         try:
             # A stop that lands between here and wait_for_shutdown taking over its handlers is
             # raised as _StartupInterrupted (the guard is still active); tear down the children

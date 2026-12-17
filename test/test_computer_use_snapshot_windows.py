@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+from kiro_crew.computer_use import render
 from kiro_crew.computer_use import snapshot_windows as S
 from kiro_crew.computer_use import windows_ffi
 from kiro_crew.computer_use.types import (
@@ -35,6 +36,7 @@ _SDK_PROPERTY_IDS = {
     "UIA_IsEnabledPropertyId": 30010,
     "UIA_IsControlElementPropertyId": 30016,
     "UIA_IsPasswordPropertyId": 30019,
+    "UIA_NativeWindowHandlePropertyId": 30020,
     "UIA_IsExpandCollapsePatternAvailablePropertyId": 30028,
     "UIA_IsInvokePatternAvailablePropertyId": 30031,
     "UIA_IsScrollPatternAvailablePropertyId": 30034,
@@ -44,6 +46,7 @@ _SDK_PROPERTY_IDS = {
     "UIA_ValueIsReadOnlyPropertyId": 30046,
     "UIA_ExpandCollapseExpandCollapseStatePropertyId": 30070,
     "UIA_SelectionItemIsSelectedPropertyId": 30079,
+    "UIA_ToggleToggleStatePropertyId": 30086,
 }
 
 
@@ -339,6 +342,44 @@ class TestAdvertisedActions:
         )
         assert actions == (S.WINDOWS_ACTION_EXPAND, S.WINDOWS_ACTION_COLLAPSE)
 
+    def test_a_leaf_tree_item_lists_select_but_neither_expand_nor_collapse(
+        self, monkeypatch
+    ) -> None:
+        """A tree item with no children has the pattern and reports ``LeafNode``, and
+        ``perform_action`` refuses both directions on it."""
+        props = {
+            S.windows_ffi.UIA_IsSelectionItemPatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId: (
+                S.windows_ffi.ExpandCollapseState_LeafNode
+            ),
+        }
+        monkeypatch.setattr(S.windows_ffi, "cached_prop", lambda elem, pid: props.get(pid))
+        assert S._actions(_FakeElem({}), secure=False) == (S.WINDOWS_ACTION_SELECT,)
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            S.windows_ffi.ExpandCollapseState_Collapsed,
+            S.windows_ffi.ExpandCollapseState_Expanded,
+            S.windows_ffi.ExpandCollapseState_PartiallyExpanded,
+            None,
+        ],
+    )
+    def test_any_other_state_still_lists_both_directions(self, monkeypatch, state) -> None:
+        """Only ``LeafNode`` hides them; an unread state is not evidence of a leaf."""
+        props = {
+            S.windows_ffi.UIA_IsSelectionItemPatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId: state,
+        }
+        monkeypatch.setattr(S.windows_ffi, "cached_prop", lambda elem, pid: props.get(pid))
+        assert S._actions(_FakeElem({}), secure=False) == (
+            S.WINDOWS_ACTION_SELECT,
+            S.WINDOWS_ACTION_EXPAND,
+            S.WINDOWS_ACTION_COLLAPSE,
+        )
+
     def test_every_property_id_is_the_windows_sdk_value(self) -> None:
         """Each ``UIA_*PropertyId`` the driver defines, against ``UIAutomationClient.h``.
 
@@ -452,6 +493,87 @@ class TestExpandedTrait:
         )
 
 
+class TestToggleState:
+    """A check box or toggle switch shows whether it is on, as its row's value.
+
+    Without the state a model had to toggle the control and read it back to learn it,
+    and a second toggle undid the first. ``1`` and ``0`` are what the macOS walk shows
+    on a check box (its ``AXValue``), so the two trees read alike.
+    """
+
+    _CT, _NAME, _VALUE = 30003, 30005, 30045
+    _STATE = 30086
+    _APP = AppRef(name="app", pid=1, bundle_id="app.exe", window_id=0x77, window_title="T")
+
+    def _snapshot(self, monkeypatch, props: dict, *, secure: "dict | None" = None):
+        TestBuildSnapshot._tree(monkeypatch, list(props), props=props, secure=secure)
+        return S.build_snapshot(self._APP, TestBuildSnapshot._req())
+
+    def _box(self, name: str, state: object, value: str = "") -> dict:
+        return {self._CT: 50002, self._NAME: name, self._STATE: state, self._VALUE: value}
+
+    def test_on_and_off_are_the_row_value(self, monkeypatch) -> None:
+        snap = self._snapshot(
+            monkeypatch,
+            {
+                "case": self._box("Match case", S.windows_ffi.ToggleState_On),
+                "wrap": self._box("Wrap around", S.windows_ffi.ToggleState_Off),
+            },
+        )
+        assert [rec.value for rec in snap.elements] == ["1", "0"]
+        lines = render.render_tree(snap, text_limit=80).splitlines()
+        assert any('checkbox "Match case" = "1"' in line for line in lines), lines
+        assert any('checkbox "Wrap around" = "0"' in line for line in lines), lines
+
+    @pytest.mark.parametrize(
+        ("state", "why"),
+        [
+            (2, "Indeterminate: a mixed tri-state check box is neither on nor off"),
+            (0x7FF6_1234_5678, "the not-supported sentinel arrives as a pointer"),
+            (None, "a property the cache does not hold"),
+            (True, "a VARIANT_BOOL is not a ToggleState"),
+            ("1", "a string is not a ToggleState"),
+        ],
+    )
+    def test_anything_but_on_or_off_shows_no_value(self, monkeypatch, state, why) -> None:
+        (rec,) = self._snapshot(monkeypatch, {"box": self._box("Mixed", state)}).elements
+        assert rec.value == "", why
+
+    def test_a_value_the_provider_gives_is_kept(self, monkeypatch) -> None:
+        """The state fills an empty value only; a control's own value is what it shows."""
+        props = {"box": self._box("Volume", S.windows_ffi.ToggleState_On, value="75")}
+        (rec,) = self._snapshot(monkeypatch, props).elements
+        assert rec.value == "75"
+
+    def test_a_secure_row_never_reads_the_state(self, monkeypatch) -> None:
+        props = {"box": self._box("Remember", S.windows_ffi.ToggleState_On)}
+        TestBuildSnapshot._tree(monkeypatch, list(props), props=props, secure={"box": True})
+        reads: list[int] = []
+        monkeypatch.setattr(
+            windows_ffi, "cached_prop", lambda e, pid: reads.append(pid) or props[e].get(pid)
+        )
+        snap = S.build_snapshot(self._APP, TestBuildSnapshot._req())
+        (rec,) = snap.elements
+        assert rec.value == ""
+        assert self._STATE not in reads
+        assert render.SECURE_PLACEHOLDER in render.render_tree(snap, text_limit=80)
+
+    def test_the_row_flips_after_a_toggle_and_keeps_its_identity(self, monkeypatch) -> None:
+        """The state is the value, which the drift fingerprint leaves out, so no refusal."""
+        (before,) = self._snapshot(
+            monkeypatch, {"box": self._box("Match case", S.windows_ffi.ToggleState_Off)}
+        ).elements
+        (after,) = self._snapshot(
+            monkeypatch, {"box": self._box("Match case", S.windows_ffi.ToggleState_On)}
+        ).elements
+        assert (before.value, after.value) == ("0", "1")
+        assert render.fingerprint(before) == render.fingerprint(after)
+
+    def test_the_state_property_is_in_the_cached_walk(self) -> None:
+        """A cache miss would make every toggle's state silently absent."""
+        assert S.windows_ffi.UIA_ToggleToggleStatePropertyId in S.windows_ffi.CACHED_WALK_PROPERTIES
+
+
 class TestRoleMapping:
     def test_a_known_control_type_maps_to_its_role(self) -> None:
         assert S._role_for(50004) == "Edit"
@@ -499,13 +621,14 @@ class TestBuildSnapshot:
 
         walk = windows_ffi.WalkResult(
             elements=list(elements),
-            depths=[1] * len(elements),
+            parents=[None] * len(elements),
             truncated=truncated,
             depth_truncated=depth_truncated,
         )
         released: list = []
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(windows_ffi, "window_is_live", lambda h: live)
+        monkeypatch.setattr(windows_ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(windows_ffi, "window_bounds", lambda h: origin)
         monkeypatch.setattr(windows_ffi, "window_text", lambda h: "The Window")
         monkeypatch.setattr(windows_ffi, "element_from_hwnd", lambda h: "ROOT")
@@ -605,13 +728,13 @@ class TestBuildSnapshot:
         assert snap.has_secure is False
 
     def test_BOTH_walks_apply_the_SAME_elision_rule(self) -> None:
-        """**An index only means anything if both walks number identically.**
+        """**A container's index only means anything if both walks list identically.**
 
-        ``build_snapshot`` assigns the numbering the model addresses; ``addressed``
-        re-walks to resolve one of those numbers. Any predicate that differs between
-        them shifts every later index by one, so ``rec.index`` resolves to a DIFFERENT
-        control — and the only thing that would notice is the role+name check, which
-        passes whenever the neighbour happens to share both.
+        ``build_snapshot`` lists the containers above each element the model is shown;
+        ``addressed_chain`` re-walks the path above one and hands each container it
+        lists the next index in ``rec.containers``. Any predicate that differs between
+        them hands a container the index of a DIFFERENT one, or none, so a scroll
+        names the wrong control in its answer.
 
         Asserted structurally over the source rather than through a fake tree: this
         broke by one call site keeping a default argument the other passed, which no

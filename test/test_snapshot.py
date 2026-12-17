@@ -14,10 +14,12 @@ from pathlib import Path
 import pytest
 import snapshot_helpers
 from snapshot_helpers import unpinnable_argv
+from windows_sim import atomic_write_retries_as_on_windows, unlink_sharing_violation
 
 from conftest import requires_o_nofollow, requires_symlinks
 from kiro_crew import snapshot as snapshot_mod
 from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.memory_schema import MEMORY_META_SQL
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -477,6 +479,55 @@ class TestRestoreMerge:
         ).fetchone()[0]
         assert val == '"modified"'
         conn.close()
+
+    @pytest.mark.parametrize(("bundle_space", "kept"), [("sigB", 1), ("sigA", 0), (None, 0)])
+    def test_merge_keeps_bundle_vectors_only_from_the_live_space(
+        self, tmp_path, bundle_space, kept
+    ):
+        """A vector from another embedding space would be scored as the live model's."""
+        bundle, live = tmp_path / "bundle", tmp_path / "live"
+        for home, space in ((bundle, bundle_space), (live, "sigB")):
+            _setup_fake_kirocrew(home)
+            conn = sqlite3.connect(str(home / "memory.db"))
+            conn.execute("UPDATE semantic_memory SET embedding = x'01'")
+            conn.execute("UPDATE episodic_memories SET embedding = x'01'")
+            if space is not None:
+                conn.executescript(MEMORY_META_SQL)
+                conn.execute(
+                    "INSERT INTO memory_meta VALUES ('embedding_space_sig', ?, 'c')", (space,)
+                )
+            conn.commit()
+            conn.close()
+        conn = sqlite3.connect(str(bundle / "memory.db"))
+        conn.execute(
+            "INSERT INTO semantic_memory (key, value_json, source, created_at, updated_at, "
+            "embedding) VALUES ('bundle.only', '1', 't', 'c', 'u', x'02')"
+        )
+        conn.execute(
+            "INSERT INTO episodic_memories (id, text, created_at, embedding) "
+            "VALUES ('ep.bundle', 'e', 'c', x'02')"
+        )
+        conn.commit()
+        conn.close()
+
+        assert snapshot_mod._merge_memory(bundle / "memory.db", live / "memory.db")
+
+        conn = sqlite3.connect(str(live / "memory.db"))
+        has_vector = dict(
+            conn.execute(
+                "SELECT key, embedding IS NOT NULL FROM semantic_memory "
+                "UNION ALL SELECT id, embedding IS NOT NULL FROM episodic_memories"
+            ).fetchall()
+        )
+        conn.close()
+        assert has_vector == {
+            "test.key1": 1,
+            "test.key2": 1,
+            "bundle.only": kept,
+            "ep1": 1,
+            "ep2": 1,
+            "ep.bundle": kept,
+        }
 
     @requires_o_nofollow
     def test_a_refused_notification_record_exits_1_instead_of_tracebacking(
@@ -1345,6 +1396,112 @@ class TestTheArchiveIsLockedDownBeforeItIsPublished:
         assert tarball.is_file()
         if os.name == "posix":
             assert tarball.stat().st_mode & 0o777 == 0o600, oct(tarball.stat().st_mode)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+    def test_the_temp_and_a_new_folder_are_owner_only_while_the_archive_is_written(
+        self, tmp_path, monkeypatch
+    ):
+        """The bundle carries credentials, so no byte of it may sit at the umask mode.
+
+        The modes are read on entry to the lockdown, after the whole archive is written:
+        a mode that is right only after ``restrict_to_owner`` would show here as 0644.
+        """
+        from kiro_crew import platform_compat
+
+        src = tmp_path / "src"
+        out = tmp_path / "shared" / "out"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+
+        real = platform_compat.restrict_to_owner
+        seen: list[tuple[int, int, int]] = []
+
+        def _recording(path):
+            p = Path(path)
+            if p.parent == out:
+                seen.append(
+                    (
+                        p.stat().st_mode & 0o777,
+                        p.stat().st_size,
+                        out.stat().st_mode & 0o777,
+                    )
+                )
+            return real(path)
+
+        monkeypatch.setattr("kiro_crew.platform_compat.restrict_to_owner", _recording)
+        old_umask = os.umask(0o022)
+        try:
+            snapshot_main([str(out)] + unpinnable_argv())
+        finally:
+            os.umask(old_umask)
+
+        assert seen, "the snapshot archive was never locked down"
+        temp_mode, temp_size, folder_mode = seen[0]
+        assert temp_size > 0, "the lockdown ran before the archive was written"
+        assert temp_mode == 0o600, f"the temp archive was written at {oct(temp_mode)}"
+        assert folder_mode == 0o700, f"the new output folder was made {oct(folder_mode)}"
+
+
+class TestAHeldTempArchiveIsWaitedOut:
+    """On Windows a scanner holding the new ``.tar.gz.tmp`` refuses its rename for a moment.
+
+    The publish retries that window the way the restore and memory-backup publishes do.
+    """
+
+    @pytest.fixture
+    def held(self, tmp_path, monkeypatch):
+        """The output folder, and how many publish attempts are refused (``left``).
+
+        Both rename primitives fault, so the same test runs against main's bare rename.
+        """
+        src = tmp_path / "src"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+        hold = {"left": 0, "tries": 0}
+
+        def _refused_while_held(move):
+            def _move(source, target, *args, **kwargs):
+                if str(source).endswith(".tar.gz.tmp"):
+                    hold["tries"] += 1
+                    if hold["left"]:
+                        hold["left"] -= 1
+                        raise PermissionError(13, "The file is in use", str(source))
+                return move(source, target, *args, **kwargs)
+
+            return _move
+
+        monkeypatch.setattr(os, "replace", _refused_while_held(os.replace))
+        monkeypatch.setattr(os, "rename", _refused_while_held(os.rename))
+        with atomic_write_retries_as_on_windows():
+            yield tmp_path / "out", hold
+
+    def test_a_short_hold_ends_with_the_archive_published(self, held):
+        out, hold = held
+        hold["left"] = 3
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 0
+        assert len(list(out.glob("kirocrew-snapshot-*.tar.gz"))) == 1
+        assert not list(out.glob("*.tmp"))
+        assert hold["tries"] == 4
+
+    def test_a_hold_past_the_retry_fails_as_before(self, held, capsys):
+        # The holder lets go once the publish has given up, so the cleanup removes the temp.
+        out, hold = held
+        hold["left"] = 10_000
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 1
+        assert "No snapshot was written: permission denied" in capsys.readouterr().out
+        assert not list(out.glob("kirocrew-snapshot-*.tar.gz"))
+        assert not list(out.glob("*.tmp"))
+
+    def test_a_hold_that_outlasts_the_cleanup_leaves_the_temp_as_before(self, held, capsys):
+        # A holder still open refuses the delete as well, so the owner-only temp stays, as on
+        # main: the cleanup is not retried.
+        out, hold = held
+        hold["left"] = 10_000
+        with unlink_sharing_violation(match=".tar.gz.tmp", times=10_000):
+            assert snapshot_main([str(out)] + unpinnable_argv()) == 1
+        assert "No snapshot was written: permission denied" in capsys.readouterr().out
+        assert not list(out.glob("kirocrew-snapshot-*.tar.gz"))
+        assert len(list(out.glob("*.tar.gz.tmp"))) == 1
 
 
 class TestMergeRestoreLocksBeforePublish:

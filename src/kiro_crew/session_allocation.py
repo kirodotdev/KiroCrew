@@ -45,6 +45,7 @@ from kiro_crew.session_allocation_parts.errors import (
     ENDING_FENCE_WAIT_SECS,
     SessionClosingError,
     SessionEndingError,
+    TaskSessionModelError,
 )
 from kiro_crew.session_idle_clock import release_ends_a_turn, turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
@@ -881,6 +882,67 @@ class SessionAllocationService:
     # ``kiro_crew.session_allocation_parts.joined_start``.
     _wait_for_joined_start = _sa_joined_start._wait_for_joined_start
 
+    async def _apply_codex_task_model(self, handle: Any, agent: str | None, member: str) -> None:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.agent_sdk.drivers.acp import (
+            apply_configured_model,
+            apply_effort_config_option,
+            resolve_pin_spelling_on,
+        )
+        from kiro_crew.model_registry import split_effort_suffix
+
+        cfg = self._owner._cfg
+        model = await asyncio.to_thread(
+            self._deps.session_model, cfg, agent, member, backend_override=ACP_BACKEND_CODEX
+        )
+        configured = await asyncio.to_thread(
+            cfg.acp_effective_model,
+            agent,
+            model,
+            namespace=capabilities_for(ACP_BACKEND_CODEX).model_id_namespace,
+        )
+        base, embedded_effort = split_effort_suffix(configured)
+        effort = cfg.resolve_session_effort(agent, member) or embedded_effort
+        if base:
+            await apply_configured_model(
+                handle, base, backend=ACP_BACKEND_CODEX, raise_on_error=True
+            )
+            selected = next(
+                (
+                    opt["currentValue"]
+                    for opt in handle.config_options
+                    if isinstance(opt, dict)
+                    and opt.get("id") == "model"
+                    and isinstance(opt.get("currentValue"), str)
+                ),
+                handle.served_model,
+            )
+            served, _ = split_effort_suffix(selected)
+            if handle.model_pin_refused or not resolve_pin_spelling_on(
+                base, [served], ACP_BACKEND_CODEX
+            ):
+                raise TaskSessionModelError(
+                    "Codex could not apply the Task Runner model. "
+                    "Check the selected agent's model setting."
+                )
+        if not effort:
+            return
+        # The active model, including one selected by the adapter on Auto,
+        # decides which effort levels can be verified.
+        applied = await apply_effort_config_option(
+            handle,
+            effort,
+            backend=ACP_BACKEND_CODEX,
+            advertised=handle.get_valid_effort_levels(),
+            require_exact=True,
+        )
+        if applied is False:
+            raise TaskSessionModelError(
+                "Codex could not apply the Task Runner reasoning effort. "
+                "Check the selected agent's reasoning setting."
+            )
+
     async def open_task_session(
         self,
         parent_session_key: str,
@@ -1080,6 +1142,22 @@ class SessionAllocationService:
                 if host_chosen
                 else self._deps.session_provider_type()(handle, runtime, agent=agent or "")
             )
+            from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
+
+            if not host_chosen and getattr(runtime, "acp_backend", None) == ACP_BACKEND_CODEX:
+                # The bootstrap session's pin does not carry to a new Codex
+                # session. Apply it before registration so a joined caller
+                # cannot send a prompt while the options are being set.
+                try:
+                    await self._apply_codex_task_model(handle, agent, prepared.member)
+                except BaseException:
+                    try:
+                        await provider.shutdown()
+                    except Exception:
+                        self._deps.logger.debug(
+                            "task-session: failed setup teardown", exc_info=True
+                        )
+                    raise
             # A live reload re-sends exactly the policy this SID stated.
             setattr(provider, "kas_memory_mode", handle.kas_memory_mode)
             setattr(

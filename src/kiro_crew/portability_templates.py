@@ -346,21 +346,76 @@ def _vet_bundled_template(
     return data, None
 
 
+#: The spec keys the preview lists for a template an import may install: the MCP
+#: servers and hooks its agent starts, and the grants that let a tool run without
+#: asking (a server's ``autoApprove`` is in its ``mcpServers`` entry).
+_PREVIEW_DECLARED_KEYS = ("mcpServers", "hooks", "allowedTools", "toolsSettings", "permissions")
+
+#: The longest text the preview sends and the import card shows for one template: its
+#: declared settings as indented JSON, non-ASCII escaped as the response writes it. A
+#: row over it carries ``declares_omitted`` instead, so 200 templates send at most about
+#: 13 MB, and an oversized template is never filtered or kept.
+_PREVIEW_DECLARES_MAX_CHARS = 64 * 1024
+
+
+def _declared(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Each :data:`_PREVIEW_DECLARED_KEYS` value *data* sets, whole, as an import
+    would write it, after this host's governance filter on a copy without audit.
+
+    ``None`` when the card could not show them: their JSON text, as the preview sends
+    it, unfiltered and then indented, passes :data:`_PREVIEW_DECLARES_MAX_CHARS`, or it
+    holds a number JSON cannot carry. Measured before the filter, which only removes
+    entries, so an oversized member costs one serialisation and no per-entry work."""
+    picked = {key: data[key] for key in _PREVIEW_DECLARED_KEYS if data.get(key)}
+    if not picked:
+        return {}
+    try:
+        text = json.dumps(picked, allow_nan=False)
+        if len(text) > _PREVIEW_DECLARES_MAX_CHARS:
+            return None
+        shown = json.loads(text)
+        sanitize_agent_config_governance(shown, audit=False)
+        declared = {key: shown[key] for key in _PREVIEW_DECLARED_KEYS if shown.get(key)}
+        if len(json.dumps(declared, indent=2, allow_nan=False)) > _PREVIEW_DECLARES_MAX_CHARS:
+            return None
+    except ValueError:  # a number JSON cannot carry, such as 1e400
+        return None
+    return declared
+
+
 def preview_agent_templates(zip_path: Path) -> tuple[list[dict[str, object]], int]:
     """The templates *zip_path* carries, each with ``exists``: whether one by that
     name is already installed here, so an import would skip it. Also returns how
     many further templates the archive holds past :data:`MAX_BUNDLED_AGENT_TEMPLATES`,
-    which an import does not install."""
+    which an import does not install.
+
+    A template an import may install also carries ``declares``
+    (:func:`_declared`) when it sets any of those keys, so the person ticking it
+    sees what its agent will run, or ``declares_omitted`` instead when that text
+    would pass :data:`_PREVIEW_DECLARES_MAX_CHARS` or holds a number JSON cannot
+    carry."""
+    # Deferred: at top level the portability facade would mirror it and have to list it.
+    from kiro_crew.build_reuse import one_build
+
     with zipfile.ZipFile(str(zip_path), "r") as zf:
         members, more, _beyond = _archive_agent_templates(zf)
         if not members:
             return [], more
         installed = _installed_template_names()
         rows: list[dict[str, object]] = []
-        for stem, info in sorted(members.items()):
-            _data, reason = _vet_bundled_template(zf, stem, info, installed)
-            if reason != "invalid":
-                rows.append({"name": stem, "exists": reason == "exists"})
+        # One block, so a ref repeated across templates is decided once.
+        with one_build():
+            for stem, info in sorted(members.items()):
+                data, reason = _vet_bundled_template(zf, stem, info, installed)
+                if reason == "invalid":
+                    continue
+                row: dict[str, object] = {"name": stem, "exists": reason == "exists"}
+                declared = _declared(data) if data is not None else {}
+                if declared is None:
+                    row["declares_omitted"] = True
+                elif declared:
+                    row["declares"] = declared
+                rows.append(row)
         return rows, more
 
 

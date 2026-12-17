@@ -1,4 +1,6 @@
 name: Fork Internal Content Scan
+# The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
+run-name: "Fork Internal Content Scan [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
 # STAGE 2 (privileged) of the internal-content gate, for FORK pull requests.
 # Triggered by "Fast Gate" completing, runs from the DEFAULT branch with OIDC, and

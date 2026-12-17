@@ -88,7 +88,9 @@ def test_a_secret_planted_in_the_folder_of_an_enabled_app_mints_nothing(tmp_path
     assert validate_app_secret(APP, real) is True
 
 
-def test_a_renamed_and_recreated_folder_mints_nothing(tmp_path, app_home):
+def test_a_renamed_and_recreated_folder_mints_nothing_even_for_the_real_secret(tmp_path, app_home):
+    """The folder holds no install record now, so the App is not installed: neither a
+    secret planted there nor the gateway's own record of the secret mints a token."""
     _install_and_enable(tmp_path)
     real = read_app_secret(APP)
     root = app_home / "apps" / APP
@@ -96,7 +98,7 @@ def test_a_renamed_and_recreated_folder_mints_nothing(tmp_path, app_home):
     root.mkdir()
     (root / ".app_secret").write_text("planted", encoding="utf-8")
     assert validate_app_secret(APP, "planted") is False
-    assert validate_app_secret(APP, real) is True
+    assert validate_app_secret(APP, real) is False
 
 
 def test_an_upgraded_install_gets_a_new_secret_only_where_it_is_handed_over(tmp_path, app_home):

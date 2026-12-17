@@ -87,6 +87,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             # the restore builds exist (``shared_crew.host_hooks``).
             mark_sessions_restored(state)
 
+        # An unstarted chat's greeting is not persisted (``agent_welcome``): read it
+        # again in the background: a read stalled on a project's mount must not hold the boot.
+        from kiro_crew.dashboard.agent_welcome import refresh_restored_welcome_previews
+
+        _greet = asyncio.create_task(refresh_restored_welcome_previews(state), name="welcome-reads")
+        state._background_tasks.add(_greet)
+        _greet.add_done_callback(state._background_tasks.discard)
+
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)

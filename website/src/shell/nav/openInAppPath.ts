@@ -9,7 +9,7 @@ import { noLaterPick, openClosedSession } from '../../lib/openClosedSession'
 import { i18nT } from '../../i18n/t'
 import { sessionKeyFrom } from '../../utils/sessionKeys'
 import { isMissingSlotError } from '../../utils/thunkError'
-import { applyNavIntentInMain, chatDeepLinkSlot, isAppDetailPath, isMembersPath } from '../../utils/navIntent'
+import { applyNavIntentInMain, chatDeepLinkSlot } from '../../utils/navIntent'
 import { useIsCurrentUrl, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 
 /**
@@ -93,13 +93,12 @@ export function useOpenInAppPath(): (path: string) => void {
       navigate(REMOTE_CREW_SETTINGS_PATH)
       return
     }
-    // An app detail or Bots page link names an app or Bot in the local Crew. Over a
-    // Remote Crew pane a bare navigate would route the hidden local pane, so
-    // bring the local Crew forward first, as a session link does: the leave
-    // prompt then sits over the draft it is asking about.
-    if ((isAppDetailPath(path) || isMembersPath(path)) && localCovered(appStore.getState())) {
-      dispatch(setActiveId(null))
-    }
+    // Every other path is a page of the local Crew (the app menu's Settings… and
+    // About, an app detail or Bots page link). Over a Remote Crew pane a bare
+    // navigate would route the hidden local pane, so bring the local Crew forward
+    // first, as a session link does: the leave prompt then sits over the draft
+    // it is asking about.
+    if (localCovered(appStore.getState())) dispatch(setActiveId(null))
     if (!mayLeave()) return
     navigate(path)
   }, [navigate, dispatch, mayLeaveForNavigation, isCurrentUrl, appStore, openCrewLink])

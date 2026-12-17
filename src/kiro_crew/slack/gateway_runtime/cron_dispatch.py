@@ -286,6 +286,7 @@ async def _await_cron_fire_time_gate(
         # Already True from above; kept so this handler still reads correctly on
         # its own and a later reordering cannot silently drop the retention.
         job.run_never_started = True
+        logger.warning("Cron '%s' (%s): not started: %s", job.name, job.id, job.last_error)
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",
@@ -589,10 +590,10 @@ async def _cron_stream_with_posttoken_resume(
 ) -> tuple[str, float | None]:
     """Run a cron agent turn, resuming once per model after a post-token transient error.
 
-    stream_and_collect's in-stream retry stops once tokens have streamed, and
-    _cron_callback's whole-callback retry stops once the prompt is dispatched,
-    so a transient error after the first token would fail the cycle while the
-    live session still holds the turn's context.
+    stream_and_collect's in-stream retry stops once text has streamed or a tool
+    call has fired, and _cron_callback's whole-callback retry stops once the
+    prompt is dispatched, so a transient error after that point would fail the
+    cycle while the live session still holds the turn's context.
 
     Like chat_runner's ``_posttoken_retry_used`` branch, the streamed partial is
     kept and the SAME session is re-prompted with a continuation instruction
@@ -610,7 +611,8 @@ async def _cron_stream_with_posttoken_resume(
     text), and a candidate the turn already left, whether in that pre-token
     walk or on an earlier turn of this session (the provider's sticky marker
     names it), is never revisited. Only ``acp_error_is_transient`` errors
-    qualify, and only after tokens streamed.
+    qualify, and only after text streamed or a tool call fired (the dashboard's
+    ``_turn_emitted`` counts a tool call as output too).
 
     Returns ``(text, carried_credits)``. ``carried_credits`` is ``None``
     without a resume; otherwise it is the sum of every interrupted prompt's
@@ -625,7 +627,7 @@ async def _cron_stream_with_posttoken_resume(
       human. Accepted because the window is rare.
     - The resume adds one prompt plus one backoff sleep per model the turn runs
       on (the primary, then each fallback candidate the chain reaches) inside
-      the same per-wake ``asyncio.wait_for`` deadline; ``CancelledError`` is
+      the same per-wake deadline (``_wait_awake``); ``CancelledError`` is
       not caught.
 
     ``parts`` spans stream_and_collect's internal attempts. That retry fires
@@ -757,7 +759,9 @@ async def _cron_stream_with_posttoken_resume(
                 await asyncio.sleep(_delay)
                 msg = _CRON_POSTTOKEN_CONTINUE_MSG
                 continue
-            if not partial or not acp_error_is_transient(exc):
+            # A fired tool call counts as output, as streamed text does.
+            emitted = bool(partial) or acp_error_after_tool_activity(exc)
+            if not emitted or not acp_error_is_transient(exc):
                 raise
             _resume_used = True
             # Whether to resume reads what streamed; what is kept is what it delivers.

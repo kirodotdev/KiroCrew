@@ -1,6 +1,6 @@
 """The ``kiro_crew.pod.runtime`` namespace is the pod suite's one patch seam.
 
-Every pod test, the pod CLI and Dev Fleet reach the pod runtime as ``rt.<name>``,
+Every pod test and the pod CLI reach the pod runtime as ``rt.<name>``,
 and roughly seven hundred test sites patch collaborators there. Whichever module
 defines a name, a patch of ``rt.<name>`` has to reach the code that reads it.
 
@@ -655,7 +655,7 @@ def test_a_platform_flag_patched_on_the_runtime_reaches_every_owner(
 # reaches it.
 _POD_DIR = Path(rt.__file__).parent
 
-#: The runtime namespace's surface: the pod CLI, Dev Fleet and the pod suite read
+#: The runtime namespace's surface: the pod CLI and the pod suite read
 #: these names on ``kiro_crew.pod.runtime``, whichever module defines them, so every
 #: one must resolve there. Dropping a name is an API change, made here on purpose.
 _RUNTIME_SURFACE = frozenset(
@@ -673,6 +673,7 @@ _RUNTIME_SURFACE = frozenset(
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "HEALTH_FOREIGN",
+        "HOME_IN_USE_MARKER",
         "IS_LINUX",
         "IS_MACOS",
         "IS_WINDOWS",
@@ -1323,24 +1324,14 @@ def test_the_module_getattr_is_hidden_from_type_checkers() -> None:
     assert callable(vars(rt).get("__getattr__"))  # still the resolver at run time
 
 
-_DEV_FLEET_DIR = _POD_DIR.parent / "apps" / "builtins" / "dev_fleet"
-
-
 def _names_read_through_rt(tree: ast.Module) -> set[str]:
-    """``rt.<name>``, plus Dev Fleet's ``runtime.rt.<name>``, read anywhere in *tree*."""
+    """``rt.<name>``, read anywhere in *tree*."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
         base = node.value
         if isinstance(base, ast.Name) and base.id == "rt":
-            names.add(node.attr)
-        elif (
-            isinstance(base, ast.Attribute)
-            and base.attr == "rt"
-            and isinstance(base.value, ast.Name)
-            and base.value.id == "runtime"
-        ):
             names.add(node.attr)
     return names
 
@@ -1358,13 +1349,14 @@ def test_every_reexport_src_reads_on_the_runtime_is_named_for_type_checkers() ->
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     }
-    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py", *sorted(_DEV_FLEET_DIR.glob("*.py"))]
+    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py"]
     read: dict[str, set[str]] = {}
     for path in readers:
         for name in _names_read_through_rt(ast.parse(path.read_text(encoding="utf-8"))):
             read.setdefault(name, set()).add(path.name)
     reading_files = set().union(*read.values())
-    assert "cli.py" in reading_files and "worktree_ops_pods.py" in reading_files, reading_files
+    # The CLI proves the scan reached a reader.
+    assert "cli.py" in reading_files, reading_files
     missing = sorted(name for name in read if name in rt._EXPORTS and name not in declared)
     assert missing == [], {name: sorted(read[name]) for name in missing}
 

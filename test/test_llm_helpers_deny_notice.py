@@ -161,18 +161,18 @@ async def test_always_deny_pattern_steers_before_rejecting():
     provider = _Provider()
     ok = await _resolve_permission(
         provider,
-        _event(title="rm -rf /"),
+        _event(title="rm -rf /opt/build"),
         ToolApprovalPolicy.AUTO_APPROVE,
         manager_with_builtins_on(),
     )
     assert ok is False
-    notice = _assert_steered_then_rejected(provider, "rm -rf /", "safety policy")
+    notice = _assert_steered_then_rejected(provider, "rm -rf /opt/build", "safety policy")
     # The policy wording carries the route-around guidance; the always-deny
     # pattern needs no distinct cause text.
     assert _POLICY_GUIDANCE in notice
     # The scan's reason is forwarded VERBATIM, lead included: its fixed prefix is
     # what classify_deny reads structurally, so the notice may repeat "Blocked".
-    assert "rm -rf /: Blocked" in notice or "Blocked: rm -rf /:" in notice
+    assert "rm -rf /opt/build: Blocked" in notice or "Blocked: rm -rf /opt/build:" in notice
 
 
 @pytest.mark.asyncio
@@ -186,10 +186,10 @@ async def test_no_hook_manager_still_applies_a_rule_the_owner_turned_on(monkeypa
     monkeypatch.setattr(permission_floor, "refusal_for", lambda *_a, **_k: None)
     provider = _Provider()
     ok = await _resolve_permission(
-        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+        provider, _event(title="rm -rf /opt/build"), ToolApprovalPolicy.AUTO_APPROVE, None
     )
     assert ok is False
-    _assert_steered_then_rejected(provider, "rm -rf /", "safety policy")
+    _assert_steered_then_rejected(provider, "rm -rf /opt/build", "safety policy")
 
 
 @pytest.mark.asyncio
@@ -197,7 +197,7 @@ async def test_no_hook_manager_leaves_a_rule_the_owner_never_turned_on(monkeypat
     monkeypatch.setattr("kiro_crew.hooks.load_denied_commands_state", lambda: {})
     provider = _Provider()
     ok = await _resolve_permission(
-        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+        provider, _event(title="rm -rf /opt/build"), ToolApprovalPolicy.AUTO_APPROVE, None
     )
     assert ok is True
 

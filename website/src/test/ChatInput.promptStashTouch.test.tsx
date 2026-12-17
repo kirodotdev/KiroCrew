@@ -2,11 +2,10 @@
  * The prompt stash on touch and under 768px.
  *
  * The stash rows live in the composer's "+" menu, touch included, so the row
- * never gains a control (`max-two-buttons-per-row`). Only where "+" cannot
- * hold them do they move to the overflow behind `composer-more-trigger`: the
- * collapsible touch host, where "+" is a bare file picker (`directFilePicker`),
- * and a host with no `onUploadFiles`. A touch keyboard has no Cmd/Ctrl, so the
- * touch copy names whichever of the two menus holds the rows.
+ * never gains a control (`max-two-buttons-per-row`). Only on a host with no
+ * "+" (no `onUploadFiles`) do they move to the overflow behind
+ * `composer-more-trigger`. A touch keyboard has no Cmd/Ctrl, so the touch copy
+ * names whichever of the two menus holds the rows.
  */
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
@@ -82,38 +81,38 @@ describe('ChatInput prompt stash on touch', () => {
     expect(count.parentElement).toHaveAttribute('data-testid', 'prompt-stash-status-line')
   })
 
-  it('explains a disabled stash row at the cap in the touch overflow', async () => {
+  it('explains a disabled stash row at the cap in the + menu of the collapsible host', async () => {
     for (let i = 0; i < PROMPT_STASH_MAX; i++) {
       expect(addStashEntry('chat-1', makeStashEntry(`draft ${i}`, []))).toBe(true)
     }
     renderWithProviders(<Host initial="one too many" collapsible />)
-    await openOverflow()
+    await openPlus()
     const stash = screen.getByTestId('prompt-stash-menu-stash')
-    expect(stash).toHaveAttribute('data-disabled')
+    expect(stash).toBeDisabled()
     expect(stash).toHaveTextContent(`Stash full (${PROMPT_STASH_MAX}). Discard a stashed draft to make room.`)
   })
 
-  it('restores the latest entry from the overflow menu', async () => {
+  it('restores the latest entry from the + menu of the collapsible host', async () => {
     expect(addStashEntry('chat-1', makeStashEntry('older', []))).toBe(true)
     expect(addStashEntry('chat-1', makeStashEntry('newer', []))).toBe(true)
     renderWithProviders(<Host collapsible />)
-    await openOverflow()
-    expect(screen.getByTestId('prompt-stash-menu-stash')).toHaveAttribute('data-disabled')
+    await openPlus()
+    expect(screen.getByTestId('prompt-stash-menu-stash')).toBeDisabled()
     const restore = screen.getByTestId('prompt-stash-menu-restore')
-    expect(restore).not.toHaveAttribute('data-disabled')
+    expect(restore).not.toBeDisabled()
     expect(restore).toHaveTextContent(/^Restore stashed draft$/)
     expect(restore).not.toHaveAttribute('title')
-    pick(restore)
+    fireEvent.click(restore)
     expect(screen.getByRole('textbox')).toHaveValue('newer')
     expect(loadPromptStash('chat-1').map(e => e.text)).toEqual(['older', 'newer'])
   })
 
   it('sits beside the Sketch and collapse rows in the collapsible composer', async () => {
     renderWithProviders(<Host initial="draft" collapsible />)
-    await openOverflow()
-    expect(screen.getByRole('menuitem', { name: /^Sketch\b/ })).toBeInTheDocument()
+    await openPlus()
+    expect(screen.getByRole('button', { name: /^Sketch\b/ })).toBeInTheDocument()
     expect(screen.getByTestId('composer-collapse-row')).toBeInTheDocument()
-    expect(screen.getByTestId('prompt-stash-menu-stash')).not.toHaveAttribute('data-disabled')
+    expect(screen.getByTestId('prompt-stash-menu-stash')).not.toBeDisabled()
   })
 
   it('has a host without onUploadFiles (the side chat), holding only the stash rows', async () => {
@@ -144,16 +143,16 @@ describe('ChatInput prompt stash on touch', () => {
     expect(screen.queryByTestId('prompt-stash-menu')).toBeNull()
   })
 
-  it('keeps the stash rows in one menu: the overflow on the collapsible touch host', async () => {
+  it('keeps the stash rows in one menu: "+" on the collapsible touch host', async () => {
     renderWithProviders(<Host initial="draft" collapsible />)
-    // "+" is a bare file picker here, so there is no "+" menu to hold them.
-    expect(screen.queryByTitle('Add files & options')).toBeNull()
-    await openOverflow()
+    // One "+" menu, and no ⋯ overflow beside it.
+    expect(screen.queryByTestId('composer-more-trigger')).toBeNull()
+    await openPlus()
     expect(screen.getAllByTestId('prompt-stash-menu')).toHaveLength(1)
   })
 
   it('points the stashed confirmation at the menu, not at a chord a touch keyboard lacks', async () => {
-    renderWithProviders(<Host initial="park me" collapsible />)
+    renderWithProviders(<Host initial="park me" withUpload={false} />)
     await openOverflow()
     pick(screen.getByTestId('prompt-stash-menu-stash'))
     expect(screen.getByTestId('prompt-stash-notice')).toHaveTextContent('Stashed. Restore it from the ⋯ menu.')
@@ -176,12 +175,12 @@ describe('ChatInput prompt stash on touch', () => {
     renderWithProviders(<Host collapsible />)
     const input = screen.getByRole('textbox')
     fireEvent.keyDown(input, { key: 's', ctrlKey: true })
-    expect(screen.getByTestId('prompt-stash-status')).toHaveTextContent('Nothing is stashed. Type something, then stash it from the ⋯ menu.')
+    expect(screen.getByTestId('prompt-stash-status')).toHaveTextContent('Nothing is stashed. Type something, then stash it from the + menu.')
     fireEvent.change(input, { target: { value: 'one' } })
     fireEvent.keyDown(input, { key: 's', ctrlKey: true })
     fireEvent.change(input, { target: { value: 'two' } })
     fireEvent.keyDown(input, { key: 's', ctrlKey: true })
-    expect(screen.getByTestId('prompt-stash-status')).toHaveTextContent('2 drafts are stashed; restore the latest from the ⋯ menu.')
+    expect(screen.getByTestId('prompt-stash-status')).toHaveTextContent('2 drafts are stashed; restore the latest from the + menu.')
   })
 
   it('keeps the chord copy on a pointer device', () => {
@@ -212,8 +211,8 @@ describe('ChatInput prompt stash on touch', () => {
     addStashEntry('chat-1', makeStashEntry('kept', []))
     renderWithProviders(<Host collapsible />)
     const count = await screen.findByTestId('prompt-stash-count')
-    expect(count).toHaveAttribute('title', 'Stashed drafts for this chat. Restore the latest from the ⋯ menu.')
-    expect(count).toHaveAccessibleDescription('Stashed drafts for this chat. Restore the latest from the ⋯ menu.')
+    expect(count).toHaveAttribute('title', 'Stashed drafts for this chat. Restore the latest from the + menu.')
+    expect(count).toHaveAccessibleDescription('Stashed drafts for this chat. Restore the latest from the + menu.')
     expect(count.getAttribute('title')).not.toMatch(/Ctrl\+S|⌘S/)
     expect(count.textContent).not.toMatch(/Ctrl\+S|⌘S/)
   })
@@ -230,7 +229,7 @@ describe('ChatInput prompt stash on touch', () => {
     for (let i = 0; i < PROMPT_STASH_MAX; i++) addStashEntry('chat-1', makeStashEntry(`draft ${i}`, []))
     renderWithProviders(<Host collapsible />)
     const count = await screen.findByTestId('prompt-stash-count')
-    expect(count).toHaveAttribute('title', 'The stash is full. Discard or restore a draft before stashing another; both are in the ⋯ menu.')
+    expect(count).toHaveAttribute('title', 'The stash is full. Discard or restore a draft before stashing another; both are in the + menu.')
     expect(count.getAttribute('title')).not.toMatch(/Ctrl\+S|⌘S/)
     expect(count.textContent).not.toMatch(/Ctrl\+S|⌘S/)
   })

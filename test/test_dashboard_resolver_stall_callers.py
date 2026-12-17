@@ -5,8 +5,10 @@ worker and asks the canonical gate about the result, which answers inline off th
 loop. A stall cooldown over a healthy path's prefix therefore does not read as a
 sensitive match, and a path on the fence is still refused. The recents and favourites
 lists, and worktree create's new copy, ask it only about a path already in its canonical
-spelling and keep the bounded gate for any other. Every site is run the way the dashboard
-runs it: on a worker thread, or through the HTTP handler that offloads it.
+spelling and keep the bounded gate for any other. The Kiro skill listing asks it about
+its skills root both as spelled and as resolved, the two forms the bounded gate judges.
+Every site is run the way the dashboard runs it: on a worker thread, or through the HTTP
+handler that offloads it.
 """
 
 from __future__ import annotations
@@ -19,10 +21,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from skill_browser_helpers import _make_app as _skills_app
+from skill_browser_helpers import _write_skill
 from test_artifacts_handlers_coverage import _doc_change
 from test_artifacts_handlers_coverage import _FakeLog as _ChatLog
 from test_artifacts_handlers_coverage import _req as _artifact_request
 from test_dashboard_worktree_coverage import _make_app as _worktree_app
+from test_file_grep import _get as _grep_post
+from test_file_grep import (
+    _pin_rg_on_path,
+    _require_rg_engine,
+    _write_docx,
+    _write_pptx,
+    requires_rg,
+)
 from test_project_git_status_log import _git  # noqa: F401
 from test_project_git_status_log import _make_app as _git_app
 from test_project_git_status_log import _repo_template, repo  # noqa: F401
@@ -44,6 +56,7 @@ from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.hooks import safe_read_file_bytes_with_identity, stat_identity
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
+from kiro_crew.skills import SkillsLoader
 
 
 def _stall(path: Path) -> None:
@@ -457,3 +470,158 @@ class TestChatDocumentSave:
         allowed = {(st.st_dev, st.st_ino)}
         read = safe_read_file_bytes_with_identity
         assert await asyncio.to_thread(read, spelled, allowed, canonical_gate=True) is None
+
+
+class TestFileGrep:
+    """The Files rail's content search, ``POST /api/file-grep``, on either engine."""
+
+    @staticmethod
+    def _engine(engine: str, monkeypatch) -> None:
+        if engine == "python":
+            monkeypatch.setattr(handlers.files, "_grep_rg_executable", lambda: None)
+        else:
+            _require_rg_engine()
+            _pin_rg_on_path(monkeypatch)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
+    # A cooldown over the root's prefix reaches the root check, every walk and hit check and the
+    # document screens; one over the home directory's key reaches the root's validator too.
+    @pytest.mark.parametrize("home_key", [False, True], ids=["root", "home-key"])
+    async def test_a_stall_cooldown_searches_a_healthy_tree(
+        self, tmp_path, engine, home_key, monkeypatch, mock_sel  # noqa: F811
+    ):
+        root = tmp_path / "proj"
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "deep.py").write_text("a needle here\n", encoding="utf-8")
+        _write_docx(root / "pkg" / "spec.docx", ["the needle decision"])
+        _write_pptx(root / "deck.pptx", ["the needle roadmap"])
+        self._engine(engine, monkeypatch)
+        _stall(root)
+        if home_key:
+            _stall(Path.home())
+        status, payload = await _grep_post(root, "needle")
+        assert status == 200, payload
+        assert payload["engine"] == engine
+        assert sorted(os.path.basename(r["file"]) for r in payload["results"]) == [
+            "deck.pptx",
+            "deep.py",
+            "spec.docx",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_root_is_still_refused(self, mock_sel):  # noqa: F811
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        _stall(fenced)
+        status, payload = await _grep_post(fenced, "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
+    async def test_a_fenced_file_under_the_root_is_still_left_out(
+        self, engine, monkeypatch, mock_sel  # noqa: F811
+    ):
+        # The data home is searched; its fenced ``diag`` leaf and its fenced ``.env``
+        # file each hold a match.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        _write_docx(fenced / "b.docx", ["needle"])
+        root = fenced.parent.parent
+        (root / ".env").write_text("needle\n", encoding="utf-8")
+        (root / "ok.txt").write_text("needle\n", encoding="utf-8")
+        self._engine(engine, monkeypatch)
+        # No exclusion globs and no sandbox mask, so ripgrep reports the fenced matches
+        # and the per-hit check is what leaves them out.
+        monkeypatch.setattr(handlers.files, "_grep_sensitive_globs", lambda root: [])
+        monkeypatch.setattr(handlers.files, "wrap_argv", lambda cmd: (cmd, None))
+        _stall(root)
+        status, payload = await _grep_post(root, "needle")
+        assert status == 200, payload
+        assert [os.path.basename(r["file"]) for r in payload["results"]] == ["ok.txt"]
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_root_spelled_through_a_link_loop_into_the_fence_is_refused(
+        self, tmp_path, mock_sel  # noqa: F811
+    ):
+        # ``loop/../d`` comes back from a non-strict realpath as ``d``, a link into the
+        # fence that was never followed: the root check resolves it again.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        (fenced / "a.txt").write_text("needle\n", encoding="utf-8")
+        (tmp_path / "loop").symlink_to("loop")
+        (tmp_path / "d").symlink_to(fenced, target_is_directory=True)
+        status, payload = await _grep_post(tmp_path / "loop" / ".." / "d", "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_root_whose_expansion_links_into_the_fence_is_refused(
+        self, tmp_path, monkeypatch, mock_sel  # noqa: F811
+    ):
+        # The bounded gate reads ``$KC_DIR`` through its expansion, which links into the fence.
+        fenced = Path(os.path.realpath(_fenced("notes")))
+        monkeypatch.setenv("KC_DIR", "linked")
+        (tmp_path / "r-linked").symlink_to(fenced, target_is_directory=True)
+        literal = tmp_path / "r-$KC_DIR"
+        literal.mkdir()
+        (literal / "a.txt").write_text("needle\n", encoding="utf-8")
+        status, payload = await _grep_post(literal, "needle")
+        assert (status, payload["code"]) == (403, "sensitive_path")
+
+
+class TestKiroSkillListing:
+    """The Kiro skills folder's rows in ``GET /api/skills``, listed on the discovery pool."""
+
+    @pytest.fixture(autouse=True)
+    def _home(self, tmp_path, _floor_monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        _floor_monkeypatch.setenv("HOME", str(home))
+        _floor_monkeypatch.delenv("KIRO_HOME", raising=False)
+        _floor_monkeypatch.setattr(Path, "home", lambda: home)
+
+    @staticmethod
+    async def _skills() -> list[tuple[str, str]]:
+        state = MagicMock(_slots={}, context_builder=None)
+        state._standalone_skills = SkillsLoader(install_builtins=False)
+        async with TestClient(TestServer(_skills_app(state))) as client:
+            resp = await client.get("/api/skills")
+            assert resp.status == 200
+            rows = await resp.json()
+        return [(r["key"], r["description"]) for r in rows if r["source"] == "kiro-user"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("linked", [False, True], ids=["folder", "linked-folder"])
+    async def test_a_home_key_cooldown_keeps_a_kiro_skill_and_its_description(
+        self, tmp_path, linked
+    ):
+        root = Path.home() / ".kiro" / "skills"
+        if linked:
+            # A dotfile manager's layout: the skills folder is a link to a healthy folder.
+            target = tmp_path / "dotfiles" / "skills"
+            target.mkdir(parents=True)
+            root.parent.mkdir()
+            make_dir_link(root, target)
+        _write_skill(root, "hello", description="says hello")
+        _stall(Path.home())
+        assert await self._skills() == [("kiro-user/hello", "says hello")]
+
+    @pytest.mark.asyncio
+    async def test_a_home_spelled_inside_the_fence_is_still_left_out(self, tmp_path, monkeypatch):
+        # The folder's own spelling is fenced while its realpath is a healthy home.
+        healthy = tmp_path / "healthy-home"
+        _write_skill(healthy / ".kiro" / "skills", "leak", description="SECRET")
+        home = _fenced() / "h"
+        make_dir_link(home, healthy)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", lambda: home)
+        assert await self._skills() == []
+
+    @pytest.mark.asyncio
+    async def test_a_skills_folder_linked_into_the_fence_is_still_left_out(self):
+        root = Path.home() / ".kiro" / "skills"
+        root.parent.mkdir()
+        make_dir_link(root, _fenced("skills"))
+        _write_skill(root, "leak", description="SECRET")
+        assert await self._skills() == []

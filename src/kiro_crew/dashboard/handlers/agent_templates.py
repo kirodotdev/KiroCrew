@@ -8,8 +8,8 @@ the other half -- managing the shared templates themselves:
 * ``GET /api/agents/templates`` -- every installed global template with the two
   things a management page needs beside the spec's own fields: whether it can be
   edited here (``read_only`` names why not), and what still points at it
-  (``used_by``: crews, the default agent, schedules, chat folders, webhooks,
-  private copies). Beside it, ``unlisted`` names each spec file the roster
+  (``used_by``: crews, the default agent, the conductor-mode agent, schedules,
+  chat folders, webhooks, private copies). Beside it, ``unlisted`` names each spec file the roster
   cannot show although it still takes its name (``agent_templates_unlisted``).
 * ``POST /api/agents/templates`` -- create a template, blank or as a copy of an
   installed one. Nothing is enrolled as a crewmate.
@@ -22,7 +22,8 @@ What is NOT editable here, and why each is a rule rather than a gap:
 * a **package** template (``<Package>-<name>.json``): the package rewrites the
   file on its next install, so an edit would be silently reverted -- duplicate
   it to own a copy;
-* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``): the
+* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``, or a
+  spec Kiro Crew generates for its own use, ``is_internal_agent_spec``): the
   runtime refreshes these; the same reversal applies;
 * a **markdown** spec: one hand-authored document that a JSON round-trip would
   lose fields from (the detail PATCH already refuses it);
@@ -32,10 +33,11 @@ What is NOT editable here, and why each is a rule rather than a gap:
 What the reference guard counts, and the one holder it deliberately does not:
 
 * it counts every CONFIGURATION that names a template -- a crew binding, the
-  default agent, a schedule's ``agent_id``, a chat folder's ``default_agent``, a
-  webhook token's ``agent``, a private copy's ``forked_from`` -- because each
-  silently redirects FUTURE work (a new session, the next cron fire, the next
-  webhook call) onto whatever the missing name falls back to;
+  default agent, the conductor-mode agent (``agent.crew_mode_agent``), a
+  schedule's ``agent_id``, a chat folder's ``default_agent``, a webhook token's
+  ``agent``, a private copy's ``forked_from`` -- because each silently
+  redirects FUTURE work (a new session, the next cron fire, the next webhook
+  call) onto whatever the missing name falls back to;
 * it does NOT count an open chat slot that picked the template (``agent_kind:
   "template"``). A slot is a conversation the user has on screen, not a
   configuration that outlives it: its header names the template, and a delete
@@ -51,6 +53,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -67,6 +70,7 @@ from kiro_crew.agent_discovery import (
     _global_agent_info,
     _read_agent_spec,
     clear_list_agents_cache,
+    is_internal_agent_spec,
     iter_agent_spec_files,
     list_agents,
 )
@@ -100,7 +104,7 @@ from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     unlisted_spec_files,
     unreadable_spec_at,
 )
-from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.dashboard.side_readonly_spec import _home_relative, is_readonly_spec_description
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
@@ -161,6 +165,8 @@ def template_read_only_reason(info: AgentInfo) -> str | None:
         return _READ_ONLY_PACKAGE
     if info.kirocrew_owned or info.filename in OWNED_KIRO_AGENT_FILES:
         return _READ_ONLY_RUNTIME
+    if is_internal_agent_spec(info):  # a side turn's ``<agent>--readonly``, regenerated
+        return _READ_ONLY_RUNTIME
     if is_markdown_spec(info.filename):
         return _READ_ONLY_MARKDOWN
     if info.private_to:
@@ -210,7 +216,7 @@ def template_references(
     """Everything that still resolves one of *aliases* (a template's name and stem).
 
     Each row is ``{"kind", "id", "label"}``, ``kind`` one of ``crew``, ``default``,
-    ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
+    ``conductor``, ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
     the delete guard's evidence and the roster's ``used_by``. A chat folder
     counts because its ``default_agent`` is what every new session filed there
     starts on; a template deleted underneath it would fall through to the
@@ -227,6 +233,12 @@ def template_references(
     # matching the alias here would call a same-named template "the default".
     if cfg.agent.default_agent in aliases:
         refs.append({"kind": "default", "id": "default", "label": "default agent"})
+    # ``agent.crew_mode_agent`` is the template every chat switches to when
+    # conductor mode is turned on. The crew-mode migration checks that name
+    # only when the setting changes, so nothing would notice the template
+    # going away underneath it.
+    if cfg.agent.crew_mode_agent.strip() in aliases:
+        refs.append({"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"})
     seen_jobs: set[str] = set()
     for job_id, job_name, agent_id in crons:
         # One row per job, however many of its sequence entries name the template.
@@ -322,8 +334,11 @@ def _tombstone(spec_path: Path) -> str:
     The one irreversible action on this tab becomes a rename: discovery reads
     only ``.json`` / ``.md`` suffixes, so the tombstone is invisible to every
     roster, and its shape is one the agents-directory janitor already recognises
-    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). One
-    deep: repeated create/delete cycles leave one recoverable copy, not a pile.
+    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). The
+    spec's mtime is stamped first, so that backup window counts from the delete,
+    not from the template's last edit; a spec whose stamp is refused (such as another
+    user's file we cannot write) is renamed untouched and keeps its last-edit age. One deep:
+    repeated create/delete cycles leave one recoverable copy, not a pile.
     Order matters: the rename to a fresh name comes first, and the earlier
     tombstones go only once it has succeeded, so a refused rename (a sharing lock
     on Windows) fails the request with both the live file and the previous
@@ -335,7 +350,23 @@ def _tombstone(spec_path: Path) -> str:
     while grave.exists():  # a second delete of the same name within one second
         grave = spec_path.with_name(f"{spec_path.name}.bak.{stamp}.{n}")
         n += 1
+    # A rename keeps the file's mtime and the janitor ages a backup by mtime, so
+    # without this a template last edited weeks ago would be an aged backup the
+    # moment it is deleted. Stamped before the rename, so a stamped grave never
+    # exists with the old age. Not through a link: the stamp would follow it to
+    # another spec, and the janitor never sweeps a link anyway. A refused stamp
+    # does not stop the delete; that grave keeps its last-edit age.
+    refused: OSError | None = None
+    if not spec_path.is_symlink():
+        try:
+            os.utime(spec_path)
+        except OSError as exc:
+            refused = exc
     spec_path.rename(grave)
+    if refused is not None:
+        logger.warning(
+            "recovery copy %r keeps the template's last-edit age: %s", grave.name, refused
+        )
     # Only a grave of THIS file goes: ``<name>.bak.<epoch>`` or its
     # same-second twin. A glob's ``*`` crosses dots, so ``foo.json.bak.*`` would
     # also match a live template someone named ``foo.json.bak.5`` (a legal name,
@@ -822,6 +853,11 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                         data["name"] = name
                         if description or not source:
                             data["description"] = description
+                        elif is_readonly_spec_description(source.get("description")):
+                            # A copy of a generated spec is the user's own
+                            # template: its owner marker would make the copy
+                            # read-only, hidden and refused like the source.
+                            data["description"] = ""
                         dest = agents_dir / f"{name}.json"
                         agent_state.prune(name)
                         agent_state.lift_and_strip_bookkeeping(data, name)
@@ -932,7 +968,8 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
 
     Refused with ``409 template_read_only`` for a package, runtime, markdown or
     private-copy spec, and with ``409 template_referenced`` (carrying the list)
-    while a crew, the default agent, a schedule, a chat folder, a webhook or a
+    while a crew, the default agent, the conductor-mode agent
+    (``agent.crew_mode_agent``), a schedule, a chat folder, a webhook or a
     private copy still names it: deleting underneath them would leave sessions
     that cannot start, or that silently start on the default agent. For a file
     whose declared name another file also declares and still holds once this

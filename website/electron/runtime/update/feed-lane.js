@@ -1463,7 +1463,9 @@ function createFeedLane({
   // timers only ever DISCOVER (safeCheck emits "found") — downloading
   // requires the explicit download() consent call.
   return {
-    check: () => safeCheck(),
+    // A feed has nothing installed beside the app to read, so a check limited to
+    // what is installed (the overnight update's later looks) does nothing.
+    check: (options) => (options && options.installedOnly ? Promise.resolve() : safeCheck()),
     download: () => startDownload(),
     install: () => armInstallOnQuit(),
     relaunch: () => relaunch(),

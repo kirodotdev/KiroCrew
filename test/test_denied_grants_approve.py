@@ -92,6 +92,33 @@ def test_every_real_run_is_refused_by_the_floor(form, verb):
     assert _head(form.format(v=verb)) == _FLOOR
 
 
+# Every word the parser accepts between the program's name and the verb. The top-level
+# parser declares ``--verbose``/``-v`` (a count) and ``--no-jail`` (a switch); ``grants``
+# declares ``--port N``. No other option is accepted there, and none is abbreviated.
+_BEFORE_GRANTS = ["", "-v ", "-vv ", "--verbose ", "--no-jail ", "-v --no-jail ", "--no-jail -vv "]
+_BEFORE_VERB = ["", "--port 8080 ", "--port=8080 "]
+_ACCEPTED = [
+    _NAME + " " + top + "grants " + mid + "{v} grt_1" + tail
+    for top in _BEFORE_GRANTS
+    for mid in _BEFORE_VERB
+    for tail in ("", " --yes", " -y")
+]
+
+
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize("form", _ACCEPTED)
+def test_every_form_the_parser_accepts_before_the_verb_is_refused(form, verb):
+    assert _head(form.format(v=verb)) == _FLOOR
+
+
+# ``pause`` and ``revoke`` only take access away and ``list`` reads, so the two rules do
+# not name them: the commands refuse an agent session themselves (``cli_grants_held``).
+@pytest.mark.parametrize("verb", ["pause", "revoke", "list"])
+@pytest.mark.parametrize("form", [*_ACCEPTED, *_FLOOR_FORMS])
+def test_the_verbs_the_rules_do_not_name_are_allowed_in_every_form(form, verb):
+    assert security.is_denied(form.format(v=verb)) is None
+
+
 # An inline program that imports the CLI and calls it is refused by the
 # credential-mint floor (``_is_credential_mint``), which refuses any inline program
 # importing the CLI module, whatever verb it builds; the refusal reports that

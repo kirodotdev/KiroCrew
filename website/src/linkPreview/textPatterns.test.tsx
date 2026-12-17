@@ -430,7 +430,7 @@ describe('textPatterns: rendering', () => {
   })
 })
 
-describe('textPatterns: hover', () => {
+describe('textPatterns: hover and tap', () => {
   const mint = vi.fn(async (appName: string) => ({ frame: `/app-frame/${appName}/lp/f/tok`, capability: 'cap', ttl: 3600 }))
   async function mountLayer(apps: unknown[]) {
     listApps.mockResolvedValue(apps)
@@ -511,5 +511,304 @@ describe('textPatterns: hover', () => {
     document.body.append(forged)
     expect(await hover(forged)).toEqual([])
     expect(mint).not.toHaveBeenCalled()
+  })
+
+  const touch = { pointerType: 'touch', isPrimary: true }
+  const types = (el: HTMLIFrameElement) => sentTo(el).map((m) => m.type)
+  const shows = () => framesIn().flatMap((f) => sentTo(f)).filter((m) => m.type === 'show')
+  /** A chat message with a ticket id and a link to the app's host. */
+  async function message() {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountLayer([app([TICKET])])
+    await waitFor(() => expect(hasTextPatterns()).toBe(true), { timeout: 5000 })
+    const { container } = render(<MarkdownRenderer textPreviews content="see TK-1234 in [the tracker](https://tickets.example.com/t/TK-1234)" />)
+    await settle()
+    const span = container.querySelector<HTMLElement>('[data-link-preview-text]')
+    const a = container.querySelector<HTMLAnchorElement>('a[href^="https://tickets.example.com"]')
+    if (!span || !a) throw new Error('no span or link')
+    const outside = document.createElement('div')
+    document.body.append(outside)
+    return { span, a, outside }
+  }
+  /** A finger's tap, as a touch screen sends it: over at the press, out at the lift. */
+  async function tap(el: Element) {
+    fireEvent.pointerOver(el, touch)
+    fireEvent.pointerDown(el, touch)
+    fireEvent.pointerUp(el, touch)
+    fireEvent.pointerOut(el, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  }
+  /** Tap `span`, let its frame load, and open the card the tap's own show asks for. */
+  async function tapOpen(span: HTMLElement) {
+    const before = shows().length
+    await tap(span)
+    const [frame] = framesIn()
+    if (!frame) throw new Error('no frame')
+    fromFrame(frame, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(shows()).toHaveLength(before + 1)
+    expect(shows().at(-1)).toMatchObject({ text: 'TK-1234' })
+    fromFrame(frame, 'open')
+    return frame
+  }
+
+  it('a touch tap on a span shows its card at once, with no modifier keys, and the lift does not end it', async () => {
+    const { span } = await message()
+    const frame = await tapOpen(span)
+    expect(sentTo(frame).find((m) => m.type === 'show')).toMatchObject({ modifiers: { alt: false, shift: false, ctrl: false, meta: false } })
+    expect(frame.style.visibility).toBe('visible')
+    expect(types(frame)).not.toContain('leave')
+  })
+
+  it('a quick tap on a link stays a click: no app code loads', async () => {
+    const { a } = await message()
+    fireEvent.pointerOver(a, touch)
+    fireEvent.pointerDown(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    fireEvent.pointerUp(a, touch)
+    fireEvent.pointerOut(a, touch)
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(framesIn()).toEqual([])
+    expect(mint).not.toHaveBeenCalled()
+  })
+
+  it('a finger held on a link past the hover delay shows its card, which stays after the lift; the lift does not follow the link', async () => {
+    const { a, outside } = await message()
+    fireEvent.pointerOver(a, touch)
+    fireEvent.pointerDown(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    const [frame] = framesIn()
+    if (!frame) throw new Error('no frame')
+    fromFrame(frame, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(shows()).toEqual([expect.objectContaining({ url: 'https://tickets.example.com/t/TK-1234', modifiers: { alt: false, shift: false, ctrl: false, meta: false } })])
+    fromFrame(frame, 'open')
+    fireEvent.pointerUp(a, touch)
+    fireEvent.pointerOut(a, touch)
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(frame.style.visibility).toBe('visible')
+    expect(types(frame)).not.toContain('leave')
+    // It closes as a tapped span's card does: a tap outside it.
+    await tap(outside)
+    expect(sentTo(frame).at(-1)).toMatchObject({ type: 'leave' })
+    // The next click on the link is a click again.
+    const next = new MouseEvent('click', { bubbles: true, cancelable: true })
+    fireEvent.pointerDown(a, touch)
+    fireEvent.pointerUp(a, touch)
+    a.dispatchEvent(next)
+    expect(next.defaultPrevented).toBe(false)
+  })
+
+  it('a held lift that brings no click leaves the next click alone, a keyboard one too', async () => {
+    const { a } = await message()
+    fireEvent.pointerDown(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    for (const f of framesIn()) fromFrame(f, 'ready')
+    fireEvent.pointerUp(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(false)
+  })
+
+  it("a phone's long-press menu after the card showed (pointercancel, no lift) keeps the card and leaves the next click alone", async () => {
+    const { a } = await message()
+    fireEvent.pointerDown(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    const [frame] = framesIn()
+    if (!frame) throw new Error('no frame')
+    fromFrame(frame, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    fromFrame(frame, 'open')
+    fireEvent.pointerCancel(a, touch)
+    fireEvent.pointerOut(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(frame.style.visibility).toBe('visible')
+    expect(types(frame)).not.toContain('leave')
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(false)
+  })
+
+  it('a held finger on a link that drags, gets a second finger, is cancelled by a pan or starts in a scroll shows no card', async () => {
+    const { a } = await message()
+    const held = async (during: () => void) => {
+      fireEvent.pointerDown(a, touch)
+      during()
+      await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+      fireEvent.pointerUp(a, touch)
+    }
+    await held(() => fireEvent.pointerMove(a, { ...touch, clientX: 40 }))
+    await held(() => fireEvent.pointerDown(a, { ...touch, isPrimary: false, pointerId: 2 }))
+    await held(() => fireEvent.pointerCancel(a, touch))
+    await held(() => fireEvent.scroll(window))
+    expect(framesIn()).toEqual([])
+    expect(mint).not.toHaveBeenCalled()
+  })
+
+  it("a second tap ends a card on screen the way leaving the span does, after another element's scroll too; a tap after its app closed or pinned it opens it again", async () => {
+    const { span, outside } = await message()
+    const frame = await tapOpen(span)
+    fireEvent.scroll(outside)
+    await tap(span)
+    expect(sentTo(frame).at(-1)).toMatchObject({ type: 'leave' })
+    expect(shows()).toHaveLength(1)
+    await tapOpen(span)
+    fromFrame(frame, 'close')
+    await tapOpen(span)
+    act(() => fromFrame(frame, 'pin', { pinned: true }))
+    await tap(span)
+    const fresh = framesIn().find((f) => f !== frame)
+    if (!fresh) throw new Error('no fresh frame')
+    fromFrame(fresh, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(sentTo(fresh).filter((m) => m.type === 'show')).toHaveLength(1)
+  })
+
+  it('a long press, a drag, a second finger or a press in a scroll on the span is no tap; one once the scroll settles is', async () => {
+    const { span, outside } = await message()
+    fireEvent.pointerDown(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    fireEvent.pointerUp(span, touch)
+    fireEvent.pointerDown(span, touch)
+    fireEvent.pointerUp(span, { ...touch, clientX: 40 })
+    fireEvent.pointerDown(span, touch)
+    fireEvent.pointerDown(span, { ...touch, isPrimary: false, pointerId: 2 })
+    fireEvent.pointerUp(span, { ...touch, isPrimary: false, pointerId: 2 })
+    fireEvent.pointerUp(span, touch)
+    // A finger that stops a fling (with a box elsewhere scrolling since), and one the page scrolls under.
+    for (const el of [document.body, outside]) fireEvent.scroll(el)
+    fireEvent.pointerDown(span, touch)
+    fireEvent.pointerUp(span, touch)
+    fireEvent.pointerDown(span, touch)
+    fireEvent.scroll(window)
+    fireEvent.pointerUp(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(framesIn()).toEqual([])
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    await tapOpen(span)
+  })
+
+  it('a finger tap takes over a mouse hover still in its delay, and a mouse button lifted meanwhile does not cancel it', async () => {
+    const { span } = await message()
+    fireEvent.pointerOver(span, { pointerType: 'mouse', shiftKey: true })
+    fireEvent.pointerDown(span, touch)
+    fireEvent.pointerUp(span, { pointerType: 'mouse' })
+    fireEvent.pointerUp(span, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    for (const f of framesIn()) fromFrame(f, 'ready')
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(shows()).toEqual([expect.objectContaining({ text: 'TK-1234', modifiers: { alt: false, shift: false, ctrl: false, meta: false } })])
+  })
+
+  it('a tap outside the card and its span ends the card and a pan there does not; a tap on a link ends it too and opens no card', async () => {
+    const { span, a, outside } = await message()
+    const frame = await tapOpen(span)
+    fireEvent.pointerDown(outside, touch)
+    fireEvent.pointerCancel(outside, touch)
+    expect(types(frame)).not.toContain('leave')
+    await tap(outside)
+    expect(sentTo(frame).at(-1)).toMatchObject({ type: 'leave' })
+    await tapOpen(span)
+    const before = sentTo(frame).length
+    await tap(a)
+    expect(sentTo(frame).slice(before).map((m) => m.type)).toEqual(['leave'])
+    expect(framesIn()).toEqual([frame])
+  })
+
+  for (const [how, close, reason] of [
+    ['Escape', () => fireEvent.keyDown(document, { key: 'Escape' }), 'escape'],
+    ['blur', () => fireEvent.blur(window), 'blur'],
+    ['a scroll that moves the span', (span: HTMLElement) => {
+      span.getBoundingClientRect = () => ({ left: 0, top: -120, width: 50, height: 16, right: 50, bottom: -104, x: 0, y: -120, toJSON() {} })
+      fireEvent.scroll(window)
+    }, 'scroll'],
+  ] as const) {
+    it(`${how} closes a tapped card`, async () => {
+      const { span } = await message()
+      const frame = await tapOpen(span)
+      // A finger's scroll that leaves the span where it was keeps the card.
+      fireEvent.pointerDown(document.body, touch)
+      fireEvent.pointerCancel(document.body, touch)
+      fireEvent.scroll(window)
+      expect(frame.style.visibility).toBe('visible')
+      close(span)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(frame.style.visibility).toBe('hidden')
+      expect(sentTo(frame).at(-1)).toMatchObject({ type: 'hide', reason })
+    })
+  }
+
+  it("a mouse on the span a finger tapped makes its card a hover's: a scroll that moves the span keeps it", async () => {
+    const { span } = await message()
+    const frame = await tapOpen(span)
+    fireEvent.pointerOver(span, { pointerType: 'mouse' })
+    span.getBoundingClientRect = () => ({ left: 0, top: -120, width: 50, height: 16, right: 50, bottom: -104, x: 0, y: -120, toJSON() {} })
+    fireEvent.scroll(window)
+    expect(frame.style.visibility).toBe('visible')
+    expect(types(frame)).not.toContain('hide')
+  })
+
+  for (const pointerType of ['mouse', 'pen']) {
+    it(`a ${pointerType} still hovers: its card waits for the hover delay, a press shows nothing sooner, and leaving ends it`, async () => {
+      const { span, outside } = await message()
+      fireEvent.pointerOver(span, { pointerType })
+      fireEvent.pointerDown(span, { pointerType })
+      fireEvent.pointerUp(span, { pointerType })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const [frame] = framesIn()
+      if (!frame) throw new Error('no frame')
+      fromFrame(frame, 'ready')
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(types(frame)).not.toContain('show')
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(types(frame)).toContain('show')
+      fromFrame(frame, 'open')
+      // A finger on the span whose card the hover opened changes nothing.
+      await tap(span)
+      expect(types(frame).filter((t) => t === 'show' || t === 'leave')).toEqual(['show'])
+      fireEvent.pointerOut(span, { pointerType, relatedTarget: outside })
+      expect(sentTo(frame).at(-1)).toMatchObject({ type: 'leave' })
+    })
+  }
+
+  it("a tap on a span whose app failed shows the failure card at once, and its Retry by tap leaves the app's card open", async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { span, outside } = await message()
+    const { LEAVE_GRACE_MS } = await import('./LinkPreviewLayer')
+    await tap(span)
+    const [first] = framesIn()
+    if (!first) throw new Error('no frame')
+    await act(async () => { fromFrame(first, 'failed', { message: 'boom' }) })
+    expect(document.querySelector('[data-testid="link-preview-failed"]')).not.toBeNull()
+    await tap(outside)
+    expect(document.querySelector('[data-testid="link-preview-failed"]')).toBeNull()
+    // Inside the retry window: the next tap says why at once.
+    await tap(span)
+    const card = document.querySelector<HTMLElement>('[data-testid="link-preview-failed"]')
+    const retry = document.querySelector<HTMLButtonElement>('[data-testid="link-preview-retry"]')
+    if (!card || !retry) throw new Error('no failure card')
+    // A finger on Retry: press, lift, then out of the card (as every lift is), then the click.
+    fireEvent.pointerDown(retry, touch)
+    fireEvent.pointerUp(retry, touch)
+    fireEvent.pointerLeave(card, { ...touch, relatedTarget: null })
+    await act(async () => { fireEvent.click(retry) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const [second] = framesIn()
+    if (!second || second === first) throw new Error('no fresh frame')
+    fromFrame(second, 'ready')
+    await waitFor(() => expect(sentTo(second).find((m) => m.type === 'show')).toMatchObject({ text: 'TK-1234', modifiers: { alt: false, shift: false, ctrl: false, meta: false } }))
+    await waitFor(() => expect(document.querySelector('[data-testid="link-preview-failed"]')).toBeNull())
+    await act(async () => { await vi.advanceTimersByTimeAsync(LEAVE_GRACE_MS * 2) })
+    expect(types(second)).not.toContain('leave')
+    await tap(outside)
+    expect(sentTo(second).at(-1)).toMatchObject({ type: 'leave' })
+    errors.mockRestore()
   })
 })

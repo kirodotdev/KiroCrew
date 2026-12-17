@@ -199,7 +199,7 @@ DASHBOARD_SETTINGS: dict[str, tuple[str, tuple[Any, ...]]] = {
     "chat.response-verbosity": ("verbosity", ("default", "concise", "ultra", "answer_only")),
     "chat.preferred-reply-language": (
         "preferred_language",
-        ("", "en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "ko", "it"),
+        ("", "en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"),
     ),
     "chat.widget-density": ("widget_density", ("more", "less")),
     "chat.quick-send": ("quick_send", _BOOL_VALUES),
@@ -434,6 +434,14 @@ def build_preview(
                 f"{risk_key} is set in Settings > Agent Harness > "
                 f"{DASHBOARD_KEYED_ENV_MAPS[risk_key]}, one key at a time",
             )
+        if risk_key == "agent.strands_providers":
+            # Keyed by entry id the same way, and an entry's base URL is where its
+            # vault key is sent, so an agent cannot propose one: a person adds it.
+            raise _fail(
+                "setting_not_editable",
+                f"{risk_key} is set in Settings > Agent Harness > Strands > Your "
+                "providers, one entry at a time",
+            )
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
@@ -591,15 +599,7 @@ def build_preview(
         # it (its display name, from the context); the key is the identity the
         # plan addresses and stays in the params and the path.
         label = str(context.get("label") or p["name"])
-        out["title"] = (
-            # The Preview opt-in a crewmate's first ``request_capabilities`` raises
-            # while its flag is off (``kiro_crew.mate_tool_access``): a question
-            # in the user's words, with no preview internals.
-            f"Allow {label} to ask you for tools its worker needs? "
-            "Each one still needs your approval."
-            if changed == {"dynamic_capabilities": True}
-            else f"Update Bot “{label}”"
-        )
+        out["title"] = f"Update Bot “{label}”"
         # ``field`` lets the card draw the user's word for the field and its
         # values (the dashboard's FIELD_LABELS); ``label`` stays the fallback.
         out["changes"] = [

@@ -256,6 +256,27 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
             except (json.JSONDecodeError, KeyError):
                 counts["skipped"] += 1
 
+    def write_once(given: dict[str, list[str]]) -> tuple[dict[str, str], set[tuple[str, str]]]:
+        """Each key's fact, the last of its values the store accepts, and the refusals.
+
+        Written once, before any episode: a write that changes a value retires the
+        episodes that state the old one. An earlier value of a key with a fact goes to
+        the store only when its checks refuse it, so the store logs that refusal as
+        before; its other refusals (a person's, a more confident or a deleted fact) do
+        not read the value, so an earlier value skipped here is one it would accept.
+        """
+        facts: dict[str, str] = {}
+        refused: set[tuple[str, str]] = set()
+        for key, values in given.items():
+            for value in reversed(values):
+                if key in facts and self.validate_semantic(key, value, 0.85, "migration") is None:
+                    continue
+                if self.set_semantic(key, value, 0.85, "migration") is None:
+                    facts[key] = value
+                else:
+                    refused.add((key, value))
+        return facts, refused
+
     # ── Preferences ──
     prefs_path = base / "preferences.md"
     if files.exists(prefs_path):
@@ -265,12 +286,17 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
         except UnicodeDecodeError:
             _skip_undecodable(prefs_path, counts)
             bullets = []
-        for text in bullets:
-            # Try smart key-value extraction
-            parsed = self._parse_preference(text)
-            if parsed:
-                key, value = parsed
-                if self.set_semantic(key, value, 0.85, "migration") is None:
+        parsed = [(text, self._parse_preference(text)) for text in bullets]
+        given: dict[str, list[str]] = {}
+        for _, pair in parsed:
+            if pair:
+                given.setdefault(pair[0], []).append(pair[1])
+        facts, refused = write_once(given)
+        for text, pair in parsed:
+            # The fact, or an earlier value a later bullet restates. Another "I prefer" value
+            # is a preference of its own, kept as an episode like a keyless or refused one.
+            if pair and pair[0] in facts and pair not in refused:
+                if pair[1] == facts[pair[0]] or pair[0] != _migration.GENERAL_PREFERENCE_KEY:
                     counts["semantic"] += 1
                     continue
             # Fallback: write as episodic
@@ -293,18 +319,27 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
         except UnicodeDecodeError:
             _skip_undecodable(proj_path, counts)
             entries = []
-        for kind, text, project in entries:
-            if kind == "project":
-                if self.set_semantic("project.name", text, 0.85, "migration") is None:
-                    counts["semantic"] += 1
-                else:
-                    counts["skipped"] += 1
-            elif text and self.write_episodic(
-                text,
-                embedding=self._try_embed(text),
+        facts, refused = write_once(
+            {"project.name": [text for kind, text, _ in entries if kind == "project"]}
+        )
+        for kind, text, rest in entries:
+            if kind != "project":
+                episode, tag = text, rest
+            elif text == facts.get("project.name"):
+                counts["semantic"] += 1
+                continue
+            elif ("project.name", text) in refused:
+                counts["skipped"] += 1
+                continue
+            else:
+                # Another project's name is the fact: this one's whole bullet is an episode.
+                episode, tag = rest, _migration.project_slug(text)
+            if episode and self.write_episodic(
+                episode,
+                embedding=self._try_embed(episode),
                 importance=0.5,
                 source="migration",
-                tags=["project", project],
+                tags=["project", tag],
             ):
                 counts["episodic"] += 1
             else:

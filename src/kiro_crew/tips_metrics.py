@@ -62,12 +62,27 @@ def tip_metric_labels(cache: "TipsCache", st: "TipsState", tip_id: str) -> tuple
         return "other", ""
 
 
+def tip_metric_pick(cache: "TipsCache", source: str, tip_id: str, client_pick: object) -> str:
+    """How *tip_id* was chosen, for ``kirocrew.tips.feedback{pick}``. Never raises.
+
+    A card tip's pick was remembered when the gateway chose it. An exploratory
+    tip is chosen in the browser, which names its pick; any value outside the
+    closed list reads ``other``.
+    """
+    if source == "exploratory":
+        if isinstance(client_pick, str) and client_pick in ("context", "rotation"):
+            return client_pick
+        return "other"
+    return cache.pick_by_tip.get(tip_id, "other")
+
+
 def record_tip_feedback_metric(
     action: str,
     source: str,
     doc: str,
     tip_id: str = "",
     edition_tip_ids: frozenset[str] = frozenset(),
+    pick: str = "other",
 ) -> None:
     """Count one saved tip reaction and note a tip recommendation. Never raises.
 
@@ -78,6 +93,7 @@ def record_tip_feedback_metric(
     tip by its doc.
     An exploratory tip (the row beside "Thinking...") is named by its id too;
     its ``source`` is ``exploratory``, which is what splits it from card tips.
+    ``pick`` is how the tip was chosen (see ``feature_usage.TIP_PICK_VALUES``).
     A tip that was shown or acknowledged counts as a recommendation of its
     doc's feature for ``milestone.reached{recommended_by}``.
     """
@@ -88,10 +104,42 @@ def record_tip_feedback_metric(
         exploratory = source == "exploratory" and tip_id in exploratory_tip_ids()
         named = tip_id in shipped_curated_tip_ids() or tip_id in edition_tip_ids
         curated = (source == "curated" and named) or exploratory
-        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids)
+        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids, pick)
         if action in ("shown", "ack") and doc:
             from kiro_crew import milestones
 
             milestones.record_recommended("tip", doc)
     except Exception:
         logger.debug("tips feedback metric failed", exc_info=True)
+
+
+#: How many tips ``TipsCache.pick_by_tip`` remembers.
+_PICKS_KEPT = 32
+
+
+def record_context_pick(
+    cache: "TipsCache",
+    tip_id: str,
+    contextual: bool,
+    match: "tuple[list[dict], str] | None",  # type: ignore[type-arg]
+) -> None:
+    """Remember how a NEW card tip was chosen and count it. Never raises.
+
+    With contextual tips off nothing is counted and the tip is forgotten, so its
+    feedback reads ``pick=other``. A re-served tip is not a new pick.
+    """
+    try:
+        if not contextual:
+            cache.pick_by_tip.pop(tip_id, None)
+            return
+        cache.pick_by_tip.pop(tip_id, None)
+        cache.pick_by_tip[tip_id] = "context" if match else "rotation"
+        while len(cache.pick_by_tip) > _PICKS_KEPT:
+            del cache.pick_by_tip[next(iter(cache.pick_by_tip))]
+        from kiro_crew.metrics.feature_usage import record_tip_context_pick
+
+        record_tip_context_pick(
+            "card", match[1] if match else "none", "matched" if match else "no_match"
+        )
+    except Exception:
+        logger.debug("tips context pick metric failed", exc_info=True)

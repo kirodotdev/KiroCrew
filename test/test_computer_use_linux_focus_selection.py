@@ -20,8 +20,8 @@ from computer_use_atspi_fake import ACC, COMP, FAILED, TEXT, FakeAccessible
 from test_computer_use_linux_driver import CONSOLE, ENTRY, Desk, key_events
 
 from kiro_crew.computer_use import atspi_actions as aa
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.types import CLICK_METHOD_ACCESSIBILITY, ClickRequest
 
 LABEL = "gnome-calculator"
@@ -33,7 +33,7 @@ EXTRA_KEYS: dict[int, tuple[int, ...]] = {11: (0x32, 0x40), 12: (0x33, 0x23), 22
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture

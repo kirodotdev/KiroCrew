@@ -45,6 +45,10 @@ SESSION = "dashboard_chat-bridge-1"
 #: The ask rules every claude session envelope but a zero-tool or Side Chat one
 #: carries for Claude Code's own scheduler tools, ahead of any bridged ask.
 _SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 @pytest.fixture(autouse=True)
@@ -312,7 +316,7 @@ def _replay(path: str, backend: str, tmp_path, args):
 
 
 def _goose_event(args, tmp_path):
-    """goose 1.61.1 in approve mode: identity on ``_meta.goose.toolCall``, and both
+    """goose 1.62.0 in approve mode: identity on ``_meta.goose.toolCall``, and both
     frames' ``rawInput`` is the ``arguments`` its MCP server received."""
     return _replay("goose/crew-oauth-bridge-args-live.jsonl", ACP_BACKEND_GOOSE, tmp_path, args)
 
@@ -661,12 +665,12 @@ def test_a_claude_session_asks_for_every_bridged_tool_despite_an_allow_rule(tmp_
     client._session_key = SESSION
     client._session_mcp_cache = [{"name": "github", "type": "stdio"}, {"name": "other"}]
     assert client._claude_session_meta()["claudeCode"]["options"]["settings"] == {
-        "permissions": {"ask": _SCHEDULER_ASKS},
+        "permissions": {"ask": _CREW_ASKS},
         "idleCompaction": False,
     }
     _register("github")
     meta = client._claude_session_meta()["claudeCode"]["options"]
-    assert meta["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "mcp__github"]
+    assert meta["settings"]["permissions"]["ask"] == [*_CREW_ASKS, "mcp__github"]
     assert meta["allowDangerouslySkipPermissions"] is False
 
 

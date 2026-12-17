@@ -99,6 +99,20 @@ class TestLaunchResolutionTrust:
     :class:`TestWindowsHostCatalog`, which stays Windows-only.
     """
 
+    @pytest.fixture(autouse=True)
+    def _standard_token(self, _floor_monkeypatch):
+        """The token holds no privilege that changes a file whatever its DACL says.
+
+        A standard user's token, on every host: off Windows the privilege read answers
+        unknown, and CI's elevated runner holds take-ownership and restore, either of which
+        refuses every target before the rules here are reached.
+        """
+        from kiro_crew.computer_use import windows_rights_by_open
+
+        _floor_monkeypatch.setattr(
+            windows_rights_by_open, "held_privileges", lambda: frozenset(), raising=False
+        )
+
     @staticmethod
     def _protected(monkeypatch, root, *, writable=False):
         r"""Treat *root* as a protected install root, with its folder and file answers scripted.
@@ -652,6 +666,18 @@ class TestLaunchResolutionTrust:
         launch = self._catalog(monkeypatch, [self._entry("cmd.exe", real)])
         with pytest.raises(ComputerUseError) as caught:
             launch.resolve_target("cmd")
+        assert "command interpreter" in str(caught.value)
+
+    @pytest.mark.parametrize("exe", ["git-bash.exe", "git-cmd.exe", "mintty.exe"])
+    def test_a_git_for_windows_shell_host_is_refused(self, monkeypatch, tmp_path, exe):
+        # Git for Windows installs these under Program Files, so they pass the
+        # protected-root rule like cmd.exe does, and each opens an interactive shell.
+        root = tmp_path / "Program Files"
+        real = self._binary(root, exe)
+        self._protected(monkeypatch, root)
+        launch = self._catalog(monkeypatch, [self._entry(exe, real)])
+        with pytest.raises(ComputerUseError) as caught:
+            launch.resolve_target(exe[: -len(".exe")])
         assert "command interpreter" in str(caught.value)
 
     def test_a_shell_QUERY_is_refused_even_when_it_resolves_elsewhere(self, monkeypatch):
@@ -1695,7 +1721,8 @@ class TestLaunchDispatch:
         # actual goal (a window to drive) is already met.
         out = _launch(FAKE_FILES_APP.name)
         assert out.startswith(ERROR_PREFIX)
-        assert TOOL_GET_STATE in out
+        assert "NOT launched again" in out
+        assert "\n\nCurrent state:\n" in out
 
     def test_a_process_with_no_window_yet_is_a_SUCCESS(self, fake_computer_backend):
         # The branch that stops a model launching twice. Reporting failure for "the
@@ -1904,10 +1931,14 @@ class TestLaunchDispatch:
 
 def test_the_already_running_refusal_names_get_state():
     # A refusal a model cannot act on costs it a turn and teaches it nothing, and the
-    # useful move here is specifically get_state rather than a retry.
-    assert TOOL_GET_STATE in ERR_LAUNCH_ALREADY_RUNNING.format(
-        app="A", title="T", tool=TOOL_GET_STATE
+    # useful move here is specifically get_state rather than a retry. The reply that
+    # reads the window itself drops the instruction (``fact``).
+    refusal = cu_backend.running_refusal(
+        "A", AppRef(name="A", pid=1, bundle_id="a", window_title="T")
     )
+    assert TOOL_GET_STATE in refusal.text
+    assert refusal.fact == ERR_LAUNCH_ALREADY_RUNNING.format(app="A", title="T")
+    assert TOOL_GET_STATE not in refusal.fact
 
 
 def test_the_denylist_probe_shape_reaches_the_self_target_rule():

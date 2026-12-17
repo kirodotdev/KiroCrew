@@ -27,10 +27,9 @@ from computer_use_x11_fake import connect_fake as _connect
 from test_computer_use_linux_driver import Desk
 from test_computer_use_x11_input import XTEST, us_display, us_keymap
 
-from kiro_crew.computer_use import keymap
+from kiro_crew.computer_use import keymap, launch_linux
 from kiro_crew.computer_use import x11_input as xi
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.linux_session import X11Session
 from kiro_crew.computer_use.service import ComputerUseService
@@ -226,7 +225,7 @@ def test_a_release_that_lands_at_once_is_read_once(
 
 @pytest.fixture
 def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
-    monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
     world = Desk(tmp_path)
     yield world
     world.close()
@@ -281,12 +280,14 @@ def test_the_driver_still_reports_a_button_that_never_comes_up(desk: Desk) -> No
 
 
 def _service_click(svc: ComputerUseService, app: Any) -> str:
-    return svc.click(app, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0)))
+    return svc.click(
+        app, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0)), session_key=None
+    )
 
 
 def _service_drag(svc: ComputerUseService, app: Any) -> str:
     req = DragRequest(start=(150.0, 100.0), end=(250.0, 200.0), method=CLICK_METHOD_GLOBAL)
-    return svc.drag(app, req)
+    return svc.drag(app, req, session_key=None)
 
 
 @pytest.mark.parametrize(

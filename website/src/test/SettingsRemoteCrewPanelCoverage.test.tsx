@@ -844,10 +844,15 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
     await openSetupTab(u)
 
     const row = (await screen.findByText(sentence)).closest('li') as HTMLElement
-    // The CLI's own text stays under the sentence as a detail, and no row asks for an IAM policy.
+    // The CLI's own text folds behind Details under the sentence (#32095), and no row asks for an IAM policy.
+    expect(within(row).queryByText(raw)).toBeNull()
+    await u.click(within(row).getByRole('button', { name: 'Details' }))
     expect(within(row).getByText(raw)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
     expect(screen.queryByText(/Profile did not resolve|needs permission for this service/)).toBeNull()
+    // Folded on screen, not dropped: the agent hand-off still carries the CLI's own words.
+    await u.click(within(row).getByRole('button', { name: /Ask the agent/ }))
+    expect(consumeChatHandoff() ?? '').toContain(raw)
   })
 
   it('offers a re-check when the preflight request itself fails', async () => {

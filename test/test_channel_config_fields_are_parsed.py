@@ -66,6 +66,8 @@ _NOT_FROM_JSON: dict[tuple[str, str], str] = {
 #: never read — which is the bug this file exists to catch.
 _ENUM_PROBES: dict[tuple[str, str], str] = {
     ("imessage", "service"): "sms",
+    # Anything but "relay" reads as the default "socket".
+    ("slack", "transport"): "relay",
     ("telegram", "forum_activation"): "mention",
     # A Discord snowflake: the loader drops a non-digit value to "".
     ("discord", "owner_id"): "123456789012345678",

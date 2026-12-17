@@ -22,6 +22,7 @@ from kiro_crew.validation_parts.input_bounds import (
     CHANNEL_ID_RE,
     CHANNEL_MAX_LEN,
     MAX_CRON_MESSAGE,
+    MODEL_NAME_HINT,
     REGISTERED_AGENT_NAME_RE,
 )
 
@@ -47,7 +48,13 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("at_time", str, max_len=100),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
         FieldSpec("member_id", str, max_len=MAX_SHORT_STRING),
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
         FieldSpec("silent", bool),
         FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
         FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
@@ -178,7 +185,13 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("cron_expr", str, max_len=100),
             FieldSpec("every", int, min_val=60, max_val=86400 * 30),
             FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
-            FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+            FieldSpec(
+                "model",
+                str,
+                max_len=MAX_SHORT_STRING,
+                pattern=_MODEL_NAME_RE,
+                pattern_hint=MODEL_NAME_HINT,
+            ),
             FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
             FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
             FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),

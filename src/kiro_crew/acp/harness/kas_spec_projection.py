@@ -19,7 +19,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_prompt import spec_prompt
-from kiro_crew.acp.session_mcp import project_agent_spec
+from kiro_crew.acp.session_mcp import agent_spec_snapshot, project_agent_spec
 from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
@@ -89,6 +89,47 @@ def _with_project_switch_offs(spec: dict[str, Any], project: dict[str, Any]) -> 
         if isinstance(declared.get(name), dict)
     }
     return _with_restrictions(spec, kept)
+
+
+def user_level_ref_spec(agent: str | None, work_dir: str | Path) -> dict[str, Any] | None:
+    """The session record's read of *agent*'s spec when KAS runs it from the user level.
+
+    :func:`resolve_projected_spec`'s user-level branch, decided by the same
+    ``agent_spec_absent`` check: the user-level spec, read as
+    ``session_mcp.agent_spec_snapshot`` reads it, with a checkout spec of the same
+    name adding only its switch-off keys (:func:`_with_project_switch_offs`), so the
+    declared-server record and the unresolved-ref guard judge the servers KAS runs.
+    Without that branch's additions (Crew's default servers, a template's approved
+    servers): with no checkout spec of the name this is exactly the plain read.
+    ``None`` for every other branch (a mate service agent the service folder
+    declares, the background helper, a derived agent KAS runs from the freshness
+    gate's own read, a Bot's file, a name only the checkout declares) and on any
+    failure, which leaves the caller's plain project-nearest read in force.
+    """
+    from kiro_crew.agent_files import (
+        HEARTBEAT_AGENT_FILENAME,
+        WORKER_AGENT_FILENAME,
+        is_mate_service_agent,
+    )
+
+    own = (LITE_AGENT_FILENAME, WORKER_AGENT_FILENAME, HEARTBEAT_AGENT_FILENAME)
+    if not agent or agent in {Path(name).stem for name in own}:
+        return None
+    try:
+        if is_mate_service_agent(agent) and not kas_agents_mod.agent_spec_absent(
+            paths_mod.mate_agents_dir(), agent
+        ):
+            return None
+        if kas_agents_mod.agent_spec_absent(agent_mod.kiro_agents_dir_path(), agent):
+            return None
+        user = agent_spec_snapshot(agent, work_dir=None)
+        if user is None:
+            return None
+        _declared, project = project_agent_spec(agent, work_dir)
+        return _with_project_switch_offs(user, project) if isinstance(project, dict) else user
+    except Exception:
+        logger.debug("user-level ref spec for %r unreadable", agent, exc_info=True)
+        return None
 
 
 def session_projects_folder_hooks(session_key: str) -> bool:

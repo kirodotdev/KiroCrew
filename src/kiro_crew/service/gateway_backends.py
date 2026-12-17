@@ -70,6 +70,7 @@ untouched and the operator keeps the manual-restart advisory.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import subprocess
@@ -1025,7 +1026,10 @@ def backend(
     """
     if platform == "linux":
         return SystemdBackend(
-            run_cmd,
+            # Every call this backend makes is the gateway's own ``systemctl --user`` /
+            # ``systemd-run --user`` on its own unit, so its child keeps the user
+            # service manager the sandbox hides from every other sandboxed child.
+            functools.partial(run_cmd, keep_session_services=True),
             unit,
             platform=platform,
             which=which,

@@ -17,9 +17,11 @@ fact produces every asymmetry below:
   resolves to.** A UIA pattern method needs neither the pointer nor focus: the
   provider performs the action inside the target application, so a press, toggle,
   select, expand or ``SetValue`` moves no pointer, sends no keystroke and writes no
-  focus. The app can still act on its own: an ``Invoke`` on a background Edge window
-  brought it to the front with keyboard focus. No foreground is read after the call,
-  so the result reports only a focus take this driver makes.
+  focus. The app can still act on its own: XAML, WPF and Chromium hosts are known
+  to bring their own window forward, and an ``Invoke`` on a background Edge window
+  brought it to the front with keyboard focus. The dispatcher reads the foreground
+  window before and after the call (:meth:`~WindowsBackend.frontmost`), so the result
+  says when the target's window came to the front (``focus_guard``).
   A control whose live ``IsEnabled`` is False is refused before the call, with
   nothing sent, and a provider that answers the call with "disabled" gets a text that
   says the call was sent (:mod:`disabled_windows`).
@@ -58,6 +60,13 @@ fact produces every asymmetry below:
   between the walk the model was shown and the write, and this module is reachable
   without the dispatch chokepoint (``kirocrew computer call`` is a debug harness).
   See ``snapshot_windows.addressed``'s ``for_write``.
+* **A window that does not answer is refused before anything is sent, and an action
+  that does not answer is reported as unconfirmed.** Every lookup runs inside
+  ``snapshot_windows``'s responsiveness checks, so a stuck window is refused as not
+  responding with nothing sent. A pattern call that returns ``UIA_E_TIMEOUT`` (the
+  client's transaction timeout) may have landed, so it ends the ladder with an ok
+  result whose Effect reports ``timed_out``, and the model checks the refreshed state
+  before repeating it.
 * **``perform_action`` takes a CLOSED vocabulary.** The obvious implementation —
   forward the caller's action name to ``LegacyIAccessiblePattern`` — would be an
   un-gated write path, because that interface also exposes ``SetValue`` and sits on
@@ -88,17 +97,22 @@ from typing import Any, Callable
 
 from kiro_crew.computer_use import (
     apps_windows,
+    capture_macos,
     capture_windows,
     cursor_motion,
     disabled_windows,
+    effect,
+    floors,
     keymap,
     launch_windows,
+    live_capture_windows,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
     snapshot_windows,
     windows_desktop,
     windows_ffi,
+    windows_foreground,
     windows_program_identity,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
@@ -279,8 +293,12 @@ _ERR_FOCUS_FAILED = (
     "application already had focused"
 )
 _ERR_UNKNOWN_ACTION = "unknown action {action!r} for element {index}. Supported: {supported}"
-_ERR_ELEMENT_GONE = (
-    "element {index} is no longer in {app}'s tree. Call computer_get_state to " "re-read it"
+#: The scroll lookup found the element, and the containers listed above it are not the
+#: ones the model's walk listed, so an index read off that path would name another
+#: control (``snapshot_windows.addressed_chain``).
+_ERR_PATH_CHANGED = (
+    "the controls around element {index} in {app} changed since computer_get_state, "
+    "so nothing was scrolled. Call computer_get_state to re-read it"
 )
 _ERR_UNKNOWN_DIRECTION = "unknown scroll direction {direction!r}. Supported: {supported}"
 
@@ -312,7 +330,7 @@ _REFUSE_NO_INPUT_DESKTOP = (
 #: ``type_text``'s alternative: ``computer_set_value`` was measured still writing a field
 #: while the session was locked.
 _SET_VALUE_STILL_WRITES = (
-    ". Until then, computer_set_value can still write the field, because it sends no " "keystrokes"
+    ". Until then, computer_set_value can still write the field, because it sends no keystrokes"
 )
 #: A focus refusal past the check, once Windows has stopped taking input for this
 #: session: the session is the cause, not the element. Whether focus moved is the
@@ -414,6 +432,17 @@ class WindowsBackend(ComputerUseBackend):
 
     #: Coordinate gestures are refused by ``apps_windows.hwnd_owns_point``.
     confines_points_natively = True
+    #: A coordinate gesture is aimed from this session's snapshot of the window and
+    #: refused once :meth:`window_bounds` differs from the rect it recorded.
+    binds_points_to_snapshot = True
+    #: A ``global`` click or drag holds the process's pointer lane from the
+    #: ``hwnd_owns_point`` check to its last ``SendInput`` call, so two sessions never
+    #: interleave on the one cursor.
+    serializes_real_pointer = True
+    #: Every element verb's lookup compares the record it finds first (``_addressed``).
+    lookup_checks_drift = True
+    #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
+    diffs_refresh = True
     #: A left single or double ``auto`` click at a point presses the indexed control of
     #: one of these roles that :meth:`point_target` finds on top there; :meth:`click`
     #: re-checks the point is this window's and the control there is still that one.
@@ -423,10 +452,24 @@ class WindowsBackend(ComputerUseBackend):
         # Cached because ``status()`` is called for every dashboard render, and a
         # miss would re-run the library load each time.
         self._available: "bool | None" = None
+        # The walk that followed the last live frame's capture, for the next frame.
+        self._live_walks = floors.LiveWalks()
 
     @property
     def platform_id(self) -> str:
         return PLATFORM_WINDOWS
+
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """Whether the foreground window's root is *app*'s window, or ``None`` when unknown.
+
+        A window, never a pid: ``AppRef.window_id`` is the target's root handle, and one
+        broker process fronts many packaged apps. ``None`` for a ref with no handle and
+        when no foreground window can be read (:func:`windows_foreground.foreground_root`).
+        """
+        if not app.window_id:
+            return None
+        root = windows_foreground.foreground_root()
+        return None if root is None else root == int(app.window_id)
 
     def status(self) -> BackendStatus:
         """Whether UI Automation can be reached here, and why no call runs if none can.
@@ -486,11 +529,7 @@ class WindowsBackend(ComputerUseBackend):
         is documented rather than reported as a grant the operator could change.
         """
         accessibility = PERMISSION_GRANTED if windows_ffi.available() else PERMISSION_UNSUPPORTED
-        return PermissionProbe(
-            accessibility=accessibility,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
-        )
+        return PermissionProbe(accessibility=accessibility, screen_recording=PERMISSION_UNSUPPORTED)
 
     def verify_anchor(self, app: AppRef) -> "str | None":
         """Whether *app* may satisfy an ``allowed_apps`` entry it matched by name.
@@ -511,8 +550,9 @@ class WindowsBackend(ComputerUseBackend):
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect, read live in the DPI scope the snapshot read its own in.
 
-        ``point_click`` compares it with ``Snapshot.window_bounds`` and refuses a point
-        on a window that moved. The service's bounds floor never reads it, because this
+        ``point_click`` and ``service.check_point_frame`` compare it with
+        ``Snapshot.window_bounds`` and refuse a point on a window that moved. The
+        service's bounds floor never reads it, because this
         driver confines points natively. ``None`` when the window is gone or the read
         fails (:func:`apps_windows.window_bounds`).
         """
@@ -531,7 +571,9 @@ class WindowsBackend(ComputerUseBackend):
         The point must be this window's first (``hwnd_owns_point``, in the DPI scope the
         hit test reads it in): another window on top refuses, with the text
         :func:`_point_refusal` picks. Then :func:`point_hit_windows.hit` climbs to the
-        nearest point-click control. Guarded, so a native fault is a refusal.
+        nearest point-click control, inside the checks a walk runs first, so a window
+        that does not answer is refused as not responding. Guarded, so a native fault is
+        a refusal.
         """
         found: list[PointHit] = []
 
@@ -603,11 +645,39 @@ class WindowsBackend(ComputerUseBackend):
                 # arguments threaded into the walk. A capture failure degrades to a
                 # tree-only snapshot.
                 snap = capture_windows.capture_snapshot_image(
-                    snap, max_px=req.image_max_px, quality=req.image_quality
+                    snap,
+                    max_px=capture_macos.budget_long_edge(snap.window_bounds, req.image_max_px),
+                    quality=req.image_quality,
                 )
             return DriverResult(ok=True, app=app, snapshot=snap)
 
         return _guarded("snapshot", run)
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
+
+        def run() -> DriverResult:
+            return DriverResult(ok=True, apps=apps_windows.windows_of(app))
+
+        return _guarded("app_windows", run)
+
+    def blocking_window(self, app: AppRef) -> DriverResult:
+        """The dialog holding *app*'s input (:func:`apps_windows.blocking_window`)."""
+
+        def run() -> DriverResult:
+            return DriverResult(ok=True, app=apps_windows.blocking_window(app))
+
+        return _guarded("blocking_window", run)
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """One frame of the owner's live stream; see :mod:`live_capture_windows`."""
+        return _guarded(
+            "live_frame", lambda: live_capture_windows.live_frame(app, req, self._live_walks)
+        )
+
+    def live_thread_done(self) -> None:
+        """Free the UI Automation client the live hub's ending thread built."""
+        live_capture_windows.release_thread_clients()
 
     # ── input ──
 
@@ -626,6 +696,10 @@ class WindowsBackend(ComputerUseBackend):
         different budget would address a different control. *budget* is the walk the
         model's snapshot used (see :meth:`_action_budget` for what is taken from it).
 
+        It yields the live element, or the drift refusal (a ``DriverResult``), which
+        the verb returns with nothing performed: this lookup is the drift check
+        (``lookup_checks_drift``, see ``snapshot_windows.addressed``).
+
         ``for_write`` asks for the LIVE secure re-read (see
         ``snapshot_windows.addressed``). Every verb that writes text or moves
         keyboard focus passes it. A press, toggle or select does not, because
@@ -641,23 +715,31 @@ class WindowsBackend(ComputerUseBackend):
     def _action_budget(budget: "SnapshotRequest | None" = None) -> SnapshotRequest:
         """The walk budget an action's element lookup uses, given the model's *budget*.
 
-        The node and depth caps are the ceiling rather than the model's, because a
-        model may legitimately address an element the full tree exposes: a narrower
-        budget here would renumber the tree and refuse index 900 as "not present"
-        while the model was looking right at it. This walk is breadth-first, so a
-        wider budget only appends nodes after every index a narrower one assigns, and
-        the ceiling numbers index N as the model saw it. ``want_image`` is off, since
-        a lookup never captures pixels.
+        The node cap is the ceiling rather than the model's, because a model may
+        legitimately address an element the full tree exposes: a narrower budget here
+        would stop short of an element the model was shown and refuse it as "not
+        present" while the model was looking right at it. The lookup walks to the
+        position the model's walk reached the element at (``ElementRec.walk_position``),
+        and the walk is breadth-first, so a wider node cap only appends nodes after every
+        position a narrower one reached.
+
+        The depth cap is the model's. An unnamed wrapper spends no level
+        (``snapshot_windows._WalkReads.spends_depth``), so one breadth-first round can hold
+        elements at different levels, and a deeper cap reads children the model's walk
+        left out in the middle of a round, moving every later position. At the model's
+        cap each position holds the element the model's walk put there. With no *budget*
+        the cap is the ceiling. ``want_image`` is off, since a lookup never captures
+        pixels.
 
         The text limit is the model's. The lookup compares the name it reads with
         ``rec.title``, which the model's walk clipped at that limit, so a name clipped
         at any other length differs from the title of every control whose name is
-        longer than the shorter of the two, and the press is refused as "element
-        gone". With no *budget* the default limit is used.
+        longer than the shorter of the two, and the press is refused as drift. With no
+        *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
-            max_depth=MAX_TREE_DEPTH_LIMIT,
+            max_depth=MAX_TREE_DEPTH_LIMIT if budget is None else budget.max_depth,
             text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
@@ -686,7 +768,7 @@ class WindowsBackend(ComputerUseBackend):
         work, or to give up on one that would have worked from a sibling element.
 
         A disabled control is refused BEFORE *run* (:func:`disabled_windows.before`, the
-        live ``IsEnabled`` read after *confirm*), in the shared text that says nothing
+        live ``IsEnabled`` read before *confirm*), in the shared text that says nothing
         was sent. The provider's own disabled answer
         after *run* is read by :func:`disabled_windows.refusal`, before *failure*, in a
         text that says the call was sent. Both name the call: the rung *won* recorded,
@@ -706,38 +788,37 @@ class WindowsBackend(ComputerUseBackend):
         ladder names every rung (``_ERR_NO_PATTERN``), a single pattern names itself
         (:func:`_no_pattern`).
 
-        *confirm*, when given, is asked about the live element before *run*, and a
-        refusal it returns is the result, with no pattern called.
+        *confirm*, when given, is asked about the live element right before *run*, after
+        every other read, and a refusal it returns is the result, with no pattern called.
 
         *for_write* asks the lookup for the live secure re-read (see
         :meth:`_addressed`), so a masked field refuses before *confirm* or *run*.
         *failure*, when given, names a failed HRESULT: the text it returns is the
         refusal, and ``None`` keeps the generic one. *done*, when given, is the result
         on ``S_OK``, in place of the one naming *verb*.
+
+        ``UIA_E_TIMEOUT`` is the one failed HRESULT that is not a refusal: the call
+        got no answer before the client's timeout and may have landed, so the result
+        is ok and its Effect says so (``effect.TIMED_OUT``), *done* included.
         """
 
         def guarded() -> DriverResult:
             with self._addressed(app, rec, budget, for_write=for_write) as element:
-                if element is None:
-                    return DriverResult(
-                        ok=False,
-                        text=_ERR_ELEMENT_GONE.format(
-                            index=rec.index, app=app.bundle_id or app.name
-                        ),
-                    )
-                refusal = None if confirm is None else confirm(element)
-                if refusal is not None:
-                    return DriverResult(ok=False, text=refusal)
+                if isinstance(element, DriverResult):
+                    return element
                 disabled = disabled_windows.before(app, rec, element, won[0] if won else action)
                 if disabled is not None:
                     return disabled
+                refusal = None if confirm is None else confirm(element)
+                if refusal is not None:
+                    return DriverResult(ok=False, text=refusal)
                 hr = run(element)
             if hr is None:
                 return DriverResult(
                     ok=False,
                     text=absent.format(index=rec.index, app=app.bundle_id or app.name),
                 )
-            if hr != windows_ffi.S_OK:
+            if hr not in (windows_ffi.S_OK, windows_ffi.UIA_E_TIMEOUT):
                 answered = disabled_windows.refusal(app, rec, won[0] if won else action, hr)
                 if answered is not None:
                     return answered
@@ -753,13 +834,13 @@ class WindowsBackend(ComputerUseBackend):
                         hr=hr & 0xFFFFFFFF,
                     ),
                 )
+            fact = effect.TIMED_OUT if hr == windows_ffi.UIA_E_TIMEOUT else None
             if done is not None:
-                return done
+                return done if fact is None else replace(done, effect=fact)
+            text = f"{verb} element {rec.index}"
             if won:
-                return DriverResult(
-                    ok=True, text=f"{verb} element {rec.index} via {won[0]}", app=app
-                )
-            return DriverResult(ok=True, text=f"{verb} element {rec.index}", app=app)
+                text += f" via {won[0]}"
+            return DriverResult(ok=True, text=text, app=app, effect=fact)
 
         return _guarded(verb, guarded)
 
@@ -904,8 +985,9 @@ class WindowsBackend(ComputerUseBackend):
         The point is checked FIRST, and nothing is sent when it fails: another window
         may have come on top of it since it was resolved, so a press now would act on a
         control the operator cannot see. ``hwnd_owns_point`` runs in the DPI scope the
-        coordinate was taken in. Then, on the live element resolved for *rec*,
-        :func:`point_hit_windows.confirm` runs the hit test again and refuses unless
+        coordinate was taken in. Then, on the live element resolved for *rec* and once
+        its ``IsEnabled`` read passed, :func:`point_hit_windows.confirm` runs the hit
+        test again, the last read before the pattern, and refuses unless
         ``CompareElements`` says the control on top is that element, so no pattern
         runs on a control other than the one under the point. Then
         :mod:`point_click_windows` picks the rung (a single click on a list or tree
@@ -1031,8 +1113,8 @@ class WindowsBackend(ComputerUseBackend):
         budget: "SnapshotRequest | None",
         *,
         instead: str = "",
-    ) -> "tuple[str | None, bool | None]":
-        """Move keyboard focus to *rec*. Returns a refusal string or ``None``, and the
+    ) -> "tuple[DriverResult | None, bool | None]":
+        """Move keyboard focus to *rec*. Returns the refusal or ``None``, and the
         ``took_focus`` that outcome reports.
 
         **Windows is asked first whether it takes input for this session**
@@ -1060,23 +1142,27 @@ class WindowsBackend(ComputerUseBackend):
         request or one the provider failed, and ``None`` for a request it accepted on
         an element that does not hold focus afterwards. That focus may have gone to a
         child or a dialog of the app, and Windows keyboard focus is the operator's, so
-        the refusal says it may have moved rather than nothing.
+        the refusal says it may have moved rather than nothing. A request that got no
+        answer before the client's timeout (``UIA_E_TIMEOUT``) reports ``None`` for
+        the same reason: the provider may have moved focus before it stopped answering.
         """
         if windows_desktop.input_desktop_reachable() is False:
             reason = windows_desktop.INPUT_DESKTOP_REASON
-            return _REFUSE_NO_INPUT_DESKTOP.format(reason=reason, instead=instead), False
+            text = _REFUSE_NO_INPUT_DESKTOP.format(reason=reason, instead=instead)
+            return DriverResult(ok=False, text=text), False
         # for_write: focus is what makes the following keystrokes land here, so a
         # field that masks its value must refuse the focus rather than the typing.
         with self._addressed(app, rec, budget, for_write=True) as element:
-            if element is None:
-                gone = _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
-                return gone, False
+            if isinstance(element, DriverResult):
+                return element, False
             hr = windows_ffi.set_element_focus(element)
             if hr != windows_ffi.S_OK:
                 failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
-                return _unless_input_lost(failed), False
+                return DriverResult(ok=False, text=_unless_input_lost(failed)), (
+                    None if hr == windows_ffi.UIA_E_TIMEOUT else False
+                )
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
@@ -1088,7 +1174,7 @@ class WindowsBackend(ComputerUseBackend):
             # policy check never saw — which can be the password field it just refused.
             if not windows_ffi.element_has_focus(element):
                 unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-                return _unless_input_lost(unheld), None
+                return DriverResult(ok=False, text=_unless_input_lost(unheld)), None
         return None, True
 
     def type_text(
@@ -1120,8 +1206,8 @@ class WindowsBackend(ComputerUseBackend):
             nonlocal focused
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
-                if refusal:
-                    return DriverResult(ok=False, text=refusal)
+                if refusal is not None:
+                    return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
                 sent = windows_ffi.send_text(text)
@@ -1172,8 +1258,8 @@ class WindowsBackend(ComputerUseBackend):
             spec = keymap.parse_spec(key)
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget)
-                if refusal:
-                    return DriverResult(ok=False, text=refusal)
+                if refusal is not None:
+                    return refusal
             with windows_ffi.dpi_awareness_scope():
                 windows_ffi.send_key_chord(spec.key, sorted(spec.modifiers))
             return DriverResult(ok=True, text=f"sent {key}", app=app)
@@ -1196,13 +1282,17 @@ class WindowsBackend(ComputerUseBackend):
         THE preferred way to enter text on Windows, and the reason it is preferred is
         structural rather than stylistic: it neither writes the operator's focus nor
         moves their cursor, and it sends no keystroke, so it is the text route with the
-        least reach outside the target control.
+        least reach outside the target control. It is not free of side effects: WPF,
+        XAML and Chromium hosts can bring their own window forward while they handle
+        ``SetValue``.
 
         It runs through :meth:`_element_action`, so the element-gone, disabled and
         generic refusals are the other pattern verbs'. ``for_write`` asks for the live
         secure re-read, because this is the verb that writes a value and the field may
         have started masking since the model saw it. ``E_ACCESSDENIED`` is the field
-        saying it is read-only, its own refusal because the next move differs.
+        saying it is read-only, its own refusal because the next move differs. A
+        ``SetValue`` that returns ``UIA_E_TIMEOUT`` may have landed, so it reports ok with
+        the timed-out Effect.
         """
 
         def read_only(hr: int) -> "str | None":
@@ -1254,9 +1344,11 @@ class WindowsBackend(ComputerUseBackend):
             name = app.bundle_id or app.name
             lookup = self._action_budget(budget)
             with snapshot_windows.addressed_chain(app, rec, lookup) as chain:
+                if isinstance(chain, DriverResult):
+                    return chain
                 if not chain:
                     return DriverResult(
-                        ok=False, text=_ERR_ELEMENT_GONE.format(index=rec.index, app=name)
+                        ok=False, text=_ERR_PATH_CHANGED.format(index=rec.index, app=name)
                     )
                 result = scroll_windows.scroll(app, rec, chain, wanted, amounts, pages)
             if result is None:

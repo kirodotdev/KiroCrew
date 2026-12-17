@@ -7,7 +7,8 @@ rebuild, ``_reset_ctx`` resets the platform context, and ``no_real_probe`` repla
 permission probe. The fixtures a test requests by parameter (``home``, ``state_file``,
 ``config_file``, ``mock_sel`` and ``profiles_dir``) are declared ``name=`` on
 ``*_fixture`` functions, so no parameter shadows an import. ``_make_app`` and ``_client``
-mount the config and invoke handlers behind the two stand-in middlewares, ``_frame_app``
+mount the config and invoke handlers behind the two stand-in middlewares (three with the
+peer check's attestation), ``_frame_app``
 and ``_VALID_FRAME`` serve the frame ingress, and ``_GRANTED`` is the probe's all-granted
 answer.
 """
@@ -30,6 +31,7 @@ from kiro_crew.platform import governance_profiles as gp
 _GRANTED = {
     "accessibility": PERMISSION_GRANTED,
     "screen_recording": PERMISSION_GRANTED,
+    "responsible": {"kind": "unknown", "name": ""},
     "responsible_hint": "",
 }
 
@@ -158,8 +160,24 @@ async def _owner_dashboard_identity(request: web.Request, handler):
     return await handler(request)
 
 
-def _make_app() -> web.Application:
-    app = web.Application(middlewares=[_grant_internal_auth, _owner_dashboard_identity])
+@web.middleware
+async def _attest_declared_key(request: web.Request, handler):
+    """Stand in for the Unix-socket peer check attesting the declared ``X-Session-Key``.
+
+    The real check sets ``request["peer_verified"]`` once the peer's process ancestry
+    resolves to the declared key, and denies a key it does not resolve to; here every
+    declared key is the caller's own.
+    """
+    if request.headers.get("X-Session-Key"):
+        request["peer_verified"] = True
+    return await handler(request)
+
+
+def _make_app(*, attest_declared_key: bool = False) -> web.Application:
+    middlewares = [_grant_internal_auth, _owner_dashboard_identity]
+    if attest_declared_key:
+        middlewares.append(_attest_declared_key)
+    app = web.Application(middlewares=middlewares)
     app["state"] = SimpleNamespace(owner_id="")
     app.router.add_get("/api/computer-use/config", cu_api.api_computer_use_config_get)
     app.router.add_put("/api/computer-use/config", cu_api.api_computer_use_config_save)
@@ -167,9 +185,12 @@ def _make_app() -> web.Application:
     return app
 
 
-def _client() -> TestClient:
-    """Build an aiohttp TestClient (open with ``async with`` inside the test)."""
-    return TestClient(TestServer(_make_app()))
+def _client(*, attest_declared_key: bool = False) -> TestClient:
+    """Build an aiohttp TestClient (open with ``async with`` inside the test).
+
+    *attest_declared_key* adds the stand-in for the peer check's attestation.
+    """
+    return TestClient(TestServer(_make_app(attest_declared_key=attest_declared_key)))
 
 
 # ── POST /api/computer-use/frame — the live-view (PiP) ingress ──

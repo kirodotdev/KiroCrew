@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from service_helpers import (  # noqa: F401 -- fixtures are found by name
+    POSIX_INSTALLER_PATH,
     _clear_sudo_user,
     _no_host_env_file,
     _no_host_unit_files,
@@ -243,6 +244,18 @@ class TestServiceEnvironment:
     # The pinned UTF-8 locale is platform-specific: en_US.UTF-8 on macOS (BSD
     # libc has no C.UTF-8), C.UTF-8 on Linux (always present on glibc/musl).
     EXPECTED_UTF8 = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+
+    @pytest.fixture(autouse=True)
+    def _installer_path_names_no_installed_tree(self, _floor_monkeypatch):
+        """Every test here reads the fixed installer ``$PATH`` it already reads on Windows.
+
+        ``service_path`` persists an entry that lies in an installed tree through
+        that tree's stable link, and finding the link resolves the data home, which
+        creates it. A shell started by a gateway that runs from an installed tree
+        carries such an entry, so a test that names a crew home outside ``tmp_path``
+        would create that home on the host, or fail where it cannot.
+        """
+        _floor_monkeypatch.setenv("PATH", POSIX_INSTALLER_PATH)
 
     def test_always_sets_home_path_and_locale(self, monkeypatch):
         monkeypatch.delenv("LANG", raising=False)

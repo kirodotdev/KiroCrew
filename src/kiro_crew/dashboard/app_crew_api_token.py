@@ -70,9 +70,9 @@ def still_this_install(app_name: str, presented_install: str) -> bool:
     identity *presented_install*: the check an exchange makes after its body read, which
     the client paces, and before it mints. Reads two small sealed records."""
     from kiro_crew.apps.crew_api_grant import install_of, same_install_digest
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.dashboard.token_auth_tokens import app_token_mintable
 
-    return host_exec_granted(app_name) and same_install_digest(
+    return app_token_mintable(app_name) and same_install_digest(
         presented_install, install_of(app_name)
     )
 

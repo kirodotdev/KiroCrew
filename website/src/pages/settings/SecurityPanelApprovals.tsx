@@ -9,7 +9,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock, CheckCircle2, Circle, Clock, Rocket, ShieldCheck } from 'lucide-react'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { changeApprovalMode, setYoloDuration, sseStatus } from '../../store/dashboardSlice'
-import { useYoloAcknowledgement, YoloConfirmationText } from '../../components/yoloConfirmation'
+import { useYoloAcknowledgement, YoloConfirmationText, YoloUnlockedDenyRulesNote } from '../../components/yoloConfirmation'
 import { SettingsCard } from '../../components/settings'
 import { Btn } from '../../components/ui'
 import { api } from '../../api/client'
@@ -178,6 +178,8 @@ export function YoloDurationCard() {
         {yoloOn && (
           <div className="text-[11px] text-muted text-right mt-1">{i18nT('pages.settings.securityPanel.yolo_turn_off_keeps_modes')}</div>
         )}
+        {/* The confirmation below carries the same line while it is open. */}
+        {!(confirming && !yoloOn) && <YoloUnlockedDenyRulesNote className="text-[12px] mt-1" />}
         {!yoloOn && yoloLocked && (
           <div className="text-[11px] text-muted flex items-center justify-end gap-1 mt-1">
             <Lock size={11} className="shrink-0" />

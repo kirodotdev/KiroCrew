@@ -133,7 +133,11 @@ class TestFaissInstallSuccess:
 
             mock_exec.assert_called_once()
             args = mock_exec.call_args[0]
-            assert "faiss-cpu" in args
+            # Only wheels pinned by sha256 in the faiss-cpu hash lock are installed.
+            from kiro_crew.extras import accelerator_pip_args
+
+            assert set(accelerator_pip_args("faiss-cpu")) <= set(args)
+            assert "--require-hashes" in args
             assert "--only-binary=:all:" in args
             # Model already present — no download attempted.
             mgr.ensure_model.assert_not_awaited()
@@ -159,7 +163,7 @@ class TestFaissInstallFailure:
             # Contract of the install seam: a faiss-cpu install on a host with
             # no compatible wheel exits 1 with pip's resolver error on stderr.
             spawned.append(argv)
-            assert "faiss-cpu" in argv
+            assert any(str(a).endswith("faiss-cpu.txt") for a in argv)
             return _mock_proc(
                 1,
                 b"ERROR: Could not find a version that satisfies the requirement faiss-cpu\n"
@@ -574,10 +578,13 @@ class TestEmbeddingStatusEndpoint:
         mgr = MagicMock()
         mgr.status = {"step": "downloading", "error": "", "attempt": 2}
 
+        # server_healthy also reads the worker-wide cached runtime import; pin
+        # it so an earlier test's cached None cannot turn this red.
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg), \
              patch(f"{_MOD}.get_shared_embedder", return_value=embedder), \
              patch(f"{_MOD}.model_download_manager", return_value=mgr), \
-             patch(f"{_MOD}.model_file_present", return_value=False):
+             patch(f"{_MOD}.model_file_present", return_value=False), \
+             patch(f"{_MOD}._load_llama_class", return_value=object):
             async with TestClient(TestServer(_make_app())) as c:
                 resp = await c.get("/api/memory/embedding-status")
                 assert resp.status == 200

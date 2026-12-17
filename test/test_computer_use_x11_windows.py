@@ -504,7 +504,7 @@ def test_no_atom_number_is_carried_from_one_connection_to_the_next(tmp_path: Pat
 def test_the_default_flatpak_reader_is_the_launch_catalog_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.computer_use.driver_runtime import linux_apps
+    from kiro_crew.computer_use import launch_linux
 
     roots: list[str] = []
 
@@ -512,7 +512,7 @@ def test_the_default_flatpak_reader_is_the_launch_catalog_one(
         roots.append(proc_root)
         return f"org.example.App{pid}"
 
-    monkeypatch.setattr(linux_apps, "flatpak_app_id", reader)
+    monkeypatch.setattr(launch_linux, "flatpak_app_id", reader)
     d = FakeDisplay(own_pid=OWN_PID)
     _app(d, CALC, CALC_PID)
     proc_root = _default_proc(tmp_path)

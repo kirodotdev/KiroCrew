@@ -75,7 +75,8 @@ this chat's shell (such as `ada`), which cannot reach the owner's files or
 sign-in from here. Do not retry the command, and do not conclude that this host
 has no AWS access.
 
-Destructive AWS operations are separately denied on purpose.
+Destructive AWS operations are denied separately, by a built-in rule the owner
+turned on (built-in rules ship off) or one policy pins.
 
 #### If the owner's AWS files are hidden: ask Kiro Crew for access
 

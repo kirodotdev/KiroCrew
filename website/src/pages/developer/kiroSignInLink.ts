@@ -3,7 +3,7 @@
  * chat error row and Settings > Overview can point at the card without pulling
  * the card's component graph (the OIDC chooser) into their chunks.
  */
-import { KIRO_SIGN_IN_HIGHLIGHT_ANCHOR } from '../../hooks/useSettingHighlight'
+import { KIRO_SIGN_IN_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { settingsPath } from '../../components/settingsPath'
 import { KIRO_SIGN_IN_SETTING_ID, LEGACY_KIRO_SIGN_IN_SETTING_ID } from '../../components/commandPalette/kiroSignInSettingId'
 

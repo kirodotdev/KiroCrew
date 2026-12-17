@@ -15,7 +15,7 @@ and take the store as ``self``. Store fields read: ``_db_lock``, ``_sem_rel``,
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
@@ -63,8 +63,13 @@ def with_record_metadata(self: VectorMemoryStore, rows: list[dict]) -> list[dict
 MAY_BLOCK = "status != 'active' OR valid_from != '' OR valid_until != ''"
 
 
-def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None) -> set[str]:
-    """Filter before rank/cap; validity is evaluated again on every recall."""
+def _ineligible_ids(
+    self: VectorMemoryStore,
+    record_ids: list[str] | None = None,
+    written: dict[str, Any] | None = None,
+) -> set[str]:
+    """Filter before rank/cap; validity is evaluated again on every recall. *written*
+    dates the rows the caller holds (``memory_recall_filters.held_stamps``)."""
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -90,13 +95,25 @@ def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None
                     tuple(chunk),
                 )
             )
+    # A timed recall leaves out what was written outside its filters here, so a search that
+    # dates its rows drops it before its limit rather than after it. MAY_BLOCK keeps every
+    # row with a valid_from, so these rows name each record that has one.
+    outside = (
+        recall_filters.written_outside(
+            written, {row["record_id"] for row in rows if row["valid_from"]}
+        )
+        if written
+        else set()
+    )
     as_of = recall_filters.as_of_now()
     if as_of is not None:
         # A recall asked what was true at a past instant: judge each record's
         # window at that instant, so a fact whose window has since closed is found.
         stamp = as_of.isoformat()
-        return {row["record_id"] for row in rows if not record_meta.eligible(dict(row), now=stamp)}
-    return record_meta.ineligible_record_ids(rows)
+        return outside | {
+            row["record_id"] for row in rows if not record_meta.eligible(dict(row), now=stamp)
+        }
+    return outside | record_meta.ineligible_record_ids(rows)
 
 
 def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
@@ -118,15 +135,16 @@ def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
         if identity is not None:
             candidates.append((row, identity))
     identities = [identity for _, identity in candidates]
+    written = recall_filters.held_stamps(kind, candidates)
     # Inside one recall attempt on this store the lesson block and the lesson total ask
     # about the same identities, so the second ask reuses the first one's answer.
     answers = recall_filters.shared_eligibility(self)
     if answers is None:
-        blocked = self._ineligible_ids(identities)
+        blocked = self._ineligible_ids(identities, written)
     else:
-        read_key = (recall_filters.as_of_now(), frozenset(identities))
+        read_key = (recall_filters.timed_filters(), frozenset(identities))
         if read_key not in answers:
-            answers[read_key] = self._ineligible_ids(identities)
+            answers[read_key] = self._ineligible_ids(identities, written)
         blocked = answers[read_key]
     return [row for row, identity in candidates if identity not in blocked]
 

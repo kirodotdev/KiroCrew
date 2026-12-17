@@ -18,6 +18,8 @@ the one cache request the hit test registers:
   the floor pixel, the enabled state);
 * the check at the press (same, different, failed, and the climb's own refusal), and
   its own text for a different control, naming both;
+* a window that does not answer, and a hit test, parent read or comparison that times
+  out, refuse as not responding with nothing leaked;
 * the vtable rows and the property id the module dispatches through.
 """
 
@@ -32,6 +34,7 @@ import pytest
 
 from kiro_crew.computer_use import point_click, point_hit_windows
 from kiro_crew.computer_use import snapshot_windows as S
+from kiro_crew.computer_use import stuck_windows
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
@@ -94,6 +97,8 @@ class _FakeCom:
         self.compared: list[tuple[_Node, _Node]] = []
         self.caches: list[tuple[tuple[int, ...], int]] = []
         self.on_parent: Any = None
+        #: What the window's ``WM_NULL`` probe answers.
+        self.responds = True
         self.client = self.mint("automation")
 
     def mint(self, kind: str, node: "_Node | None" = None) -> ctypes.c_void_p:
@@ -221,6 +226,8 @@ def com(monkeypatch: pytest.MonkeyPatch) -> _FakeCom:
 
     monkeypatch.setattr(ffi, "held_automation", held_client)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", scope)
+    monkeypatch.setattr(ffi, "window_is_live", lambda hwnd: True)
+    monkeypatch.setattr(ffi, "window_responds", lambda hwnd: fake.responds)
     monkeypatch.setattr(ffi, "_libraries", no_native_library)
     return fake
 
@@ -505,6 +512,62 @@ class TestTheCheckAtThePress:
         com.at = _chain(row, _Node("Window"))
         self._confirm(com, com.mint("element", row))
         assert ("IUIAutomation", "CompareElements", 1) in com.calls
+
+
+_NOT_RESPONDING = stuck_windows.ERR_NOT_RESPONDING.format(app=_APP.bundle_id)
+
+
+class TestAWindowThatDoesNotAnswer:
+    """The hit test runs inside the checks a walk runs first, and a call in it that times
+    out is the not-responding refusal: nothing has been sent at either moment."""
+
+    def test_the_hit_test_is_never_sent_to_a_window_that_does_not_answer(
+        self, com: _FakeCom, clock: Any
+    ) -> None:
+        com.responds = False
+        com.at = _chain(_Node("ListItem", "Row"), _Node("Window"))
+        with pytest.raises(stuck_windows.WindowNotResponding) as refused:
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+        assert str(refused.value) == _NOT_RESPONDING
+        assert com.calls == [] and com.caches == []
+        assert _APP.window_id not in stuck_windows._held
+
+    def test_a_hit_test_that_times_out_is_not_responding(self, com: _FakeCom, clock: Any) -> None:
+        com.hit_hr = ffi.UIA_E_TIMEOUT
+        with pytest.raises(stuck_windows.WindowNotResponding) as refused:
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+        assert str(refused.value) == _NOT_RESPONDING
+        assert com.leaked() == [] and com.faults == []
+
+    def test_a_parent_read_that_times_out_is_not_responding(
+        self, com: _FakeCom, clock: Any
+    ) -> None:
+        com.at = _chain(
+            _Node("Text", "a", parent_hr=ffi.UIA_E_TIMEOUT),
+            _Node("ListItem", "Row"),
+            _Node("Window"),
+        )
+        with pytest.raises(stuck_windows.WindowNotResponding) as refused:
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+        assert str(refused.value) == _NOT_RESPONDING
+        assert com.leaked() == [] and com.faults == []
+
+    def test_a_comparison_that_times_out_leaves_to_the_lookups_checks(
+        self, com: _FakeCom, clock: Any
+    ) -> None:
+        """``confirm`` runs inside the driver's lookup, whose checks name the refusal."""
+        row = _Node("ListItem", "Row")
+        com.at = _chain(row, _Node("Window"))
+        com.compare_hr = ffi.UIA_E_TIMEOUT
+        element = com.mint("element", row)
+        with pytest.raises(ffi.UiaTimedOut):
+            point_hit_windows.confirm(_APP, _POINT, element, _MATCHED)
+        with pytest.raises(stuck_windows.WindowNotResponding) as refused:
+            with S._answering(_APP):
+                point_hit_windows.confirm(_APP, _POINT, element, _MATCHED)
+        assert str(refused.value) == _NOT_RESPONDING
+        ffi.release(element)
+        assert com.leaked() == [] and com.faults == []
 
 
 class TestTheSlots:

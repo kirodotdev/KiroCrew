@@ -19,7 +19,8 @@ vectors at cosine 0.95 or more. Rows are visited by authority level (user-taught
 first, :func:`kiro_crew.memory_rule_authority.authority`), then newest first, and
 each is compared only with leaders already kept, so a chain of near pairs never
 joins two different rules. A user-taught row is always a leader. A row with a
-NOT-clause its leader lacks stays a leader, so no clause leaves the prompt. A
+NOT-clause folds only into the first matching leader with that same clause, and
+stays a leader when none has it, so no clause leaves the prompt. A
 missing, zero, mismatched or unattributed vector never matches, so a store without
 vectors folds textual copies only.
 
@@ -30,7 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Final, Hashable
 
 from kiro_crew.config.memory_sections import lesson_fold_mode_from
@@ -61,7 +62,7 @@ MODE_ENFORCE: Final = "enforce"
 
 #: Bump when what folds, or the visit order, changes, so receipts taken under the
 #: old policy can be told from the new.
-POLICY_VERSION: Final = 1
+POLICY_VERSION: Final = 2
 
 #: The line the rule block carries under ``enforce`` when it folded any row.
 FOLD_NOTICE: Final = "[Folded {count} near-duplicate rules; learn_list shows all.]"
@@ -135,7 +136,7 @@ _BLOCK = 256
 class _Leaders:
     """The leaders kept so far in one scope and tier, with their vectors stacked.
 
-    :meth:`first` answers what ``leader_of(item, leaders)`` answers. :meth:`score`
+    :meth:`first` answers what ``leader_of`` answers over the leaders it accepts. :meth:`score`
     compares a block of rules with every leader kept before it in one matrix
     product, so each leader's vector is read once per block rather than once per
     rule; a leader kept inside the block is compared with one small product per
@@ -172,15 +173,19 @@ class _Leaders:
                 rows[row] = item.vector
         self._sims = rows @ self._matrix[: self._before].T
 
-    def first(self, item: Item, row: int) -> Item | None:
-        """The leader of *item*, the *row*-th rule of the last :meth:`score` block."""
+    def first(self, item: Item, row: int, accepts: Callable[[Item], bool]) -> Item | None:
+        """The leader of *item*, the *row*-th rule of the last :meth:`score` block.
+
+        The first leader, in leader order, that is the same item as *item* and
+        that *accepts* returns true for; ``None`` when there is none.
+        """
         if item.user_taught:
             return None
         if _np is None:  # pragma: no cover - numpy is a declared dependency
-            return leader_of(item, self._items)
+            return leader_of(item, (lead for lead in self._items if accepts(lead)))
         texts = self._texts.get(item.normalized, ()) if item.normalized else ()
         if not self._usable(item.vector):
-            return self._items[texts[0]] if texts else None
+            return next((self._items[i] for i in texts if accepts(self._items[i])), None)
         candidates = set(texts)
         # The margin keeps a pair the matrix product rounds just under the bar;
         # same_item below is what decides it.
@@ -190,7 +195,7 @@ class _Leaders:
             later = self._matrix[self._before : len(self._items)] @ item.vector
             candidates.update(self._before + int(i) for i in _np.nonzero(later >= bar)[0])
         for index in sorted(candidates):
-            if same_item(item, self._items[index]):
+            if same_item(item, self._items[index]) and accepts(self._items[index]):
                 return self._items[index]
         return None
 
@@ -234,7 +239,7 @@ def fold_pairs(
         sizes[(item.scope, item.tier)] = sizes.get((item.scope, item.tier), 0) + 1
     # A row is only ever folded into a leader of its own scope and tier.
     leaders = {group: _Leaders(size, dim, space) for group, size in sizes.items()}
-    values: dict[str, Any] = {}
+    clauses: dict[str, str] = {}
     pairs: list[tuple[str, str]] = []
     for start in range(0, len(rows), _BLOCK):
         block = rows[start : start + _BLOCK]
@@ -250,11 +255,14 @@ def fold_pairs(
             leaders[key].score(items)
         for (item, value), slot in zip(block, slots, strict=True):
             kept = leaders[(item.scope, item.tier)]
-            leader = kept.first(item, slot)
             clause = _clause(value, item.key)
-            if leader is None or clause not in ("", _clause(values[leader.key], leader.key)):
+            # A row with a NOT-clause folds only into a leader that states the same
+            # clause, so no clause leaves the prompt; a leader without it is passed
+            # over for a later one that has it.
+            leader = kept.first(item, slot, lambda lead: clause in ("", clauses[lead.key]))
+            if leader is None:
                 kept.add(item)
-                values[item.key] = value
+                clauses[item.key] = clause
                 continue
             pairs.append((leader.key, item.key))
     return pairs

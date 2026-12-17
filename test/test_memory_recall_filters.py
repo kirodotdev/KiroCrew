@@ -44,6 +44,7 @@ def store(request, tmp_path, monkeypatch):
         tier.init()
     # Recall here is about which rows are eligible, not about vector dedup.
     tier._faiss_index = None
+    tier._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
     tier.embed_fn = lambda _query: [1, 0]
     yield tier
     tier.close()

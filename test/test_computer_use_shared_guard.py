@@ -16,9 +16,19 @@ from types import ModuleType
 
 import pytest
 
-from kiro_crew.computer_use import backend, linux_driver, macos_driver
+from kiro_crew.computer_use import (
+    backend,
+    linux_driver,
+    linux_driver_apps,
+    linux_driver_elements,
+    linux_driver_keys,
+    linux_driver_pointer,
+    macos_driver,
+)
 from kiro_crew.computer_use import types as cu_types
-from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use import (
+    windows_driver,
+)
 from kiro_crew.computer_use.types import ComputerUseError, DriverResult, KeyParseError
 
 _PACKAGE = Path(inspect.getfile(cu_types)).parent
@@ -27,10 +37,19 @@ _GUARD_NAMES = frozenset({"_guarded", "run_guarded"})
 
 @pytest.mark.parametrize(
     "driver",
-    [macos_driver, windows_driver, linux_driver],
+    [
+        linux_driver,
+        linux_driver_apps,
+        linux_driver_elements,
+        linux_driver_keys,
+        linux_driver_pointer,
+        macos_driver,
+        windows_driver,
+    ],
     ids=lambda module: module.__name__.split(".")[-1],
 )
 def test_each_native_driver_wraps_its_verbs_in_the_shared_guard(driver: ModuleType) -> None:
+    """The Linux driver's verbs run in its owners, so each owner holds the seam too."""
     assert driver._guarded is backend.run_guarded
 
 

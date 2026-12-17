@@ -271,6 +271,10 @@ class PlanHost:
     gid: int = 0
     #: Whether the host's ssh accepts ``StrictHostKeyChecking=accept-new``.
     ssh_accept_new: bool = False
+    #: Namespace only: the data home's ``config.json`` as an operator would type it, for
+    #: the launcher's own refusals to name. Empty for the default home: the launcher
+    #: already names ``~/.kiro/crew/config.json``.
+    config_file_display: str = ""
     #: Seatbelt only: regexes (POSIX ERE, matched against the whole path) naming host
     #: UNIX sockets the agent must not ``connect()`` to. Each is a socket an unconfined
     #: host process listens on and trusts its caller's uid alone, so a same-uid agent
@@ -288,6 +292,23 @@ class PlanHost:
     #: :func:`namespace_payload`. Default False so a host built from literals, and
     #: every non-namespace backend, takes the durable order.
     runtime_dir_durable: bool = False
+    #: Namespace only: the per-user service manager's and the session buses' endpoints a
+    #: sandboxed process must not reach. A same-uid caller on either can ask a host
+    #: process to start a program, and that program runs outside the sandbox.
+    #: :attr:`session_service_dirs` are masked as directories (the manager's
+    #: ``systemd`` directory, the accessibility bus directory), so a socket the manager
+    #: re-creates inside one stays hidden; :attr:`session_bus_sockets` are single socket
+    #: names masked as files (the session bus socket and any socket a bus address
+    #: names). Both list only what exists when the plan is built.
+    session_service_dirs: tuple[str, ...] = ()
+    session_bus_sockets: tuple[str, ...] = ()
+    #: Namespace only: this spawn leaves the user manager and the buses reachable and
+    #: keeps the caller's bus address (a pod unit call whose call site asked for it).
+    #: Both lists above are empty then.
+    session_services_kept: bool = False
+    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    tmux_tmpdir: str = ""
 
 
 @dataclass(frozen=True)
@@ -439,6 +460,8 @@ class ConfinementPlan:
     refusals: tuple[Refusal, ...]
     #: :attr:`SandboxRequest.exec_cwd`, carried to the namespace launcher.
     exec_cwd: str = ""
+    #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
+    config_file_display: str = ""
     #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
     #: ``network-outbound`` denies. Always empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
@@ -463,6 +486,13 @@ class ConfinementPlan:
     #: the namespace launcher remounts each one ``MS_RDONLY`` after binding it, and
     #: Seatbelt carves each one out of its mask's read deny only.
     readonly_windows: tuple[str, ...] = ()
+    #: :attr:`PlanHost.session_bus_sockets`: socket names the namespace launcher masks
+    #: as files. Always empty on the Seatbelt plan.
+    bus_sockets: tuple[str, ...] = ()
+    #: :attr:`PlanHost.session_services_kept`.
+    session_services_kept: bool = False
+    #: :attr:`PlanHost.tmux_tmpdir`. Always empty on the Seatbelt plan.
+    tmux_tmpdir: str = ""
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1241,7 +1271,9 @@ def _namespace_plan(
     expose_files = list(host.cc_expose_files) if tier == "cc" else []
     env_prefixes = _env_scrub_prefixes(request, host)
     hide_ssh = tier == "strict"
-    sources = _mask_sources(dirs, host)
+    # The service-manager directories join the tier's masks on every tier: the endpoint
+    # they hold starts programs outside the sandbox whatever the tier hides.
+    sources = _mask_sources(dirs, host) + list(host.session_service_dirs)
     hidden = sources + [absolute(p, host.cwd) for p in request.extra_hidden_dirs]
     origins = ["tier"] * len(sources) + ["caller"] * len(request.extra_hidden_dirs)
     # One name per directory: every path under a ``$HOME`` spelling of the data home
@@ -1456,9 +1488,13 @@ def _namespace_plan(
         cancellations=cancellations,
         refusals=tuple(window_refusals + carveout_refusals + operator_refusals),
         exec_cwd=request.exec_cwd,
+        config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
         mask_parent_pins=host.mask_parent_pins,
+        bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
+        session_services_kept=host.session_services_kept,
+        tmux_tmpdir=host.tmux_tmpdir,
     )
 
 
@@ -1778,10 +1814,23 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
     # Only when a spawn asked for one, so every other spawn renders the same launcher.
     if plan.readonly_windows:
         payload["readonly_windows"] = list(plan.readonly_windows)
+    # Only under a data home other than the default one, so the default home renders the
+    # launcher it rendered before, byte for byte.
+    if plan.config_file_display:
+        payload["config_file_display"] = plan.config_file_display
     # Only when the operator configured the layer, so an unset key renders the launcher
     # it rendered before the layer existed, byte for byte.
     if plan.operator_readonly:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    # Only on a host with a session bus to hide, so a host without one renders the
+    # launcher it rendered before, byte for byte.
+    if plan.bus_sockets:
+        payload["bus_sockets"] = list(plan.bus_sockets)
+    if plan.session_services_kept:
+        payload["keep_session_bus"] = 1
+    # Absent when the directory is unusable: the launcher then sets no TMUX_TMPDIR.
+    if plan.tmux_tmpdir:
+        payload["tmux_tmpdir"] = plan.tmux_tmpdir
     return payload

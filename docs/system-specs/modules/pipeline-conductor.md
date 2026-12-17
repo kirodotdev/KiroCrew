@@ -306,7 +306,11 @@ as pod-verified. The check therefore fails closed rather than defaulting to
 `best_effort`; the accepted set is declared once, in the script's `_ENUMS` table,
 which is also the seam a future closed field registers in. An ABSENT field is not
 an error (omission is how a pipeline asks for its documented default), while an
-explicit `null` is a value and is refused.
+explicit `null` is a value and is refused. The spec is parsed through
+`user_json.loads_user_json`, so one leading UTF-8 byte order mark (Windows
+PowerShell 5.1's `Set-Content -Encoding UTF8`) is dropped, and a UTF-16 spec (its
+`>` redirect) is refused with `wide_bom_reason`'s "it is saved as UTF-16; re-save
+it as UTF-8" instead of the decoder's message.
 
 The spec path itself is operator-supplied, so the read is a GATED read: the file
 goes through `hooks.safe_read_file`, which re-checks the RESOLVED target against
@@ -460,8 +464,9 @@ pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
 `work_ask_record` (the shared protocol's relay step: a person wait counts on any
 surface only once its ask is recorded); the
 worker verbs stay gated. The shared protocol block ends with the goal conductors'
-`user_times` rule, the same copy: the work-ledger, GitHub and log stamps the
-conductor reads are UTC, so a time it writes for the person is converted to the zone
+`user_times` rule, the same copy: the GitHub and CI run log stamps the conductor
+reads are UTC and the work-ledger stamps carry the gateway host's own offset (its
+wake times UTC), so a time it writes for the person is converted by its own offset to the zone
 `[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:

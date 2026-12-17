@@ -3,6 +3,7 @@ import type { CronJob } from '../types'
 import { browserTimeZone, convertCronTime, hourFractionInTz, jobSourceZone, todayCronDowInTz } from '../utils/tz'
 import { fmtDateFields, fmtWeekday } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { DOW_NAMES } from '../utils/cronUtils'
 
 /** Grid columns, Monday-first. `DAY_COUNT` carries the index contract that
  *  CRON_TO_GRID maps into; `dayLabel(i)` renders the localized name. Splitting
@@ -134,7 +135,9 @@ export function parseCronSlots(job: CronJob, renderTz: string, now: Date = new D
   const parts = expr.split(/\s+/)
   if (parts.length !== 5) return []
 
-  const [minF, hourF, domF, monF, dowF] = parts
+  const [minF, hourF, domF, monF, rawDowF] = parts
+  // croniter reads `mon-fri` and `fri#2`; spell the names as numbers so the field parses like `5#2`.
+  const dowF = rawDowF.replace(/[a-z]{3}(?![a-z])/gi, w => { const i = DOW_NAMES[w.toUpperCase()]; return i === undefined ? w : String(i) })
   const minutes = parseField(minF, 0, 59)
   const hours = parseField(hourF, 0, 23)
   const rawDows = parseField(dowF, 0, 7)

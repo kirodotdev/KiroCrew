@@ -20,6 +20,7 @@ import functools  # noqa: F401 - read by the owners
 import hashlib as _hashlib  # noqa: F401 - read by the owners
 import json  # noqa: F401 - read by the owners
 import logging
+import ntpath  # noqa: F401 - read by the owners
 import os
 import re
 import stat as _stat  # noqa: F401 - read by the owners
@@ -28,6 +29,7 @@ import tempfile  # noqa: F401 - read by the owners
 import threading  # noqa: F401 - read by the owners
 import time  # noqa: F401 - read by the owners
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence  # noqa: F401
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -67,6 +69,7 @@ from kiro_crew.config.fields import _coerce_bool  # noqa: F401
 # of their functions on these globals. See :mod:`kiro_crew.hook_runtime`.
 from kiro_crew.hook_runtime import denied_commands as _owner_denied_commands
 from kiro_crew.hook_runtime import descriptor_identity as _owner_descriptor_identity
+from kiro_crew.hook_runtime import gate_table as _owner_gate_table
 from kiro_crew.hook_runtime import gate_tiers as _owner_gate_tiers
 from kiro_crew.hook_runtime import governance_gate as _owner_governance_gate
 from kiro_crew.hook_runtime import hook_dispatch as _owner_hook_dispatch
@@ -85,6 +88,7 @@ from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
     _last_good_rules,
     _publish_denied_state,
+    _read_denied_commands_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
@@ -101,6 +105,7 @@ from kiro_crew.hook_runtime.descriptor_identity import (  # noqa: F401
     _opened_path_within_root,
     _validated_name_holds,
 )
+from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  # noqa: F401
 
 # compose() runs the gate tiers on this module's globals, so every helper a tier
 # calls (``_operator_confirms`` for the operator-grants tier included) must be
@@ -137,9 +142,7 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_unverifiable_shell,
     _tier_write_protected,
     _write_target_uncovered,
-    gate_tier_problems,
     grant_spec_builtin,
-    shell_rules,
 )
 from kiro_crew.hook_runtime.governance_gate import (  # noqa: F401
     _audit_governance,
@@ -243,6 +246,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _has_global_inline_flags,
     _hook_matcher_alternatives,
     _hook_tool_matches,
+    _hook_tool_regex_matches,
     _host_builtin_alias,
     _is_declared_builtin_mcp_server,
     _is_deepseek_read_only_builtin,
@@ -263,7 +267,9 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     is_fetch_url_text,
     mcp_deny_refs,
     mcp_identity_ref,
+    names_subagent_tool,
     proven_fetch_url,
+    raw_shell_commands,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
@@ -272,11 +278,21 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     untruncated_shell_title,
 )
 from kiro_crew.hook_runtime.windows_paths import (  # noqa: F401
+    _command_words,
     _fold_extended_length_local,
     _is_representable_path,
+    _mapped_drives,
+    _mapped_shares,
     _normalize_windows_link_target,
+    _share_of,
+    _share_text,
+    _unc_folder_holds,
     is_unc_shape,
+    reads_unfamiliar_share,
+    share_read_asks,
+    share_read_needs_card,
     unc_probe_allowed,
+    unc_root_refused,
 )
 
 # Canonical home of the descriptor-path primitive (Windows fail-closed branch
@@ -341,7 +357,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -537,6 +553,35 @@ def unattended_turn(active: bool = True):
         yield
     finally:
         _UNATTENDED_TURN.reset(token)
+
+
+#: Set by :func:`approver_present`; read by the read-only tier's share test.
+_APPROVER_PRESENT: ContextVar[bool] = ContextVar("kirocrew_approver_present", default=False)
+
+
+@contextmanager
+def approver_present(active: bool = True):
+    """Judge the gate calls made inside this block as requests a person can answer.
+
+    For a surface that shows its approval card or prompt for a call the gate does
+    not approve: the dashboard chat, a channel turn with approval buttons, a cron or
+    sub-agent turn with its approver attached. The one thing it changes is the
+    read-only tier's answer to a Windows read of a network share no exemption covers
+    (``reads_unfamiliar_share``): that read gets the card instead of the
+    auto-approval. Outside it, on a surface with nobody to ask, where a withheld
+    approval is a refusal, the tier judges such a read as before.
+
+    A ContextVar, as :func:`unattended_turn`: wrap the single gate consultation.
+    ``active=False`` is a no-op, for a call site that only sometimes has an approver.
+    """
+    if not active:
+        yield
+        return
+    token = _APPROVER_PRESENT.set(True)
+    try:
+        yield
+    finally:
+        _APPROVER_PRESENT.reset(token)
 
 
 #: The reason a call is refused when the gate itself raised while judging it.
@@ -851,6 +896,18 @@ _SEARCH_HOME_VARS: tuple[str, ...] = ("HOME", "USERPROFILE")
 #: bounded so a misconfigured pattern over a long session cannot grow it without limit.
 _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
+
+
+#: Completed :func:`_bounded_pattern_search` answers for a regex tool matcher,
+#: keyed by ``(pattern, tool id)``. The answer for a pair never changes, and
+#: AI-DLC's guard matches every tool but the reads, so without this each such call
+#: would start a child. Only a completed match or no-match is kept: a timeout or a
+#: child that could not run may be load, not the pattern, and caching it would keep
+#: the hook off until a restart. An edited hook file brings a new pattern and so a
+#: new key. Least recently used goes first.
+_TOOL_REGEX_CACHE_MAX = 1024
+_tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
+_tool_regex_cache_lock = threading.Lock()
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None
@@ -1515,6 +1572,7 @@ _facade_compose(
     (
         _owner_denied_commands,
         _owner_descriptor_identity,
+        _owner_gate_table,
         _owner_gate_tiers,
         _owner_governance_gate,
         _owner_hook_dispatch,

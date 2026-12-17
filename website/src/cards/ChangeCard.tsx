@@ -18,13 +18,14 @@ import { i18nT } from '../i18n/t'
 import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
 import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
-import { cardChanges, cardTitle, FALLBACK_ICON, isToolAccessCard, scopeRepeatsTitle, specFor } from './cardRegistry'
+import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
 import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
 import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
+import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
@@ -146,6 +147,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
   const noSignInRead = useCrewSignInRead(noSignInSlug)
   const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A Connect whose provider has no OAuth app yet: the card shows the app's form,
+  // and the press waits for the app, since the sign-in is refused without one.
+  const appNeed = useConnectionAppNeed(card)
+  // A form on the card that holds unsaved input also holds the press: the
+  // finished card shows no body, so the input would be dropped.
+  const [appDrafted, setAppDrafted] = useState(false)
   // When the time passes, or the status row takes Try again away, under the
   // person's focus on the button, focus moves to the control that is still
   // there instead of falling to the page.
@@ -187,6 +194,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     && (card.status === 'pending' || card.status === 'failed' || stranded)
     && fields.every(f => (inputs[f] ?? '').trim().length > 0)
     && !(nameEditable && nameHeld)
+    && !appNeed.needsApp && !appNeed.checking && !appDrafted
 
   const preview = useCallback((params: Record<string, unknown>) => {
     setPreviewing(true)
@@ -396,15 +404,6 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
             </div>
             <h3 id={headingId} className="m-0 mt-1 min-w-0 text-[14px] font-semibold leading-5 text-text break-words">
               {title}
-              {isToolAccessCard(card) && (
-                // A preview opt-in: the same badge the Profile card's switch wears.
-                <span
-                  className="ml-2 inline-block rounded-md bg-accent/15 px-1.5 py-0.5 align-middle text-[10px] font-medium uppercase tracking-wide text-accent"
-                  data-testid="change-card-preview"
-                >
-                  {i18nT('pages.membersPage.profile_preview_tag')}
-                </span>
-              )}
             </h3>
 
             {lead.length > 0 && (
@@ -469,7 +468,11 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                       </>}
                 </CardRow>
               )}
-              {spec && <spec.Body card={card} disabled={busy || expired} preview={preview} />}
+              {spec && (
+                <ConnectionDraftHoldContext.Provider value={setAppDrafted}>
+                  <spec.Body card={card} disabled={busy || expired} preview={preview} />
+                </ConnectionDraftHoldContext.Provider>
+              )}
               <UserInputs fields={fields} values={inputs} disabled={busy || expired} onChange={(f, v) => setInputs(prev => ({ ...prev, [f]: v }))} />
               {/* The reason is one more row of the same grid: same label
                   column, same divider, so it reads like Goal or Affects. */}
@@ -548,9 +551,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 disabled={busy}
                 data-testid="change-card-cancel"
               >
-                {isToolAccessCard(card)
-                  ? i18nT('components.changeCards.tool_access_not_now')
-                  : spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
+                {spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
               </Btn>
             )}
             {(card.status === 'failed' || expired) && (
@@ -571,7 +572,6 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
               {stranded ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
-                : isToolAccessCard(card) ? i18nT('components.changeCards.tool_access_turn_on')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}
           </div>}

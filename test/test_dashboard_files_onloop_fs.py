@@ -46,6 +46,8 @@ from kiro_crew.dashboard import file_api
 from kiro_crew.dashboard.handlers import files as f
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
+pytestmark = pytest.mark.usefixtures("in_process_path_resolution")
+
 #: The shared open-and-check prefix resolves the validator through the
 #: ``handlers`` package at call time -- a documented monkey-patch seam kept for
 #: the circular import. A stub on the ``files`` module alone is invisible to it.

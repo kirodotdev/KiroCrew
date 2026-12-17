@@ -38,14 +38,14 @@ from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer,
 
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import backend as backend_mod
-from kiro_crew.computer_use import enable_state
+from kiro_crew.computer_use import effect, enable_state, launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_capture, x11_input, x11_windows
 from kiro_crew.computer_use import x11_wire as xw
-from kiro_crew.computer_use.driver_runtime import linux_apps
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.linux_session import X11Session
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -53,7 +53,6 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
     ERR_APP_NOT_FOUND,
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     ERR_UNKNOWN_MOUSE_BUTTON,
@@ -63,6 +62,7 @@ from kiro_crew.computer_use.types import (
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
+    REFUSAL_UNSUPPORTED,
     SCROLL_DOWN,
     SCROLL_UP,
     TOOL_LIST_APPS,
@@ -72,11 +72,11 @@ from kiro_crew.computer_use.types import (
     DragRequest,
     DriverResult,
     ElementRec,
-    NoSuchLaunchTarget,
     Snapshot,
     SnapshotRequest,
 )
 from kiro_crew.dbus_client import DBusConnectionLost, DBusError, DBusTimeout
+from kiro_crew.dbus_wire import Variant
 from kiro_crew.testing.clock import ManualClock
 
 START = 1000.0
@@ -102,6 +102,10 @@ CONSOLE = "/org/a11y/atspi/accessible/6"
 SCROLLBAR = "/org/a11y/atspi/accessible/7"
 MODE = "/org/a11y/atspi/accessible/8"
 PASSWORD = "/org/a11y/atspi/accessible/9"
+PAGE = "/org/a11y/atspi/accessible/10"
+PAGE_SLIDER = "/org/a11y/atspi/accessible/11"
+PANE = "/org/a11y/atspi/accessible/12"
+PAGE_BAR = "/org/a11y/atspi/accessible/13"
 
 NO_IMAGE = SnapshotRequest(want_image=False)
 
@@ -258,6 +262,7 @@ class Desk:
         self.bus = self.new_bus()
         self.servers: list[FakeXServer] = []
         self.atspi_opens = 0
+        self.atspi_x_conns: list[xw.X11Connection | None] = []
         self.env = dict(ENV)
         self.backend = LinuxBackend(
             env=self.env,
@@ -279,10 +284,16 @@ class Desk:
         server = FakeXServer(display=self.display)
         self.servers.append(server)
         conn = connect_fake(server, deadline=deadline, clock=clock)
-        return X11Session(conn=conn, xres_opcode=DEFAULT_XRES_OPCODE, display=env["DISPLAY"])
+        return X11Session(
+            conn=conn, xres_opcode=DEFAULT_XRES_OPCODE, display=env["DISPLAY"], route=ls.ROUTE_X
+        )
 
-    def _open_atspi(self, env: Any, *, uid: Any, deadline: float, clock: Any) -> at.AtspiClient:
+    def _open_atspi(
+        self, env: Any, *, uid: Any, deadline: float, clock: Any, proc_root: str, x_conn: Any
+    ) -> at.AtspiClient:
+        assert proc_root == self.proc_root
         self.atspi_opens += 1
+        self.atspi_x_conns.append(x_conn)
         return at.AtspiClient(self.bus, clock=clock)
 
     @property
@@ -332,7 +343,7 @@ class Desk:
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 @pytest.fixture
@@ -358,10 +369,9 @@ def test_the_backend_is_linux_and_has_no_permission_to_grant() -> None:
     assert backend.platform_id == PLATFORM_LINUX
     assert backend.confines_points_natively is False
     probe = backend.probe_permissions()
-    assert (probe.accessibility, probe.screen_recording, probe.responsible_hint) == (
+    assert (probe.accessibility, probe.screen_recording) == (
         PERMISSION_UNSUPPORTED,
         PERMISSION_UNSUPPORTED,
-        "",
     )
 
 
@@ -396,13 +406,14 @@ def test_status_never_raises() -> None:
 
 
 def test_a_refused_session_is_the_call_result_and_opens_nothing() -> None:
-    env = {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}
+    # A DISPLAY over the network is refused from the environment alone, Wayland or not.
+    env = {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": "remote:0"}
     backend = LinuxBackend(env=env)
-    verdict = ls.classify_env(env)
-    assert verdict is not None
     result = backend.list_apps()
     assert not result.ok
-    assert result.text == ls.refusal_text(verdict)
+    assert result.text == REFUSAL_UNSUPPORTED.format(
+        platform=PLATFORM_LINUX, reason=ls.R_TCP.format(display="remote:0")
+    )
     assert backend.window_bounds(AppRef(name="x", pid=1)) is None
     assert backend._atspi is None
 
@@ -473,207 +484,6 @@ def test_a_window_that_left_is_named(desk: Desk) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Launching
-# ---------------------------------------------------------------------------
-
-TARGET = "/usr/bin/gnome-calculator\0gnome-calculator"
-
-
-@pytest.fixture
-def launcher(monkeypatch: pytest.MonkeyPatch, desk: Desk) -> list[tuple[str, dict[str, str]]]:
-    """The catalog resolves Calculator, and a spawn maps its window at once."""
-    spawned: list[tuple[str, dict[str, str]]] = []
-
-    def spawn(target: str, env: dict[str, str]) -> None:
-        spawned.append((target, env))
-        add_calc(desk.display)
-
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
-    return spawned
-
-
-def test_launch_finds_the_launched_program_and_not_a_window_that_copies_its_name(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    desk = make_desk(tmp_path, request, calc=False)
-    # A decoy: another program's window with Calculator's class and title.
-    add_fixture(desk.display, title="Calculator", wm_class=CALC_CLASS)
-    spawned: list[tuple[str, dict[str, str]]] = []
-    judged: list[AppRef] = []
-
-    def spawn(target: str, env: dict[str, str]) -> None:
-        spawned.append((target, env))
-        add_calc(desk.display)
-
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
-    result = desk.backend.launch_app(
-        "calculator", refuse_launched=lambda app: judged.append(app) or None
-    )
-    assert result.ok, result.text
-    assert result.app is not None
-    assert (result.app.pid, result.app.bundle_id) == (CALC_PID, "gnome-calculator")
-    assert [a.pid for a in judged] == [CALC_PID]
-    ((target, env),) = spawned
-    assert target == TARGET
-    assert env["PATH"] == linux_apps.SYSTEM_PATH
-    assert env["DISPLAY"] == DISPLAY
-    assert "GATEWAY_TOKEN" not in env
-    assert len(desk.servers) == 1
-    desk.assert_x_closed()
-
-
-DECOY_PID = 3303
-DECOY = 0x00A00002
-
-
-def test_launch_never_takes_a_copied_program_for_the_launched_one(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A copy of some program saved where the agent can write, as ``gnome-calculator``:
-    # its executable name is the launch key, but no root-owned install holds it.
-    decoy_exe = "/opt/decoy/gnome-calculator"
-    desk = make_desk(
-        tmp_path, request, calc=False, procs=((DECOY_PID, "gnome-calculato", decoy_exe),)
-    )
-    desk.display.add_window(
-        DECOY, net_wm_name="Calculator", wm_class=CALC_CLASS, x=0, y=0, width=200, height=200
-    )
-    desk.display.set_client_pids(DECOY, DECOY_PID)
-    spawned: list[str] = []
-
-    def spawn(target: str, env: dict[str, str]) -> None:
-        spawned.append(target)
-        add_calc(desk.display)
-
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
-    result = desk.backend.launch_app("calculator")
-    assert result.ok, result.text
-    assert result.app is not None
-    assert result.app.pid == CALC_PID
-    assert spawned == [TARGET]
-
-
-def test_a_program_file_only_root_can_have_written_is_trusted(tmp_path: Path) -> None:
-    root_file = os.stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-    assert ld.trusted_program_file(root_file)
-    for mode, uid in ((0o100755, 1000), (0o100775, 0), (0o100757, 0)):
-        st = os.stat_result((mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
-        assert not ld.trusted_program_file(st), (oct(mode), uid)
-    assert not ld.exe_is_trusted(str(tmp_path / "no-such-link"))
-
-
-def test_launch_waits_for_the_new_window_to_publish_its_tree(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    desk = make_desk(tmp_path, request, calc=False)
-    root = desk.bus.node(BUS, at.ROOT_PATH)
-    root.children = []
-    polls: list[float] = []
-
-    def sleep(secs: float) -> None:
-        polls.append(secs)
-        desk.clock.advance(secs)
-        if len(polls) == 3:
-            root.children = [FRAME]
-
-    desk.backend._sleep = sleep
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
-    result = desk.backend.launch_app("calculator")
-    assert result.ok, result.text
-    assert polls == [ld.LAUNCH_TREE_POLL_SECS] * 3
-    assert desk.backend.snapshot(desk.app, NO_IMAGE).ok
-
-
-def test_launch_of_an_app_with_no_tree_waits_a_bounded_time_and_still_succeeds(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    desk = make_desk(tmp_path, request, calc=False)
-    desk.bus.node(BUS, at.ROOT_PATH).children = []
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
-    started = desk.clock.monotonic()
-    result = desk.backend.launch_app("calculator")
-    assert result.ok, result.text
-    assert result.app is not None and result.app.pid == CALC_PID
-    assert desk.clock.monotonic() - started <= ld.LAUNCH_TREE_WAIT_SECS
-
-
-def test_a_launched_app_keeps_the_session_gtk_renderer(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Without OpenGL a GTK 4 app started with no GSK_RENDERER aborts before it maps.
-    desk = make_desk(tmp_path, request, calc=False)
-    desk.env["GSK_RENDERER"] = "cairo"
-    envs: list[dict[str, str]] = []
-
-    def spawn(target: str, env: dict[str, str]) -> None:
-        envs.append(env)
-        add_calc(desk.display)
-
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
-    result = desk.backend.launch_app("calculator")
-    assert result.ok, result.text
-    assert [env.get("GSK_RENDERER") for env in envs] == ["cairo"]
-
-
-def test_launch_returns_the_launched_window_refusal(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    desk = make_desk(tmp_path, request, calc=False)
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: add_calc(desk.display))
-    result = desk.backend.launch_app("calculator", refuse_launched=lambda app: "denied title")
-    assert (result.ok, result.text) == (False, "denied title")
-
-
-def test_launch_refuses_a_second_copy(
-    desk: Desk, launcher: list[tuple[str, dict[str, str]]]
-) -> None:
-    result = desk.backend.launch_app("calculator")
-    assert not result.ok
-    assert result.text == ERR_LAUNCH_ALREADY_RUNNING.format(
-        app="Calculator", title="Calculator", tool="computer_get_state"
-    )
-    assert launcher == []
-
-
-def test_launch_checks_the_resolved_identity_before_spawning(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    desk = make_desk(tmp_path, request, calc=False)
-    spawned: list[str] = []
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (TARGET, "Calculator"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: spawned.append(t))
-    keys: list[str] = []
-
-    def permit(who: Any) -> str:
-        keys.append(who.key)
-        return "denied"
-
-    result = desk.backend.launch_app("calc", permit=permit)
-    assert (result.ok, result.text) == (False, "denied")
-    assert keys == ["gnome-calculator"]
-    assert spawned == []
-
-
-def test_launch_of_something_not_installed_says_so(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def resolve(query: str) -> Any:
-        raise NoSuchLaunchTarget("")
-
-    monkeypatch.setattr(linux_apps, "resolve_target", resolve)
-    result = desk.backend.launch_app("gimp")
-    assert not result.ok
-    assert "gimp" in result.text
-
-
-# ---------------------------------------------------------------------------
 # Snapshots
 # ---------------------------------------------------------------------------
 
@@ -699,6 +509,10 @@ def test_a_snapshot_reads_the_window_tree_and_closes_its_connection(desk: Desk) 
     assert snap.image_jpeg == b""
     assert len(desk.servers) == 1
     assert desk.atspi_opens == 1
+    # The client is opened with the snapshot's own X connection, so the root
+    # window can name the bus, and with no second connection of its own.
+    (x_conn,) = desk.atspi_x_conns
+    assert isinstance(x_conn, xw.X11Connection)
     desk.assert_x_closed()
 
 
@@ -1022,7 +836,13 @@ def test_only_the_newest_walks_are_kept(desk: Desk) -> None:
     for n in range(ld.MAX_WALKS_PER_THREAD + 1):
         desk.backend._remember(
             at.WalkRefs(
-                window_key=f"app#{n}#0", refs=(), roles=(), names=(), toolkit=GTK3, captured_at=0.0
+                window_key=f"app#{n}#0",
+                refs=(),
+                roles=(),
+                names=(),
+                surfaces=(),
+                toolkit=GTK3,
+                captured_at=0.0,
             )
         )
     walks = desk.backend._walks()
@@ -1179,6 +999,7 @@ def test_typing_into_a_control_without_text_goes_through_xtest_with_focus(desk: 
     assert at.STATE_FOCUSED in desk.node(CONSOLE).states
     assert desk.display.pointer == pointer
     assert desk.display.held_keys == set()
+    assert result.effect is None
     desk.assert_x_closed()
 
 
@@ -1397,6 +1218,99 @@ def test_perform_action_refuses_what_is_not_offered(desk: Desk) -> None:
     odd = desk.backend.perform_action(desk.app, rec, "dance")
     assert odd.text.startswith("unknown action 'dance'")
     assert desk.bus.members("DoAction") == []
+
+
+# ---------------------------------------------------------------------------
+# What an action read back, for the Effect line
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "verb", "arg"),
+    [
+        ("Display", "set_value", "42"),
+        ("Precision", "set_value", "42"),
+        ("Display", "type_text", "12+3"),
+        ("History", "scroll", SCROLL_DOWN),
+    ],
+)
+def test_a_write_read_back_as_written_is_confirmed(
+    desk: Desk, title: str, verb: str, arg: str
+) -> None:
+    rec = desk.rec(title)
+    if verb == "scroll":
+        result = desk.backend.scroll(desk.app, rec, arg, 2)
+    else:
+        result = getattr(desk.backend, verb)(desk.app, rec, arg)
+    assert result.ok, result.text
+    assert effect.line(result.effect) == "Effect: confirmed (read back from the element)."
+
+
+def test_a_number_that_reads_back_otherwise_is_not_confirmed(desk: Desk) -> None:
+    desk.node(SLIDER).value_writable = False
+    rec = desk.rec("Precision")
+    result = desk.backend.set_value(desk.app, rec, "42")
+    assert result.ok, result.text
+    assert result.text == f"set element {rec.index} to 50"
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_UNREADABLE)
+
+
+def test_a_scroll_bar_that_moved_the_other_way_is_not_confirmed(desk: Desk) -> None:
+    bar = desk.node(SCROLLBAR)
+    bar.value, bar.maximum = 50.0, 30.0
+    bar.overrides["Get:MaximumValue"] = ("v", (Variant("d", 100.0),))
+    rec = desk.rec("History")
+    result = desk.backend.scroll(desk.app, rec, SCROLL_DOWN, 1)
+    assert result.ok, result.text
+    assert bar.value == pytest.approx(30.0)
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_UNREADABLE)
+
+
+def test_a_write_read_back_in_web_content_is_not_confirmed(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    objects = calc_objects()
+    objects[FRAME].children.append(PAGE)
+    objects[PAGE] = FakeAccessible(role=at.ROLE_DOCUMENT_WEB, name="Page", children=[PAGE_SLIDER])
+    objects[PAGE_SLIDER] = FakeAccessible(
+        role=at.ROLE_SLIDER, name="Volume", interfaces=[ACC, COMP, VALUE], value=50.0
+    )
+    desk = make_desk(tmp_path, request, objects=objects)
+    result = desk.backend.set_value(desk.app, desk.rec("Volume"), "42")
+    assert result.ok, result.text
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_WEB_ECHO)
+    native = desk.backend.set_value(desk.app, desk.rec("Precision"), "42")
+    assert effect.resolve(native.effect) == (effect.CONFIRMED, "")
+
+
+def test_a_scroll_through_a_web_bar_below_a_native_pane_is_not_confirmed(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    objects = calc_objects()
+    objects[FRAME].children.append(PANE)
+    objects[PANE] = FakeAccessible(role=at.ROLE_SCROLL_PANE, name="Help", children=[PAGE])
+    objects[PAGE] = FakeAccessible(role=at.ROLE_DOCUMENT_WEB, name="Page", children=[PAGE_BAR])
+    objects[PAGE_BAR] = FakeAccessible(
+        role=at.ROLE_SCROLL_BAR,
+        interfaces=[ACC, COMP, VALUE],
+        states=shown(at.STATE_VERTICAL),
+        value=0.0,
+    )
+    desk = make_desk(tmp_path, request, objects=objects)
+    result = desk.backend.scroll(desk.app, desk.rec("Help"), SCROLL_DOWN, 2)
+    assert result.ok, result.text
+    assert desk.node(PAGE_BAR).value == pytest.approx(20.0)
+    assert effect.resolve(result.effect) == (effect.COULD_NOT_CONFIRM, effect.REASON_WEB_ECHO)
+    native = desk.backend.scroll(desk.app, desk.rec("History"), SCROLL_DOWN, 2)
+    assert effect.resolve(native.effect) == (effect.CONFIRMED, "")
+
+
+def test_a_posted_click_says_once_that_it_cannot_be_confirmed(desk: Desk) -> None:
+    result = _click(desk, None, method=CLICK_METHOD_APP_POST, point=(150.0, 100.0))
+    detail = ComputerUseService._act(result)
+    assert detail.effect_line == effect.line(None)
+    assert detail.count("confirm") == 1
+    assert "computer_get_state" not in detail
 
 
 # ---------------------------------------------------------------------------

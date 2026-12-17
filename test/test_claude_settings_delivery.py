@@ -24,6 +24,10 @@ from kiro_crew.project_mcp_approvals import FolderCheck, ProjectServer
 from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE
 
 _SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 def _delivery_on_0114(options: dict) -> str:
@@ -85,7 +89,7 @@ def test_every_envelope_starts_behind_a_launcher_that_adds_settings_on_0114(tmp_
 def test_the_adapter_default_on_0114_is_what_the_cli_refuses():
     """What an envelope without the key meets, so the test above cannot pass by a
     model that never refuses."""
-    carried = {"settings": {"permissions": {"ask": _SCHEDULER_ASKS}}}
+    carried = {"settings": {"permissions": {"ask": _CREW_ASKS}}}
     assert _cli_refuses_to_start(_delivery_on_0114(carried), launcher_adds_settings=True)
     assert not _cli_refuses_to_start(_delivery_on_0114(carried), launcher_adds_settings=False)
 
@@ -101,7 +105,7 @@ def test_no_envelope_adds_a_second_settings_carrier(tmp_path, build):
 def test_a_plain_session_sends_the_key_beside_its_unchanged_settings(tmp_path):
     assert _options(_plain(tmp_path)) == {
         "settingsDelivery": "argv",
-        "settings": {"permissions": {"ask": _SCHEDULER_ASKS}, "idleCompaction": False},
+        "settings": {"permissions": {"ask": _CREW_ASKS}, "idleCompaction": False},
     }
 
 
@@ -111,7 +115,7 @@ def test_settings_past_the_argv_budget_keep_the_adapters_own_delivery(tmp_path, 
     monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 20)
     options = _options(_plain(tmp_path))
     assert options["settings"] == {
-        "permissions": {"ask": _SCHEDULER_ASKS},
+        "permissions": {"ask": _CREW_ASKS},
         "idleCompaction": False,
     }
     assert "settingsDelivery" not in options

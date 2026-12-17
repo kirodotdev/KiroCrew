@@ -31,7 +31,18 @@ import time
 from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
-from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
+from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
+from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    published_config_files,
+    refused_by_config_save,
+    run_limited,
+    without_python_env,
+    wrap_argv,
+)
+from kiro_crew.shell_quoting import WindowsCommandLine, windows_batch_command_line
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -247,7 +258,9 @@ class AwsToolRefusal(NamedTuple):
     reason: str
 
 
-def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRefusal, ...]]:
+def resolve_aws_tool_bin_with_refusals(
+    name: str, path: str | None = None
+) -> tuple[str, tuple[AwsToolRefusal, ...]]:
     """:func:`resolve_aws_tool_bin`, plus the candidates THIS walk refused.
 
     Same search, same validation and same :data:`_REFUSED_AWS_BIN_DIRS` updates;
@@ -255,11 +268,11 @@ def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRef
     that has to explain a bare-name result can tell "nothing installed" from
     "installed but refused" and name the refusal reason. The refusals come from
     this call alone, never from the shared set, so a candidate removed since an
-    earlier walk is not reported.
+    earlier walk is not reported. ``path`` stands in for this process's PATH.
     """
     refusals: list[AwsToolRefusal] = []
     _refresh_aws_bin_dir_trust()
-    env_path = os.environ.get("PATH", "")
+    env_path = os.environ.get("PATH", "") if path is None else path
     found = shutil.which(name, path=env_path) if env_path else None
     if found:
         # Same trust class as the pre-existing behaviour: execvp against the
@@ -362,7 +375,7 @@ class AwsToolLeftOff(NamedTuple):
     folder_refused: bool
 
 
-def aws_tool_left_off(name: str) -> AwsToolLeftOff | None:
+def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | None:
     """Why the accepted ``name`` is out of reach of the children that run it by name, or None.
 
     None when the resolver finds no accepted ``name``, or when a child spawned with
@@ -370,15 +383,16 @@ def aws_tool_left_off(name: str) -> AwsToolLeftOff | None:
     dir the resolver walk this call runs accepted the candidate in, not the folder of
     the file a link resolves to. Why it is left off is read from that walk and from
     the refusals earlier walks and sweeps recorded; this runs no
-    :func:`refresh_aws_tool_trust` sweep. Scans the filesystem: call it off the
-    event loop.
+    :func:`refresh_aws_tool_trust` sweep. ``path`` stands in for this process's PATH
+    (:func:`path_without_aws_bin_dirs` asks for a gateway started without those dirs).
+    Scans the filesystem: call it off the event loop.
     """
     from kiro_crew.github_runner import validate_provider_directory
 
-    resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
+    resolved, refusals = resolve_aws_tool_bin_with_refusals(name, path)
     if not os.path.isabs(resolved):
         return None
-    if shutil.which(name, path=tool_spawn_env(resolved).get("PATH", "")):
+    if shutil.which(name, path=tool_spawn_env(resolved, path).get("PATH", "")):
         return None
     walk_refused = {refusal.path for refusal in refusals}
     with _AWS_BIN_DIR_TRUST_LOCK:
@@ -400,6 +414,15 @@ def aws_tool_left_off(name: str) -> AwsToolLeftOff | None:
                 return AwsToolLeftOff(found, directory, reason, False)
         return None
     return None
+
+
+def path_without_aws_bin_dirs() -> str:
+    """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
+    gateway started without them."""
+    drop = {os.path.normcase(os.path.normpath(d)) for d in _aws_bin_dirs()}
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    kept = (e for e in entries if not e or os.path.normcase(os.path.normpath(e)) not in drop)
+    return os.pathsep.join(kept)
 
 
 def refresh_aws_tool_trust() -> None:
@@ -466,8 +489,11 @@ def aws_spawn_env(aws_bin: str) -> dict[str, str]:
     return tool_spawn_env(aws_bin)
 
 
-def tool_spawn_env(argv_head: str) -> dict[str, str]:
+def tool_spawn_env(argv_head: str, path: str | None = None) -> dict[str, str]:
     """This process's env with trusted :data:`_AWS_BIN_DIRS` appended to ``PATH``.
+
+    ``path``, when given, stands in for this process's ``PATH``, for a caller asking
+    what a child of a process with that ``PATH`` would get.
 
     ``argv_head`` is the argv head the caller is about to spawn, already resolved
     by the caller (:func:`resolve_aws_bin` for ``aws``,
@@ -543,6 +569,8 @@ def tool_spawn_env(argv_head: str) -> dict[str, str]:
     gateway event loop, where a PATH scan would not be.
     """
     env = dict(os.environ)
+    if path is not None:
+        env["PATH"] = path
     if not os.path.isabs(argv_head):
         # Unresolved head: the bare name IS the provenance refusal. Leave PATH
         # alone so it keeps failing execvp, as it did before this env existed.
@@ -571,6 +599,22 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
+    """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
+
+    AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
+    through ``cmd.exe``, which parses the command line again. Such a head gets the line
+    :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
+    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
+    platform, and a host with no system ``cmd.exe`` keep the argv.
+    """
+    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+        cmd_exe = trusted_system_bin("cmd")
+        if cmd_exe:
+            return windows_batch_command_line(cmd_exe, sandboxed)
+    return sandboxed
+
+
 def run_aws(
     args: list[str],
     profile: str,
@@ -588,9 +632,11 @@ def run_aws(
     Since deploy-web is LLM-triggerable (chat-native skill), the invocation is
     routed through the same OS-level sandbox (:func:`wrap_argv`) as every other
     agent-triggerable subprocess. ``mode="standard"`` is used because the AWS CLI
-    must read ``~/.aws`` to resolve credentials; the argv is fixed (no shell, no
+    must read ``~/.aws`` to resolve credentials; the argv is fixed (no
     user-controlled command structure — only ``--profile`` and validated args are
-    appended), so ``standard`` is the correct tier (same as app subprocesses).
+    appended, and a batch-file head gets the ``cmd.exe`` line
+    :func:`aws_spawn_command` quotes), so ``standard`` is the correct tier (same as
+    app subprocesses).
 
     ``extra_visible_dirs`` re-exposes an agent-hidden tree to THIS spawn alone: a
     transfer that must land in a directory every agent sandbox masks (so a
@@ -609,8 +655,36 @@ def run_aws(
     inherited -- so the CLI and any ``credential_process`` it spawns get no
     inherited handle, and the dedicated descriptor is the only way a body reaches
     the child.
+
+    On Linux a call whose launch another process's config save refused under the
+    sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
+    pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
+    signal ended, is the answer.
     """
     argv = _aws(args, profile)
+    proc, refused = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    if refused:
+        logger.info(
+            "aws call's launch was refused by a config save under its sandbox pin; "
+            "running it once more"
+        )
+        proc, _ = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def _run_aws_once(
+    argv: list[str],
+    timeout: int,
+    extra_visible_dirs: tuple[str, ...],
+    extra_private_dirs: tuple[str, ...],
+    stdin_fd: int | None,
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
+
+    The flag is ``sandbox.refused_by_config_save``'s answer for a launch that exited
+    above 0: one a signal ended is never run again.
+    """
+    seen = published_config_files()
     sandboxed, cleanup = wrap_argv(
         argv,
         mode="standard",
@@ -626,9 +700,13 @@ def run_aws(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
+    env = without_python_env(aws_spawn_env(argv[0]))
+    mark: int | None = None
+    fds: tuple[int, ...] = ()
     try:
-        proc = run_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-            sandboxed,
+        mark, fds = launch_refused_pipe(env, cleanup)
+        proc = run_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+            aws_spawn_command(sandboxed),
             capture_output=True,
             # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
             # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.
@@ -650,15 +728,21 @@ def run_aws(
             # ``AWS_SESSION*`` from this env in every mode. aws-cli v1 is Python:
             # the gateway's PYTHONPATH/PYTHONHOME would make it import the
             # gateway's packages instead.
-            env=without_python_env(aws_spawn_env(argv[0])),
+            env=env,
+            pass_fds=fds,
         )
+        refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:
+        for fd in fds:
+            os.close(fd)
+        if mark is not None:
+            os.close(mark)
         if cleanup:
             try:
                 os.unlink(cleanup)
             except OSError:
                 pass
-    return proc.returncode, proc.stdout or "", proc.stderr or ""
+    return proc, refused
 
 
 def map_access_denied(stderr: str) -> Optional[str]:

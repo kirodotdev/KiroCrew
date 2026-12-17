@@ -303,6 +303,7 @@ async def reset(
         )
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         # ``clear_conversation`` means the conversation is being THROWN AWAY,
         # and the successor's replay is the one thing that can put it back.
         # Arming suppression here is what stops the reset that critical
@@ -627,6 +628,7 @@ async def remove(
         teardown_children = self._snapshot_parent_children(key)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self._origin_links.pop(key, None)
@@ -692,6 +694,10 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
     (``has_unfinished_report_for``) is asked at both points, because the
     pending-work signal stops seeing a run once its task ends. Any child, an
     unfinished report, a failed read, or a pending injection keeps the parent.
+    So does a key the installed idle hold names (``set_idle_hold``): the
+    dashboard's launch route starts a Kiro Workflows run on a chat's session
+    without claiming it, so a session a run is working in can still be a
+    pre-warm here.
 
     A removed session still holding its fresh first-turn observation drops its
     resume sid as ``reset(forget_unused_start=True)`` does: its native session holds
@@ -710,6 +716,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
             session is None
             or session.first_turn is constants.first_turn_nothing_armed
             or session.semaphore.locked()
+            or key in owner._idle_held_keys()
         ):
             return False
         fence = self._open_teardown_fence(key)
@@ -732,6 +739,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
                 or session.first_turn is constants.first_turn_nothing_armed
                 or session.semaphore.locked()
                 or owner._has_pending_injection(key)
+                or key in owner._idle_held_keys()
             ):
                 return False
             if handler is not None:
@@ -754,6 +762,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
                 teardown_children = self._snapshot_parent_children(key)
             owner._advance_session_generation(key)
             owner._compact_cooldown_until.pop(key, None)
+            owner._compact_timeout_backoff.pop(key, None)
             self._suppress_replay.discard(key)
             owner._compact_pending_verdict.pop(key, None)
             self._origin_links.pop(key, None)
@@ -840,6 +849,7 @@ async def destroy(
             owner.clear_queue(key, only=parked)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self.state.stop_requests.pop(key, None)
@@ -1054,6 +1064,7 @@ async def discard_conversation(
         teardown_children = self._snapshot_parent_children(key)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
+        owner._compact_timeout_backoff.pop(key, None)
         owner._compact_pending_verdict.pop(key, None)
         self._release_turn_ceiling(key, requested_key)
         # Store replay suppression atomically with the pop. Origin-link
@@ -1196,6 +1207,7 @@ async def swap_conversation(self: SessionLifecycleService, key: str) -> str:
             if still_live:
                 owner._advance_session_generation(key)
                 owner._compact_cooldown_until.pop(key, None)
+                owner._compact_timeout_backoff.pop(key, None)
                 owner._compact_pending_verdict.pop(key, None)
                 self._release_turn_ceiling(key, requested_key)
                 self._suppress_replay.discard(key)

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         _seed_session_tree,
         _takeover_ordering,
         _window_tail,
+        _write_guards,
         carry_provenance,
         default_row_cls,
         durable_row_count,
@@ -594,6 +595,8 @@ def _rehydrate_slot_from_history(
         # session file, once per restored slot -- a boot with many open tabs then
         # blocks the event loop long enough to trip the LoopStallWatchdog.
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        # The generation of the line read above, before the rows the count is taken from.
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
         # Use read_messages_chained (not read_messages) so the loaded window walks
         # the tab_id ancestry across forks, matching restore_recent_sessions.
         # read_messages alone caps visible history at 200 lines from THIS file and
@@ -1151,6 +1154,7 @@ def _apply_recent_session(
         # first message); every other field comes from the line, through the one
         # field table (``slot_persistence.metadata_codec``).
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        slot._disk_older_generation = _write_guards.rotation_generation(meta)
         if applied.minted_tab_id is not None:
             # restore_recent_sessions runs during on_startup (event loop live) — keep
             # the _locked flock/os.close off the loop via the off-loop backfill

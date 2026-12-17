@@ -48,7 +48,11 @@ A build that served lessons no receipt will name stamps its store in its own fil
 under ``unreceipted/`` beside the shards (:func:`note_served_without_receipt`,
 :func:`stamp_unreceipted`): a build outside any collection (a channel, cron,
 heartbeat, hook or CLI turn, under :func:`open_probe`), an incognito chat's build
-(``collect(recorded=False)``) and an incognito ``memory_recall``. A stamp is the
+(``collect(recorded=False)``), an incognito ``memory_recall``, an agent's
+own ``memory_recall`` in a mode other than auto, and three reads that are not
+builds: an agent's own ``learn_list`` page that lists a keyed lesson, a
+pinned memory send that carries a lesson whole and a lesson trigger's notice
+that was delivered. A stamp is the
 store name and a UTC instant, no lesson and no session; it is written only while
 ``memory.dream`` is ``propose``, at most once per store every
 ``UNRECEIPTED_EVERY_SECS``. Dreaming reads it (:func:`unreceipted_at`) as
@@ -72,6 +76,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_kind_routing as _caps
 from kiro_crew import memory_shadow_trace as _trace
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener_for
 
@@ -763,7 +768,17 @@ def write_line(line: dict[str, Any]) -> None:
         if not path.parent.exists():
             mkdirs_owner_only(path.parent)
         text = json.dumps(line, ensure_ascii=False, separators=(",", ":"))
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as fh:
+        # The Windows C runtime emulates append with a seek then a write, so two
+        # turns can write over each other's line; an append-only handle has the
+        # filesystem place each write at end-of-file.
+        if platform_compat.IS_POSIX:
+            shard = open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path))
+        else:
+            fd = platform_compat.win_open_no_reparse(
+                path, directory=False, links_only=True, append=True
+            )
+            shard = open(fd, "a", encoding="utf-8")
+        with shard as fh:
             fh.write(text + "\n")
     except Exception:  # noqa: BLE001 -- an observation must never fail the turn
         logger.warning(

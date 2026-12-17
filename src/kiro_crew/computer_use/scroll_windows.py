@@ -32,14 +32,26 @@ page in the provider's own terms, what Page Down or a click in the scroll bar's 
 moves, so how far it goes is the provider's choice: the result reports the
 ``ScrollPercent`` before and after, and the model reads the distance from those. It
 names what scrolled (``element N``, or the role of an unnamed wrapper that has no
-index), the pages sent (and the ``pages`` asked for, when that was not a whole number),
-and says when nothing moved. A scroller whose live ``IsEnabled`` is False is refused
-before the first page, with nothing sent, and a first page it answers with "disabled"
-gets the text that says that page was sent (:mod:`disabled_windows`); both name the
-scroller as the result does, so a container that reads disabled is the one named, not
-the element inside it. Nothing here moves the pointer, sends a keystroke or writes
-focus, and nothing brings an element into view: that moves the view to an element
-rather than by pages, a different gesture than the one asked for.
+index) and the pages sent (and the ``pages`` asked for, when that was not a whole
+number). The read after the pages goes through the scroller they went to, and a scroll
+position is the scroller's own state, so it is the scroll's Effect fact: a position
+that moved toward the requested end is ``READBACK_MATCHED``, one that stayed is
+``READBACK_UNCHANGED`` (the text says when that is the requested end), and one that
+moved the other way or cannot be read is ``READBACK_INCONCLUSIVE``. The text gives
+the positions and never the verdict, which the Effect line words. A scroller whose
+live ``IsEnabled`` is False is refused before the first page, with nothing sent, and a
+first page it answers with "disabled" gets the text that says that page was sent
+(:mod:`disabled_windows`); both name the scroller as the result does, so a container
+that reads disabled is the one named, not the element inside it. A page that gets no
+answer before the client's timeout
+(``UIA_E_TIMEOUT``) may have scrolled, so it ends the scroll ok with the timed-out
+Effect and the count of pages sent, that one included; a read inside a later page that
+times out ends it the same way without counting that page, and so does the position
+read after the last page. Before the first page, a read's timeout (the position, the
+enabled state or one inside the page) leaves as ``windows_ffi.UiaTimedOut``, the
+not-responding refusal, because nothing was sent. Nothing here moves the pointer, sends
+a keystroke or writes focus, and nothing brings an element into view: that moves the
+view to an element rather than by pages, a different gesture than the one asked for.
 
 Called from inside the driver's guarded block, so a native fault here is a refusal.
 """
@@ -48,15 +60,19 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from kiro_crew.computer_use import disabled_windows, windows_ffi
+from kiro_crew.computer_use import disabled_windows, effect, windows_ffi
 from kiro_crew.computer_use.snapshot_windows import ChainElement
 from kiro_crew.computer_use.types import (
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
+    READBACK_UNCHANGED,
     SCROLL_DOWN,
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
     AppRef,
     DriverResult,
+    EffectFact,
     ElementRec,
 )
 
@@ -77,6 +93,11 @@ _ERR_SECURE = (
     "could show what it masks"
 )
 _ERR_FIRST_PAGE = "could not scroll {what} in {app} {direction}: the first page failed ({why})"
+#: What the position read after the pages says, for ``effect`` to word. It goes through
+#: the element the pages were sent to, and the position is that scroller's own state.
+_MOVED = EffectFact(readback=READBACK_MATCHED, same_handle=True)
+_STAYED = EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
+_UNREAD = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 #: What the disabled refusal names as the refused call.
 _ACTION = "Scroll"
 
@@ -146,15 +167,30 @@ def _scroll_pages(
     """Send one page per whole unit of *pages* to the scroller, then report what moved.
 
     A first page answered with "disabled" refuses in the words that say it was sent,
-    naming the scroller as *what* does.
+    naming the scroller as *what* does. A page that times out ends the scroll ok with the
+    timed-out Effect (see the module docstring).
     """
     horizontal, vertical = amounts
     sideways = horizontal != windows_ffi.ScrollAmount_NoAmount
     whole_pages = max(1, int(abs(pages)))
     done = 0
     why = ""
+    timed_out = False
     for _ in range(whole_pages):
-        hr = windows_ffi.scroll_element(link.element, horizontal=horizontal, vertical=vertical)
+        try:
+            hr = windows_ffi.scroll_element(link.element, horizontal=horizontal, vertical=vertical)
+        except windows_ffi.UiaTimedOut:
+            # A read inside this page got no answer, so this page was not sent. Before
+            # the first page nothing was, and the not-responding refusal says so.
+            if done == 0:
+                raise
+            timed_out = True
+            break
+        if hr == windows_ffi.UIA_E_TIMEOUT:
+            # Sent, and it may have scrolled before the app stopped answering.
+            done += 1
+            timed_out = True
+            break
         if hr != windows_ffi.S_OK:
             if done == 0 and hr is not None:
                 disabled = disabled_windows.refusal(app, rec, _ACTION, hr, target=what)
@@ -170,40 +206,61 @@ def _scroll_pages(
                 what=what, app=app.bundle_id or app.name, direction=direction, why=why
             ),
         )
-    read = windows_ffi.scroll_percent(link.element, horizontal=sideways)
-    after = None
-    if read is not None and read[0] == windows_ffi.S_OK:
-        if read[1] != windows_ffi.UIA_ScrollPatternNoScroll:
-            after = read[1]
     count = f"{done}" if done == whole_pages else f"{done} of {whole_pages}"
     sent = f"{count} page(s)"
     if pages != whole_pages:
         sent += f" for pages={pages:g}"
+    read = None
+    if not timed_out:
+        try:
+            read = windows_ffi.scroll_percent(link.element, horizontal=sideways)
+        except windows_ffi.UiaTimedOut:
+            # The pages were sent; only the reading after them got no answer.
+            timed_out = True
+    failed = f". Page {done + 1} failed ({why}), so the rest were not sent" if why else ""
+    if timed_out:
+        return DriverResult(
+            ok=True,
+            text=(
+                f"sent {sent} {direction} to {what}, then {app.bundle_id or app.name} "
+                f"stopped answering{failed}"
+            ),
+            app=app,
+            effect=effect.TIMED_OUT,
+        )
+    after = None
+    if read is not None and read[0] == windows_ffi.S_OK:
+        if read[1] != windows_ffi.UIA_ScrollPatternNoScroll:
+            after = read[1]
     position = f"{_noun(sideways)} position"
     if after is None:
+        fact = _UNREAD
         text = (
-            f"scrolled {what} {direction} {sent}, but its {position} could not be read "
-            f"afterwards (it was {_percent(before)}), so compare the refreshed tree to see "
-            "whether the view moved"
+            f"scrolled {what} {direction} {sent}; its {position} was {_percent(before)} "
+            "and could not be read afterwards"
         )
-    elif after != before:
+    elif (after - before) * (_ENDS[direction][1] - before) > 0:
+        fact = _MOVED
         text = (
             f"scrolled {what} {direction} {sent}: {position} {_percent(before)} -> "
             f"{_percent(after)}"
         )
-    elif after == _ENDS[direction][1]:
+    elif after != before:
+        fact = _UNREAD
         text = (
-            f"{what} is already at the {_ENDS[direction][0]}, so nothing moved "
+            f"sent {sent} {direction} to {what}, and its {position} went the other way: "
+            f"{_percent(before)} -> {_percent(after)}"
+        )
+    elif after == _ENDS[direction][1]:
+        fact = _STAYED
+        text = (
+            f"sent {sent} {direction} to {what}, which is at the {_ENDS[direction][0]} "
             f"({position} {_percent(after)})"
         )
     else:
-        text = (
-            f"{what} accepted the scroll {direction} of {sent} but nothing moved "
-            f"({position} stayed at {_percent(after)})"
-        )
-    if why:
-        text += f". Page {done + 1} failed ({why}), so the rest were not sent"
-    return DriverResult(ok=True, text=text, app=app)
+        fact = _STAYED
+        text = f"sent {sent} {direction} to {what} ({position} {_percent(after)} before and after)"
+    return DriverResult(ok=True, text=text + failed, app=app, effect=fact)
 
 
 def _subject(link: ChainElement, addressed: ChainElement, sideways: bool) -> str:

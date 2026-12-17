@@ -35,7 +35,9 @@ from computer_use_identity_helpers import SYSTEM32, stage_program_files
 
 from kiro_crew.computer_use import (
     apps_windows,
+    effect,
     keymap,
+    lookup_drift,
     policy,
     snapshot_windows,
     tools,
@@ -506,9 +508,14 @@ class TestPointerConfinement:
         seen = self._owns(monkeypatch, True)
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
         # Through the service, which says the pointer moved for every driver.
-        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(
+            _APP, None, req, session_key=None
+        )
         assert seen == [(50.0, 60.0)]
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
+        detail, _, last = text.rpartition("\n")
+        assert detail.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
+        # Windows reads nothing back, so the click carries the default Effect line.
+        assert last == effect.line(None)
 
     def test_a_drag_REFUSES_the_default_method(self, driver: WindowsBackend, monkeypatch) -> None:
         """**The pointer-audit bypass this test exists for.**
@@ -1224,11 +1231,11 @@ class TestReAddressingChecksNameAndRole:
     @staticmethod
     def _walk(monkeypatch, role_ct: int, name: str):
         """Drive ``addressed`` over a one-element fake tree."""
-        walk = ffi.WalkResult(elements=["E0"], depths=[1])
+        walk = ffi.WalkResult(elements=["E0"])
         import contextlib
 
         def fake_walk(*args, stop=None, **kwargs):
-            # The lookup numbers elements through ``stop`` as the walk appends them.
+            # The lookup counts elements through ``stop`` as the walk appends them.
             for element in walk.elements:
                 if stop is not None and stop(element):
                     break
@@ -1236,6 +1243,7 @@ class TestReAddressingChecksNameAndRole:
 
         monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(ffi, "element_from_hwnd", lambda h: "ROOT")
         monkeypatch.setattr(ffi, "create_cache_request", lambda **k: "CACHE")
         monkeypatch.setattr(ffi, "walk_bounded", fake_walk)
@@ -1259,16 +1267,18 @@ class TestReAddressingChecksNameAndRole:
         """
         BUTTON = 50000
         self._walk(monkeypatch, BUTTON, "Delete")
-        rec = ElementRec(index=0, role="Button", title="Save")
+        rec = ElementRec(index=0, role="Button", title="Save", walk_position=0)
         req = SnapshotRequest(max_nodes=50, max_depth=5, text_limit=40, want_image=False)
         with snapshot_windows.addressed(_APP, rec, req) as element:
-            assert element is None, "a different control was accepted at the same index"
+            fact = lookup_drift.fact_of(element)
+            assert fact is not None, "a different control was accepted at the same index"
+            assert (fact.now.role, fact.now.title) == ("Button", "Delete")
 
     def test_the_matching_control_is_yielded(self, monkeypatch) -> None:
         """The guard must not refuse the ordinary case."""
         BUTTON = 50000
         self._walk(monkeypatch, BUTTON, "Save")
-        rec = ElementRec(index=0, role="Button", title="Save")
+        rec = ElementRec(index=0, role="Button", title="Save", walk_position=0)
         req = SnapshotRequest(max_nodes=50, max_depth=5, text_limit=40, want_image=False)
         with snapshot_windows.addressed(_APP, rec, req) as element:
             assert element == "E0"
@@ -1276,10 +1286,11 @@ class TestReAddressingChecksNameAndRole:
     def test_a_different_role_is_still_refused(self, monkeypatch) -> None:
         EDIT = 50004
         self._walk(monkeypatch, EDIT, "Save")
-        rec = ElementRec(index=0, role="Button", title="Save")
+        rec = ElementRec(index=0, role="Button", title="Save", walk_position=0)
         req = SnapshotRequest(max_nodes=50, max_depth=5, text_limit=40, want_image=False)
         with snapshot_windows.addressed(_APP, rec, req) as element:
-            assert element is None
+            fact = lookup_drift.fact_of(element)
+            assert fact is not None and fact.now.role == "Edit"
 
 
 @contextmanager

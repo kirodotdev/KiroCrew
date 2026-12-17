@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from kiro_crew.dashboard.chat_folder_order import next_folder_order
 from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
 from kiro_crew.dashboard.chat_folders_paths import (
     _folder_project_overlap_denied,
+    _resolve_project_dir,
     _validate_project_dir,
     _validate_steering_dirs,
 )
@@ -177,6 +179,24 @@ def _folder_history_counts(state: DashboardState) -> dict[str, int]:
         if fid:
             counts[fid] = counts.get(fid, 0) + 1
     return counts
+
+
+def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]:
+    """Archived sessions per folder id, and whether the session store was listed in full.
+
+    The folder deletes that keep a folder holding closed chats count them here:
+    the person's delete of a folder inside a Bot's home, the empty-folder
+    cleanup and an agent's ``if_empty`` delete. Both come from one listing, so a
+    zero is judged by the scan that made it: a scan that could not read the
+    store, or a transcript in it, leaves an unknown archive, not an empty one,
+    as for the cron store. Blocking (a scan of the store), so callers run it
+    off the loop.
+    """
+    log = state.conversation_log
+    if not log:
+        return {}, True
+    rows, complete = log.list_sessions_status()
+    return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
 
 
 def _folders_with_history_counts(state: DashboardState) -> list[dict]:
@@ -604,6 +624,7 @@ async def create_folder_record(
     steering_dirs: list[str] | None = None,
     unique_project_dir: bool = False,
     require_resolved_project_dir: bool = False,
+    project_dir_resolved: bool = False,
     refuse_duplicate_name: bool = False,
     home_slot: Any = None,
     created_by_session: str = "",
@@ -638,6 +659,10 @@ async def create_folder_record(
     ``require_resolved_project_dir`` refuses a ``project_dir`` that resolves
     elsewhere than named (``folder_project_dir_moved``): for the scaffold, a moved
     resolution means a component was swapped (often for a symlink) after its scan.
+    It implies ``project_dir_resolved``, which marks a ``project_dir`` the gateway
+    resolved itself or stored earlier: it is checked again without the Windows
+    network-share refusal a typed or sent value gets (a mapped drive resolves to
+    its share).
 
     ``home_slot`` (see :func:`caller_home_slot`) lets a non-person principal nest
     under the folder its own session is filed in; its ``folder_id`` is read under
@@ -670,7 +695,9 @@ async def create_folder_record(
     # Off-loop: realpath + isdir + the sensitive-path scan touch the filesystem,
     # and the scaffold calls this once per folder in a loop, so a slow or
     # network-mounted directory would otherwise stall every other request.
-    project_dir, err = await asyncio.to_thread(_validate_project_dir, requested_dir)
+    resolved = require_resolved_project_dir or project_dir_resolved
+    validate = _resolve_project_dir if resolved else _validate_project_dir
+    project_dir, err = await asyncio.to_thread(validate, requested_dir)
     if err:
         raise FolderCreateError(err)
     if require_resolved_project_dir and project_dir != requested_dir:

@@ -389,6 +389,26 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
+  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
+  window (5-hour, weekly, monthly) lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
+  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
+  the assumed 402 `data` keys for the reason and the reset, and the assumed
+  GetUsageLimits window keys. A reader imports it and never spells a wire name
+  itself, so the real contract is an edit to that file alone. Every user-visible
+  use sits behind the `usage_limit_windows` Feature Preview, default off.
+  With it on, `acp/usage_limit_window.kiro_window_limit` reads a frame from the Kiro
+  family only (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude
+  seat's "5-hour limit" never gets a Kiro window. Such a frame is a spent limit when
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
+  HTTP 402), when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro
+  sentences that pattern misses (an hourly limit, a "5-hour usage limit"); it is
+  then terminal and takes the usage-limit wording and card. Its window comes from
+  the assumed `data` reason, else the sentence, else `unknown`; its reset from the
+  assumed `data` reset, else the sentence's clause. `AcpError.usage_limit_window`
+  carries it, the row's meta carries `window` (an `unknown` one is left out), and
+  the card's reset line names it. Off, the raise path is exactly what it was; on,
+  a frame the pattern already matched keeps its message word for word.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -448,13 +468,27 @@ for Kiro/Bedrock, "try your request again" for the claude-agent-acp seam's
 generic upstream 500, whose frame has no named exception and no HTTP status, so
 the hint is its only transient marker). Onboarding a backend means auditing that
 alternation. The status and named-token patterns carry provider spellings too:
-`_RE_5XX_STATUS` reads a status after `HTTP`, `status` or the claude-agent-acp
+`_RE_5XX_STATUS` reads a status after `HTTP`, `status` (with or without Codex's
+colon, as in `exceeded retry limit, last status: 502 Bad Gateway`, whose reason
+phrase is no named token; the colon spelling counts only in a frame with no
+standalone 4xx number other than 429) or the claude-agent-acp
 seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 {...overloaded_error...}`) is a retryable `http_5xx`, and `_RE_5XX_NAMED`'s
 `overloaded error` token covers Claude Code's summary once its own retries are
 spent (`API Error: Repeated 529 Overloaded errors`). A bare `529` without a prefix
 stays prose, and the adapter's `API Error: NNN Input is too long` size verdict is
-checked ahead of the 5xx family, so it stays terminal. The kiro-cli mid-stream envelope ("Encountered an error in the
+checked ahead of the 5xx family, so it stays terminal. `_throttle_match` is the one
+throttle test both readers and the formatter apply: a named exception or
+`_RE_THROTTLE_GENERIC` ("rate limit", "throttle") anywhere, or a 429 a harness relays
+in plain words (`acp/plain_throttle_errors.py`): "too many requests", "rate limits", "been /
+being rate-limited", and "too many tokens" only after a 429 or before "please wait" or
+"per second / minute". A plain-word 429 is no throttle in a frame the auth or
+session-expiry branch claims, beside any standalone 4xx number other than 429 (a
+status set off by a space or punctuation, or a stray number such as "limit: 400"), or beside a
+window of a day or longer or a spent or blocked allowance ("today", "7 days", "weeks",
+"months", "years",
+"quota exceeded", "used all of", "suspended"): that frame keeps the class and the
+wording it has without those words. The kiro-cli mid-stream envelope ("Encountered an error in the
 response stream: …") is deliberately NOT a hint — matching it would make the
 branch a catch-all that discards the real cause.
 
@@ -528,13 +562,17 @@ pins the card cases.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`) or a
-connector dispatch failure, with no throttle, usage limit, auth or
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
+`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+`acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; the verdict still travels as a tag so the retry layer
-never reads it back from the message. On an
+the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
+`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
+and its card and fallback row name a server error. The verdict still travels as
+a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
 re-prompting the same live session past `TRANSIENT_RETRIES` until
@@ -600,7 +638,7 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant
 message as one `agent_message_chunk` under a messageId of its own, and 2 ms later
-FAILS the prompt with a JSON-RPC error (0.113.0, live captures
+FAILS the prompt with a JSON-RPC error (0.115.0, live captures
 `acp_frames/claude/credential-expired-live.jsonl` and
 `credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
 (Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
@@ -646,6 +684,81 @@ provider's text. A prompt pi rejects before any model call is not affected by th
 The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
+
+## Usage limit mid-turn
+
+One rule for a usage limit that runs out while work is under way, owned by
+`src/kiro_crew/usage_limit_pause.py` and behind the `usage_limit_pause` Feature
+Preview, default off. It applies to an error tagged `usage_limit` whose
+`usage_limit_reset_at` is ahead and within `limit_reset.MAX_RESET_AHEAD_SECS`
+(`usage_limit_pause.limit_reset_at`). With the preview off, for a limit that
+names no reset, and for every other error (a monthly or overage limit with no
+reset clause, a throttle 429, a per-user rate limit) nothing below applies and
+each surface does what it did before.
+
+1. **The turn that met it ends once.** The main chat's turn ends on its
+   `usage_limit` row (one card, which names the reset); no retry. The chat's
+   "continue after the reset" stays the person's opt-in
+   (`dashboard/limit_continue.py`); this rule does not arm it.
+2. **Crew's own sub-agents and TaskRunner steps wait.** The dependency adapter
+   (`taskq/adapters/acp_provider.classify`) reads the limit as a retryable
+   `quota_exhausted` signal on the one scope `provider:usage_limit`, with
+   `retry_at` at the reset. A `spawn_run` run parks on that scope from the turn
+   loop (`subagent_manager/usage_limit_park.py`), a row-less run included, its
+   lane slot released; a TaskRunner step and a workflow agent call park through
+   their own dependency waits. The coordinator wakes one probe at the reset, then
+   the rest by capacity, so the reset brings no burst. Its wall-clock budget
+   (`agent.dependency_wait_deadline_secs`) counts from the reset for this kind,
+   not from the first report (`ScopeSchedule.deadline_start`, read by the
+   in-memory deadline and a parked row's `next_run_at`). A waiting row keeps no
+   `deadline_at` of its own for this kind: a later report can move the shared
+   reset out, and the scope's deadline bounds every waiter at once; a parked
+   sub-agent's own wait timeout is only a backstop past any reset, and the scope's
+   failure releases it. Time parked
+   is not run time: for the whole wait, lane re-admission included, the
+   `asyncio.timeout` around a sub-agent's run is suspended and then given back what
+   it had left, and the reaper's `timeout_secs` becomes its old value plus the wait.
+   The follow-up watcher reads `timeout_secs` on each poll, so a queued follow-up
+   is not dropped mid-wait. The dependency adapter records the hold for background
+   passes (`note_hold`) for every runner that parks.
+   The idle-stall flag skips a sub-agent while it waits (`info._usage_limit_wait`),
+   the TaskRunner watchdog skips a step for its whole dependency wait, lane
+   re-admission included (`_usage_limit_waiting` on the run, a count of
+   its waiting steps, since parallel steps share the run), and both measure
+   idle time afresh from the wake. A woken run with no output resends its prompt;
+   one with output sends the transient continuation. Each new piece of work makes at
+   most one refused call before it joins the wait.
+3. **Scheduled agent jobs hold.** The agent run's failure path
+   (`cron_failure._cron_single_failure`, both the single-agent and the sequence
+   arm) asks `usage_limit_cron_hold.hold_for_usage_limit` first. The run is not
+   charged (no `consecutive_failures`, so no auto-pause and no failure backoff),
+   the job's `limit_hold_until` is set to the reset and persisted, and
+   `CronJob.failure_backoff_until` returns it, so `is_due`, `next_wake_secs` and
+   `compute_next_run_ts` all wait for it, but only while the preview is on:
+   turned off, a held job runs on its schedule again. A success clears it. The
+   Schedule board's failure-backoff note (`backoff_delaying_next_run`) leaves the
+   hold out, since it is no failure; the board's next run names the reset. The run's tab gets
+   one row naming the reset; the bell rings once per window (two resets within a
+   minute are one window), not once per job, and never for a silent job. A command
+   or script job and a one-shot (`at`, `delete_after_run`) are not held: a
+   one-shot never runs again after a failed run, so it keeps its failure alert.
+4. **Background passes wait.** Every surface that sees the limit records the
+   reset (`note_hold`); while it is ahead, memory consolidation does not dispatch
+   (it backs off without charging, as for a throttle), and the chat title, title
+   refresh, tips and welcome suggestions send nothing
+   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`).
+5. **Failover wins over the wait.** When the operator's `agent.acp_failover`
+   chain would move a sub-agent to another backend (`runtime_hop_verdict`), the run
+   hops there instead of waiting: the next backend has its own allowance. Crons,
+   TaskRunner steps and the main chat have no runtime failover, so they always
+   take the rule.
+
+Not covered: sub-agents KAS runs itself (`invoke_sub_agent`, the `kas_subagents`
+preview) are the engine's, not Kiro Crew's to pause. The hold and the
+once-per-window notice live in the gateway process: a restart forgets them, and
+the first request after it meets the limit once more and records it again. The
+hold is not split by harness: a limit on one harness holds background passes on
+another until its reset.
 
 ## Model-Side Refusals
 

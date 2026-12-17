@@ -1016,6 +1016,27 @@ def pinned_entitlement_backend(
     return None
 
 
+def crew_model_pin_backend(
+    config: Any, crew: str = "", acp_backend: str | None = None, *, for_workers: bool = False
+) -> str:
+    """The harness whose live catalog may judge a crew's model pin.
+
+    A Crew bot's own harness pin decides first and may raise
+    (:func:`pinned_entitlement_backend`). With no pin, the answer is always the
+    Bot's own route: the resolved ``agent.member_acp_backend``, which is what the
+    Bot's DM slot (``member-<slug>``) runs on and what the editor's Inherited
+    option shows (:func:`crewmate_inherited_source`). It is never
+    ``agent.acp_backend`` (a Kiro CLI install runs its Bots on KAS). Returning that
+    route (not ``None``) keeps the evidence on the Bot's own namespace: a provider
+    from an unrelated harness can neither admit nor reject the pin, and when no
+    provider for that route is live the catalog is unknown (fail-open) rather than
+    judged by another harness's ids. The crew save and the ``diagnose_settings``
+    model-pin probe both judge a Bot's pin here.
+    """
+    pinned = pinned_entitlement_backend(config, crew, acp_backend, for_workers=for_workers)
+    return _inherited_backend(config) if pinned is None else pinned
+
+
 def judges_a_model_pin(model: str) -> bool:
     """Whether *model* is a real pin a harness must judge; ``""``/``"auto"`` inherit.
 

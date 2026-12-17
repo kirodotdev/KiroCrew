@@ -1,7 +1,8 @@
 """Append-only learned per-agent cost store for dynamic sub-agent sizing.
 
 One JSONL line per completed run, written via atomic ``O_APPEND`` (race-free,
-no lock). ``read_cap_costs`` feeds the memory-sized parallel count (the
+no lock; on Windows an append-only handle, since the C runtime only emulates
+``O_APPEND``). ``read_cap_costs`` feeds the memory-sized parallel count (the
 median across agents of each agent's p50 over its last N samples, less one
 reserve of ``max(per-agent p90)``): the TaskRunner's auto value always, and
 the subagent auto cap only when the spawn floor is disabled
@@ -24,6 +25,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.jsonl_util import RECORD_CAP, UnreadableRecord, strict_records
@@ -96,8 +98,15 @@ def append_cost_sample(
     path = _cost_log_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # O_APPEND makes each small write atomic across concurrent agents.
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # O_APPEND makes each small write atomic across concurrent agents. The
+        # Windows C runtime emulates it with a seek then a write, so there an
+        # append-only handle has the filesystem place the line at end-of-file.
+        if platform_compat.IS_POSIX:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        else:
+            fd = platform_compat.win_open_no_reparse(
+                path, directory=False, links_only=True, append=True
+            )
         try:
             os.write(fd, line)
         finally:

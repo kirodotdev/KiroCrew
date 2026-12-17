@@ -157,7 +157,9 @@ class TestOpenPortForward:
     def test_capture_buffer_is_capped(self, monkeypatch):
         import io
 
-        big = b"x" * (ssm._MAX_FORWARD_STDOUT * 3)
+        from kiro_crew.cloud.ssm_forward_stdout import MAX_FORWARD_STDOUT
+
+        big = b"x" * (MAX_FORWARD_STDOUT * 3)
 
         class _Proc:
             def __init__(self):
@@ -168,7 +170,7 @@ class TestOpenPortForward:
         proc = ssm.open_port_forward("i-0abc", 5476, 5599, "dev", "us-east-1", capture_stdout=True)
         proc.stdout_drain.join(timeout=5)
         assert not proc.stdout_drain.is_alive()
-        assert len(proc.stdout_buf[0]) == ssm._MAX_FORWARD_STDOUT
+        assert len(proc.stdout_buf[0]) == MAX_FORWARD_STDOUT
 
     def test_child_env_can_find_the_session_manager_plugin(self, monkeypatch, tmp_path):
         """The child needs its OWN widened PATH, not just a resolved argv head.
@@ -856,6 +858,19 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The check walks down from the root, and in a user namespace that maps only
+        # the caller a root-owned folder stats as another account: it would be
+        # refused before the world-writable folder is read. A folder above tmp_path
+        # is checked as its own owner's; what the test made keeps the real check.
+        above = {*tmp_path.parents, *tmp_path.resolve().parents}
+        real_check = github_runner.check_provider_path_component
+
+        def check(path, *, label, uid, strict):
+            if path in above:
+                uid = path.stat().st_uid
+            real_check(path, label=label, uid=uid, strict=strict)
+
+        monkeypatch.setattr(github_runner, "check_provider_path_component", check)
 
         message = ssm.session_manager_plugin_unavailable_message()
 

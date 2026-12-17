@@ -770,6 +770,15 @@ function connect(sessionId: string, c: Conn) {
           }
           registerTerminalWs(sessionId, ws)
         }
+        if (m && m.type === 'size' && typeof m.cols === 'number' && typeof m.rows === 'number'
+          && !c.term.element?.offsetParent) {
+          // The replay that follows was drawn for the PTY's size. A tab that is
+          // still opening or hidden cannot fit, so it would parse the replay at
+          // its current size (80x24 on a fresh page); the later fit then matches
+          // the PTY, no SIGWINCH reaches the shell, and nothing redraws the
+          // reflowed screen.
+          c.term.resize(m.cols, m.rows)
+        }
         if (m && m.type === 'replayed') {
           // The server marks the replay boundary independently of shell readiness.
           // xterm runs this callback once preceding output is parsed, so copies

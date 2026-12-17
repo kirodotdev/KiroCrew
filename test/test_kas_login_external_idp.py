@@ -8,6 +8,7 @@ a scripted fake session, so no test touches a real IdP or Kiro's servers.
 
 from __future__ import annotations
 
+import json
 import socket
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -40,10 +41,23 @@ _DISCOVERY = {
 _PROFILE_ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ABCDEF"
 
 
+class _FakeBody:
+    """The ``resp.content`` stream: the payload's JSON bytes, read in chunks."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def iter_chunked(self, n: int):
+        for start in range(0, len(self._data), n):
+            yield self._data[start : start + n]
+
+
 class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
+        self.content = _FakeBody(json.dumps(payload).encode())
 
     async def __aenter__(self):
         return self
@@ -68,7 +82,7 @@ class _FakeSession:
         self.post_calls: list[tuple[str, dict, dict]] = []
         self.closed = False
 
-    def get(self, url, *, headers=None, proxy=None):
+    def get(self, url, *, proxy=None, **_options):
         self.get_calls.append(url)
         return self._gets.pop(0)
 
@@ -228,6 +242,39 @@ async def test_discover_refuses_a_document_that_does_not_match(doc):
 async def test_discover_refuses_a_non_200():
     with pytest.raises(ExternalIdpAuthError):
         await external_idp.discover(_handoff(), session=_FakeSession(gets=[_FakeResp(404, "x")]))
+
+
+@pytest.mark.asyncio
+async def test_discover_does_not_follow_a_redirect():
+    """The issuer host cannot bounce the discovery GET to another address."""
+    hits: list[str] = []
+
+    async def _well_known(request: web.Request) -> web.Response:
+        hits.append(request.path)
+        raise web.HTTPFound("/internal-target")
+
+    async def _target(request: web.Request) -> web.Response:
+        hits.append(request.path)
+        return web.json_response(dict(_DISCOVERY))
+
+    app = web.Application()
+    app.router.add_get("/.well-known/openid-configuration", _well_known)
+    app.router.add_get("/internal-target", _target)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        # http loopback issuer: discover() itself does not re-validate the handoff.
+        handoff = PortalIdpHandoff(
+            issuer_url=str(server.make_url("")).rstrip("/"), client_id="cid", scopes="openid"
+        )
+        with pytest.raises(ExternalIdpAuthError, match="HTTP 302"):
+            await external_idp.discover(handoff, session=session)
+    assert hits == ["/.well-known/openid-configuration"]
+
+
+@pytest.mark.asyncio
+async def test_discover_refuses_an_oversized_document():
+    doc = dict(_DISCOVERY, padding="x" * external_idp._MAX_DISCOVERY_BYTES)
+    with pytest.raises(ExternalIdpAuthError, match="too large"):
+        await external_idp.discover(_handoff(), session=_FakeSession(gets=[_FakeResp(200, doc)]))
 
 
 # ---- exchange keeps what the refresh needs --------------------------------------
@@ -477,6 +524,26 @@ async def test_begin_external_idp_sends_the_hints_to_the_portal(tmp_path, loopba
         assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
     finally:
         await service.cancel(begin["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_the_organization_sign_in_url_does_not_ask_for_the_device_id(
+    tmp_path, loopback_shape
+):
+    """``state_ext`` is the Google and GitHub opt-in only: this leg never returns a device ID."""
+    service = _service(tmp_path, _FakeSession())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    try:
+        q = _query(begin["auth_url"])
+        assert q["signin_methods"] == "external_idp"
+        assert "state_ext" not in q
+    finally:
+        await service.cancel(begin["login_id"])
+
+
+def test_build_auth_url_drops_the_opt_in_only_when_told():
+    assert "state_ext" not in _query(portal.build_auth_url(3128, "S", "C", ask_device_id=False))
+    assert _query(portal.build_auth_url(3128, "S", "C"))["state_ext"] == "amp1"
 
 
 # ---- service: the two legs -------------------------------------------------------

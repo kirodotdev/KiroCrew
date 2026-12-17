@@ -895,6 +895,19 @@ class TestInlinePayloadNamesTheMintSurface:
             "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
             "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
             "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",
+            # ``crew_api_chat_turn_events``: the key only keys the HMAC that names a chat
+            # (``crew_api_chat_rows.id_key``), the id ``GET /v1/crew/chats`` already lists.
+            "announce_restored": (
+                "writes a held chat.turn.completed line of ids to the instance streams;"
+                " returns None"
+            ),
+            # ``crew_api_chat_events``: the key only keys the same chat-id HMAC.
+            "open_chat_event_streams": (
+                "finds the chat event streams kept from before at startup; returns None"
+            ),
+            "unfinished_chats": (
+                "names the chat ids whose stream keeps its marker at shutdown; returns ids"
+            ),
         }
         misses = []
         for mod in seeds:

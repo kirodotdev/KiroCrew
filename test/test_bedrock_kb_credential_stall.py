@@ -40,12 +40,13 @@ class _Waits:
     clock moves on by the timeout and the wait answers whether the setup is
     done. Any other search parks until the setup is done, bounded only by
     ``default_timeout()`` as a safety net; ``parked(name)`` is set once that
-    thread parks.
+    thread parks. ``timeouts[name]`` is the last wait that thread asked for.
     """
 
     def __init__(self, clock: _Clock) -> None:
         self.clock = clock
         self.spend: set[str] = set()
+        self.timeouts: dict[str, float] = {}
         self._parked: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
@@ -55,6 +56,7 @@ class _Waits:
 
     def __call__(self, setup, timeout: float) -> bool:
         name = threading.current_thread().name
+        self.timeouts[name] = timeout
         if name in self.spend:
             self.clock.now += timeout
             return setup.done.is_set()
@@ -462,3 +464,97 @@ def test_a_longer_bounded_search_joining_after_the_default_gets_the_shared_resul
     assert [r["content"] for r in joined] == ["hit"]
     assert helper.calls == ["team"]
     assert probes == ["team", "team"]
+
+
+def test_the_next_search_after_a_stall_fails_open_at_the_stall_limit(
+    monkeypatch, clock, waits, caplog
+):
+    """The search after the one that started a hung setup joins it and fails
+    open once the setup has run one budget, before its own deadline, and
+    before its consent probe runs the helper again."""
+    budget = bedrock_kb.REMOTE_SEARCH_TIMEOUT_SECS
+    start = clock.now
+    helper = _Helper()
+    probes: list[str] = []
+
+    def consent(profile, region, timeout=None):
+        probes.append(profile)
+        # The first search's probe spends part of its budget before the setup starts.
+        clock.now += 0.3 * budget
+        return True
+
+    monkeypatch.setattr(bedrock_kb, "_consent_allows", consent)
+    monkeypatch.setattr(bedrock_kb, "_get_client", helper)
+    connector = bedrock_kb.BedrockKBConnector()
+    waits.spend.add(threading.current_thread().name)
+    try:
+        with pytest.raises(RuntimeError, match="did not finish within the search budget"):
+            _search(connector, _source("s1", "team"), start + budget)
+        assert helper.entered.wait(default_timeout())
+        assert clock.now == pytest.approx(start + budget)
+        stalled_at = _setup_of("team", "us-east-1").started + budget
+        assert stalled_at == pytest.approx(start + 1.3 * budget)
+        second_deadline = clock.now + budget
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=bedrock_kb.logger.name):
+            with pytest.raises(RuntimeError, match="has run longer than a search budget"):
+                _search(connector, _source("s2", "team"), second_deadline)
+        # It stopped waiting at the stall limit, not at its own deadline.
+        assert clock.now == pytest.approx(stalled_at)
+        assert clock.now < second_deadline
+        assert probes == ["team"]
+        assert helper.calls == ["team"]
+        assert bedrock_kb.last_searches()["s2"]["outcome"] == "error"
+        assert "AWS credential resolution for profile team" in caplog.text
+    finally:
+        waits.spend.clear()
+        helper.release.set()
+        wait_until(_no_setup_in_flight)
+
+
+def test_a_joiner_waits_only_to_the_stall_limit_and_takes_a_setup_finished_by_then(
+    monkeypatch, clock, waits
+):
+    """A search joining a slow setup asks to wait only until the setup's stall
+    limit, which is before its own deadline, and still takes the result of a
+    setup that finishes in that time."""
+    budget = bedrock_kb.REMOTE_SEARCH_TIMEOUT_SECS
+    start = clock.now
+    helper = _Helper()
+    probes: list[str] = []
+
+    def consent(profile, region, timeout=None):
+        probes.append(profile)
+        if len(probes) == 1:
+            clock.now = start + 0.5 * budget
+        return True
+
+    monkeypatch.setattr(bedrock_kb, "_consent_allows", consent)
+    monkeypatch.setattr(bedrock_kb, "_get_client", helper)
+    connector = bedrock_kb.BedrockKBConnector()
+    outcomes: dict[str, list] = {"A": [], "B": []}
+
+    def search(name: str, deadline: float):
+        def run() -> None:
+            found = _search(connector, _source(name, "team"), deadline)
+            outcomes[name].extend(r["content"] for r in found)
+
+        return run
+
+    threads = [_in_thread(search("A", start + budget), "A")]
+    try:
+        assert helper.entered.wait(default_timeout())
+        assert waits.parked("A").wait(default_timeout())
+        stalled_at = _setup_of("team", "us-east-1").started + budget
+        clock.now = start + 0.9 * budget
+        threads.append(_in_thread(search("B", clock.now + budget), "B"))
+        assert waits.parked("B").wait(default_timeout())
+        assert waits.timeouts["B"] == pytest.approx(stalled_at - clock.now)
+        assert stalled_at < start + 1.9 * budget
+    finally:
+        helper.release.set()
+        for thread in threads:
+            thread.join(default_timeout())
+    assert outcomes == {"A": ["hit"], "B": ["hit"]}
+    assert bedrock_kb.last_searches()["B"]["outcome"] == "ok"
+    assert helper.calls == ["team"]

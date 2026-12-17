@@ -282,6 +282,18 @@ def test_sandboxed_argv_forwards_only_tier_env_and_python_strip(monkeypatch) -> 
     assert kwargs == {"env": None, "strip_python_env": True}
 
 
+def test_sandboxed_argv_names_the_session_services_only_when_asked(monkeypatch) -> None:
+    """Level 93: a pod unit call keeps the user manager; the flag is a bool, said by name."""
+    rec = _SpawnRecorder()
+    monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv", rec)
+    sdk.sandboxed_argv(["kirocrew", "pod", "ls", "--json"], keep_session_services=True)
+    ((_args, kwargs),) = rec.calls
+    assert kwargs == {"env": None, "strip_python_env": False, "keep_session_services": True}
+    with pytest.raises(TypeError):
+        sdk.sandboxed_argv(["true"], keep_session_services=1)  # type: ignore[arg-type]
+    assert len(rec.calls) == 1
+
+
 @pytest.mark.parametrize("mode", ["off", "auto", "cc", "workflow", ""])
 def test_sandboxed_argv_refuses_any_other_tier_before_preparing(monkeypatch, mode) -> None:
     rec = _SpawnRecorder()

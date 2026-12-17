@@ -297,6 +297,25 @@ async def test_tool_list_refuses_a_kiro_crew_server(state, tmp_path, no_refusal)
 
 
 @pytest.mark.asyncio
+async def test_tool_list_refuses_a_grant_whose_launches_cannot_be_read(
+    state, tmp_path, no_refusal, monkeypatch
+):
+    from kiro_crew import tool_grant_launch_audit as audit
+
+    monkeypatch.setattr(audit, "grant_agent", lambda _agent: "a")
+
+    def _broken(*_a, **_kw):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(audit, "session_launch_ids", _broken)
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post("/api/security/tool-grants", json={"ref": REF})
+        code = (await resp.json())["code"]
+    assert resp.status == 409 and code == "launches_unreadable"
+    assert _stored(tmp_path) == []
+
+
+@pytest.mark.asyncio
 async def test_tool_list_writes_are_owner_only(state, tmp_path, no_refusal):
     async with TestClient(TestServer(_app(state, _app_caller))) as client:
         resp = await client.post("/api/security/tool-grants", json={"ref": REF})

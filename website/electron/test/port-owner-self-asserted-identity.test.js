@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test, describe } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -23,7 +24,7 @@ const ROOT = path.join(__dirname, "..");
  *  guards names both probes in prose. The `[^:]` guard keeps `http://` inside a
  *  string literal from reading as the start of a line comment. */
 function code(file) {
-  return fs.readFileSync(path.join(ROOT, file), "utf8")
+  return readSource(path.join(ROOT, file), "utf8")
     .replace(/\r\n/g, "\n")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
@@ -148,6 +149,16 @@ const IDENTITY_SITES = [
   {
     what: "boot: stale-bundle detection requires a positively local holder",
     code: '&& (localOwner === "kirocrew" || localOwner === "service")',
+    times: 1,
+  },
+  {
+    what: "boot: stale detection also counts a plain local holder proven to hold this data folder's lock; a service-managed one is left out",
+    code: '|| (localOwner === "kirocrew" && Boolean(await homeLockHolderPid())));',
+    times: 1,
+  },
+  {
+    what: "older-gateway replacement: only a plain local holder of this data folder's lock may be replaced",
+    code: 'const plainLocal = localOwner === "kirocrew";',
     times: 1,
   },
   {

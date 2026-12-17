@@ -67,7 +67,7 @@ async def test_a_lesson_is_marked_shown_only_once_its_notice_is_delivered(
     monkeypatch.setattr(ltr, "configured_mode", lambda: ltr.MODE_ENFORCE)
     monkeypatch.setattr(ltr, "triggered_lessons", lambda store: lessons)
     monkeypatch.setattr(ltr, "record", lambda store, decision: None)
-    monkeypatch.setattr(gate, "_session_lesson_store", lambda state, key: object())
+    monkeypatch.setattr(gate, "_session_lesson_store", lambda state, key: ("", object()))
     lt.WARN_LEDGER.clear()
     steered: list[str] = []
 
@@ -125,7 +125,7 @@ async def test_a_session_that_withholds_lessons_gets_no_trigger_notice(
     monkeypatch.setattr(ltr, "configured_mode", lambda: ltr.MODE_ENFORCE)
     checked: list = []
     monkeypatch.setattr(ltr, "check_call", lambda *a, **k: checked.append(a) or ltr.Decision())
-    monkeypatch.setattr(gate, "_session_lesson_store", lambda state, key: object())
+    monkeypatch.setattr(gate, "_session_lesson_store", lambda state, key: ("", object()))
     slot = SimpleNamespace()
     if withheld_by == "session":
         slot.context_withheld = frozenset({CONTEXT_GROUP_LESSONS})
@@ -159,7 +159,7 @@ def test_a_session_on_a_replacing_provider_reads_no_crew_lessons(monkeypatch) ->
 
     monkeypatch.setattr(_shared, "_session_memory_store", lambda state, key: "")
     monkeypatch.setattr(chokepoints, "session_route", lambda s, k: SimpleNamespace(replaces=True))
-    assert gate._session_lesson_store(object(), "s") is None
+    assert gate._session_lesson_store(object(), "s") == ("", None)
 
 
 def test_a_session_bound_to_a_named_store_reads_that_store(monkeypatch) -> None:
@@ -183,6 +183,6 @@ def test_a_session_bound_to_a_named_store_reads_that_store(monkeypatch) -> None:
         "get_memory_for",
         staticmethod(lambda memory_store=None: Mem(memory_store)),
     )
-    assert gate._session_lesson_store(object(), "s") == "crew-a"
+    assert gate._session_lesson_store(object(), "s") == ("crew-a", "crew-a")
     monkeypatch.setattr(_shared, "_session_memory_store", lambda state, key: "")
-    assert gate._session_lesson_store(object(), "s") == "global"
+    assert gate._session_lesson_store(object(), "s") == ("", "global")

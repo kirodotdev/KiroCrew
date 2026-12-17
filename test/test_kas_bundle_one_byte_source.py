@@ -6,8 +6,8 @@ escapes each such character as ``\\uXXXX``, but only in a file whose sha256 is
 pinned, only when the result has the pinned sha256 and passes ``node --check``.
 These tests pin that every other file, including the shapes where the escape would
 change or break the code, is left byte for byte as shipped, that a failure never
-stops the install, and that the regex literals 0.66.157 carries match exactly what
-they matched before.
+stops the install, that the pinned engine release has a pair, and that the regex
+literals 0.66.157, 0.66.173, 0.66.177 and 0.66.178 carry match exactly what they matched before.
 """
 
 from __future__ import annotations
@@ -23,12 +23,14 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.acp import kas_bundle
+from kiro_crew.acp.kas_pin import KAS_PIN_ENGINE_RELEASE
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell-script node and POSIX modes")
 
-#: The regex literals of KAS 0.66.157's ``acp-server.js`` that hold a character above
-#: U+00FF: all 42 such characters in that file sit in these.
+#: The regex literals of KAS 0.66.157's, 0.66.173's, 0.66.177's and 0.66.178's ``acp-server.js``
+#: that hold a character above U+00FF (the same 10 in all four): all 42 such characters sit in
+#: these.
 _ENGINE_REGEXES = [
     r"/^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$/iu",
     r"/^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$/iu",
@@ -132,14 +134,43 @@ def test_a_pinned_file_is_rewritten_to_the_pinned_sha(tmp_path, monkeypatch):
     assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
 
 
-def test_the_pin_is_the_0_66_157_pair():
-    # Shipped and rewritten sha256 of 0.66.157's acp-server.js, checked by a full
-    # acorn parse of both (same 5,232,419 tokens; all 42 changes inside regex tokens).
-    assert kas_bundle._ONE_BYTE_SOURCES == {
-        "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
-            "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
-        )
-    }
+#: Engine release -> (shipped, rewritten) sha256 of its ``acp-server.js``. Each pair
+#: was checked by a full acorn parse of both files: same token stream, all 42 changes
+#: inside regex tokens (0.66.157: 5,232,419 tokens; 0.66.173: 5,369,921 tokens;
+#: 0.66.177: 5,381,915 tokens; 0.66.178: 5,384,666 tokens).
+_CHECKED_PAIRS = {
+    "0.66.157": (
+        "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec",
+        "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09",
+    ),
+    "0.66.173": (
+        "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042",
+        "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e",
+    ),
+    "0.66.177": (
+        "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773",
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e",
+    ),
+    "0.66.178": (
+        "409e646fe2c7f53b930be076bf8111f323f27ae57f18c5f3ade6dc483cc54720",
+        "23c792d1021b7b34bdb847f553a9e885598450c81410e4ac625669f5f30e1316",
+    ),
+}
+
+
+def test_the_pins_are_the_checked_pairs():
+    assert kas_bundle._ONE_BYTE_SOURCES == dict(_CHECKED_PAIRS.values())
+
+
+def test_the_pinned_engine_release_has_a_checked_pair():
+    # Without a pair the pinned engine installs as shipped and every chat's engine
+    # holds its source two bytes per character: about 18 MB more, with no error.
+    assert KAS_PIN_ENGINE_RELEASE in _CHECKED_PAIRS, (
+        f"KAS {KAS_PIN_ENGINE_RELEASE} has no one-byte pair: install it, take the "
+        "sha256 of its acp-server.js before and after _store_source_one_byte's escape, "
+        "check both with a full acorn parse (equal token streams, every change in a "
+        "regex token), then add the pair to kas_bundle._ONE_BYTE_SOURCES and here."
+    )
 
 
 @pytest.mark.parametrize("shape", sorted(_UNSAFE_SHAPES))

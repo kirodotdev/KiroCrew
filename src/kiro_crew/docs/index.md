@@ -40,7 +40,7 @@ around it.
 | [Dynamic Sub-Agent Sizing](dynamic-subagent-sizing.md) | A free-memory floor, priced by a learned per-agent cost, bounds concurrent sub-agents under a fixed count ceiling |
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
-| [Apps](apps.md) | Four apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
+| [Apps](apps.md) | Three apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
 | [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
@@ -56,6 +56,7 @@ around it.
 | [Session Ledger](session-ledger.md) | A durable per-session record of goal, phase, and next step that survives context compaction |
 | [Session Control](session-control.md) | Let one chat session open, fork, seed, watch, broadcast to, stop, retry, continue, switch models on, reload, rename, retitle, color, leave a note in, close, list and revive another one — every `kirocrew-dashboard` MCP tool, plus the sidebar folders, tags, board columns and pins that keep them findable |
 | [Work Ledger](work-ledger.md) | Split a goal across one session per item: a conductor dispatches workers, reads their status as data, and settles every completion claim against an acceptance condition |
+| [Conductor Rules & Worker Guidance](conductor-rules-and-worker-guidance.md) | Feature preview: a `conductor.md` the conductor reads, and named `workers/` files it can hand a worker, from your data folder and the workspace |
 | [Browser Control](browser-control.md) | Drive a real web page from the dashboard's Browser panel: navigate, snapshot, click, type, screenshot |
 | [Computer Use](computer-use.md) | Read and drive native desktop applications through the accessibility layer; opt-in and off by default |
 | [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; flag a risky tool call on its own card without changing any permission; fall back to what shipped whenever it cannot, and keep a basic log of the calls |

@@ -38,7 +38,15 @@ from typing import Any, Callable
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
-from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
+from kiro_crew.eval.arms import (
+    ARMS,
+    Arm,
+    ArmOutcome,
+    Caps,
+    NotBuiltArm,
+    model_fault,
+    operator_kiro_cli,
+)
 from kiro_crew.user_json import loads_user_json
 
 #: Per-tier limits and weekly runs per case (§3.1): timeout, credit and USD caps, k.
@@ -677,20 +685,25 @@ def run_env(dirs: RunDirs, arm: Arm, source: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def write_crew_config(dirs: RunDirs) -> None:
+def write_crew_config(dirs: RunDirs, model: str = "", effort: str = "") -> None:
     """The eval home's Crew config: the strict sandbox tier, no unsandboxed fallback.
 
     Auto-import of ``~/.kiro/hooks/*.sh`` scripts is off. Under
     ``--use-operator-credentials`` (the real ``HOME``) the operator's standalone
     ``~/.kiro/hooks/*.json`` hook files still run on a KAS turn (RFC §4.3).
+    *model* and *effort*, when given, are every session's default, so a conductor's
+    workers run on the pin as well as the chat ``--model`` names it for.
     """
-    config = {
-        "agent": {
-            "sandbox": "strict",
-            "sandbox_allow_unsandboxed_exec": False,
-            "kiro_hooks_autoimport": False,
-        }
+    agent: dict[str, Any] = {
+        "sandbox": "strict",
+        "sandbox_allow_unsandboxed_exec": False,
+        "kiro_hooks_autoimport": False,
     }
+    if model:
+        agent["model"] = model
+    if effort:
+        agent["reasoning_effort"] = effort
+    config = {"agent": agent}
     (dirs.crew / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
@@ -927,6 +940,7 @@ def run_one(
         "repeat": index,
         "run_id": run_id,
         "model": model,
+        "effort": arm.effort,
         "credentials": OPERATOR_CREDENTIALS if arm.operator_credentials else "eval-only",
         "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -948,7 +962,7 @@ def run_one(
         build_repo(case, dirs.repo, dirs.origin)
         base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
         if arm.needs_gateway:
-            write_crew_config(dirs)
+            write_crew_config(dirs, model, arm.effort)
             # Set here, not inherited: run_env drops the operator's KIROCREW_* values.
             # The first splits each turn's first-byte time into gateway.log; the second
             # records the prompts as sent, read only for hashes (_first_prompts).
@@ -967,7 +981,8 @@ def run_one(
         if arm.needs_gateway:
             _copy_transcript(last_stdout, dirs)
             outcome.models = _served_models(dirs.out)
-        verdict, why = score(outcome, check, wall_s, caps, audit_run(dirs, suite_dir))
+        audit = audit_run(dirs, suite_dir) or _harness_fault(dirs, arm, model, outcome)
+        verdict, why = score(outcome, check, wall_s, caps, audit)
         record.update(
             verdict=verdict,
             reason=why,
@@ -1014,6 +1029,30 @@ def run_one(
         finally:
             shutil.rmtree(dirs.root, ignore_errors=True)
     return _write_record(out_dir, record)
+
+
+#: What a Crew process logs when a config file on disk is not the one in effect
+#: (``config.loosening_provenance``): the run did not run with the config it was given.
+_CONFIG_NOT_IN_EFFECT = "on disk is not the gateway's own write"
+
+
+def _harness_fault(dirs: RunDirs, arm: Arm, model: str, outcome: ArmOutcome) -> str:
+    """Why the run did not run as the harness set it up, or "": a VOID reason.
+
+    A Crew run whose gateway or CLI logged that a config file on disk is held and not in
+    effect ran on some other config. A run with a model pin that served ``auto``, no
+    model, or another model ran on some other model (:func:`model_fault`).
+    """
+    if arm.needs_gateway:
+        logs = sorted(dirs.out.glob("arm*.stderr")) + [dirs.tmp / "gateway.log"]
+        for path in logs:
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if _CONFIG_NOT_IN_EFFECT in text:
+                return f"harness: {path.name} says a config file on disk was NOT in effect"
+    fault = model_fault(model, outcome.models)
+    return f"harness: {fault}" if fault else ""
 
 
 def _run_rounds(
@@ -1526,7 +1565,7 @@ def _served_models(out: Path) -> list[str]:
     """Every model a Crew turn's footer names (``meta.turn_stats.model``), sorted.
 
     Read from the transcripts copied into *out*: the root chat and, for a conductor,
-    each worker chat.
+    each worker chat. A footer that names no model counts as ``""``.
     """
     models: set[str] = set()
     paths = [out / "transcript.jsonl"]
@@ -1537,9 +1576,9 @@ def _served_models(out: Path) -> list[str]:
         for row in _jsonl_objects(path):
             meta = row.get("meta")
             stats = meta.get("turn_stats") if isinstance(meta, dict) else None
-            model = stats.get("model") if isinstance(stats, dict) else None
-            if isinstance(model, str) and model:
-                models.add(model)
+            if isinstance(stats, dict):
+                model = stats.get("model")
+                models.add(model if isinstance(model, str) else "")
     return sorted(models)
 
 
@@ -1740,7 +1779,7 @@ def run_batch(
     eval_root: Path,
     out_dir: Path,
     suite_dir: Path,
-    model: str,
+    models: dict[str, str],
     source_env: dict[str, str],
     keep_logs: bool = False,
 ) -> list[dict[str, Any]]:
@@ -1749,7 +1788,7 @@ def run_batch(
     The suite (cases, hidden checks, ``lib/``) is fingerprinted first and after every
     run. A run that changed it is VOID, and the batch stops there: the agent and the
     hidden check run as the eval user, so a run could otherwise rewrite the grader
-    every later run is judged by.
+    every later run is judged by. *models* is each arm's model pin, by arm name.
     """
     records: list[dict[str, Any]] = []
     expected = suite_digest(suite_dir)
@@ -1760,6 +1799,7 @@ def run_batch(
                 continue
             for arm in arms:
                 more = {"keep_logs": True} if keep_logs else {}
+                model = models.get(arm.name, "")
                 record = run_one(
                     case, arm, index, eval_root, out_dir, suite_dir, model, source_env, **more
                 )

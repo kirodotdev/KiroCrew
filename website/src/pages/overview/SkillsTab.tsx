@@ -5,6 +5,7 @@ import { Download, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { api, ApiError, type SkillScriptValidation } from '../../api/client'
 import ProjectSkillsPlatformHint from '../../components/ProjectSkillsPlatformHint'
 import ProjectSkillsTrustList from '../../components/ProjectSkillsTrustList'
+import UninstalledBuiltinSkillsList from '../../components/UninstalledBuiltinSkillsList'
 import AskAgentButton from '../../components/AskAgentButton'
 import { Badge, Card, Btn, Checkbox, SearchInput, EmptyState } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
@@ -352,12 +353,16 @@ export default function SkillsTab() {
           name: target ? displayName(target) : key,
           error: code === 'readonly_skill_prefix'
             ? i18nT('pages.overview.skillsTab.readonly_skill_error')
-            : err.message,
+            : code === 'skill_uninstall_not_recorded'
+              ? i18nT('pages.overview.skillsTab.uninstall_not_recorded_error')
+              : err.message,
         }),
       })
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['skills'] })
+      // A deleted built-in now has a restore row; show it without a reload.
+      queryClient.invalidateQueries({ queryKey: ['skills-uninstalled'] })
     },
   })
 
@@ -579,6 +584,9 @@ export default function SkillsTab() {
         />
       </ErrorBoundary>
     )}
+    {/* No hand-off while an edit is latched: the chat navigation unmounts this
+      * tab and the latched formData is the only copy of the draft. */}
+    <UninstalledBuiltinSkillsList askAgent={!detailEditing} />
     {/* Create Skill Modal */}
     {/* The gate reads the SANITIZED name and category, not the raw ones and not
         the combined path: a segment that sanitizes to nothing (typically one

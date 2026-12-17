@@ -26,6 +26,7 @@ from typing import Any
 METHODS = ("get", "post", "put", "patch", "delete")
 JSON = "application/json"
 FORM = "application/x-www-form-urlencoded"
+MULTIPART = "multipart/form-data"
 SSE = "text/event-stream"
 
 
@@ -181,18 +182,24 @@ def emit(doc: dict, models: set[str], is_async: bool = False) -> str:
             body_arg = body_kind = "None"
             content = (_deref(doc, op.get("requestBody") or {}).get("content")) or {}
             if content:
-                media = JSON if JSON in content else FORM if FORM in content else None
+                kinds = {JSON: '"json"', FORM: '"form"', MULTIPART: '"multipart"'}
+                media = next((m for m in kinds if m in content), None)
                 if media is None:
                     raise SystemExit(f"{where}: no rule for request body {list(content)}")
-                body_name = _ref_name(content[media]["schema"])
-                # A schema also used in responses has a strict copy for requests.
-                if body_name and f"{body_name}Input" in models:
-                    body_name = f"{body_name}Input"
-                body_model = _model(body_name, models, where)
                 if "body" in seen:
                     raise SystemExit(f"{where}: a parameter is already called body")
-                args.append(f"body: {body_model} | dict[str, Any]")
-                body_arg, body_kind = "body", '"json"' if media == JSON else '"form"'
+                if media == MULTIPART:
+                    # A binary field is bytes or (filename, bytes, type), which no model
+                    # holds, so the parts are passed as a dict.
+                    args.append("body: dict[str, Any]")
+                else:
+                    body_name = _ref_name(content[media]["schema"])
+                    # A schema also used in responses has a strict copy for requests.
+                    if body_name and f"{body_name}Input" in models:
+                        body_name = f"{body_name}Input"
+                    body_model = _model(body_name, models, where)
+                    args.append(f"body: {body_model} | dict[str, Any]")
+                body_arg, body_kind = "body", kinds[media]
 
             ok: list[str] = []
             errors: list[str] = []

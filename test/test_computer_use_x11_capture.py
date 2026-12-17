@@ -359,6 +359,19 @@ def test_a_uniform_frame_is_a_blank_frame(pad: bool) -> None:
     assert result == CaptureResult(omitted=OMITTED_BLANK_FRAME)
 
 
+def test_an_msb_first_frame_with_only_its_pad_byte_varied_is_a_blank_frame() -> None:
+    """XRGB puts the pad byte first, so the check's layout starts one byte in."""
+    r, g, b = RED
+    d = _display(
+        pixels=b"".join(bytes((i % 251, r, g, b)) for i in range(W * H)),
+        display_kwargs={"setup": default_setup(image_byte_order=1)},
+    )
+
+    result, _ = _capture(d)
+
+    assert result == CaptureResult(omitted=OMITTED_BLANK_FRAME)
+
+
 def test_a_get_image_error_is_a_failed_capture() -> None:
     result, _ = _capture(
         _display(pixels=_halves(W, H)), before=lambda s: s.fail_next(xw.OP_GET_IMAGE, 8)
@@ -421,40 +434,6 @@ def test_rawmode_for_accepts_only_exact_32_bit_truecolor_layouts() -> None:
     assert cap.rawmode_for(_setup_with(formats=()), 24, DEFAULT_VISUAL) is None
     packed = (xw.PixmapFormat(24, 24, 32),)
     assert cap.rawmode_for(_setup_with(formats=packed), 24, DEFAULT_VISUAL) is None
-
-
-def test_has_content_needs_two_distinct_colours() -> None:
-    uniform = _bgrx(RED) * (W * H)
-    assert not cap.has_content(uniform, width=W, height=H, stride=4 * W)
-    assert cap.has_content(_halves(W, H), width=W, height=H, stride=4 * W)
-    assert not cap.has_content(b"", width=0, height=0, stride=0)
-    assert not cap.has_content(uniform[:-4], width=W, height=H, stride=4 * W)
-
-
-def test_has_content_reads_the_colour_bytes_of_the_raw_mode() -> None:
-    # Only the first byte differs: the pad byte for XRGB, a colour byte for BGRX.
-    pixels = b"".join(bytes((i % 2, 9, 9, 9)) for i in range(W * H))
-    assert cap.has_content(pixels, width=W, height=H, stride=4 * W, rawmode="BGRX")
-    assert not cap.has_content(pixels, width=W, height=H, stride=4 * W, rawmode="XRGB")
-
-
-def test_has_content_never_reads_scanline_padding_as_a_pixel() -> None:
-    width, height, stride = 3, 4, 16
-    rows = [_bgrx(RED) * width + bytes((i, i, i, i)) for i in range(1, height + 1)]
-    assert not cap.has_content(b"".join(rows), width=width, height=height, stride=stride)
-
-
-def test_has_content_samples_drift_across_columns() -> None:
-    # 1600 x 1024 with 4096 probes gives a step of 400, which divides the width:
-    # every sample would land in columns 0, 400, 800 and 1200. Only the other
-    # columns hold a second colour, so a step that shares a factor with the
-    # width reads this frame as blank.
-    width, height = 1600, 1024
-    row = bytearray(_bgrx(BLUE) * width)
-    for col in range(0, width, 400):
-        row[4 * col : 4 * col + 4] = _bgrx(RED)
-    frame = bytes(row) * height
-    assert cap.has_content(frame, width=width, height=height, stride=4 * width)
 
 
 def test_encode_jpeg_holds_the_long_edge_inside_the_screenshot_bounds() -> None:

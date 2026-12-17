@@ -94,12 +94,12 @@ All filesystem work here is blocking, so async callers MUST use
 from __future__ import annotations
 
 import asyncio
-import bisect
 import logging
 import ntpath
 import os
 import re
 import string
+import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +114,13 @@ from kiro_crew.hooks import (
     safe_read_file_bytes_nolink,
     screen_windows_linked_ancestors,
     unc_probe_allowed,
+)
+from kiro_crew.messaging.literal_markers import _BLANK_LINE_RE  # noqa: F401 (re-exported)
+from kiro_crew.messaging.literal_markers import is_code_indent  # noqa: F401 (re-exported)
+from kiro_crew.messaging.literal_markers import (
+    _MarkerReader,
+    conservative_fallback_at,
+    list_content_at,
 )
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import iter_fence_spans
@@ -520,6 +527,61 @@ def angle_wrap_close(markup: str, start: int, limit: int) -> int:
     return -1
 
 
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+
+
+def _has_url_scheme(dest: str) -> bool:
+    """Whether *dest* opens with a URL scheme (``https:``, ``file:``, ``data:``).
+
+    A Windows drive letter is a path, so a scheme here is at least two characters.
+    Read with one ``partition`` rather than a regex, so its cost stays linear in
+    a destination the model wrote.
+    """
+    scheme, colon, _ = dest.partition(":")
+    return (
+        bool(colon)
+        and len(scheme) >= 2
+        and scheme[0].isascii()
+        and scheme[0].isalpha()
+        and all(char in _SCHEME_CHARS for char in scheme)
+    )
+
+
+_PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+class _WrappedPath(str):
+    """A local path read from inside a ``<...>`` wrap, already decoded.
+
+    Every writer of a picture destination wraps a path holding ``#``, ``?`` or
+    ``%`` and writes ``%`` as ``%25`` inside the wrap (``mdImageDest`` in
+    ``website/src/utils/fileTokens.ts``, ``chat_attachments._encode_destination``),
+    and the dashboard reads such a wrap as the whole path. So
+    :func:`strip_url_syntax` keeps its ``#`` and ``?``: in a wrapped path they are
+    folder or file name characters, never a query or fragment.
+    """
+
+    __slots__ = ()
+
+
+def _percent_decode(dest: str) -> str:
+    """*dest* percent-decoded once, or as written when that is not valid encoding.
+
+    Mirrors the dashboard's ``decodeLocalPath``: a ``%`` not followed by two hex
+    digits, bytes that are not UTF-8, or a decoded control character keep the
+    raw form rather than a guess at it.
+    """
+    if "%" not in dest or _PERCENT_ESCAPE_RE.search(dest):
+        return dest
+    try:
+        decoded = urllib.parse.unquote(dest, errors="strict")
+    except UnicodeDecodeError:
+        return dest
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return dest
+    return decoded
+
+
 def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset()) -> str | None:
     """Strip the optional ``<...>`` wrapper or trailing ``"title"`` from *raw*.
 
@@ -544,6 +606,8 @@ def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset
         if end == -1:
             return None  # unterminated -- don't guess at the path
         dest = dest[1:end].strip()
+        if not _has_url_scheme(dest):
+            dest = _WrappedPath(_percent_decode(dest))
     # Bare destination: a `"title"` suffix is separated by whitespace, so the path
     # ends at the first space.
     elif " " in dest or "\t" in dest:
@@ -714,8 +778,15 @@ def seam_carries_markup_debt(source_head: str, tail: str) -> bool:
          direction (including the tab-led tail, where the reader keys its indent
          verdict off the marker's column), and any fence/inline opener that
          changes the FIRST line's reading -- present or arriving later.
+      3. Does an indented probe line after the tail's first line read real alone
+         but literal with the prefix, by list structure? List content
+         (``list_content_lines``) depends on earlier lines, so a mid-line cut can
+         turn the tail's first line into a list item that the source line is
+         not. A source that reads the line as code only by its conservative rule
+         (a loose list, a ``<`` line or a lone carriage return keeps no list
+         content) is not debt.
 
-    Any disagreement degrades. ``_literal_image_marker`` folds all four contexts
+    Any other disagreement degrades. ``_literal_image_marker`` folds all four contexts
     with the block segmentation the real reader uses. Empty inputs return False.
     """
     if not source_head or not tail:
@@ -756,12 +827,31 @@ def seam_carries_markup_debt(source_head: str, tail: str) -> bool:
     full_probe = source_head + tail_probe
     tail_verdict = _literal_image_marker(tail_probe, at, list(iter_fence_spans(tail_probe)))
     full_verdict = _literal_image_marker(full_probe, base + at, list(iter_fence_spans(full_probe)))
-    return tail_verdict != full_verdict
-
-
-#: Blank-line block divider -- a lone paragraph break, the same boundary the
-#: upload extraction reader uses to bound an inline-code block.
-_BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+    # A probe the source reads as real only because its indented line is list
+    # content is indented code to the tail alone, as it was to both before list
+    # content counted, so it is no debt. shortcut: such a marker right after a
+    # cut ships as text, as before; carry list state across the seam to upload it.
+    if tail_verdict != full_verdict and not (
+        tail_verdict and list_content_at(full_probe, base + at)
+    ):
+        return True
+    # Check 3: an indented probe line after the tail's first line. Whether such
+    # a line is list content depends on the lines before it, and a mid-line cut
+    # can make the tail's first line a list item alone but not in the source
+    # (``x`` | ``1. a``). Only that direction can upload literal text: after the
+    # first line, the tail alone never holds list content the source does not.
+    # Where the source reads the line as code only by its conservative rule, the
+    # tail's reading is the one list structure gives, so it is no debt; degrading
+    # there would ship every picture in the segment as text.
+    at = newlines + len(first_line)
+    tail_probe = tail[:at] + "\n    " + probe + tail[at:]
+    full_probe = source_head + tail_probe
+    at += 5
+    return (
+        not _literal_image_marker(tail_probe, at, list(iter_fence_spans(tail_probe)))
+        and _literal_image_marker(full_probe, base + at, list(iter_fence_spans(full_probe)))
+        and not conservative_fallback_at(full_probe, base + at)
+    )
 
 
 def _block_bounds(text: str, offset: int, fenced: list[tuple[int, int]]) -> tuple[int, int]:
@@ -780,77 +870,6 @@ def _literal_image_marker(text: str, offset: int, fenced: list[tuple[int, int]])
     return _MarkerReader(text, fenced).literal(offset)
 
 
-def is_code_indent(line_head: str) -> bool:
-    """Whether *line_head*, the start of a line, indents it as code (four columns).
-
-    Four columns depend on at most the first four characters, since every
-    character expands to at least one column.
-    """
-    return line_head[:4].expandtabs(4).startswith("    ")
-
-
-class _MarkerReader:
-    """Whether a marker in one text is literal, in O(log n) per marker after one linear pass.
-
-    The verdict is :func:`_literal_image_marker`'s: an odd backslash run before
-    the marker, a fenced span, a four-wide indent, or an inline-code span in the
-    marker's block. The whole-text work behind it -- block boundaries, line
-    starts, the inline-code mask of each block -- is done once per text and
-    reused, so a scan that asks about every marker in a long text stays linear
-    instead of re-reading the text once per marker.
-    """
-
-    def __init__(self, text: str, fenced: list[tuple[int, int]]) -> None:
-        self._text = text
-        self._fenced_starts = [start for start, _end in fenced]
-        self._fenced_ends = [end for _start, end in fenced]
-        boundaries = [*fenced, *(m.span() for m in _BLANK_LINE_RE.finditer(text))]
-        self._boundary_starts = sorted(start for start, _end in boundaries)
-        self._boundary_ends = sorted(end for _start, end in boundaries)
-        self._newlines = [m.start() for m in re.finditer("\n", text)]
-        self._masks: dict[tuple[int, int], str] = {}
-
-    def block_bounds(self, offset: int) -> tuple[int, int]:
-        # Latest boundary end at or before *offset*; earliest boundary start after it.
-        i = bisect.bisect_right(self._boundary_ends, offset)
-        start = self._boundary_ends[i - 1] if i else 0
-        j = bisect.bisect_right(self._boundary_starts, offset)
-        end = self._boundary_starts[j] if j < len(self._boundary_starts) else len(self._text)
-        return start, end
-
-    def _fenced(self, offset: int) -> bool:
-        # Fenced spans are ordered and never overlap, so only the last one
-        # starting at or before *offset* can hold it.
-        i = bisect.bisect_right(self._fenced_starts, offset) - 1
-        return i >= 0 and offset < self._fenced_ends[i]
-
-    def literal(self, offset: int, *, first_line_indent_is_code: bool = True) -> bool:
-        """Whether the marker at *offset* is literal text.
-
-        ``first_line_indent_is_code=False`` reads an indent on the text's first
-        line as prose; an escape, a fence or inline code still makes it literal.
-        """
-        text = self._text
-        backslashes = 0
-        while offset - backslashes > 0 and text[offset - backslashes - 1] == "\\":
-            backslashes += 1
-        if backslashes % 2 == 1 or self._fenced(offset):
-            return True
-        i = bisect.bisect_left(self._newlines, offset)
-        line_start = self._newlines[i - 1] + 1 if i else 0
-        # Slice at most four characters: the indent depends on no more, and a
-        # whole-line slice per marker would re-read a long line once per marker.
-        if (first_line_indent_is_code or line_start > 0) and is_code_indent(
-            text[line_start : min(offset, line_start + 4)]
-        ):
-            return True
-        bounds = self.block_bounds(offset)
-        mask = self._masks.get(bounds)
-        if mask is None:
-            mask = self._masks[bounds] = mask_inline_code(text[bounds[0] : bounds[1]])
-        return mask[offset - bounds[0]] == " "
-
-
 #: Windows extended-length path prefix (``\\?\``). ``os.readlink`` returns a
 #: symlink target in this form, and its ``?`` is part of the prefix, not a URL
 #: query delimiter -- so the query/fragment split below must not run on it.
@@ -862,6 +881,8 @@ def strip_url_syntax(raw_dest: str) -> str:
 
     Drops anything after ``?`` or ``#`` -- a local path has no query or fragment,
     so those would be taken for part of the filename -- and unwraps ``file://``.
+    A path read from a ``<...>`` wrap (:class:`_WrappedPath`) is already the
+    whole path and is returned unchanged.
 
     A Windows extended-length path (``\\?\C:\...``, or the share spelling
     ``\\?\UNC\server\share``) is returned unchanged: its ``?`` belongs to the
@@ -870,7 +891,7 @@ def strip_url_syntax(raw_dest: str) -> str:
     device and object-namespace spellings are refused and a drive-local path is
     not. Mirrors the fold in ``hooks.validate_file_path``.
     """
-    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX):
+    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX) or isinstance(raw_dest, _WrappedPath):
         return raw_dest
     clean = raw_dest.split("?", 1)[0].split("#", 1)[0]
     if clean.startswith("file://"):
@@ -889,6 +910,19 @@ def local_destination(raw_dest: str) -> Path | None:
     """
     try:
         clean = strip_url_syntax(raw_dest)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return local_path(clean)
+
+
+def local_path(clean: str) -> Path | None:
+    """Resolve a raw filesystem path to an absolute local path, or ``None``.
+
+    The checks of :func:`local_destination` without its markdown reading. A path
+    a record stores as a path (an attachment list, a sent file's record) has no
+    query or fragment, so its ``#`` and ``?`` are name characters and stay.
+    """
+    try:
         if os.name == "nt" and is_unc_shape(clean) and not unc_probe_allowed(clean):
             return None
         path = Path(clean).expanduser()
@@ -1287,7 +1321,8 @@ class LocalRef:
     #: Character span of the whole ``![alt](dest)`` markup.
     start: int
     end: int
-    #: The destination as written, escapes intact.
+    #: The destination as the reader resolved it: unescaped, and percent-decoded
+    #: when it was wrapped in ``<...>``.
     dest: str
     #: The alt text, unescaped and stripped.
     alt: str

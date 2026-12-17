@@ -20,7 +20,7 @@ const REACT_COMPILER_RULES = Object.fromEntries([
 
 const HLJS_IMPORT_RULE = {
   name: 'highlight.js',
-  message: "Import the core build instead: `import hljs from '<relative>/utils/hljs'`. The full barrel pulls every bundled grammar into the eager bundle.",
+  message: "Highlight through the worker instead: `highlightAsync` from '<relative>/utils/highlightClient'. The full barrel pulls every bundled grammar into the eager bundle.",
   allowTypeImports: true,
 }
 
@@ -234,7 +234,6 @@ export default [
     // PRs. This list only SHRINKS: delete a path the moment its last native
     // dialog is gone, never add one. Keep it sorted.
     files: [
-      'src/apps/auto-improvement/AutoImprovementPage.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',

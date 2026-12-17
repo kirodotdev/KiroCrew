@@ -25,8 +25,9 @@ reads only that table) cannot propose one of these keys.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
-from typing import Any
+from typing import Any, get_type_hints
 
 #: Why a read-only row cannot be changed here, as the code the page turns into
 #: plain words (``settings.advanced.why_<code>``).
@@ -65,6 +66,9 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
+    # On, a codex command Codex counts as safe runs without reaching Crew's gate
+    # (agent_sdk/backends_routing.permission_value_for).
+    "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
     # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
     # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
@@ -75,11 +79,14 @@ READONLY_REASONS: dict[str, str] = {
     # off loosens what the monitors run, so it is set outside the dashboard.
     "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
+    # Off, a workflow or report turn whose governance check fails runs the call
+    # (unattended_fail_closed.py), so turning it off is set outside the dashboard.
+    "hooks.fail_closed_unattended": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking. Its own Settings row
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
     # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
@@ -149,6 +156,10 @@ READONLY_REASONS: dict[str, str] = {
     "wakatime.send_heartbeats": WHY_SHARE,
     # Lets memory and knowledge text leave this machine for a remote Ollama host.
     "memory.ollama_allow_remote": WHY_SHARE,
+    # On, every request to that host is signed with the AWS credentials the
+    # default chain or memory.ollama_aws_profile resolves; `kirocrew config set`
+    # writes it.
+    "memory.ollama_auth": WHY_SIGN_IN,
     # On, each turn's spans go to the collector the config or the gateway's
     # environment names (tracing/otlp.py:206-237); this route refuses the same
     # for telemetry.enabled (core_config_patch.py:664-690).
@@ -362,10 +373,11 @@ TEXT_EDIT_PATHS: frozenset[str] = frozenset(
 )
 
 #: Bounds for a generic rule. A key the loader bounds for security takes the
-#: loader's own range (:func:`_security_bounds`). shortcut: any other key gets
-#: these wide bounds, and its loader may clamp it to a narrower range at read time,
-#: so a save outside that range reads back clamped; give such a key its loader
-#: range here once one turns up in a report.
+#: loader's own range (:func:`_security_bounds`), and a number field that declares
+#: ``min`` or ``max`` takes that side (:func:`_declared_bounds`). shortcut: any other
+#: key gets these wide bounds, and its loader may clamp it to a narrower range at
+#: read time, so a save outside that range reads back clamped; a loader that
+#: replaces such a value instead declares its range on the field.
 _INT_LIMIT = 10**12
 #: Integer keys whose loader takes a negative value as a mode, though the
 #: default is not negative: each floor matches the loader (`sections_session`
@@ -394,6 +406,38 @@ def _security_bounds() -> dict[str, tuple[int, int]]:
     from kiro_crew.config.loader_builders import _SECURITY_BOUNDED_FIELDS
 
     return {f"{section}.{key}": (lo, hi) for section, key, lo, hi in _SECURITY_BOUNDED_FIELDS}
+
+
+@functools.cache
+def _declared_bounds() -> dict[str, tuple[Any, Any]]:
+    """Dotted path -> (min, max) for each config field that declares one in ``_meta``.
+
+    A field declares a side where its loader keeps only values up to it and replaces
+    one past it with the default or an off value (``monitoring.max_runtime_secs``),
+    so a save past it would read back as another value. ``None`` for a side not
+    declared. The walk follows the schema's: a ``X | None`` section is ``X``, and a
+    class whose annotations do not resolve is skipped, as the schema reads its
+    fields as strings, which take no number rule.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.schema import _optional_inner
+
+    found: dict[str, tuple[Any, Any]] = {}
+
+    def walk(cls: Any, prefix: str) -> None:
+        try:
+            hints = get_type_hints(cls)
+        except Exception:
+            return
+        for f in dataclasses.fields(cls):
+            tp, _nullable = _optional_inner(hints.get(f.name, str))
+            if dataclasses.is_dataclass(tp):
+                walk(tp, f"{prefix}{f.name}.")
+            elif "min" in f.metadata or "max" in f.metadata:
+                found[prefix + f.name] = (f.metadata.get("min"), f.metadata.get("max"))
+
+    walk(KiroCrewConfig, "")
+    return found
 
 
 def _is_string_list(entry: Any) -> bool:
@@ -426,10 +470,20 @@ def _control_from_schema(entry: Any) -> dict[str, Any] | None:
             return {"type": "int", "min": bounded[0], "max": bounded[1]}
         low = default if isinstance(default, int) and default < 0 else 0
         low = min(low, _SENTINEL_FLOORS.get(entry.path, 0))
-        return {"type": "int", "min": low, "max": _INT_LIMIT}
+        declared_low, declared_high = _declared_bounds().get(entry.path, (None, None))
+        return {
+            "type": "int",
+            "min": low if declared_low is None else declared_low,
+            "max": _INT_LIMIT if declared_high is None else declared_high,
+        }
     if entry.type == "number":
         low_f = float(default) if isinstance(default, (int, float)) and default < 0 else 0.0
-        return {"type": "float", "min": low_f, "max": float(_INT_LIMIT)}
+        declared_low, declared_high = _declared_bounds().get(entry.path, (None, None))
+        return {
+            "type": "float",
+            "min": low_f if declared_low is None else float(declared_low),
+            "max": float(_INT_LIMIT if declared_high is None else declared_high),
+        }
     if entry.path not in TEXT_EDIT_PATHS:
         return None
     if entry.type == "string":
@@ -594,7 +648,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 

@@ -302,6 +302,7 @@ async def _service_live_worktree() -> str | None:
             "--value",
         ],
         timeout=5,
+        keep_session_services=True,
     )
     if rc == 0 and out.strip():
         path = out.strip()
@@ -316,6 +317,7 @@ async def _service_live_worktree() -> str | None:
     rc, out, _err = await host_tools.run_tool(
         ["systemctl", "--user", "show", unit, "-p", "ExecStart"],
         timeout=5,
+        keep_session_services=True,
     )
     if rc == 0 and out:
         # systemctl prints ``ExecStart={ path=<exe> ; argv[]=... }``, with `` ; ``

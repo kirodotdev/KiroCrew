@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
@@ -1201,6 +1202,8 @@ def _build_rows(
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     under_construction = getattr(self, "_slots_under_construction", None) or ()
+    # A ready worker is open but is no worker yet: it is listed once a dispatch takes it.
+    ready = unlisted_ready_workers(self)
     queued_by_slot = _published_queued_by_slot(subs)
     queued_reason_by_slot = _published_queued_reason_by_slot(subs)
     running_by_slot = _running_by_slot(subs)
@@ -1212,7 +1215,7 @@ def _build_rows(
     memo_token = ROW_MEMO.set(memo_ctx)
     try:
         for s in slots:
-            if s.key in under_construction or self._slots.get(s.key) is not s:
+            if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
                 continue
             saved_creators[s.key] = getattr(s, "_saved_created_by", "") or ""
             self._drop_orphaned_mcp_report(s)
@@ -1652,9 +1655,10 @@ def _lineage_rows(self: DashboardState) -> list[dict[str, Any]]:
     and a patch would detach a session the full frame nests.
     """
     under_construction = getattr(self, "_slots_under_construction", None) or ()
+    ready = unlisted_ready_workers(self)
     rows: list[dict[str, Any]] = []
     for k, slot in list(self._slots.items()):
-        if k in under_construction:
+        if k in under_construction or k in ready:
             continue
         rows.append(
             {

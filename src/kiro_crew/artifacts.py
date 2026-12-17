@@ -519,7 +519,26 @@ class ArtifactStore:
             # A copy never reads from disk: it records source_path purely as
             # provenance/dedup identity, so reading it would resurrect exactly
             # the dead-pointer bug source_missing exists to surface.
-            if meta.source_path and not meta.source_copy_only:
+            if meta.source_path and not meta.source_copy_only and meta.source_mirror_pending:
+                # The last save found the file held open: retry the mirror now,
+                # and persist an outcome that changed the record (written, or
+                # demoted to a copy). A failed persist still serves the read.
+                current = _artifacts_source_link.pending_save_text(self, slug)
+                before = (meta.source_copy_only, meta.source_mirror_pending)
+                _artifacts_source_link.mirror_to_source(self, meta, current)
+                if (meta.source_copy_only, meta.source_mirror_pending) != before:
+                    try:
+                        self._write_meta(meta)
+                    except OSError:
+                        logger.warning(
+                            "artifact %s: could not record the mirror outcome", slug, exc_info=True
+                        )
+            if meta.source_path and not meta.source_copy_only and meta.source_mirror_pending:
+                # Still held: the file has the text the save replaced, so serve
+                # the store's copy, which holds the save.
+                meta.content = _artifacts_source_link.pending_save_text(self, slug)
+                meta.content_token = None
+            elif meta.source_path and not meta.source_copy_only:
                 live = self._try_read_source_path(meta.source_path, meta.source_root)
                 if live is not None:
                     meta.content = live

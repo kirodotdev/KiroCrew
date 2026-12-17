@@ -329,7 +329,9 @@ async def _settle_live_gateway_unit() -> str:
             _LIVE_GATEWAY_UNIT_RUNNING = own
             return await backends._off_loop(_live_gateway_unit)
         _rc, out, _err = await host_tools.run_tool(
-            ["systemctl", "--user", "is-active", *present], timeout=5
+            ["systemctl", "--user", "is-active", *present],
+            timeout=5,
+            keep_session_services=True,
         )
         # is-active exits 3 when no unit is active, so read the states, not rc.
         states = out.split()

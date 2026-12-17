@@ -1504,6 +1504,22 @@ class TestRunTask:
         assert taskrunner_env["vector"].embed_fn_factory is not None
         assert "keyword search for this run" in capsys.readouterr().err
 
+    def test_ollama_backend_binds_embed_fn_with_no_model_file(
+        self, taskrunner_env, tmp_path, monkeypatch, capsys
+    ) -> None:
+        """An Ollama server makes the vectors: embed_fn is bound and no download is announced."""
+        from kiro_crew import embeddings
+
+        monkeypatch.setattr(cli_server, "model_file_present", lambda: False)
+        monkeypatch.setattr(embeddings, "ollama_backend_selected", lambda memory=None: True)
+        taskrunner_env["install_runner"](_Result("completed"))
+        args = argparse.Namespace(
+            spec=str(_spec(tmp_path)), no_test=False, fresh=False, timeout=0, name=""
+        )
+        asyncio.run(cli_server._run_task(args))
+        assert taskrunner_env["vector"].embed_fn is not None
+        assert "not downloaded yet" not in capsys.readouterr().err
+
     def test_stale_vector_space_clears_both_embed_hooks(
         self, taskrunner_env, tmp_path, monkeypatch, capsys
     ) -> None:

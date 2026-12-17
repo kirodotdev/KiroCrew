@@ -81,31 +81,15 @@ logger = logging.getLogger("kiro_crew.apps.routes")
 #: accident. ``XDG_RUNTIME_DIR`` is absent because the allowlist already
 #: carries it.
 #:
-#: ``DBUS_SESSION_BUS_ADDRESS`` belongs here, and the child KEEPS it. Two
-#: things to know about that.
-#:
-#: This list decides it, not the sandbox. :func:`handle_open_app` wraps with
-#: ``wrap_argv`` + ``cgroup_scope_argv`` and spawns with an explicit ``env``
-#: built from ``scrub_env(minimal_env())`` plus these keys. The standard-mode
-#: credential scrub names neither locator, and ``cgroup_scope_argv`` only
-#: prepends the ``systemd-run`` wrapper. The restore-then-drop that
-#: ``sandbox._CGROUP_SCOPE_BUS_ENV_KEYS`` describes -- both locators put back
-#: after the scrub for ``systemd-run``'s own use, then removed again INSIDE
-#: the scope with an ``env -u`` shim -- happens only in
-#: ``sandbox.sandboxed_spawn_argv``, and this path does not call it. So the
-#: ``openCommand`` child holds ``XDG_RUNTIME_DIR`` (from the allowlist) and
-#: ``DBUS_SESSION_BUS_ADDRESS`` (from here) in every sandbox mode. The
-#: positive control in ``test/test_s29_spawn_env_regression.py`` pins the env
-#: and ``test/test_open_command_bus_locators.py`` pins the argv chain; change
-#: this comment and those tests together.
-#:
-#: Dropping the address alone would close no door. libdbus falls back to
-#: ``$XDG_RUNTIME_DIR/bus``, and ``XDG_RUNTIME_DIR`` is in ``minimal_env``'s
-#: allowlist because it is also where the Wayland socket lives -- so removing
-#: it to close the fallback would break every Wayland launch, which is the
-#: legitimate use this endpoint exists for. Whether a standard-mode
-#: ``openCommand`` child should hold a live user-bus address at all is a
-#: sandbox question, and not one this list settles.
+#: ``DBUS_SESSION_BUS_ADDRESS`` is listed so a launcher sees the gateway's value, but
+#: the sandbox decides what the child reaches, not this list: :func:`handle_open_app`
+#: wraps with ``wrap_argv``, and on Linux the sandbox hides the session and
+#: accessibility bus sockets and the user manager's directory on every tier and sets
+#: the bus address to ``disabled:`` inside. ``XDG_RUNTIME_DIR`` stays in
+#: ``minimal_env``'s allowlist because the Wayland socket lives there. The positive
+#: control in ``test/test_s29_spawn_env_regression.py`` pins the env and
+#: ``test/test_open_command_bus_locators.py`` pins the argv chain; change this
+#: comment and those tests together.
 _OPEN_COMMAND_DESKTOP_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",

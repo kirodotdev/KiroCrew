@@ -1075,9 +1075,10 @@ def agent_spawns_native_subagents(
 
     On KAS, the spec KAS is handed (``resolve_projected_spec``), which also finds
     the Bot conductor and worker in the crewmate folder. Elsewhere, kiro-cli's
-    order (the work directory's agents, then the user's), with the projection's
-    own reader. Blocking: call it off the event loop. Any failure to find or read
-    the spec answers True (fail closed).
+    order (the work directory's agents, then the user's, which for the Bot
+    conductor and worker is the crewmate folder, ``paths.spec_dir_for``), with
+    the projection's own reader. Blocking: call it off the event loop. Any
+    failure to find or read the spec answers True (fail closed).
 
     shortcut: read once before placement, not re-confirmed after acquisition
     like the keyed inputs; a spec edited to grant subagents in that window can
@@ -1086,7 +1087,7 @@ def agent_spawns_native_subagents(
     try:
         from kiro_crew.agent import is_registered_agent_name, kiro_agents_dir_path
         from kiro_crew.agent_sdk.agent_specs import agent_spec_absent, load_agent_spec
-        from kiro_crew.config.paths import project_agents_dir
+        from kiro_crew.config.paths import project_agents_dir, spec_dir_for
 
         if not is_registered_agent_name(agent):
             return True
@@ -1099,7 +1100,9 @@ def agent_spawns_native_subagents(
         scopes: list[Path] = []
         if work_dir:
             scopes.append(project_agents_dir(work_dir))
-        scopes.append(kiro_agents_dir_path())
+        # The user level as every by-name spec reader resolves it: the Bot
+        # conductor and worker are read from the crewmate folder (``spec_dir_for``).
+        scopes.append(spec_dir_for(agent, kiro_agents_dir_path()))
         for scope in scopes:
             if scope.is_dir() and not agent_spec_absent(scope, agent):
                 return spec_grants_native_subagents(load_agent_spec(scope, agent))

@@ -406,6 +406,9 @@ class SecretStorageServer:
             self._memory[key] = value
             return
         subject = _log_subject(key)
+        if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
+            logger.info("%s: not saved: removed on its MCP Servers row", subject)
+            return
         pair = _token_pair_digest(value) if _is_sign_in_key(key) else None
         if pair is not None and pair == self._seen_pair.get(key):
             logger.info(
@@ -415,10 +418,34 @@ class SecretStorageServer:
             )
             return
         self._seen[key] = await self._guarded(self._store.store(key, value))
+        if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
+            # Removed while this write was on its way: the removal writes its
+            # marker before it deletes anything, so a write it did not delete is
+            # one that sees the marker here, and only this write's revision goes.
+            await self._guarded(self._store.delete(key, self._seen[key]))
+            self._seen[key] = None
+            logger.info("%s: not kept: removed on its MCP Servers row", subject)
+            return
         if _is_sign_in_key(key):
             self._seen_pair[key] = pair
         if subject is not None:
             logger.info("%s: %s", subject, "saved" if _is_secret_key(key) else "sign-in saved")
+
+    async def _removed_on_row(self, key: str, value: str) -> bool:
+        """Whether the owner removed this very secret on its MCP Servers row.
+
+        A hand-off that began before the removal can reach the engine after it;
+        the marker the removal left for that value (``mcp_client_secret_store.clear``)
+        keeps the engine from saving it again. Saving it again on the row, or a
+        server config naming it, lifts that one marker.
+        """
+        from kiro_crew import mcp_client_secret_store as row_store
+
+        digest = key.rsplit(".", 1)[1]
+        found = await self._guarded(
+            asyncio.to_thread(self._store.get, row_store.removed_key_for_digest(digest, value))
+        )
+        return row_store.is_fenced(None if found is None else found[0])
 
     async def _delete_persisted(self, key: str) -> None:
         if key not in self._seen:

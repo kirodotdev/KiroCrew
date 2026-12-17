@@ -22,6 +22,11 @@ means, so the person is shown the account and role the host setup gives and not
 the agent's words. A request that does not resolve is still held: the card says
 so, and a yes then records nothing. The resolved identity goes to the card
 only; no text this module hands back for the agent names it.
+
+On a host that is not served (``resolve.host_is_served``) nothing is ever
+handed out, so no call is held: a card there could only grant nothing, once per
+call. The ask is still recorded, and the tool refuses the call with the reason
+and the agent's next step (``access.answer``).
 """
 
 from __future__ import annotations
@@ -83,19 +88,18 @@ async def first_use(event: Any) -> str:
     """:data:`TERM` when *event* is a first call of the access tool for its identity, else ``""``.
 
     For a call of the tool the identity is resolved (once per call). When a
-    person already confirmed that identity the call is not held. Otherwise the
-    event's display input becomes the text a person confirms. Fails closed: a
-    call that is the tool's is held whatever goes wrong while it is read.
+    person already confirmed that identity, or the host is not served, the call
+    is not held. Otherwise the event's display input becomes the text a person
+    confirms. Fails closed: a call that is the tool's is held whatever goes
+    wrong while it is read.
     """
     if not state.is_access_call(event):
         return ""
     try:
         ask = await _ask_for(event)
-        if state.confirmed_in(ask.key):
+        if not ask.served or state.confirmed_in(ask.key):
             return ""
-        event.tool_input = identity.card_text(
-            ask.key, ask.profile, ask.task, ask.detail, served=ask.served
-        )
+        event.tool_input = identity.card_text(ask.key, ask.profile, ask.task, ask.detail)
     except Exception as exc:  # noqa: BLE001 -- held either way
         logger.warning("aws hand-out: first-use card not prepared (%s)", type(exc).__name__)
         try:

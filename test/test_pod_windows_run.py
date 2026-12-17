@@ -427,7 +427,7 @@ def test_sidecar_unlink_failure_retains_receipt_until_retry_and_next_start(
             # The plane-folder query reports service reachability, which holds
             # throughout this scenario; the per-task `/Query /TN` reports task
             # presence. `task_absent` needs both, so they must not be conflated.
-            if args == ("/Query", "/TN", win.TASK_FOLDER_ROOT + "\\"):
+            if args[-1].endswith("\\"):  # the folder query
                 return subprocess.CompletedProcess([], 0, "", "")
             return subprocess.CompletedProcess([], int(not scheduler_state["exists"]), "", "")
         if args[0] == "/Delete":
@@ -1186,6 +1186,30 @@ def test_windows_down_refusal_names_the_manual_procedure_once(startup, monkeypat
     err = capsys.readouterr().err
     assert refusal in err
     assert err.count(win.MANUAL_RETIREMENT_POINTER) == 1
+
+
+def test_windows_down_refusal_of_a_home_in_use_names_no_manual_procedure(
+    startup, monkeypatch, capsys
+):
+    """Its way out is to stop what runs there; the manual procedure deletes the HOME."""
+    cfg, _state = startup
+    refusal = "a gateway still holds its gateway.lock, so its HOME was NOT deleted"
+    monkeypatch.setattr(rt, "pod_name_mutex", lambda *_a: contextlib.nullcontext())
+    monkeypatch.setattr(rt, "is_active", lambda *_a: False)
+    monkeypatch.setattr(
+        rt,
+        "stop_pod",
+        lambda *_a: subprocess.CompletedProcess(
+            ["stop"], 1, stdout=rt.HOME_IN_USE_MARKER, stderr=refusal
+        ),
+    )
+    monkeypatch.setattr(pod_cli, "_audit", lambda *_a, **_kw: None)
+    with pytest.raises(SystemExit) as exited:
+        pod_cli._down(cfg, argparse.Namespace(name="demo"))
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
+    assert refusal in err
+    assert win.MANUAL_RETIREMENT_POINTER not in err
 
 
 @pytest.fixture

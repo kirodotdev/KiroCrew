@@ -27,7 +27,12 @@ export interface OfflineProps {
  *               verb here lands inside a translated sentence for 11 locales.
  * @param label  optional accessible name of the control; when supplied and
  *               offline, the aria-label becomes "{label} disabled — gateway
- *               offline" so screen-reader users hear why the control is inert.
+ *               offline" so screen-reader users hear why the control is inert
+ *               (while `connecting` it stays `label`).
+ * @param connecting `useGatewayConnecting()`: the page's first socket is still
+ *               opening, which is not an outage. The control stays refused, but
+ *               says what the top bar says (`app.gateway_connecting`) and keeps
+ *               `label` as its name, the sentence as its description.
  *
  * Spread the result AFTER the element's online title/aria-label so the offline
  * variants override only while offline:
@@ -43,8 +48,9 @@ export interface OfflineProps {
  * composed by the caller — it combines with content conditions such as
  * !value.trim() — and is never owned by this helper.
  */
-export function offlineProps(online: boolean, verb: string, label?: string): OfflineProps {
+export function offlineProps(online: boolean, verb: string, label?: string, connecting = false): OfflineProps {
   if (online) return { 'aria-disabled': false }
+  if (connecting) return { 'aria-disabled': true, title: i18nT('app.gateway_connecting'), ...(label ? { 'aria-label': label } : {}) }
   return {
     'aria-disabled': true,
     title: i18nT('utils.offline.gateway_offline_reconnect', { action: verb }),
@@ -71,10 +77,10 @@ export function offlineProps(online: boolean, verb: string, label?: string): Off
  * example while a create is in flight) without a contradicting
  * `aria-disabled="false"`.
  */
-export function offlineMenuRow(online: boolean, verb: string, label: string, run: () => void) {
+export function offlineMenuRow(online: boolean, verb: string, label: string, run: () => void, connecting = false) {
   return {
     offline: !online,
-    ...(online ? {} : offlineProps(false, verb, label)),
+    ...(online ? {} : offlineProps(false, verb, label, connecting)),
     onSelect: (e: Event) => {
       if (!online) { e.preventDefault(); return }
       run()

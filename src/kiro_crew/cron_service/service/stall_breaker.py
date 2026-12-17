@@ -368,6 +368,7 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
                 return False
     record = CronRunRecord(
         job_id=job.id,
+        job_name=job.name,
         started_at=marker.started_at,
         finished_at=marker.started_at,
         status="cancelled",

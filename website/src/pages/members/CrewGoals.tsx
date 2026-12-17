@@ -12,7 +12,7 @@ import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtDateTime, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
@@ -567,6 +567,14 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   // No hand-off: an open goal or milestone draft holds unsaved text that
   // navigation would lose. Undo and draft-free removal failures can hand off.
   const saveError = save.isError && <ErrorNotice message={t('pages.membersPage.goals_save_failed')} askAgent={!editing && !krEdit} testId="crew-goals-save-error" />
+  // What the last save took out of the text as typed, where that save leaves the user:
+  // a goal's page closes on the first page, a milestone's editor on its own page.
+  const dropped = save.data?.dropped_characters ?? []
+  const droppedNote = dropped.length > 0 && (
+    <p className="text-[12.5px] leading-snug text-warn-text" role="status" data-testid="crew-goals-dropped-characters">
+      {t('pages.membersPage.goals_saved_without', { dropped: fmtList(dropped.map(code => t('pages.membersPage.goals_dropped_invisible', { code }))) })}
+    </p>
+  )
 
   const goalPage = (goal: MemberGoal | undefined) => {
     const linked = goal ? goals.key_results.filter(k => (k.goal_ids ?? []).includes(goal.id)) : []
@@ -624,6 +632,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   const krPage = (kr: GoalKeyResult) => (
     <>
       {saveError}
+      {droppedNote}
       <KeyResultPage
         kr={kr}
         goals={goals.goals}
@@ -742,6 +751,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
       {/* A failed save keeps its draft on the page it was typed on, so the user
           retries there; the first page has nothing to retry. */}
       {!page && saveError}
+      {!page && droppedNote}
 
       <Section flush title={t('pages.membersPage.goals_long_term')} icon={Goal} tone="accent" testId="crew-goals-long-term">
         {removedGoal && (

@@ -211,7 +211,8 @@ export interface SteeringFile {
   name: string
   /** Path relative to the steering root, posix-style. */
   rel: string
-  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering. */
+  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering,
+   *  ``kiro-org`` / ``kiro-cloud`` → documents Kiro cloud syncs (list-only, read-only). */
   source: string
   /** Display path with the home prefix collapsed to ``~``. */
   path: string
@@ -254,6 +255,8 @@ export interface SteeringFile {
 /** Response shape of ``GET /api/steering``. */
 export interface SteeringList {
   files: SteeringFile[]
+  /** The cloud document list reached its row or walk limit before it finished. */
+  cloud_truncated?: boolean
   roots: Array<{ source: string; path: string; exists: boolean }>
   /** Active project directory (display path), empty when none is set. */
   project: string
@@ -315,6 +318,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }
@@ -459,6 +464,21 @@ export interface McpServer {
   /** The entry's own `oauth` block reaches no KAS engine: it names a client
    *  secret, or keeps nothing Crew sends. Absent means false. */
   oauthWithheld?: boolean
+  /** Where a remote server with a `clientId` gets its OAuth client secret: its own
+   *  config (`config`), the MCP sign-in vault (`vault`) or nowhere (`none`);
+   *  `unavailable` when no session would read a saved one, with the reason in
+   *  `clientSecretUnavailable`. Absent on rows with no client id. Never the value. */
+  clientSecret?: 'config' | 'vault' | 'none' | 'unavailable'
+  /** Why a `clientSecret: 'unavailable'` row offers no field: MCP sign-in saving
+   *  is off (`storage_off`). */
+  clientSecretUnavailable?: 'storage_off'
+  /** The server signs in with `client-credentials`, so it cannot connect without
+   *  a client secret. Absent means the client may be a public one that needs none. */
+  clientSecretRequired?: boolean
+  /** Which OAuth client (url, client id and issuer) a save or removal from the row
+   *  is for, a digest that is not secret; a request for a client the config has
+   *  since changed is refused. Present with `clientSecret`. */
+  clientSecretTarget?: string
   status: string; error?: string; tools?: string[]
   source: string; enabled: boolean; disabledTools?: string[]
   /** How status/tools were established: "handshake" (real spawn + tools/list)
@@ -494,6 +514,11 @@ export interface McpServer {
   /** The provider's OAuth app is saved, but Crew's sign-in is unavailable.
    *  The row links to setup instead of offering a sign-in that cannot work. */
   connectionNeedsCrewSignIn?: boolean
+  /** A Connections card's row that Kiro Crew's own sign-in may hold (the
+   *  `crew_oauth` preview serves the provider for the chat backend). It can mark
+   *  a row the status feed's `crewHeld` does not; the card reads it only until
+   *  that feed answers. */
+  connectionCrewSignIn?: boolean
   /** Set by the gateway only while chats run on KAS, on a row that asked for
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */

@@ -13,8 +13,6 @@ import { useOutageFailure } from '../../hooks/useOutageFailure'
 import { useQuery, useQueryClient, useMutation, type QueryClient } from '@tanstack/react-query'
 import { DndContext, DragOverlay, closestCenter, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
-import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useLocation } from 'react-router-dom'
@@ -37,9 +35,11 @@ import { useAppSelector } from '../../store'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { slotRowByKey } from '../../store/slotIndex'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { useHeldReadError } from '../../utils/queryReadFailed'
 import { NAV_ITEMS } from './navItems'
 import { surfaceLabel } from '../../surfaces/registry'
 import { NavToggle, SortableAppNavRow } from './appRail'
+import { RailSectionRows, RailSectionToggle } from './railChrome'
 import { NavItem } from './navRow'
 import { MateRowMenu, mateNavId } from './mateRowMenu'
 
@@ -75,9 +75,17 @@ function useOpenMember(): string | null {
  * page row stands in only while the section is put away (`openIsDocked`).
  */
 export function useDockMates() {
-  const { data, isError, error, errorUpdatedAt, dataUpdatedAt, refetch } = useQuery(membersRosterQuery)
+  const read = useQuery(membersRosterQuery)
+  const { data, errorUpdatedAt, dataUpdatedAt, refetch } = read
+  // Held through the 30s re-read of a failed roster, which clears `error` while
+  // it runs: keyed on `isError`, the notice would blink out for each re-read,
+  // and the checks below would not know the failure being read again. The
+  // notice keys on the held error, not on `failed`: a rail mounted mid-re-read
+  // (a phone drawer) has not seen the error yet, so it cannot tell a guest's
+  // refusal from a failure and stays quiet until it does.
+  const { failed, error } = useHeldReadError(read)
   // A read the gateway's outage failed is the offline status's to say.
-  const outage = useOutageFailure(isError, errorUpdatedAt, refetch)
+  const outage = useOutageFailure(failed, errorUpdatedAt, refetch)
   // A guest session (Shared Crew, a presigned link) is refused the owner's roster.
   // That is "no mates to dock", not a failure: no rows, no notice. The client does
   // not journal it either (`jMembers`). A session-expiry 403 still shows the notice.
@@ -86,7 +94,7 @@ export function useDockMates() {
   const open = useOpenMember()
   const top = ordered.slice(0, DOCK_MATES_LIMIT)
   const pulledIn = open && !top.some(m => m.name === open) ? ordered.filter(m => m.name === open) : []
-  return { ordered, top, pulledIn, open, openIsDocked: !!open && ordered.some(m => m.name === open), loadFailed: isError && !outage && !notOwner && !isRelayHostOffline(error), loadError: error, errorUpdatedAt, dataUpdatedAt }
+  return { ordered, top, pulledIn, open, openIsDocked: !!open && ordered.some(m => m.name === open), loadFailed: !!error && !outage && !notOwner && !isRelayHostOffline(error), loadError: error, errorUpdatedAt, dataUpdatedAt }
 }
 
 function isNotOwnerRefusal(error: unknown): boolean {
@@ -328,66 +336,35 @@ export function DockMatesSection({ collapsed, isMobile, sectionOpen, onToggleSec
       {collapsed
         ? <div aria-hidden="true" className="h-px bg-border mx-2 my-2" />
         : (
-          // A section header ends with its own disclosure glyph, and the
-          // glyph rotates rather than swapping for a second one: the same
-          // grammar the sessions sidebar's "Older Sessions" header follows.
-          // Written out here: that sidebar's DisclosureChevron is one of its
-          // owners, which nothing outside the sidebar imports.
-          <button
-            type="button"
-            data-testid="dock-mates-section-toggle"
-            onClick={onToggleSection}
-            aria-expanded={sectionOpen}
-            className="nav-section flex items-center justify-between gap-1 w-full pl-3 pr-1 pt-3 pb-1 bg-transparent border-none cursor-pointer"
-          >
-            <span className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">
-              {header ? surfaceLabel(header) : null}
-            </span>
-            <ChevronRight size={14} className={`shrink-0 text-muted transition-transform duration-200 ${sectionOpen ? 'rotate-90' : ''}`} />
-          </button>
+          <RailSectionToggle
+            label={header ? surfaceLabel(header) : ''}
+            open={sectionOpen}
+            onToggle={onToggleSection}
+            testId="dock-mates-section-toggle"
+          />
         )}
-      {/* Opening, the rows fade in only once their space is open, so nothing needs a clip
-          and a focus ring is never cut at rest; folding, they are clipped while they shrink. */}
-      <AnimatePresence initial={false}>
-        {!rowsHidden && (
-          <motion.div
-            key="dock-mates-rows"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{
-              height: 'auto',
-              opacity: 1,
-              overflow: 'visible',
-              transition: {
-                height: { duration: 0.15, ease: [0.16, 1, 0.3, 1] },
-                opacity: { duration: 0.1, delay: 0.1 },
-              },
-            }}
-            exit={{ height: 0, opacity: 0, overflow: 'hidden', transition: { duration: 0.15, ease: [0.16, 1, 0.3, 1] } }}
-            className="flex flex-col gap-0.5"
-          >
-            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-              <SortableContext items={sortableRows.map(m => m.name)} strategy={verticalListSortingStrategy}>
-                {sortableRows.map(m => (
-                  <div key={m.name} role="presentation" data-testid={`dock-mate-${m.slug}`}>
-                    <SortableAppNavRow id={m.name}>{listRow(m)}</SortableAppNavRow>
-                  </div>
-                ))}
-              </SortableContext>
-              {staticRows.map(m => (
-                <div key={m.name} role="presentation" data-testid={`dock-mate-${m.slug}`}>{listRow(m)}</div>
-              ))}
-              <DragOverlay>{dragged ? row(dragged) : null}</DragOverlay>
-            </DndContext>
-            {/* Present whenever the group can fold, as on the Apps list, so opening
-                the one hidden mate changes the label rather than removing the row. */}
-            {ordered.length > DOCK_MATES_LIMIT && (
-              <div data-testid="dock-mates-more">
-                <NavToggle collapsed={collapsed} expanded={expanded} hiddenCount={hiddenCount} onClick={toggleExpanded} genericTitles />
+      <RailSectionRows open={!rowsHidden} className="flex flex-col gap-0.5">
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
+          <SortableContext items={sortableRows.map(m => m.name)} strategy={verticalListSortingStrategy}>
+            {sortableRows.map(m => (
+              <div key={m.name} role="presentation" data-testid={`dock-mate-${m.slug}`}>
+                <SortableAppNavRow id={m.name}>{listRow(m)}</SortableAppNavRow>
               </div>
-            )}
-          </motion.div>
+            ))}
+          </SortableContext>
+          {staticRows.map(m => (
+            <div key={m.name} role="presentation" data-testid={`dock-mate-${m.slug}`}>{listRow(m)}</div>
+          ))}
+          <DragOverlay>{dragged ? row(dragged) : null}</DragOverlay>
+        </DndContext>
+        {/* Present whenever the group can fold, as on the Apps list, so opening
+            the one hidden mate changes the label rather than removing the row. */}
+        {ordered.length > DOCK_MATES_LIMIT && (
+          <div data-testid="dock-mates-more">
+            <NavToggle collapsed={collapsed} expanded={expanded} hiddenCount={hiddenCount} onClick={toggleExpanded} genericTitles />
+          </div>
         )}
-      </AnimatePresence>
+      </RailSectionRows>
       {notice}
     </div>
   )

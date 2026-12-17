@@ -35,6 +35,7 @@ from kiro_crew.security import refuses
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
+        full_chat_waits,
         logger,
         redact_credentials,
         redact_exfiltration_urls,
@@ -252,6 +253,9 @@ async def _put_elicitation(
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
     slot.register_approval(request_id, fut, row)
+    # Only the full chat answers it, so the slot list's ``needs_full_chat`` reads it
+    # while it waits.
+    full_chat_waits.open_question(slot, fut)
     # After registering, so the slots snapshot already reads pending_approval.
     state.push_slots_update()
     window = min(state.approval_timeout_for(slot), tool_approval_timeout_secs())
@@ -285,6 +289,7 @@ async def _put_elicitation(
         logger.warning("MCP elicitation %r unanswered for %.0fs; cancelling it", request_id, window)
     finally:
         owns = slot.unregister_approval(request_id, fut)
+        full_chat_waits.close_question(slot, fut)
         # A Stop rejected every pending future on the slot and recorded their ids
         # in ``_approval_stopped`` so the permission path can tell the host's
         # decision from a person's. Read and CLEAR this ask's entry here, as that

@@ -14,11 +14,21 @@ depend on them, not because they are stylistic:
   own are dropped WITHOUT consuming an index, so the numbering a model addresses
   stays compact. ``index.resolve`` looks a record up by its ``index`` field
   rather than by list position, so the two are not interchangeable.
+* **Elements are listed in containment order.** The walk is breadth-first, so a
+  cut tree keeps the controls nearest the window, but each element is listed under
+  its container and before that container's next child, and its depth counts only
+  the containers that are listed. The indentation is then containment, as on macOS.
 * **A cut-off walk says so.** ``truncated`` / ``depth_truncated`` are not
   diagnostics: the capture gate refuses a screenshot when either is set, because
   a walk that silently dropped a subtree would let the secure-field scan reflect
   only the nodes it reached — and a password field past the cut would get the
   whole window photographed.
+
+A walk and a lookup never wait on a window that has stopped answering
+(:func:`_answering`): each holds the window's entry in :mod:`stuck_windows`, refuses a
+window whose thread lets one ``WM_NULL`` time out before the first UI Automation call,
+and turns a UI Automation read that timed out into the same refusal. That refusal says
+nothing was sent, and every check runs before the caller sends anything.
 
 Frames are WINDOW-LOCAL, with ``Snapshot.window_bounds`` publishing the origin
 they are relative to. UIA reports a screen rectangle, so this module subtracts
@@ -29,13 +39,14 @@ window-local frame survives the user dragging the window between turns.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterator
 
-from kiro_crew.computer_use import windows_ffi
+from kiro_crew.computer_use import lookup_drift, render, stuck_windows, windows_ffi
 from kiro_crew.computer_use.types import (
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
@@ -47,6 +58,7 @@ from kiro_crew.computer_use.types import (
     WINDOWS_ACTION_TOGGLE,
     AppRef,
     ComputerUseError,
+    DriverResult,
     ElementRec,
     Snapshot,
     SnapshotRequest,
@@ -125,6 +137,10 @@ ELIDABLE_WINDOWS_ROLES: frozenset[str] = frozenset({"Pane", "Group", "Custom", "
 #: empty so a tree line is never blank, and distinct from ``Custom`` so an
 #: unmapped id is visible as OUR gap rather than the framework's.
 _UNKNOWN_ROLE = "Unknown"
+
+#: The role of a top-level window's element, the only role :meth:`_WalkReads.keeps` reads
+#: a window handle for.
+_WINDOW_ROLE = "Window"
 
 #: Roles where an INCONCLUSIVE secure read must fail CLOSED (treated as secure).
 #: These are the roles that can hold a MASKED value, plus the roles we cannot
@@ -256,14 +272,32 @@ def _actions(element: object, *, secure: bool) -> tuple[str, ...]:
     A secure element advertises NOTHING, for the same reason it carries no traits:
     ``press`` on a masked field would confirm the control is interactive, which is
     part of what the redaction exists to withhold.
+
+    An element whose cached ``ExpandCollapseState`` is ``LeafNode`` lists neither
+    ``expand`` nor ``collapse``, although it has the pattern: a tree item with no
+    children reports it, and ``perform_action`` refuses both verbs on it, so listing
+    them would invite a refusal. The state rides in the same cached walk.
     """
     if secure:
         return ()
     out: list[str] = []
     for prop_id, names in _PATTERN_ACTIONS:
-        if windows_ffi.cached_prop(element, prop_id) is True:
-            out.extend(names)
+        if windows_ffi.cached_prop(element, prop_id) is not True:
+            continue
+        if prop_id == windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId and _is_leaf(
+            element
+        ):
+            continue
+        out.extend(names)
     return tuple(out)
+
+
+def _is_leaf(element: object) -> bool:
+    """Whether *element*'s cached ``ExpandCollapseState`` is ``LeafNode``: it cannot expand."""
+    state = windows_ffi.cached_prop(
+        element, windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId
+    )
+    return state == windows_ffi.ExpandCollapseState_LeafNode
 
 
 def _traits(element: object, role: str, *, secure: bool) -> tuple[str, ...]:
@@ -357,6 +391,9 @@ def _secure_for_role(element: object, role: str) -> bool:
         return windows_ffi.is_secure_element(element)
     try:
         hr, vt, value = windows_ffi.prop_value_ex(element, windows_ffi.UIA_IsPasswordPropertyId)
+    except windows_ffi.UiaTimedOut:
+        # Not an answer at all: the caller refuses the whole walk as not responding.
+        raise
     except Exception:
         logger.debug("secure-flag read raised on role %s; treating as secure", role, exc_info=True)
         return True
@@ -414,61 +451,157 @@ class SecureTargetError(ComputerUseError):
     """
 
 
-class _IndexFinder:
-    """The lookup walk's ``stop``: numbers each element as it is walked, ends at one index.
+def _role_and_name(element: Any, text_limit: int, reads: "_WalkReads") -> "tuple[str, str]":
+    """*element*'s role and its name clipped at *text_limit*.
 
-    It applies :func:`build_snapshot`'s per-element rules in the same order, so its
-    count is the index the model was shown. Numbering inside the walk, rather than
-    over the finished list, is what lets the walk end at the index instead of at the
-    ceiling. The element it stops on stays owned by the walk; this only remembers it
-    and what was read off it.
+    As the walk read them (:class:`_WalkReads`), or from the cache when it did not.
+    """
+    named = reads.named(element)
+    if named is None:
+        named = (
+            _role_for(windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId)),
+            windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId),
+        )
+    role, name = named
+    return role, _text(name, text_limit)
+
+
+def _read(element: Any, text_limit: int, reads: "_WalkReads") -> "tuple[str, str, str, bool]":
+    """*element*'s role, name, value and secure verdict, as :func:`build_snapshot` reads them.
+
+    The secure flag is read LIVE, never from the cache (see the module docstring and
+    ``windows_ffi.is_secure_element``), and a secure element's value is never read.
+    """
+    role, name = _role_and_name(element, text_limit, reads)
+    secure = _secure_for_role(element, role)
+    if secure:
+        return role, name, "", True
+    value = _text(
+        windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId), text_limit
+    )
+    return role, name, value or _toggle_value(element), False
+
+
+#: ``ToggleState`` -> the value a check box or toggle switch shows on its row: ``1`` on,
+#: ``0`` off, as the macOS walk shows ``AXValue`` on a check box. ``Indeterminate`` is
+#: neither, so a mixed tri-state check box shows no value.
+_TOGGLE_VALUES: "dict[int, str]" = {
+    windows_ffi.ToggleState_Off: "0",
+    windows_ffi.ToggleState_On: "1",
+}
+
+
+def _toggle_value(element: Any) -> str:
+    """*element*'s ``ToggleState`` as a row value, from the walk's cache; ``""`` when none.
+
+    Without it a Windows check box or toggle switch showed no state, so a model had to
+    toggle it and read it back, and a second toggle undid the first. Read TRI-STATE: a
+    provider without ``TogglePattern`` answers the not-supported sentinel, which is not
+    an ``int`` state, and ``Indeterminate`` is not on or off, so both give ``""``.
+    """
+    state = windows_ffi.cached_prop(element, windows_ffi.UIA_ToggleToggleStatePropertyId)
+    if type(state) is not int:
+        return ""
+    return _TOGGLE_VALUES.get(state, "")
+
+
+class _WalkReads:
+    """The walk's ``keeps`` and ``spends_depth`` for the window *hwnd*, and what they read.
+
+    Each element's role and name are read from the walk's cache once, and its record and
+    the lookup take them from here (:meth:`named`). ``walk_bounded`` asks ``keeps`` about
+    a child, appends it, then asks ``spends_depth`` about it, so ``keeps`` hands the role
+    it read on to ``spends_depth``. Both walks pass both, so they reach the same elements
+    in the same order.
     """
 
-    def __init__(self, index: int, text_limit: int) -> None:
-        self._index = index
-        self._text_limit = text_limit
-        self._next = 0
-        #: The element numbered ``index``, or None while the walk has not reached it.
-        self.element: Any = None
-        self.role = ""
-        self.name = ""
-        self.secure = False
-        #: Per walked element, at its position in the walk: the index
-        #: :func:`build_snapshot` gives it (None for an elided wrapper), its role and
-        #: its live secure verdict. Read by :func:`_chain`.
-        self.walked: "list[tuple[int | None, str, bool]]" = []
-        #: The position of ``element`` in the walk, once found.
-        self.at: "int | None" = None
+    def __init__(self, hwnd: int) -> None:
+        self._own = int(hwnd) & 0xFFFFFFFF
+        #: The element ``keeps`` last read the role of, and that role.
+        self._kept: "tuple[Any, str] | None" = None
+        #: ``id`` of each element ``spends_depth`` read -> the element, its role and its
+        #: raw name. The entry holds the element, so no other object takes its ``id``.
+        self._read: "dict[int, tuple[Any, str, object]]" = {}
 
-    def __call__(self, element: Any) -> bool:
-        role = _role_for(windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId))
-        secure = _secure_for_role(element, role)
-        name = _text(
-            windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId), self._text_limit
-        )
-        value = (
-            ""
-            if secure
-            else _text(
-                windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId),
-                self._text_limit,
+    def named(self, element: Any) -> "tuple[str, object] | None":
+        """*element*'s role and raw name as the walk read them; ``None`` when it did not."""
+        entry = self._read.get(id(element))
+        return None if entry is None else (entry[1], entry[2])
+
+    def keeps(self, element: Any) -> bool:
+        """Whether *element* is part of the window: the walk's ``keeps``.
+
+        UIA lists a window's owned top-level windows, a Save As dialog or a message box,
+        among its children, so a walk of a window with a dialog open read the whole dialog
+        as its own: its controls came first and renumbered the window's, and a dialog the
+        target policy refuses was read through the window that owns it. An element is left
+        out, with its subtree, when its role is ``Window`` and it stands for a top-level
+        window other than *hwnd*, one that is its own root. Only a ``Window`` element costs
+        a live read, so the walk of every other element is unchanged. An element it cannot
+        read is kept, as every element was: leaving it out would hide what it holds from
+        the secure-field scan of a window that may show it. One left out is not in the
+        screenshot either, which is ``PrintWindow`` of *hwnd* alone.
+        """
+        self._kept = None
+        try:
+            role = _role_for(
+                windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId)
             )
-        )
-        # ``secure=`` is REQUIRED here, not optional: this walk has to reproduce the
-        # numbering ``build_snapshot`` produced, and a secure node is kept there.
-        # Omitting it drops a node this side only, shifting every later index by one,
-        # so ``rec.index`` would resolve to a DIFFERENT control, and the role+name
-        # check in :func:`addressed` is the only thing that would notice.
-        if _is_elidable(role, name, value, secure=secure):
-            self.walked.append((None, role, secure))
-            return False
-        self.walked.append((self._next, role, secure))
-        if self._next != self._index:
-            self._next += 1
-            return False
-        self.element, self.role, self.name, self.secure = element, role, name, secure
-        self.at = len(self.walked) - 1
-        return True
+            self._kept = (element, role)
+            if role != _WINDOW_ROLE:
+                return True
+            handle = windows_ffi.element_window_handle(element)
+            if handle is None or handle in (0, self._own):
+                return True
+            # 0, the call failing, is never the handle, so a window it cannot read is kept.
+            return windows_ffi.window_top_level(handle) & 0xFFFFFFFF != handle
+        except Exception:
+            logger.debug("window read raised; the element is kept", exc_info=True)
+            return True
+
+    def spends_depth(self, element: Any) -> bool:
+        """Whether *element*'s children sit a level of ``max_depth`` below it in the walk.
+
+        An unnamed wrapper (an :data:`ELIDABLE_WINDOWS_ROLES` role with no name) spends no
+        level: the tree lists its children in its place, and a page that nested its
+        buttons under dozens of plain containers lost them past the default depth of 64.
+        Read from the walk's cache, role and name only: the value is not read, since a
+        secure field's value never is. A read that raises spends a level, as every element
+        did before, and leaves the element for its record to read.
+        """
+        kept, self._kept = self._kept, None
+        try:
+            if kept is not None and kept[0] is element:
+                role = kept[1]
+            else:
+                role = _role_for(
+                    windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId)
+                )
+            name = windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId)
+        except Exception:
+            logger.debug("depth read raised; the element spends a level", exc_info=True)
+            return True
+        self._read[id(element)] = (element, role, name)
+        return role not in ELIDABLE_WINDOWS_ROLES or bool(_text(name, 1))
+
+
+def _containment_order(parents: "list[int | None]") -> list[int]:
+    """The walk's positions in containment order: each element, then what it contains.
+
+    The walk is breadth-first, but it reads each parent's children in their own order
+    and records every element's parent, so one depth-first pass over those links lists
+    the window the way it nests. Iterative, like the walk.
+    """
+    children: "dict[int | None, list[int]]" = {}
+    for at, parent in enumerate(parents):
+        children.setdefault(parent, []).append(at)
+    order: list[int] = []
+    stack = children.get(None, [])[::-1]
+    while stack:
+        at = stack.pop()
+        order.append(at)
+        stack.extend(children.get(at, [])[::-1])
+    return order
 
 
 @dataclass(frozen=True)
@@ -489,22 +622,78 @@ class ChainElement:
     secure: bool
 
 
-def _chain(walk: "windows_ffi.WalkResult", finder: _IndexFinder) -> "tuple[ChainElement, ...]":
-    """The element *finder* stopped on, then each container up to the window, nearest first."""
-    links: list[ChainElement] = []
-    at = finder.at
+def _chain(
+    walk: "windows_ffi.WalkResult",
+    reads: _WalkReads,
+    rec: ElementRec,
+    secure: bool,
+    text_limit: int,
+) -> "tuple[ChainElement, ...]":
+    """The element at ``rec.walk_position``, then each container up to the window.
+
+    Nearest first. A container :func:`build_snapshot` lists takes its index from
+    ``rec.containers`` in turn, and one it elides takes none, by the same rule, so
+    each container carries the index the model was shown. Empty when the containers
+    listed here are not as many as the model's walk listed: the window changed above
+    the element, and an index read off the path would name another control.
+    """
+    links = [ChainElement(walk.elements[rec.walk_position], rec.index, rec.role, secure)]
+    shown = iter(rec.containers)
+    at = walk.parents[rec.walk_position]
     while at is not None:
-        index, role, secure = finder.walked[at]
-        links.append(ChainElement(walk.elements[at], index, role, secure))
+        element = walk.elements[at]
+        role, name, value, live = _read(element, text_limit, reads)
+        index = None
+        # ``secure=`` as in :func:`build_snapshot`: a secure container is listed there.
+        if not _is_elidable(role, name, value, secure=live):
+            index = next(shown, None)
+            if index is None:
+                return ()
+        links.append(ChainElement(element, index, role, live))
         at = walk.parents[at]
+    if next(shown, None) is not None:
+        return ()
     return tuple(links)
+
+
+@contextmanager
+def _answering(app: AppRef) -> Iterator[None]:
+    """Run a walk or a lookup of *app*'s window only while the window answers.
+
+    In order, before the block sends anything:
+
+    * the window's :mod:`stuck_windows` entry is held for the whole block, so a call
+      into a window an earlier call is stuck in is refused at once;
+    * a window that is gone is refused as gone;
+    * ``windows_ffi.window_responds`` sends the window's thread one ``WM_NULL``, and a
+      window that does not answer it (the send waits out ``RESPONSE_PROBE_MS``, the UI
+      Automation connection timeout, or returns at once for a thread the system counts
+      as hung) is refused with no UI Automation call at all; a send that fails any
+      other way goes on to the block.
+
+    A UI Automation read that times out inside the block (``windows_ffi.UiaTimedOut``)
+    becomes the same refusal. Every read that can raise it comes before the call's
+    action, and the one verb that reads again after sending (a scroll, between its
+    pages and after the last) handles a timeout itself, so the refusal's "nothing was
+    sent" holds.
+    """
+    label = app.bundle_id or app.name
+    with stuck_windows.hold(app.window_id, label):
+        if not windows_ffi.window_is_live(app.window_id):
+            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=label))
+        if not windows_ffi.window_responds(app.window_id):
+            raise stuck_windows.not_responding(label)
+        try:
+            yield
+        except windows_ffi.UiaTimedOut as exc:
+            raise stuck_windows.not_responding(label) from exc
 
 
 @contextmanager
 def addressed(
     app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool = False
-) -> "Iterator[Any | None]":
-    """Yield the live UIA element at ``rec.index``, or ``None``, then release it.
+) -> "Iterator[Any | DriverResult]":
+    """Yield the live UIA element ``rec`` names, or the drift refusal, then release it.
 
     ``for_write`` re-reads the SECURE flag off the resolved element and raises
     :class:`SecureTargetError` when it is masked. That check exists at the dispatch
@@ -522,34 +711,38 @@ def addressed(
     provider that will not answer is treated as secure, so an unreadable field cannot
     get a write through.
 
-    An action cannot reuse the walk that produced the model's tree — that walk
-    released every reference it returned — so reaching element 7 means REPRODUCING
-    the numbering that produced index 7. The driver passes its ceiling node and depth
-    caps here, not the ones the model's tree was walked at, and the numbering still
-    holds: the walk is breadth-first, so a larger node or depth budget only adds nodes
-    after every node a smaller one reached, and index 7 names the same control at
-    both. The text limit must be the model's, because the name read here is compared
-    with ``rec.title`` as the model's walk clipped it.
+    An action cannot reuse the walk that produced the model's tree, since that walk
+    released every reference it returned, so it walks again, to the position the
+    model's walk reached the element at (``rec.walk_position``). The driver passes its
+    ceiling node and depth caps here, not the ones the model's tree was walked at, and
+    the position still holds: the walk is breadth-first, so a larger node or depth
+    budget only adds nodes after every node a smaller one reached. The index could not
+    be found that way: the tree lists elements in containment order, so a larger walk
+    lists more of them between two the model was shown. The text limit must be the
+    model's, because the name read here is compared with ``rec.title`` as the model's
+    walk clipped it.
 
-    The walk stops once it has numbered ``rec.index`` (see :class:`_IndexFinder`), so
-    the ceiling costs nothing past the addressed element: no later parent has its
-    children read, and no later node has its secure flag read live.
+    The walk stops at that position, through its ``stop`` callback, so the ceiling
+    costs nothing past the addressed element: no later parent has its children read.
+    Only the addressed element has its role and name read, and its secure flag only
+    for a write (and, for :func:`addressed_chain`, the path's).
 
-    The index is matched by **re-deriving the same elision and numbering rules**
-    :func:`build_snapshot` applies, rather than by list position. A structural
-    wrapper is dropped WITHOUT consuming an index there, so position and index are
-    not interchangeable and indexing the raw walk would address the wrong node.
+    **This is the drift check** for the Windows driver (``lookup_checks_drift``): the
+    service makes no walk of its own. ``render.fingerprint`` of the element at that
+    position must equal the addressed record's before the caller acts. When it does
+    not, when the walk does not reach that position now, or for a record no Windows
+    walk produced (``walk_position`` is -1), the caller gets ``lookup_drift.refused``
+    (``isinstance(element, DriverResult)``) and returns it, having performed nothing;
+    the service turns it into the drift refusal and drops the snapshot. The check is
+    made on the element the action would reach, so an index and the element it acts
+    on cannot part ways between a check and the action.
 
-    Yields ``None`` when the tree has no such index — the drift check upstream
-    normally catches this first, but a UI can change between the check and the
-    action, and yielding ``None`` makes that a clean refusal rather than an
-    IndexError inside a ctypes call.
-
-    The role AND the name are re-derived and compared. Both are needed, and the
+    The role AND the name are compared (UIA has no subrole). Both are needed, and the
     reason is data loss rather than tidiness: a toolbar that swapped Save for Delete
-    leaves both as ``Button`` at the same index, so a role-only check accepts Delete
-    and the action presses it. The name is what separates them, and the walk already
-    reads it for the elision test.
+    leaves both as ``Button`` at the same position, so a role-only check accepts
+    Delete and the action presses it. The name is what separates them.
+
+    The lookup and the caller's block both run inside :func:`_answering`.
     """
     with _lookup(app, rec, req, for_write=for_write, chain=False) as (found, _links):
         yield found
@@ -558,79 +751,111 @@ def addressed(
 @contextmanager
 def addressed_chain(
     app: AppRef, rec: ElementRec, req: SnapshotRequest
-) -> "Iterator[tuple[ChainElement, ...]]":
+) -> "Iterator[tuple[ChainElement, ...] | DriverResult]":
     """:func:`addressed` for a scroll: the element, then each container up to the window.
 
-    Nearest first, from the same walk, so a container's index is the one the model was
-    shown and reading the path costs no call. Empty when :func:`addressed` would yield
-    ``None``. Every reference stays the walk's, released when the block exits. There
-    is no ``for_write``: a scroll writes no value.
+    Nearest first, from the same walk (see :func:`_chain`), so a container's index is
+    the one the model was shown. The drift refusal when :func:`addressed` would yield
+    it, and empty when the containers above the element changed. Every reference
+    stays the walk's, released when the block exits. There is no ``for_write``: a
+    scroll writes no value.
     """
-    with _lookup(app, rec, req, for_write=False, chain=True) as (_found, links):
-        yield links
+    with _lookup(app, rec, req, for_write=False, chain=True) as (found, links):
+        yield found if isinstance(found, DriverResult) else links
 
 
 @contextmanager
 def _lookup(
     app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool, chain: bool
-) -> "Iterator[tuple[Any | None, tuple[ChainElement, ...]]]":
+) -> "Iterator[tuple[Any | DriverResult, tuple[ChainElement, ...]]]":
     """The walk behind :func:`addressed` and :func:`addressed_chain` (see :func:`addressed`).
 
-    Yields the AddRef'd element, or None, and the path :func:`_chain` reads when *chain*
-    is asked for (empty otherwise, or when the element is not found).
+    Yields the AddRef'd element, or the drift refusal, and the path :func:`_chain` reads
+    when *chain* is asked for (empty otherwise, or when the element is not found). The
+    walk and the caller's block run inside :func:`_answering`. A walk the time limit
+    ended before the position raises ``stuck_windows.not_responding``, as a UI Automation
+    timeout does.
     """
-    with windows_ffi.dpi_awareness_scope():
-        if not windows_ffi.window_is_live(app.window_id):
-            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=app.bundle_id or app.name))
+    with windows_ffi.dpi_awareness_scope(), _answering(app):
+        if rec.walk_position < 0:
+            yield lookup_drift.refused(rec.index, None), ()
+            return
         root = windows_ffi.element_from_hwnd(app.window_id)
         with windows_ffi.owned(root):
             cache = windows_ffi.create_cache_request(scope=windows_ffi.TreeScope_Children)
             with windows_ffi.owned(cache):
-                finder = _IndexFinder(rec.index, req.text_limit)
+                walked = itertools.count()
+                reads = _WalkReads(app.window_id)
                 walk = windows_ffi.walk_bounded(
                     root,
                     cache,
                     max_nodes=req.max_nodes,
                     max_depth=req.max_depth,
                     max_children_per_node=MAX_CHILDREN_PER_NODE,
-                    stop=finder,
+                    stop=lambda element: next(walked) == rec.walk_position,
+                    spends_depth=reads.spends_depth,
+                    keeps=reads.keeps,
                 )
                 found: Any = None
+                drift = lookup_drift.refused(rec.index, None)
                 links: "tuple[ChainElement, ...]" = ()
                 try:
-                    # Role AND name: a toolbar that swapped Save for Delete leaves both
-                    # as ``Button`` at this index, so a role-only check would accept
-                    # Delete and press it.
-                    if (
-                        finder.element is not None
-                        and finder.role == rec.role
-                        and finder.name == rec.title
-                    ):
-                        if for_write and finder.secure:
-                            # Read LIVE off this element, not from ``rec``: the field
-                            # may have started masking since the model saw it. Raised
-                            # rather than yielding None so it cannot be confused with
-                            # "the element is gone".
-                            raise SecureTargetError(
-                                _ERR_SECURE_TARGET.format(
-                                    index=rec.index,
-                                    app=app.bundle_id or app.name,
-                                    role=finder.role,
-                                )
+                    if rec.walk_position >= len(walk.elements) and walk.time_truncated:
+                        # Stopped short of the position by the time limit: nothing is
+                        # known about the element there, so this is no drift.
+                        raise stuck_windows.not_responding(app.bundle_id or app.name)
+                    if rec.walk_position < len(walk.elements):
+                        element = walk.elements[rec.walk_position]
+                        now = _now(element, rec.index, req.text_limit, reads)
+                        # Role AND name: a toolbar that swapped Save for Delete leaves both
+                        # as ``Button`` at this position, so a role-only check would accept
+                        # Delete and press it.
+                        if render.fingerprint(now) != render.fingerprint(rec):
+                            drift = lookup_drift.refused(rec.index, _secured(element, now))
+                        else:
+                            secure = (
+                                _secure_for_role(element, now.role) if for_write or chain else False
                             )
-                        # AddRef so the yielded reference outlives the walk's own
-                        # release in the ``finally`` below. ``add_ref`` returns None,
-                        # so the pointer itself is what we keep.
-                        windows_ffi.add_ref(finder.element)
-                        found = finder.element
-                        if chain:
-                            links = _chain(walk, finder)
+                            if for_write and secure:
+                                # Read LIVE off this element, not from ``rec``: the field
+                                # may have started masking since the model saw it. Raised
+                                # rather than yielded so it cannot be confused with drift.
+                                raise SecureTargetError(
+                                    _ERR_SECURE_TARGET.format(
+                                        index=rec.index,
+                                        app=app.bundle_id or app.name,
+                                        role=now.role,
+                                    )
+                                )
+                            # AddRef so the yielded reference outlives the walk's own
+                            # release in the ``finally`` below. ``add_ref`` returns None,
+                            # so the pointer itself is what we keep.
+                            windows_ffi.add_ref(element)
+                            found = element
+                            if chain:
+                                links = _chain(walk, reads, rec, secure, req.text_limit)
                     try:
-                        yield found, links
+                        yield (drift if found is None else found), links
                     finally:
                         windows_ffi.release(found)
                 finally:
                     windows_ffi.release_all(walk.elements)
+
+
+def _now(element: Any, index: int, text_limit: int, reads: _WalkReads) -> ElementRec:
+    """The record the lookup compares: *element*'s role and name, as the walk read them."""
+    role, name = _role_and_name(element, text_limit, reads)
+    # UIA has no subrole, as in :func:`build_snapshot`.
+    return ElementRec(index=index, role=role, subrole="", title=name)
+
+
+def _secured(element: Any, now: ElementRec) -> ElementRec:
+    """*now* with its secure verdict, read live, so the refusal names it as a snapshot would.
+
+    Read only for a refusal, where the record is described to the model: a secure
+    control is named by its role, never its title (``render.describe_record``).
+    """
+    return replace(now, secure=_secure_for_role(element, now.role))
 
 
 def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
@@ -638,17 +863,15 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
     One bounded cached walk (see :func:`windows_ffi.walk_bounded` for why the
     unbounded subtree build is unusable here), then one pass turning elements into
-    records. The secure flag is read LIVE per element rather than from the cache,
+    records, in containment order (see :func:`_containment_order`). The secure flag is read LIVE per element rather than from the cache,
     because a field can flip plain to password on the application's own timer and
     a cached verdict would report False over the cleartext.
 
-    Raises :class:`ComputerUseError` when the window is gone, which the driver
-    converts into a refusal; every other failure degrades to the tree it managed
-    to read.
+    Raises :class:`ComputerUseError` when the window is gone or does not answer
+    (:func:`_answering`), which the driver converts into a refusal; every other
+    failure degrades to the tree it managed to read.
     """
-    with windows_ffi.dpi_awareness_scope():
-        if not windows_ffi.window_is_live(app.window_id):
-            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=app.bundle_id or app.name))
+    with windows_ffi.dpi_awareness_scope(), _answering(app):
         origin = windows_ffi.window_bounds(app.window_id)
         title = windows_ffi.window_text(app.window_id) or app.window_title
 
@@ -658,43 +881,36 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
         with windows_ffi.owned(root):
             cache = windows_ffi.create_cache_request(scope=windows_ffi.TreeScope_Children)
             with windows_ffi.owned(cache):
+                reads = _WalkReads(app.window_id)
                 walk = windows_ffi.walk_bounded(
                     root,
                     cache,
                     max_nodes=req.max_nodes,
                     max_depth=req.max_depth,
                     max_children_per_node=MAX_CHILDREN_PER_NODE,
+                    spends_depth=reads.spends_depth,
+                    keeps=reads.keeps,
                 )
                 try:
                     index = 0
-                    for element, depth in zip(walk.elements, walk.depths):
-                        role = _role_for(
-                            windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId)
-                        )
-                        # LIVE, never cached: see the module docstring and
-                        # ``windows_ffi.is_secure_element``.
-                        secure = _secure_for_role(element, role)
+                    # Per walk position, the listed containers its children sit in,
+                    # nearest first. Containment order reaches a parent before its
+                    # children, so a child always finds its parent's entry filled.
+                    inner: "list[tuple[int, ...]]" = [()] * len(walk.elements)
+                    for at in _containment_order(walk.parents):
+                        element = walk.elements[at]
+                        parent = walk.parents[at]
+                        containers = () if parent is None else inner[parent]
+                        role, name, value, secure = _read(element, req.text_limit, reads)
                         if secure:
                             saw_secure = True
-                        name = _text(
-                            windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId),
-                            req.text_limit,
-                        )
-                        value = (
-                            ""
-                            if secure
-                            else _text(
-                                windows_ffi.cached_prop(
-                                    element, windows_ffi.UIA_ValueValuePropertyId
-                                ),
-                                req.text_limit,
-                            )
-                        )
                         if _is_elidable(role, name, value, secure=secure):
-                            # Dropped WITHOUT consuming an index, so the numbering
-                            # the model addresses stays dense. A secure node is never
+                            # Dropped WITHOUT consuming an index or a level: its
+                            # children are listed in its place. A secure node is never
                             # dropped — see :func:`_is_elidable`.
+                            inner[at] = containers
                             continue
+                        inner[at] = (index, *containers)
                         enabled = windows_ffi.cached_prop(
                             element, windows_ffi.UIA_IsEnabledPropertyId
                         )
@@ -710,7 +926,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                 title=name,
                                 value=value,
                                 actions=_actions(element, secure=secure),
-                                depth=depth,
+                                depth=1 + len(containers),
                                 secure=secure,
                                 enabled=enabled is not False,
                                 frame=(
@@ -729,6 +945,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                     element, windows_ffi.UIA_HasKeyboardFocusPropertyId
                                 )
                                 is True,
+                                walk_position=at,
+                                containers=containers,
                             )
                         )
                         index += 1
@@ -744,6 +962,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
         captured_at=time.monotonic(),
         truncated=walk.truncated,
         depth_truncated=walk.depth_truncated,
+        walk_stop=walk.stop,
+        walk_pending=walk.pending,
         has_secure=saw_secure,
         window_bounds=origin,
         walk_budget=req,

@@ -119,9 +119,9 @@ _AUTHOR_STARTUP_BACKOFF_SECS = (0.25, 0.75)
 
 
 def _author_startup_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, (AcpRequestTimeout, AcpRuntimeDead)):
+    if isinstance(exc, AcpRuntimeDead):
         return True
-    return isinstance(exc, AcpError) and acp_error_is_transient(exc)
+    return isinstance(exc, (AcpRequestTimeout, AcpError)) and acp_error_is_transient(exc)
 
 
 _AUTHOR_SYSTEM = """\

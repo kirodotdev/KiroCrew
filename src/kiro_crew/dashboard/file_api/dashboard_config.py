@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         link_pattern_url_ok,
         logger,
         read_bounded_json,
+        relayed_by_pane,
         ring_for_refused_save,
         validate_session_folder_root,
     )
@@ -259,6 +260,25 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
             updates["default_memory_mode"] = val
         if "default_approval_mode" in body:
+            from kiro_crew.dashboard.handlers.source_providers import (
+                is_host_owner_dashboard_request,
+            )
+
+            # The start mode of the machine owner's own new chats, Trust included,
+            # is theirs to set: a Shared Crew teammate passes the owner gate above
+            # but may not choose it for them, and a relayed pane (which the relay
+            # already refuses this route) gives no standing grant.
+            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "Only the machine owner can set the approval mode for new chats",
+                        "code": "default_approval_mode_owner_only",
+                    },
+                    status=403,
+                )
             val = body["default_approval_mode"]
             if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
                 _sel().log_tool_invocation(
@@ -266,7 +286,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal' or 'trust_reads'",
+                        "error": "default_approval_mode must be 'normal', 'trust_reads' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
@@ -677,6 +697,33 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             if error_response is not None:
                 return error_response
             updates["model_picker_configured"] = True
+        # 409, nothing written, when config.local.json sets a key this save writes:
+        # it merges over config.json, so the value would not take effect (the
+        # Settings save's answer, ``core_config_patch``).
+        from kiro_crew.config.loader import overlay_pins
+
+        written = [*updates]
+        if hidden_model_add is not None or hidden_model_remove is not None:
+            written.append("model_picker_hidden_models")
+        owned = await asyncio.to_thread(
+            lambda: next((key for key in written if overlay_pins("dashboard", key)), None)
+        )
+        if owned is not None:
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_overlay_owned",
+            )
+            return web.json_response(
+                {
+                    "error": f"dashboard.{owned} is set in config.local.json, which "
+                    "overrides this setting. Change or remove it there.",
+                    "code": "config_overlay_owned",
+                    "overlay_override": True,
+                },
+                status=409,
+            )
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock

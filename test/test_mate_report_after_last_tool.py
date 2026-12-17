@@ -72,7 +72,7 @@ async def _wake_reply(events: list[AcpEvent], monkeypatch) -> tuple[Any, bool]:
 
 def _prompt(reply: Any) -> str:
     return mate_thread_wakes.report_prompt(
-        [{"key": "chat-1", "title": "worker", "reply": reply or "", "turns": 1}], manual=False
+        [{"key": "chat-1", "title": "worker", "reply": reply or "", "turns": 1}]
     )
 
 

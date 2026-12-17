@@ -33,10 +33,10 @@ const server = (name: string): McpServer => ({
   name, command: `${name}-cmd`, status: 'ok', source: 'kirocrew', enabled: true, tools: [`${name}_search`],
 })
 
-function renderTab() {
+function renderTab(entry = '/capabilities?tab=mcp-servers') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
     </MemoryRouter>,
   )
@@ -64,6 +64,35 @@ describe('McpTab list view across a leave and return', () => {
     expect(await screen.findByText('alpha', { selector: 'code' })).toBeInTheDocument()
     expect(filterBox().value).toBe('alp')
     expect(row('beta')).not.toBeInTheDocument()
+  })
+
+  it('lists the row a link names whatever the filter, and keeps the saved filter', async () => {
+    const first = renderTab()
+    await screen.findByText('beta', { selector: 'code' })
+    fireEvent.change(filterBox(), { target: { value: 'alp' } })
+    first.unmount()
+    const linked = renderTab('/capabilities?tab=mcp-servers&server=beta')
+    expect(await screen.findByText('beta', { selector: 'code' })).toBeInTheDocument()
+    expect(filterBox().value).toBe('alp')
+    linked.unmount()
+    renderTab()
+    expect(await screen.findByText('alpha', { selector: 'code' })).toBeInTheDocument()
+    expect(filterBox().value).toBe('alp')
+    expect(row('beta')).not.toBeInTheDocument()
+  })
+
+  it('keeps a row with a typed, unsaved client secret listed when the filter would hide it', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      server('alpha'),
+      { ...server('beta'), url: 'https://beta.example.com/mcp', clientId: 'c', clientSecret: 'none', clientSecretTarget: 't' },
+    ])
+    renderTab()
+    await screen.findByText('beta', { selector: 'code' })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.change(screen.getByTestId('mcp-client-secret-input'), { target: { value: 'typed-placeholder' } })
+    fireEvent.change(filterBox(), { target: { value: 'alp' } })
+    expect(row('beta')).toBeInTheDocument()
+    expect(screen.getByTestId('mcp-client-secret-input')).toBeInTheDocument()
   })
 
   it('keeps an opened tool list open and a closed one closed', async () => {

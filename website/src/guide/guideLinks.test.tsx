@@ -5,7 +5,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -24,6 +24,7 @@ import { GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiLocations/guidePlans.
 import { i18nT } from '../i18n/t'
 import type { Guide } from '../api/guide'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLinkNotice from './guideLinkNotice'
 import GoLinkPage from './GoLinkPage'
 import GoLink from './GoLink'
@@ -129,6 +130,11 @@ const opened = (sid: string): Guide => ({
   action_index: 0, step_index: 0, actions: [{ id: 'settings.show', params: { setting_id: sid } }],
   reason: '', expires_at: null, lease_expires_at: null,
 })
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   opens = []
@@ -306,6 +312,17 @@ describe('the notice leaves', () => {
     const notices = await screen.findAllByTestId('guide-link-notice')
     expect(notices).toHaveLength(1)
     expect(notices[0].textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
+  })
+
+  it('a guide engine load failure says to reload, with a Reload page button', async () => {
+    renderWith(<></>)
+    act(() => { announceGuideLinkNotice('load_failed', {}) })
+    const notice = await screen.findByTestId('guide-link-error')
+    expect(notice.textContent).toContain(i18nT('components.guideLayer.engine_load_failed_reload'))
+    expect(notice.textContent).not.toContain(i18nT('components.guideLinkNotice.refused'))
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.errorBoundary.reload_page') }))
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it('goes away when the person leaves the page it appeared on', async () => {

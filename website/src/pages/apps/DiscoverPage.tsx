@@ -37,7 +37,7 @@ import { sourceKey, sourceRowKey, type RegistryApp } from '../../components/apps
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
 import { exploreSeed, rankByUsage } from '../../components/appstore/usageRank'
 import { api } from '../../api/client'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
@@ -170,6 +170,7 @@ function DiscoverPageBody() {
   // The store refresh, Enable and the Updates tab write to the gateway, so each
   // is refused while it is offline (offlineProps names why), as on the Library.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
   /* Sub-tab state (V1 mockup: Featured | Updates). Component-internal state
@@ -487,7 +488,7 @@ function DiscoverPageBody() {
             // drops a keyboard user's focus to the page for the whole refresh.
             aria-label={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
             title={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
-            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'))}
+            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'), connecting)}
             onClick={handleRefresh}
             aria-disabled={refreshing || !connected || undefined}
             className="aria-disabled:opacity-30 aria-disabled:cursor-default"
@@ -662,7 +663,7 @@ function DiscoverPageBody() {
                     <button
                       type="button"
                       className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer aria-disabled:opacity-30 aria-disabled:cursor-default"
-                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'))}
+                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'), connecting)}
                       onClick={handleRefresh}
                       aria-disabled={refreshing || !connected || undefined}
                     >
@@ -692,6 +693,7 @@ function DiscoverPageBody() {
               updatingAll={updatingAll}
               updatePending={updatePending}
               connected={connected}
+              connecting={connecting}
               onUpdate={runUpdate}
               onUpdateAll={updateAll}
             />
@@ -783,6 +785,7 @@ function DiscoverPageBody() {
                       featuredBusyName(actionLoading, section.apps)
                     }
                     connected={connected}
+                    connecting={connecting}
                     onGet={name => getApp(name)}
                     onEnable={name => enableApp(name)}
                     onOpenApp={(name, e) => openDetail(name, e)}
@@ -876,6 +879,7 @@ function DiscoverPageBody() {
                            `|| !!updatingAll` freeze no longer applies here. */
                         busy={actionLoading === `${app.name}:enable`}
                         connected={connected}
+                        connecting={connecting}
                         onOpen={e => openDetail(app.name, e)}
                         onGet={() => getApp(app.name)}
                         onUpdate={() => updateApp(app.name)}

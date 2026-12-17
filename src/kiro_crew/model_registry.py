@@ -54,6 +54,14 @@ MODEL_ID_LITERAL_PATTERN = (
     r"opus-[0-9]|sonnet-[0-9]|haiku-[0-9]|fable-[0-9]|gpt-[0-9])"
 )
 
+# The model ``kirocrew eval run --suite tasks`` pins every arm to unless
+# ``--crew-model`` / ``--claude-model`` name another: one model, spelled as each
+# harness names it, so the arms compare. A benchmark measures one stated model on
+# purpose, so these are pins, not runtime defaults; an account without the model has
+# its runs refused at start, which the runner records as VOID.
+EVAL_CREW_MODEL = "claude-opus-5.5"
+EVAL_CLAUDE_MODEL = "claude-opus-5-5"
+
 # Last-resort defaults, used only when model_registry.json did not load, so a
 # corrupt registry cannot brick the claude_code provider. _FALLBACK_PROVIDER_IDS
 # maps every claude_code canonical key and alias to its Bedrock provider id, so

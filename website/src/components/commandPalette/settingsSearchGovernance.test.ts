@@ -757,10 +757,10 @@ describe('Show cursor motion follows what Settings > Computer Use draws', () => 
   })
 
   // ComputerUsePanel draws the row only while the driver is supported, Computer Use
-  // is on and the gateway reports `cursor_motion_supported` (macOS). The search
-  // withholds it only on the two host facts, never on `enabled`. The search reads
-  // the panel's `['computer-use-config']` cache, and before that the gateway platform
-  // the prerequisite gate caches, so each case seeds those instead of serving a fetch.
+  // is on and the gateway reports `cursor_motion_supported` (macOS and Windows). The
+  // search withholds it only on the two host facts, never on `enabled`. The search
+  // reads the panel's `['computer-use-config']` cache, so each case seeds it (and the
+  // gateway platform the prerequisite gate caches) instead of serving a fetch.
   const renderWithComputerUse = async (cached: unknown, gatewayPlatform?: string) => {
     const computerUse = vi.spyOn(api, 'getComputerUseConfig')
     vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
@@ -783,18 +783,15 @@ describe('Show cursor motion follows what Settings > Computer Use draws', () => 
 
   it.each([
     ['a macOS gateway with Computer Use on', config({}), 'macOS', true],
-    ['a gateway without the overlay', config({ cursor_motion_supported: false }), 'Windows', false],
+    ['a Windows gateway with Computer Use on', config({}), 'Windows', true],
+    ['a gateway without the overlay', config({ cursor_motion_supported: false }), 'Linux', false],
     ['the overlay supported but Computer Use off', config({ enabled: false }), 'macOS', true],
     ['a gateway with no driver', config({ supported: false, cursor_motion_supported: false }), 'Linux', false],
   ])('on %s', async (_label, cached, gatewayPlatform, offered) => {
     expect(await renderWithComputerUse(cached, gatewayPlatform)).toBe(offered)
   })
 
-  it('withholds it on a Windows gateway before Computer Use has been read', async () => {
-    expect(await renderWithComputerUse(undefined, 'Windows')).toBe(false)
-  })
-
-  it.each([['macOS'], [undefined]])('offers it while unread on a %s gateway', async gatewayPlatform => {
+  it.each([['macOS'], ['Windows'], [undefined]])('offers it while unread on a %s gateway', async gatewayPlatform => {
     expect(await renderWithComputerUse(undefined, gatewayPlatform)).toBe(true)
   })
 

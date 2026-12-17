@@ -34,6 +34,10 @@ from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_cl
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_TOOLS, *_GATE_ASKS]
 _FAKE_TARGETS = ("/fake-home/.aws", "/fake-home/.ssh")
 _CREDENTIAL_ASKS = [
     "Read(//fake-home/.aws)",
@@ -97,10 +101,11 @@ class TestCredentialAskRules:
         client = _client(tmp_path, permission_mode=mode)
         _seeded(client)
 
+        crew_asks = _SCHEDULER_TOOLS if mode == "auto" else _CREW_ASKS
         assert client._claude_settings_authored is True
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*crew_asks, *_CREDENTIAL_ASKS]
         # The seed carries them, so the envelope does not lengthen the command line.
-        assert _envelope_ask(client) == _SCHEDULER_TOOLS
+        assert _envelope_ask(client) == crew_asks
 
     def test_a_session_whose_seed_crew_does_not_govern_gets_them_in_its_envelope(self, tmp_path):
         client = _declined(tmp_path)
@@ -108,7 +113,7 @@ class TestCredentialAskRules:
 
         assert client._claude_settings_authored is False
         assert client._claude_local_settings_excluded is False
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
 
     def test_the_exclusion_path_carries_them_inline(self, tmp_path):
         _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
@@ -117,7 +122,7 @@ class TestCredentialAskRules:
         _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
 
     def test_a_zero_tool_envelope_carries_none(self, tmp_path):
         client = _declined(tmp_path)
@@ -132,7 +137,7 @@ class TestCredentialAskRules:
         asyncio.run(client._prepare_claude_side_read_denies())
 
         # The same seed as a sibling session's, so the two can share one file.
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         options = client._claude_session_meta()["claudeCode"]["options"]
         permissions = options["settings"]["permissions"]
         assert permissions["ask"] == list(client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES)
@@ -151,9 +156,9 @@ class TestCredentialAskRules:
         options = client._claude_session_meta()["claudeCode"]["options"]
         permissions = options["settings"]["permissions"]
         assert permissions["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             "Bash(git push:*)",
-            *client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES,
+            *(r for r in client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES if r not in _CREW_ASKS),
         ]
         assert permissions["deny"] == [
             rule for rule in _CREDENTIAL_ASKS if rule.startswith("Read(")
@@ -168,7 +173,7 @@ class TestCredentialAskRules:
             _seeded(client)
             ask = _envelope_ask(client)
 
-        assert ask == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
     def test_the_budget_counts_a_lone_surrogate_as_the_frame_sends_it(self, monkeypatch):
@@ -194,8 +199,78 @@ class TestCredentialAskRules:
             _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, _CREDENTIAL_ASKS[0], "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, _CREDENTIAL_ASKS[0], "Bash(git push:*)"]
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
+
+    def test_project_rules_past_the_budget_keep_the_tools_until_stdin_is_refused(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Past the budget whatever Crew leaves out, the settings go over stdin, which
+        a plain claude takes: the exclusion and the tools stay, as on any folder."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        _project_owned(tmp_path, {"permissions": {"ask": project_asks}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert client._claude_tools_withheld_reason is None
+        assert set(project_asks) <= set(_envelope_ask(client))
+        assert not _logged(caplog, "too long to pass to Claude Code")
+
+    def test_project_rules_past_the_budget_keep_the_project_file_in_once_refused(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """After a launcher that adds its own ``--settings`` refused them over stdin,
+        the file loads as it is, the settings fit the command line and the tools say
+        why."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        _project_owned(tmp_path, {"permissions": {"ask": project_asks}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        client._claude_stdin_settings_refused = True
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert client._claude_local_settings_excluded is False
+        assert not set(project_asks) & set(_envelope_ask(client))
+        assert options["settingsDelivery"] == "argv"
+        assert client._claude_tools_withheld_reason == (
+            client_claude_session._CLAUDE_WITHHELD_RULES_TOO_LONG
+        )
+        assert len(_logged(caplog, "too long to pass to Claude Code")) == 1
+        assert not _logged(caplog, "leaving it untouched and out of this session")
+
+    def test_an_oversized_unowned_file_that_grants_is_left_out_with_the_tools_kept(
+        self, tmp_path, monkeypatch
+    ):
+        """Even after a stdin refusal, the folder's settings hold would carry the same
+        long rules inline, so the exclusion is taken: Crew's tools stay and the file's
+        allows never load.
+
+        ``tmp_path`` is outside any git repository, so a local file's ``allow`` grants.
+        """
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        _project_owned(tmp_path, {"permissions": {"allow": ["Bash(rm:*)"], "ask": project_asks}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.114.0"
+        client._claude_stdin_settings_refused = True
+        _seeded(client)
+        asyncio.run(client._prepare_claude_held_asks())
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert client._claude_local_settings_excluded is True
+        assert not getattr(client, "_claude_tools_withheld_reason", None)
+        assert "local" not in options["settingSources"]
+        carried = (options.get("settings") or {}).get("permissions") or {}
+        assert "Bash(rm:*)" not in (carried.get("allow") or [])
+        assert set(project_asks) <= set(carried.get("ask") or [])
 
     def test_a_sibling_crew_seeds_copy_goes_over_the_budget_and_the_reread_passes(
         self, tmp_path, monkeypatch, caplog
@@ -204,7 +279,7 @@ class TestCredentialAskRules:
         # leaves it out; the credential asks it carries are Crew's, not the project's.
         owner = _client(tmp_path, permission_mode="default")
         _seeded(owner)
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         sibling = _client(tmp_path, permission_mode="auto")
         sibling._claude_adapter_disk_version = "0.84.0"
@@ -213,7 +288,7 @@ class TestCredentialAskRules:
             ask = _envelope_ask(sibling)
 
         assert sibling._claude_local_settings_excluded is True
-        assert ask == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
         # The pre-prompt re-read reads the sibling's seed the same way, so it does
         # not stop the session for the rules the budget left out.
@@ -235,7 +310,55 @@ class TestCredentialAskRules:
         with caplog.at_level(logging.WARNING):
             _seeded(own)
 
-        assert ask == _SCHEDULER_TOOLS
-        assert _seed(tmp_path / "own")["permissions"]["ask"] == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
+        assert _seed(tmp_path / "own")["permissions"]["ask"] == _CREW_ASKS
         # One warning per session that starts without them.
         assert len(_logged(caplog, _BUILD_WARNING)) == 2
+
+
+_STDIN_REFUSAL = (
+    "Internal error: Error: --initialize-fields=settings cannot be used with --settings."
+)
+
+
+def _start_with(client, monkeypatch, failures):
+    """Run the Claude client's ``ensure_ready`` over a start that fails *failures* first."""
+    from kiro_crew.acp import client_claude_mode_seams
+
+    calls = []
+
+    async def _start(_client):
+        calls.append(_client._claude_stdin_settings_refused)
+        if failures:
+            raise failures.pop(0)
+
+    monkeypatch.setattr(client_claude_mode_seams._client_start, "ensure_ready", _start)
+    monkeypatch.setattr(client, "_restore_claude_asking_mode_if_due", lambda: asyncio.sleep(0))
+    asyncio.run(client_claude_mode_seams.ensure_ready(client))
+    return calls
+
+
+class TestStdinSettingsRefusal:
+    def test_a_refused_start_past_the_budget_starts_again_with_the_project_rules_loaded(
+        self, tmp_path, monkeypatch
+    ):
+        client = _client(tmp_path)
+        client._claude_rules_past_budget = True
+        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+
+        assert calls == [False, True]
+        assert client._claude_stdin_settings_refused is True
+
+    def test_a_refusal_within_the_budget_is_raised_as_it_is(self, tmp_path, monkeypatch):
+        client = _client(tmp_path)
+        with pytest.raises(client_mod.AcpError, match="initialize-fields"):
+            _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+
+        assert client._claude_stdin_settings_refused is False
+
+    def test_a_second_refusal_is_raised_as_it_is(self, tmp_path, monkeypatch):
+        client = _client(tmp_path)
+        client._claude_rules_past_budget = True
+        refusals = [client_mod.AcpError(_STDIN_REFUSAL), client_mod.AcpError(_STDIN_REFUSAL)]
+        with pytest.raises(client_mod.AcpError, match="initialize-fields"):
+            _start_with(client, monkeypatch, refusals)

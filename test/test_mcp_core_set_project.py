@@ -96,7 +96,7 @@ class TestResolveSessionKeyStrict:
     def test_unsigned_host_pid_file_refused(self, monkeypatch, tmp_path):
         """FORGERY: an agent writes a bare session_pid_<pid>.txt pointing at
         another slot's key. Without the HMAC sidecar (which requires the
-        agent-unreadable SEL key) the strict resolver must refuse."""
+        SEL key) the strict resolver must refuse."""
         from kiro_crew import session_pid_sig
 
         monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)
@@ -243,6 +243,42 @@ class TestSetProjectTool:
         assert "git worktree add" in line
         assert "refused" not in line
 
+    @pytest.mark.asyncio
+    async def test_gateway_replays_set_project_in_a_thread(self, monkeypatch):
+        """The replay's share check reads the mapped-drive table, so the gateway runs it
+        off its loop, and the placement it looked up first still answers the guard."""
+        import threading
+
+        from aiohttp import web
+
+        from kiro_crew import session_environment
+        from kiro_crew.dashboard.handlers.sessions import api_session_directive
+
+        store = MagicMock()
+        store.resolve.return_value = "remote-env"
+        monkeypatch.setattr(session_environment, "_choices", lambda: store)
+        seen = []
+
+        def _replay(tool, raw_args, session_key):
+            seen.append(
+                (threading.current_thread(), session_environment.session_runs_remotely(session_key))
+            )
+            return None
+
+        monkeypatch.setattr(mcp_core, "derive_directive", _replay)
+        req = MagicMock(spec=web.Request)
+        req.headers = {"X-Session-Key": "dashboard:slot-a"}
+        req.can_read_body = True
+        req.json = AsyncMock(return_value={"tool": "set_project", "raw_args": {"path": "/x"}})
+        req.app = {"state": MagicMock()}
+        req.get = {"internal_auth": True, "peer_verified": True}.get
+        resp = await api_session_directive(req)
+        assert resp.status == 400  # the stub derived nothing
+        assert [remote for _, remote in seen] == [True]
+        assert seen[0][0] is not threading.current_thread()
+        # Read once, by the route: the replay's guard got the answer it was handed.
+        assert store.resolve.call_count == 1
+
 
 # ───────────────────── set_project absolute-path shape gate ─────────────────
 
@@ -313,6 +349,100 @@ class TestSetProjectAbsolutePathShapes:
         with pytest.raises(ValidationError, match="invalid format"):
             mcp_core._call_tool_inner("set_project", {"path": path})
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "//server/share/proj",
+            "/\\server\\share\\proj",
+            # realpath normalizes these to "\??\UNC\server\share\proj" before opening.
+            "/??/UNC/server/share/proj",
+            "/./??/UNC/server/share/proj",
+            "/../??/UNC/server/share/proj",
+        ],
+    )
+    def test_share_root_refused_on_windows(self, path, monkeypatch):
+        from kiro_crew.validation import ValidationError
+
+        # On a POSIX host a patched os.name makes pathlib use Windows rules, which
+        # cannot resolve the gateway's own trusted roots; no share is trusted or mapped.
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr("kiro_crew.hooks._mapped_shares", frozenset)
+        monkeypatch.setattr(os, "name", "nt")
+        with pytest.raises(ValidationError, match="network share"):
+            mcp_core._call_tool_inner("set_project", {"path": path})
+
+    @pytest.mark.parametrize(
+        "raw, refused",
+        [
+            ("\\\\wsl.localhost\\Ubuntu\\p", False),
+            ("\\\\WSL$\\Ubuntu", False),
+            ("//wsl$/Ubuntu/p", False),
+            # No distro, or a host that only starts with the WSL name.
+            ("\\\\wsl.localhost\\", True),
+            ("\\\\wsl$\\..\\x", True),
+            ("\\\\wsl.localhost.example\\Ubuntu", True),
+            ("\\\\server\\share", True),
+        ],
+    )
+    def test_only_a_wsl_distro_root_is_kept(self, raw, refused, monkeypatch):
+        from kiro_crew import hooks
+
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr("kiro_crew.hooks._mapped_shares", frozenset)
+        monkeypatch.setattr(os, "name", "nt")
+        assert hooks.unc_root_refused(raw) is refused
+
+    def test_wsl_root_admitted_on_windows(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr(os, "name", "nt")
+        root = "//wsl.localhost/Ubuntu/p"
+        result = mcp_core._call_tool_inner("set_project", {"path": root})
+        assert session_directive.decode(result, "set_project")["project"] == root
+
+    @pytest.mark.parametrize(
+        "raw, refused",
+        [
+            ("\\\\nas\\team\\proj", False),
+            ("//NAS/Team/proj", False),
+            ("/\\nas\\team", False),
+            ("\\\\?\\UNC\\nas\\team\\proj", False),
+            # Another share of the mapped host, and another host.
+            ("\\\\nas\\other\\proj", True),
+            ("//server/team/proj", True),
+            ("\\\\?\\UNC\\server\\team", True),
+        ],
+    )
+    def test_a_mapped_drive_share_is_kept(self, raw, refused, monkeypatch):
+        from kiro_crew import hooks
+
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        _map_drive_to(monkeypatch, "\\\\nas\\team")
+        monkeypatch.setattr(os, "name", "nt")
+        assert hooks.unc_root_refused(raw) is refused
+
+    def test_a_share_with_no_share_name_matches_no_mapping(self, monkeypatch):
+        """A drive mapped to a name with no ``\\\\server\\share`` of its own admits nothing."""
+        from kiro_crew import hooks
+
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr(hooks, "_mapped_shares", lambda: frozenset({""}))
+        monkeypatch.setattr(os, "name", "nt")
+        assert hooks.unc_root_refused("\\??\\UNC\\server\\team\\proj") is True
+
+    @pytest.mark.parametrize("path", ["//nas/team/proj", "/\\nas\\team\\proj"])
+    def test_mapped_drive_share_admitted_on_windows(self, path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        _map_drive_to(monkeypatch, "\\\\nas\\team")
+        monkeypatch.setattr(os, "name", "nt")
+        result = mcp_core._call_tool_inner("set_project", {"path": path})
+        assert session_directive.decode(result, "set_project")["project"] == path
+
+    @pytest.mark.parametrize("path", ["//tmp/x", "/\\tmp\\x"])
+    def test_doubled_slash_root_admitted_on_posix(self, path, monkeypatch):
+        monkeypatch.setattr(os, "name", "posix")
+        result = mcp_core._call_tool_inner("set_project", {"path": path})
+        assert session_directive.decode(result, "set_project")["project"] == path
+
     def test_project_line_shape_round_trips(self):
         """A path shaped like the one a session's own ``[PROJECT]`` line carries."""
         reported = r"C:\Work"
@@ -353,6 +483,72 @@ class _FakeState:
 
     def push_slots_update(self) -> None:
         self.pushes += 1
+
+
+#: Every share spelling a Windows host would contact: both separator styles,
+#: mixed, and the device / extended-length namespaces.
+_SHARE_ROOTS = [
+    "//server/share/proj",
+    "/\\server\\share\\proj",
+    "\\\\server\\share\\proj",
+    "\\/server/share/proj",
+    "\\\\.\\pipe\\x",
+    "\\\\?\\UNC\\server\\share",
+]
+
+
+def _share_touches(touched: list[str]) -> list[str]:
+    """The recorded resolves that name a share: the fixture's own home resolves are not."""
+    return [
+        p for p in touched if "server" in p or "pipe" in p or p[:2] in ("//", "\\\\", "/\\", "\\/")
+    ]
+
+
+def _pin_home(monkeypatch, home) -> None:
+    """``~`` expands to a drive-local test dir on every host, Windows included."""
+    drive, tail = os.path.splitdrive(str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOMEDRIVE", drive)
+    monkeypatch.setenv("HOMEPATH", tail)
+
+
+def _map_drive_to(monkeypatch, share: str) -> None:
+    """A drive letter of this logon session is mapped to *share*, and no other."""
+    from kiro_crew import hooks
+
+    mapped = frozenset({hooks._share_of(share)})
+    monkeypatch.setattr(hooks, "_mapped_shares", lambda: mapped)
+
+
+def _admit_after_the_share_rule(monkeypatch) -> list[str]:
+    """Every check after the share rule admits the path; realpath is recorded.
+
+    The spawn backend is stubbed too: under a patched ``os.name`` the config load
+    behind it builds a ``WindowsPath``, which a POSIX host cannot instantiate.
+    """
+    touched = _record_fs(monkeypatch)
+    monkeypatch.setattr(os.path, "isdir", lambda p: True)
+    monkeypatch.setattr("kiro_crew.security.sensitive_path_refusal", lambda *a, **k: None)
+    monkeypatch.setattr("kiro_crew.sandbox.voice_runtime_workspace_conflict", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_handlers._configured_backend_for_slot",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._save_recent_project", lambda rp: None)
+    return touched
+
+
+def _record_fs(monkeypatch) -> list[str]:
+    """Replace ``realpath`` with a recorder that answers its input unchanged."""
+    touched: list[str] = []
+
+    def _record(p, *a, **k):
+        touched.append(str(p))
+        return str(p)
+
+    monkeypatch.setattr(os.path, "realpath", _record)
+    return touched
 
 
 class TestSetProjectApplier:
@@ -444,6 +640,147 @@ class TestSetProjectApplier:
         assert "voice runtime" in result
         # Load-bearing: the slot was NOT repointed to the overlapping path.
         assert slot.project == "/existing/project"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("project", _SHARE_ROOTS)
+    async def test_share_root_refused_on_windows_before_any_resolve(
+        self, project, monkeypatch, sel_spy
+    ):
+        """On Windows every share spelling is refused on the text alone: nothing
+        resolves or stats it, the slot keeps its project, and it audits denied."""
+        touched = _record_fs(monkeypatch)
+        # On a POSIX host a patched os.name makes pathlib use Windows rules, which
+        # cannot resolve the gateway's own trusted roots; no share is trusted or mapped.
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr("kiro_crew.hooks._mapped_shares", frozenset)
+        monkeypatch.setattr(os, "name", "nt")
+        slot = _FakeSlot(project="/existing/project")
+        result = await apply_session_directive(
+            _FakeState(),
+            slot,
+            slot.key,
+            "set_project",
+            {"project": project, "clear": False},
+            producer_is_user_facing=True,
+        )
+        assert result == "Error: the project must be a local directory, not a network share."
+        assert _share_touches(touched) == []
+        assert slot.project == "/existing/project"
+        assert [c["outcome"] for c in sel_spy.calls] == ["denied"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "project",
+        [
+            "C:\\Work\\proj",
+            "C:/Work/proj",
+            "~/proj",
+            "\\\\wsl.localhost\\Ubuntu\\home\\u\\p",
+            "\\\\wsl$\\Ubuntu\\p",
+        ],
+    )
+    async def test_local_root_still_applies_on_windows(
+        self, project, monkeypatch, tmp_path, sel_spy
+    ):
+        """A drive root, a ``~`` root and a WSL distro root reach the resolver and
+        apply as before."""
+        _pin_home(monkeypatch, tmp_path)
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        touched = _admit_after_the_share_rule(monkeypatch)
+        expanded = os.path.expanduser(project)
+        monkeypatch.setattr(os, "name", "nt")
+        slot = _FakeSlot(project="")
+        result = await apply_session_directive(
+            _FakeState(),
+            slot,
+            slot.key,
+            "set_project",
+            {"project": project, "clear": False},
+            producer_is_user_facing=True,
+        )
+        assert "Project set to" in result
+        assert slot.project == expanded
+        assert expanded in touched
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "project",
+        [
+            "\\\\nas\\team\\proj",
+            "//nas/team/proj",
+            "/\\nas\\team\\proj",
+            "\\\\?\\UNC\\nas\\team\\proj",
+        ],
+    )
+    async def test_mapped_drive_share_applies_on_windows(self, project, monkeypatch, sel_spy):
+        """A share a drive letter is mapped to reaches the resolver and applies."""
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        _map_drive_to(monkeypatch, "\\\\nas\\team")
+        touched = _admit_after_the_share_rule(monkeypatch)
+        monkeypatch.setattr(os, "name", "nt")
+        slot = _FakeSlot(project="")
+        result = await apply_session_directive(
+            _FakeState(),
+            slot,
+            slot.key,
+            "set_project",
+            {"project": project, "clear": False},
+            producer_is_user_facing=True,
+        )
+        assert "Project set to" in result
+        assert slot.project == project
+        assert project in touched
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "project",
+        [
+            "\\\\nas\\other\\proj",
+            "//server/team/proj",
+            "/\\server\\team\\proj",
+            "\\\\?\\UNC\\server\\team",
+        ],
+    )
+    async def test_unmapped_share_refused_beside_a_mapped_drive(
+        self, project, monkeypatch, sel_spy
+    ):
+        """A mapped drive keeps only its own share: any other is refused unresolved."""
+        touched = _record_fs(monkeypatch)
+        monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
+        _map_drive_to(monkeypatch, "\\\\nas\\team")
+        monkeypatch.setattr(os, "name", "nt")
+        slot = _FakeSlot(project="/existing/project")
+        result = await apply_session_directive(
+            _FakeState(),
+            slot,
+            slot.key,
+            "set_project",
+            {"project": project, "clear": False},
+            producer_is_user_facing=True,
+        )
+        assert result == "Error: the project must be a local directory, not a network share."
+        assert _share_touches(touched) == []
+        assert slot.project == "/existing/project"
+        assert [c["outcome"] for c in sel_spy.calls] == ["denied"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash is a share on Windows")
+    async def test_doubled_slash_is_a_local_path_on_posix(self, monkeypatch, sel_spy):
+        """POSIX reads ``//tmp/x`` as a local path, so the share rule leaves it alone."""
+        touched = _record_fs(monkeypatch)
+        monkeypatch.setattr(os, "name", "posix")
+        monkeypatch.setattr(os.path, "isdir", lambda p: False)
+        slot = _FakeSlot(project="/existing/project")
+        result = await apply_session_directive(
+            _FakeState(),
+            slot,
+            slot.key,
+            "set_project",
+            {"project": "//tmp/x", "clear": False},
+            producer_is_user_facing=True,
+        )
+        assert "network share" not in result
+        assert "//tmp/x" in touched
 
     @pytest.mark.asyncio
     async def test_clear_empties_project(self, tmp_path):

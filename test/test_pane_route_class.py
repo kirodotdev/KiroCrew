@@ -40,12 +40,33 @@ Route = tuple[str, str]
 #: pending-config review is the owner's own consent step for a loosened ceiling:
 #: ``test_config_pending.test_no_agent_or_mcp_tool_names_these_routes`` pins that
 #: nothing outside the dashboard's own wiring names those routes, so a relayed
-#: pane never reaches them (they stay deny-other in the baseline).
+#: pane never reaches them (they stay deny-other in the baseline). The Computer Use
+#: live view's two routes start and pace a stream whose frames reach the host owner's
+#: own sockets only, so a pane relayed from another crew must not start one there. The
+#: desktop agent panel's seven routes start and stop work on the host's desktop, which
+#: only the person at that machine can watch.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # A narrower soft-confirm allow is the machine owner's own write.
+        ("PATCH", "/api/security/soft-confirm-allows"),
+        # The Computer Use live view's two routes, described above.
+        ("POST", "/api/computer-use/live/visibility"),
+        ("POST", "/api/computer-use/live/ack"),
+        # The desktop agent panel's routes, described above.
+        ("GET", "/api/computer-use/desktop-agent"),
+        ("POST", "/api/computer-use/desktop-agent/summon"),
+        ("POST", "/api/computer-use/desktop-agent/ask"),
+        ("POST", "/api/computer-use/desktop-agent/stop"),
+        ("POST", "/api/computer-use/desktop-agent/pause"),
+        ("POST", "/api/computer-use/desktop-agent/resume"),
+        ("POST", "/api/computer-use/desktop-agent/panel-input"),
+        # A Bot's chat app token is set on the machine running the gateway only, as
+        # every channel settings save is (handlers/bot_channels.py).
+        ("PUT", "/api/members/{slug}/channels/{kind}"),
+        ("DELETE", "/api/members/{slug}/channels/{kind}"),
     }
 )
 
@@ -201,6 +222,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/slack/shared-access"),
         ("PUT", "/api/slack/shared-access"),
         ("POST", "/api/slack/shared-access/users"),
+        ("PUT", "/api/slack/shared-access/users/{user_id}"),
         ("POST", "/api/security/redacted-value"),
     ):
         assert entry in _DENY_CREDENTIAL, f"{entry} must be classified deny-credential"

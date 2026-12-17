@@ -63,6 +63,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
+    turn_prompt_for_line,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -670,6 +671,9 @@ def _read_participants(r: _Read) -> None:
     from kiro_crew.shared_crew import participants as shared_crew_participants
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
+    # Who wrote before the restore is unknown, so its background turns keep the
+    # deny-rule refusal (``deny_override.note_turn_opener``).
+    r.slot._others_wrote = True
 
 
 def _participants_value(slot: Any, folds: SaveFolds) -> object:
@@ -859,9 +863,9 @@ def _read_queued_prompts(r: _Read) -> None:
         # the startup purposes do. Use the slot key for the log either way.
         name = slot.key if isinstance(r.purpose, Resume) else r.purpose.name
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
-    # Stamped whatever was restored, so the first flush re-persists only a queue
-    # that actually changed.
-    slot._queue_persisted_sig = sqr.queue_persist_signature(slot.durable_queue_entries())
+    # Stamped as written, unless the line carried entries the writer would not
+    # keep: then the first flush rewrites it with what fits.
+    slot._queue_persisted_sig = sqr.restored_queue_signature(slot.durable_source())
 
 
 def _read_memory_mode(r: _Read) -> None:
@@ -1181,11 +1185,10 @@ FIELDS: tuple[Field, ...] = (
         _ALL,
         attr="_turn_in_flight_prompt",
         line=lambda s, f: (
-            s._turn_in_flight_prompt
-            if s._turn_in_flight_generation > 0 and s._turn_in_flight_prompt is not None
-            else OMIT
-        ),
-        merge=_always(lambda s: s._turn_in_flight_prompt),
+            s._turn_in_flight_generation > 0 and turn_prompt_for_line(s._turn_in_flight_prompt)
+        )
+        or OMIT,
+        merge=_always(lambda s: turn_prompt_for_line(s._turn_in_flight_prompt)),
         why="read with the generation",
     ),
     # The binding is written whole or not at all: a half binding (``executor`` remote

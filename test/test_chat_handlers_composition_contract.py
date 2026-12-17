@@ -723,7 +723,7 @@ handover_drain | _report_lost_queued_prompts | function
 handover_drain | _teardown_drain_basis | function
 handover_drain | _persist_handover_tail | async function
 slot_summary | api_chat_slot_summary | async function
-slot_summary | _generate_state | function
+slot_summary | _generate_state | async function
 slot_summary | api_chat_slot_summary_generate | async function
 """
 

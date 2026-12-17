@@ -70,8 +70,9 @@ class RegistrationResult:
     crons: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    #: One line per declared skill registration did not link for a reason a retry
-    #: does not fix. Not part of ``to_dict``: a route answers these as ``warnings``.
+    #: One line per declared agent or skill that registration left out and handed back,
+    #: naming the entry and the reason. Not part of ``to_dict``: a route answers these
+    #: as ``warnings``.
     left_out: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -248,12 +249,23 @@ def register_app(
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
 
+    retry_agents: list[str] = []
     try:
         result.agents = _register_agents(
-            app_name, manifest, app_root, prior_configs=prior_agent_configs
+            app_name,
+            manifest,
+            app_root,
+            io_failures=retry_agents,
+            prior_configs=prior_agent_configs,
+            left_out=result.left_out,
         )
     except Exception as exc:
         result.errors.append(f"agent registration failed: {exc}")
+    if retry_agents:
+        result.errors.append(
+            "agent(s) could not be read, written or checked yet, retry registration: "
+            + ", ".join(retry_agents)
+        )
 
     declared = len(manifest.agents or [])
     if declared and not result.agents:

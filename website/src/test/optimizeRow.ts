@@ -1,7 +1,7 @@
 import { fireEvent, screen } from '@testing-library/react'
 
 /** "Optimize prompt" is a menu row (#41795), not a send-cluster button: in the
- *  "+" menu where "+" is a menu, else in the ⋯ overflow. This opens the
+ *  "+" menu, else (a host with no "+") in the ⋯ overflow. This opens the
  *  `index`-th composer's menu when it is closed and returns the row. */
 export function optimizeRow(index = 0): HTMLElement {
   const plus = screen.queryAllByTitle('Add files & options')[index]

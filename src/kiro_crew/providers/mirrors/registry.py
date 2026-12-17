@@ -348,7 +348,11 @@ PROJECTIONS: dict[str, McpProjection] = {
             "crewmate session holds Crew's pooled tools and the spec's own servers, "
             "reachably, held to the spec's tools allowlist. What it does not hold is a "
             "server with a switched-off tool: pi has no per-call deny channel, so such a "
-            "server is withheld whole rather than narrowed. A same-named server in pi's "
+            "server is withheld whole rather than narrowed. Any other server the handoff "
+            "carries, an ordinary session's pooled stubs included, has each switched-off "
+            "tool set hidden in its toolExposure, which pi registers but neither declares "
+            "nor lets a call reach, or is left out whole when pi cannot spell the entry "
+            "(pi_mcp_handoff_payload). A same-named server in pi's "
             "own mcp.json outranks an extension's registration; the extension refuses "
             "that name's tools"
         ),
@@ -362,7 +366,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.61.1: the "
+        "than infer either way this was driven end to end against goose 1.62.0: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "
@@ -528,7 +532,7 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 66, 157),
+            min_version=(0, 66, 178),
             fixtures=(
                 "kas/tools-allowlist-default-live.jsonl",
                 "kas/tools-allowlist-mcp-json-files-live.jsonl",
@@ -543,8 +547,8 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 113, 0),
-            max_version=(0, 114, 0),
+            min_version=(0, 115, 0),
+            max_version=(0, 116, 0),
             fixtures=(
                 "claude/tools-allowlist-default-live.jsonl",
                 "claude/tools-allowlist-user-files-live.jsonl",

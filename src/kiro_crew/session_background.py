@@ -28,6 +28,7 @@ from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.background_backend import background_backend_for
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -42,6 +43,14 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_rss_rebound import (
+    RSS_SETTLE_SECS,
+    RssFootprint,
+    RssRecycle,
+    judge_rss_reading,
+    prune_rss_records,
+)
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
 if TYPE_CHECKING:
@@ -49,10 +58,11 @@ if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
 
 #: Tree-RSS ceiling (MiB) for the persistent background runtime when
-#: ``session.watchdog_rss_max_mb`` is 0. Its turns are tiny text prompts, so a
-#: transcript of oversized records grows the tree long before the context or
-#: prompt criteria fire; observed at 1.9 GB. Recycling it spawns the replacement
-#: first, so no user sees it.
+#: ``session.watchdog_rss_max_mb`` is 0 or higher. Its turns are tiny text
+#: prompts, so a transcript of oversized records grows the tree long before the
+#: context or prompt criteria fire; observed at 1.9 GB. A runtime that starts
+#: above it is held at its own footprint (``_rss_recycle_reason``). Recycling it
+#: spawns the replacement first, so no user sees it.
 BACKGROUND_RSS_FALLBACK_MB = 1536
 #: Seconds a parked ``_bg`` runtime may stay parked. Past it the drain reap kills
 #: it even while it still reports a session: a probe that keeps answering busy
@@ -82,6 +92,8 @@ class _BackgroundSessionEntry(Protocol):
     #: The task holding ``semaphore``, as ``_Session.turn_owner`` records it.
     turn_owner: Any
     prompt_count: int
+    #: The ``backend_override`` the entry was created with (``_Session.backend_override``).
+    backend_override: str | None
 
     def adopt_provider(self, provider: LLMProvider) -> None: ...
 
@@ -147,6 +159,8 @@ class _BackgroundOwner(Protocol):
 
     def _configured_bg_backend_raw(self) -> str | None: ...
 
+    def _bg_backend_override(self) -> str | None: ...
+
     def _configured_bg_backend(self) -> str: ...
 
     def _bg_backend_supports_runtime(self) -> bool: ...
@@ -197,6 +211,13 @@ class BackgroundRuntimeState:
     #: fails to spawn would otherwise leave the next call with no runtime to
     #: read the tree from, and its replacement would start an empty one.
     inherited_scratch: Path | None = None
+    #: Background runtime pid -> the tree its first two readings found it at,
+    #: which ``session_rss_rebound.judge_rss_reading`` judges later readings by.
+    rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
+    #: Never written. ``judge_rss_reading`` reads it for the rebound rule, which
+    #: is for a chat whose fresh process restores its history; a background
+    #: replacement starts an empty conversation and takes its own footprint.
+    rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,7 +490,13 @@ class BackgroundSessionRuntime:
             # A reset of the key after this read makes the start below stale.
             generation = self._owner.session_generation(background_key)
             try:
-                provider = self._owner._provider_factory(background_key, agent=background_agent)
+                override = self._owner._bg_backend_override()
+                if override is None:
+                    provider = self._owner._provider_factory(background_key, agent=background_agent)
+                else:
+                    provider = self._owner._provider_factory(
+                        background_key, agent=background_agent, backend_override=override
+                    )
                 provider.start_priority = start_priority
                 pre_spawn = await pre_spawn_identity(
                     getattr(self._owner, "spawn_identity_reader", None)
@@ -518,6 +545,9 @@ class BackgroundSessionRuntime:
                             first_turn=self._deps.first_turn_nothing_armed,
                             agent=background_agent,
                         )
+                        # Recorded as ``get_or_create`` records it, so a recycle and
+                        # every successor (``allocation_identity``) keep this backend.
+                        sess.backend_override = override
                         self._owner._sessions[background_key] = sess
                         self._owner._advance_session_generation(background_key)
                         try:
@@ -559,17 +589,40 @@ class BackgroundSessionRuntime:
         return self._deps.acp_backend_kiro
 
     def _configured_bg_backend_raw(self) -> str | None:
-        """Return the configured background backend, or ``None`` if unreadable."""
+        """Return the background backend, or ``None`` if ``agent.acp_backend`` is unreadable.
+
+        ``agent.acp_backend`` as background turns run it: the same backend, unless a
+        registered background backend policy answers another (``background_backend_for``).
+        """
         logger = self._deps.logger
         try:
-            backend = getattr(self._owner._cfg.agent, "acp_backend", self._unreadable_backend())
+            agent = self._owner._cfg.agent
+            backend = getattr(agent, "acp_backend", self._unreadable_backend())
         except Exception:
             logger.warning(
                 "agent.acp_backend is unreadable; treating the _bg backend as unknown",
                 exc_info=True,
             )
             return None
-        return backend if isinstance(backend, str) else None
+        return background_backend_for(agent, backend) if isinstance(backend, str) else None
+
+    def _bg_backend_override(self) -> str | None:
+        """The ``backend_override`` a factory-built background session carries, or ``None``.
+
+        The background backend where it differs from ``agent.acp_backend`` (a
+        registered policy moved it), so the provider factory starts that session
+        there; ``None`` otherwise, and when the setting is unreadable, which
+        keeps the factory's own selection.
+        """
+        try:
+            agent = self._owner._cfg.agent
+            configured = agent.acp_backend
+        except Exception:
+            return None
+        if not isinstance(configured, str):
+            return None
+        backend = background_backend_for(agent, configured)
+        return backend if backend != configured else None
 
     def _configured_bg_backend(self) -> str:
         """Return the backend background runtimes must spawn under."""
@@ -1206,7 +1259,7 @@ class BackgroundSessionRuntime:
         return ceiling
 
     async def _rss_recycle_reason(self, background_key: str) -> str | None:
-        """The recycle reason when the background tree is at or over its ceiling.
+        """The recycle reason when the background tree has grown over its ceiling.
 
         The ceiling is ``session.watchdog_rss_max_mb`` when positive and below
         ``BACKGROUND_RSS_FALLBACK_MB``, else that fallback: oversized transcript
@@ -1215,7 +1268,21 @@ class BackgroundSessionRuntime:
         (this is one), and ``recycle_background`` spawns the replacement before
         retiring the old provider, so the check lives here.
 
-        No reading, or one that raises, yields ``None``.
+        The reading is judged by the rule that sweep uses
+        (``session_rss_rebound.judge_rss_reading``). A harness that launches the
+        user's MCP servers starts above the ceiling, and recycling it only buys
+        the same tree again with a cold conversation. So the first reading of a
+        runtime is only noted and a later one takes its footprint: over the
+        ceiling, the runtime is left running until it passes twice that
+        footprint; under it, every later crossing recycles.
+
+        These readings come as a turn ends, not on the watchdog's tick, so two
+        can be seconds apart while the servers are still starting. The footprint
+        therefore waits for a reading at least ``RSS_SETTLE_SECS`` after the
+        first; the ones before it are not judged.
+
+        No reading, one that raises, or ``0`` (a host that cannot measure the
+        tree) yields ``None``.
         """
         ceiling = self._rss_ceiling_mb()
         # This module owns the background runtime: it spawns the provider, is the
@@ -1235,7 +1302,29 @@ class BackgroundSessionRuntime:
                 exc_info=True,
             )
             return None
-        if rss is None or rss < ceiling:
+        if not rss:
+            return None
+        now = time.monotonic()
+        prune_rss_records(self.state, now, {pid})
+        footprint = self.state.rss_footprints.get(pid)
+        if (
+            footprint is not None
+            and not footprint.settled
+            and now - footprint.seen_at < RSS_SETTLE_SECS
+        ):
+            return None
+        judged = judge_rss_reading(
+            self.state,
+            background_key,
+            pid,
+            rss,
+            ceiling,
+            now=now,
+            tick=SessionCleanup.MAX_TICK_INTERVAL_SECS,
+            logger=self._deps.logger,
+            notify=None,
+        )
+        if judged is None:
             return None
         return f"tree rss={rss}MB exceeds {ceiling}MB"
 
@@ -1322,10 +1411,20 @@ class BackgroundSessionRuntime:
             await self._owner._start_sem.acquire(StartPriority.BACKGROUND)
             try:
                 try:
-                    replacement = self._owner._provider_factory(
-                        background_key,
-                        agent=background_agent,
-                    )
+                    # The backend the entry was created with: a background backend
+                    # policy's answer must outlive the recycle, as it does a reset.
+                    override = getattr(session, "backend_override", None)
+                    if isinstance(override, str):
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                            backend_override=override,
+                        )
+                    else:
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                        )
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )

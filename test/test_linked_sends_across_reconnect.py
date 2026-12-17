@@ -6,13 +6,16 @@ in that window waits for the attempt (``state.slack_reconnect_wait``) and goes
 out through the client it publishes; ``test_linked_turn_across_reconnect`` covers
 the turn's reply, this covers the other senders: the tool-step stream, the turn
 end's stream close and placeholder removal, the approval card, system messages,
-the owner's direct message and the compaction notice.
+the owner's direct message and the compaction notice, and the dashboard copy each
+notice for a lost send names.
 """
 
 from __future__ import annotations
 
 import contextlib
 import inspect
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -27,7 +30,12 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard.slack_reconnect_wait import APPROVAL_NOTICE, TURN_END_NOTICE
+from kiro_crew.dashboard.slack_reconnect_wait import (
+    APPROVAL_NOTICE,
+    REPLY_NOTICE,
+    TURN_END_NOTICE,
+    slack_reply_client,
+)
 from kiro_crew.slack.client import SlackClientOps
 
 _SESSION = "dashboard:chat-1"
@@ -325,3 +333,21 @@ async def test_a_compaction_notice_during_a_reconnect_posts_through_the_new_clie
     assert waited
     assert new.names() == ["post_message"]
     assert new.calls[0][1]["text"] == "compacted"
+
+
+@pytest.mark.parametrize("notice", [REPLY_NOTICE, APPROVAL_NOTICE, TURN_END_NOTICE])
+def test_a_lost_send_notice_names_its_dashboard_copy(notice: tuple[str, str, str]) -> None:
+    notes: list[tuple[str, str, dict[str, Any]]] = []
+    state = SimpleNamespace(
+        slack_client=None, notify=lambda kind, title, body, **kw: notes.append((title, body, kw))
+    )
+
+    assert slack_reply_client(state, _SESSION, "C-1", notice=notice) is None
+
+    # The bell reads it in the dashboard's language: the copy's English is the stored note.
+    [(title, body, kw)] = notes
+    assert kw["i18n"] == {"id": notice[2]}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    note_copy = copy["systemNote"]
+    assert (note_copy[f"{notice[2]}_title"], note_copy[f"{notice[2]}_body"]) == (title, body)

@@ -988,6 +988,33 @@ class TestTheSharedKiroPathsArePinned:
             imported = importlib.import_module(module)
             assert hasattr(imported, attr), f"{module} has no attribute {attr!r}"
 
+    def test_the_run_later_home_is_pinned_when_no_test_imported_it_yet(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ) -> None:
+        """A spawn imports ``sandbox_run_later`` at call time, after the floor ran.
+
+        An app test under ``src/`` loads only the rootdir conftest, so nothing imports
+        the module before setup. This drives the fixture BODY with the module evicted
+        from ``sys.modules``: the run-later home can be pinned afterwards only if the
+        fixture imported the module itself.
+        """
+        import kiro_crew
+
+        original = sys.modules["kiro_crew.sandbox_run_later"]
+        monkeypatch.setattr(kiro_crew, "sandbox_run_later", original, raising=False)
+        monkeypatch.delitem(sys.modules, "kiro_crew.sandbox_run_later")
+
+        body = _root._isolate_shared_kiro_paths
+        body = getattr(body, "__wrapped__", body)
+        body(lambda name: tmp_path / name, _floor_monkeypatch)
+
+        reimported = sys.modules.get("kiro_crew.sandbox_run_later")
+        assert reimported is not None and reimported is not original, (
+            "the floor did not import sandbox_run_later, so a spawn in a test that never "
+            "imported it creates the run-later folders in the operator's real home"
+        )
+        assert reimported._DEFAULT_RUN_LATER_HOME == tmp_path / "kiro-home"
+
 
 class TestTheSharedKiroPathRatchet:
     """A NEW import-time ``Path.home()`` binding must not land unpinned.
@@ -1721,7 +1748,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],
@@ -1787,12 +1813,6 @@ class TestGitAutoMaintenanceIsOff:
         module._init_registry_fixture_repo(run)
         return run
 
-    def _drive_dev_fleet_allowlisted_env(self, repo, tmp_path):
-        module = importlib.import_module("test_dev_fleet_app")
-        run = self._run_git(repo, module._allowlisted_fixture_git_env())
-        run("init", "-q")
-        return run
-
     def _drive_file_line_cap_git(self, repo, tmp_path):
         module = importlib.import_module("test_file_line_cap")
         module._git(repo, "init", "-q")
@@ -1840,7 +1860,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],

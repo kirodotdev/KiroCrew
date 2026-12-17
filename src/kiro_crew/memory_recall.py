@@ -52,16 +52,33 @@ def context_line_head(row: dict, *, episodic: bool) -> str:
 
 def recall_terms(text: str) -> frozenset[str]:
     """Reuse memory's CJK/identifier tokenizer without question filler."""
+    return memory_v2.terms(_without_filler(text))
+
+
+def recall_spellings(text: str) -> dict[str, set[str]]:
+    """Each recall term of *text* that ``str.lower()`` spells apart from a word of
+    *text*, with the words that spell it (:func:`memory_v2.spellings`): "Straße" for
+    ``strasse``, "λόγος" for ``λόγοσ``, "ＡＰＩ" for ``api``, "ｶﾀ" for ``カタ``.
+
+    The terms are NFKC + casefold, so a reader that folds stored text another way
+    (``str.lower()``, SQLite ``LIKE`` and ``lower()``, FTS5's unicode61) never meets
+    such a word's term, only the word as typed. The question loses the same filler
+    first, so a word next to it ("ｱ什么") spells the term it is left as. An
+    ASCII word's ``lower()`` is its term.
+    """
+    return memory_v2.spellings(_without_filler(text))
+
+
+def _without_filler(text: str) -> str:
     text = re.sub(
         r"进度|怎么样|怎么|如何|什么|请问|帮我|告诉我|一下|是否|那个|这个|上次|继续", " ", text
     )
-    text = re.sub(
+    return re.sub(
         r"\b(?:which project does|belong to|know about|what is the status of)\b",
         " ",
         text,
         flags=re.IGNORECASE,
     )
-    return memory_v2.terms(text)
 
 
 def v2_operating_point(
@@ -216,6 +233,20 @@ def _model_recall_payload(payload: dict) -> dict:
     return result
 
 
+def context_line(row: dict, *, episodic: bool) -> str:
+    """One context line of selected evidence, as :func:`bound_recall_payload` renders it.
+
+    A row flagged truncated ends with the ``… [truncated]`` marker unless its body
+    already does. ``recall_once``'s ``fit`` sizes its lines with this, so its
+    budget and the rendered context cannot drift apart.
+    """
+    body = row["text" if episodic else "snippet"]
+    truncated = row.get("text_truncated" if episodic else "snippet_truncated")
+    if truncated and not body.endswith("[truncated]"):
+        body += "… [truncated]"
+    return f"{context_line_head(row, episodic=episodic)}{body}\n"
+
+
 def bound_recall_payload(
     payload: dict,
     *,
@@ -273,14 +304,7 @@ def bound_recall_payload(
     omitted = int(retrieval.get("omitted_for_payload_budget", 0))
 
     def context(rows: list[dict], field: str) -> str:
-        truncated_key = "text_truncated" if field == "text" else "snippet_truncated"
-        lines = []
-        for row in rows:
-            body = row[field]
-            if row.get(truncated_key) and not body.endswith("[truncated]"):
-                body += "… [truncated]"
-            lines.append(f"{context_line_head(row, episodic=field == 'text')}{body}\n")
-        joined = "".join(lines)
+        joined = "".join(context_line(row, episodic=field == "text") for row in rows)
         return _PREFIX + joined + _SUFFIX if joined else ""
 
     # Rebuild from the selected evidence so a shortened snippet is marked in

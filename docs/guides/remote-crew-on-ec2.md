@@ -268,7 +268,10 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   instead asks for the folder, every folder above it and the `aws` and
   `session-manager-plugin` in it to be changeable only by root, with no symbolic
   links. The doctor, launch and connect subcommands of the cloud CLI print the
-  same warning and go on.
+  same warning and go on. Run from a terminal whose `PATH` holds that folder,
+  `kirocrew cloud doctor` also warns when a gateway started without it on its
+  `PATH` would leave the folder off, although a gateway started from that
+  terminal finds the plugin.
 - **"Your AWS credentials were not checked. Found at `<path>`, but … will not
   run it: `<reason>`."** The same check refused the `aws` binary at the path the row names,
   so the credentials row says why instead of "not found", and reinstalling the CLI

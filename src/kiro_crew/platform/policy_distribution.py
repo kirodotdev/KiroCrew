@@ -1154,6 +1154,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_cache_only,
         _load_from_cached_winner,
         _LoadOutcome,
+        _lts_boot_fetches_first,
         _redact_source,
         _request_header_secrets,
         _unavailable,
