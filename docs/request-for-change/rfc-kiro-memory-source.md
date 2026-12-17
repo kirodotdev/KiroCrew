@@ -430,7 +430,7 @@ Item 12 needs a second signed-in machine. Each needs a signed-in call.
 shows the Phase 1 routes answer on a real engine. The items it leaves open are
 listed there with the phase whose exit must answer each.
 One run of the kit's `run_section9.sh` makes the kit's calls in order and
-prints their answers (`fill_section9.py`) for pasting here.
+prints draft answers (`fill_section9.py`) to check and paste here.
 
 1. A session-less `_kiro/memory/list` on kiro-cli's v3 engine, sent the
    `initialize` Crew sends: does it return memories (§8)? The same question on

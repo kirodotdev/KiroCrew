@@ -157,9 +157,10 @@ class Engine:
         rid = self.next_id
         q: "queue.Queue[dict]" = queue.Queue()
         self.answers[rid] = q
-        self.sent[method] = self.sent.get(method, 0) + 1
         start = time.perf_counter()
         self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        # Counted once the request is written and flushed: it may have changed the account.
+        self.sent[method] = self.sent.get(method, 0) + 1
         try:
             msg = q.get(timeout=self.timeout)
         except queue.Empty:
@@ -198,6 +199,8 @@ KEPT_SCOPES = frozenset(("Global", "UNKNOWN", "repo:github/kc-test/probe"))
 DATA_KEYED = frozenset(("byScope", "metadata"))
 #: What an engine field name looks like. A key of any other form (a scope, an id, text) is data.
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+#: An engine name or version as engines state them ("@kiro/agent", "0.66.157"); other text is a shape.
+VERSION_LIKE = re.compile(r"@?[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)?\Z")
 
 
 def hashed(key: str) -> str:
@@ -300,9 +303,10 @@ def write_refusal(msg: dict[str, Any]) -> dict[str, Any]:
     return {"outcome": "ok", "result": shape(msg.get("result"))}
 
 
-def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
+def write_pass(engine: Engine, repeat: int, out: dict[str, Any]) -> dict[str, Any]:
     """Create, edit and delete made-up memories, then probe each refusal. Touches only ids it created."""
-    out: dict[str, Any] = {"round_trips": [], "refusals": {}}
+    # Filled in place, so a pass that fails partway keeps every finished round trip.
+    out.update({"round_trips": [], "refusals": {}})
     stamp = time.strftime("%H%M%S", time.gmtime())
     for i in range(repeat):
         title = f"{TEST_PREFIX}write-{stamp}-{i:02d}"
@@ -362,8 +366,9 @@ def write_pass(engine: Engine, repeat: int) -> dict[str, Any]:
 # ---------------------------------------------------------------- the probe
 
 
-def probe(ns: argparse.Namespace) -> dict[str, Any]:
-    result: dict[str, Any] = {"label": ns.label, "init": ns.init, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+def probe(ns: argparse.Namespace, result: dict[str, Any]) -> dict[str, Any]:
+    """Fill *result* in place, so a run that fails partway still keeps what it did."""
+    result.update({"label": ns.label, "init": ns.init, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     engine = Engine(ns.kiro_cli, ns.timeout)
     try:
         ms, msg = engine.call("initialize", init_params(ns.init))
@@ -371,6 +376,11 @@ def probe(ns: argparse.Namespace) -> dict[str, Any]:
         if outcome(msg)["outcome"] != "ok":
             return result
         caps = (msg.get("result") or {}).get("agentCapabilities") or {}
+        # Which engine answered (§9 item 7): its own name and version, as it states them.
+        info = (msg.get("result") or {}).get("agentInfo") or {}
+        result["engine_info"] = {
+            k: (v if isinstance(v, str) and VERSION_LIKE.match(v) else shape(v)) for k, v in info.items() if k in ("name", "version", "title")
+        } if isinstance(info, dict) else shape(info)
         result["engine_memory_methods"] = sorted(m for m in json.dumps(caps).split('"') if m.startswith("_kiro/memory/"))
         if ns.seed:
             result["seed"] = seed(engine, ns.seed)
@@ -414,7 +424,7 @@ def probe(ns: argparse.Namespace) -> dict[str, Any]:
             result["get_made_up"] = {**outcome(msg), "memory": safe_memory((msg.get("result") or {}).get("memory"))}
         result["timings_ms"] = {k: percentiles(v) for k, v in timings.items() if v}
         if ns.write_pass:
-            result["write_pass"] = write_pass(engine, min(ns.repeat, 10))
+            write_pass(engine, min(ns.repeat, 10), result.setdefault("write_pass", {}))
         time.sleep(1.0)  # let a trailing _kiro/memory/changed or syncStatus notice arrive
         result["notices"] = engine.notices
     finally:
@@ -432,16 +442,24 @@ def main(argv: list[str]) -> int:
         print("nothing to do: pass --run (see --help)")
         return 0
     refuse_unless_test_pod()
-    record: dict[str, Any] = {}
+    record: dict[str, Any] = {"probe": {}}
     try:
-        record["probe"] = probe(ns)
-    except (OSError, ValueError) as exc:
-        record["probe"] = {"error": error_line(exc)}
+        probe(ns, record["probe"])
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 -- the file must still be written
+        # Keep the partial result, methods_sent included, beside the error.
+        record["probe"]["error"] = error_line(exc)
+        if isinstance(exc, KeyboardInterrupt):
+            write_record(ns, record)
+            raise
+    write_record(ns, record)
+    return 0
+
+
+def write_record(ns: argparse.Namespace, record: dict[str, Any]) -> None:
     out = Path(ns.out) if ns.out else Path("results") / f"{ns.label or 'run'}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {out}")
-    return 0
 
 
 if __name__ == "__main__":
