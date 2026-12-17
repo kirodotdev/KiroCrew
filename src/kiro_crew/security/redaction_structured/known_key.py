@@ -20,8 +20,9 @@ The input the key sits in decides how the value is read:
   ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:``;
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
-  line (a table cell ``| *SecretAccessKey:* ...``, a URL query). Other assignments inside
-  a quoted string on a longer line (``"x password: v"``) are not read.
+  line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
+  ``<td>SecretAccessKey: ...``). Other assignments inside a quoted string on a longer
+  line (``"x password: v"``) are not read.
 
 The value gate then decides: ``aws_secret_40`` takes a run of exactly 40
 AWS-secret-alphabet characters ending the value; ``b64_run`` takes a base64 run of at
@@ -104,9 +105,9 @@ _CONT = frozenset(ALNUM + "_-.=/+~%")
 _LEAD_WORDS = frozenset({"", "export", "set", "setx", "declare", "-"})
 _DIFF_MARKS = frozenset("+- ")
 _INLINE_BEFORE = frozenset(" \t;&|(,:'\"[{")
-# Where a key a fixed-shape gate reads may start on a longer line: a URL query or a path
-# segment included.
-_MIDLINE_BEFORE = frozenset(" \t*|(,;?&/")
+# Where a key a fixed-shape gate reads may start on a longer line: a URL query, a path
+# segment and an HTML element's text included.
+_MIDLINE_BEFORE = frozenset(" \t*|(,;?&/>")
 _QUOTES = "\"'"
 # A character before a key that an input shape needs as it is (a JSON quote, an XML
 # tag), even in its full-width form.

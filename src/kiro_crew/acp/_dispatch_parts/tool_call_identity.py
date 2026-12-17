@@ -704,7 +704,7 @@ _MCP_IDENTITY_META_CHANNELS: tuple[_MetaIdentityChannel, ...] = (
         # in the vocabulary module, and the coverage pin measures each member through
         # these readers rather than through a per-row claim.
     ),
-    # goose (measured on 1.61.1): ``_meta.goose.toolCall.{extensionName,toolName}``,
+    # goose (measured on 1.62.0): ``_meta.goose.toolCall.{extensionName,toolName}``,
     # captured live in ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl``. Its
     # ``toolName`` is the fused ``<extension>__<tool>`` form it also puts in the title, so
     # the extension prefix is stripped to leave the bare tool the deny set spells.

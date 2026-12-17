@@ -322,12 +322,18 @@ def _shard_sessions(days: int) -> tuple[dict[str, tuple[str, int, int | None]], 
                         continue
                     if not isinstance(obj, dict) or obj.get("_type") != "tokens":
                         continue
+                    # A name that is not a string (a list, an object) reads as a missing
+                    # one: the set tests below would raise on it.
+                    provider = obj.get("provider")
+                    provider = provider if isinstance(provider, str) else None
+                    harness = obj.get("harness")
+                    harness = harness if isinstance(harness, str) else None
                     if (
-                        obj.get("provider") not in _SHARD_COUNTED_PROVIDERS
-                        and obj.get("harness") not in _SHARD_COUNTED_HARNESSES
+                        provider not in _SHARD_COUNTED_PROVIDERS
+                        and harness not in _SHARD_COUNTED_HARNESSES
                     ):
                         continue
-                    if obj.get("harness") in _RECORD_KEEPING_HARNESSES:
+                    if harness in _RECORD_KEEPING_HARNESSES:
                         sid = obj.get("acp_session_id")
                         if not isinstance(sid, str) or not sid:
                             continue

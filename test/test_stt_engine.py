@@ -150,8 +150,8 @@ def test_probe_reports_a_missing_extra_with_its_own_code(monkeypatch):
     result = engine_mod.probe()
     assert not result.ok
     assert result.code == engine_mod.CODE_EXTRA_MISSING
-    # The recogniser distribution, since `pip install kirocrew[voice]` resolves
-    # nowhere: this project is on no index.
+    # The recogniser distribution, since installing `kirocrew[voice]` by name
+    # can fetch a different project: Kiro Crew is not on PyPI.
     assert "pywhispercpp" in result.detail
     assert "kirocrew[" not in result.detail
 

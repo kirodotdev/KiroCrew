@@ -22,6 +22,7 @@
     {"id": "cwd-relative-repo-reads", "cmd": ["{py}", "scripts/check_cwd_relative_repo_reads.py"], "self_test": true, "ci": {"file": "fast-gate.yml", "text": "scripts/check_cwd_relative_repo_reads.py"}},
     {"id": "changelog-history", "cmd": ["{py}", "scripts/check_changelog_history.py"], "self_test": true, "base_env": "CHANGELOG_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_changelog_history.py"}},
     {"id": "decisions-history", "cmd": ["{py}", "scripts/check_decisions_history.py"], "self_test": true, "base_env": "DECISIONS_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_decisions_history.py"}},
+    {"id": "app-sdk-level-files", "cmd": ["{py}", "scripts/check_app_sdk_level_files.py"], "self_test": true, "base_env": "APP_SDK_LEVEL_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_app_sdk_level_files.py"}},
     {"id": "focus-cue", "cmd": ["{py}", "scripts/check_focus_cue.py"], "self_test": true, "base_env": "FOCUS_CUE_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_focus_cue.py"}},
     {"id": "emoji-icons", "cmd": ["{py}", "scripts/check_emoji_icons.py"], "self_test": true, "base_env": "EMOJI_ICON_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_emoji_icons.py"}},
     {"id": "min-text-size", "cmd": ["{py}", "scripts/check_min_text_size.py"], "self_test": true, "base_env": "MIN_TEXT_SIZE_BASE_REF", "ci": {"file": "fast-gate.yml", "text": "scripts/check_min_text_size.py"}},

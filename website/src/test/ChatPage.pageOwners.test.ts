@@ -127,11 +127,11 @@ describe('pages/chat/page owners', () => {
       'useFollowUpChips',
       'usePageFlags',
       'useRefusedPress',
+      'useClearExternalPrefillWhenEmpty',
       'useComposerSend',
       'useAutoSendIntake',
       'useSessionChoices',
       'useCrewModeSwitch',
-      'useComposerSessionControls',
       'useAppPanelReveal',
       'useFileMentionActions',
       'useFollowupCardActions',
@@ -153,12 +153,12 @@ describe('pages/chat/page owners', () => {
       'useJumpMark',
       'useTranscriptPins',
       'useTranscriptJumps',
+      'useReplyUnreadMark',
       'useTranscriptRendering',
       'useSessionsDrawer',
       'useChatPanelTrackpadSwipe',
       'usePanelLayout',
       'useComposerAboveBand',
-      'useSessionControlChips',
     ])
   })
 })

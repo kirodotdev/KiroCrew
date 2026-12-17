@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import platform_compat as _platform_compat
 from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
@@ -243,6 +244,8 @@ def _build_token_record(
     acp_session_id: str = "",
     tool_calls: int | None = None,
     reasoning_effort: str = "",
+    task_kind: str = "",
+    routed_tier: str = "",
 ) -> dict[str, Any]:
     """Build the JSONL token-usage record dict (no I/O).
 
@@ -301,6 +304,14 @@ def _build_token_record(
     under the name the chat slot and the sub-agent run record keep it: what was
     picked, which a model that offers no such level does not run. A caller
     that does not know it passes ``""``, which leaves the key off the row.
+
+    ``task_kind`` is the kind of work a sub-agent's spawn named (``spawn_run``
+    ``task_kind``). Only a name on the closed list of kinds is kept; anything else,
+    like ``""``, leaves the key off the row.
+
+    ``routed_tier`` is the difficulty tier ``model.route`` put a sub-agent's start
+    in. Only one of that point's tiers is kept; a start that was not routed passes
+    ``""``, which leaves the key off the row.
     """
     # Usage lives on event.usage (TurnUsage). Fall back to the event itself when
     # it isn't a real TurnUsage (legacy / non-AcpEvent producers, test doubles).
@@ -362,6 +373,16 @@ def _build_token_record(
         record["tool_calls"] = tool_calls
     if isinstance(reasoning_effort, str) and reasoning_effort:
         record["reasoning_effort"] = reasoning_effort
+    if task_kind:
+        from kiro_crew.config.sections import TASK_KINDS
+
+        if task_kind in TASK_KINDS:
+            record["task_kind"] = task_kind
+    if routed_tier:
+        from kiro_crew.decisions.points.model_route import TIERS
+
+        if routed_tier in TIERS:
+            record["routed_tier"] = routed_tier
     return record
 
 
@@ -475,7 +496,17 @@ def _write_token_record(record: dict[str, Any], now: datetime) -> None:
             ",".join(non_finite),
         )
         line = json.dumps(_finite_only(record), allow_nan=False)
-    with open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path)) as f:
+    # The Windows C runtime emulates append with a seek then a write, so two turns
+    # can write over each other's row; an append-only handle has the filesystem
+    # place each write at end-of-file.
+    if _platform_compat.IS_POSIX:
+        shard = open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path))
+    else:
+        fd = _platform_compat.win_open_no_reparse(
+            shard_path, directory=False, links_only=True, append=True
+        )
+        shard = open(fd, "a", encoding="utf-8")
+    with shard as f:
         f.write(line + "\n")
 
 
@@ -570,6 +601,8 @@ async def persist_token_record_async(
     delivered: bool | None = None,
     transcript: str = "",
     reasoning_effort: str = "",
+    task_kind: str = "",
+    routed_tier: str = "",
 ) -> None:
     """Async variant: builds the record on-loop, offloads the file write.
 
@@ -645,6 +678,8 @@ async def persist_token_record_async(
             acp_session_id=session_id_of(model_source),
             tool_calls=read_tool_calls(model_source),
             reasoning_effort=reasoning_effort,
+            task_kind=task_kind,
+            routed_tier=routed_tier,
         )
         # Before the offloaded write: a file-write failure must not cost the
         # latency sample, which needs nothing from disk.

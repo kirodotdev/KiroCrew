@@ -29,7 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew import _process_group_supervisor as supervisor
-from kiro_crew import kiro_prerequisite, platform_compat
+from kiro_crew import kiro_prerequisite, platform_compat, supervised_tree
 from kiro_crew.dashboard.handlers import agents
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 from kiro_crew.testing.wait import wait_until
@@ -500,7 +500,7 @@ def test_spawn_supervised_oneshot_wraps_the_command_in_its_own_session() -> None
     with patch.object(kiro_prerequisite, "create_subprocess_limited", spawn):
         asyncio.run(kiro_prerequisite.spawn_supervised_oneshot(["/usr/bin/env", "x"], env={}))
     args = list(spawn.await_args.args)
-    assert args[:3] == [sys.executable, "-I", "-c"]
+    assert args[:3] == [supervised_tree.supervisor_interpreter(), "-I", "-c"]
     assert args[3] == kiro_prerequisite._PROCESS_GROUP_SUPERVISOR_CODE
     assert args[4:] == ["--reap-survivors", "/usr/bin/env", "x"]
     assert spawn.await_args.kwargs == {

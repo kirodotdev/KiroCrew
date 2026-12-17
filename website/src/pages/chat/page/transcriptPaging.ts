@@ -1,4 +1,4 @@
-import { useRef, useEffect, useCallback, useLayoutEffect, useState, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { useRef, useEffect, useCallback, useLayoutEffect, useMemo, useState, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { store, type AppDispatch } from '../../../store'
 import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
 import { loadOlderMessages, abortActiveOlderFetch } from '../../../store/chatSlice'
@@ -11,6 +11,7 @@ import { inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { type SelectionEndpoints, restoreEndpointToTranscript, rowEndpoints, nextRetainedRange } from '../../../utils/selectionRetention'
 import { useVirtualChat } from '../../../hooks/virtualizer/useVirtualChat'
 import { slashRefusal, type RefusedPressAction } from './turnActions'
+import { rowHeightFeatures, ROW_HEIGHT_PRIOR } from '../../../utils/rowHeightFeatures'
 
 // The walk's gates and tunings live in pagination.ts so the pane transcript's
 // walk (chat-core/transcript/useEarlierHistoryWalk) reads the same numbers.
@@ -256,6 +257,11 @@ export function useTranscriptPaging({
     void dispatch(loadOlderMessages())
   }, [dispatch])
 
+  // Prices unmeasured rows from their content; one reader per width scope.
+  const rowHeightModel = useMemo(() => {
+    const features = rowHeightFeatures(scrollerWidthBucket)
+    return { features: (it: DisplayItem) => features(it), prior: ROW_HEIGHT_PRIOR }
+  }, [scrollerWidthBucket])
   const virt = useVirtualChat<DisplayItem>({
     items: renderedDisplayItems,
     getKey: virtualKey,
@@ -275,6 +281,7 @@ export function useTranscriptPaging({
     heightScopeKey: `${activeSlot ?? '__no_slot__'}:tables1:w${scrollerWidthBucket}`,
     canMeasure,
     estimatedHeight: 100,
+    rowHeightModel,
     // Overscan tradeoff (experimental):
     //   smaller (3)   → least memory, frequent widget remounts on small scrolls
     //   medium  (12)  → screenful of buffer, ~290MB baseline / 450MB while scrolling
@@ -354,7 +361,10 @@ export function useTranscriptPaging({
     vGetFollowRef.current = virt.getFollow
     vScrollerElRef.current = virt.scrollerRef?.current ?? vScrollerElRef.current
     vScrollToBottomRef.current = virt.scrollToBottom
-    vFarmIsMeasuredRef.current = virt.farmIsMeasured
+    // A row out of the farm's reach is not waited on: the farm will not
+    // measure it until the reader comes near, and it sits far from the top
+    // these doors page at.
+    vFarmIsMeasuredRef.current = (i) => virt.farmIsMeasured(i) || !virt.farmInReach(i)
     earlierBarInViewRef.current = earlierBarInView
     mountIndexRef.current = virt.mountIndex
     estimateRowTopRef.current = virt.estimateRowTop
@@ -491,7 +501,7 @@ export function useTranscriptPaging({
       // as per-landing twitches at the top). Turn-grouped pages measure in
       // ~1-2s, so the walk's pace barely changes.
       const nRows = displayItemsRef.current.length
-      for (let i = 0; i < nRows; i++) { if (!virt.farmIsMeasured(i)) return }
+      for (let i = 0; i < nRows; i++) { if (!virt.farmIsMeasured(i) && virt.farmInReach(i)) return }
       walkPagesSinceInputRef.current += 1
       if (inspectorOn()) devLog('OLDER', `walk p${walkPagesSinceInputRef.current}`)
       void dispatch(loadOlderMessages())

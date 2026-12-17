@@ -327,7 +327,9 @@ async def refresh_published() -> None:
     and nothing is updated. Discover's refresh button also drops a cache that is
     still within its TTL; doing that here would throw away a good catalog on
     every check the network is down. Registries refetch and swap
-    only on success (``refresh_registries``). Either way a check with no
+    only on success (``refresh_registries``), and a row whose store-art clone
+    failed stays backed off for the rest of its window, as the listing keeps it:
+    only a person's refresh retries it sooner. Either way a check with no
     network compares against what was last seen.
     """
     from kiro_crew.apps.registry import list_catalog_apps, refresh_registries
@@ -337,7 +339,7 @@ async def refresh_published() -> None:
     except Exception:
         logger.warning("app auto-update: catalog refresh failed", exc_info=True)
     try:
-        await refresh_registries(None)
+        await refresh_registries(None, retry_clone_failures=False)
     except Exception:
         logger.warning("app auto-update: registry refresh failed", exc_info=True)
 
@@ -473,7 +475,8 @@ def read_ledger() -> dict[str, dict[str, str]]:
     """``name -> {"version", "outcome"[, "attempts"]}``, this process's records over the file's.
 
     An unreadable file reads as empty, which fails toward one repeated note,
-    never toward a silent skip.
+    never toward a silent skip. No update is decided from this read:
+    :func:`run_check` and :func:`update_one` read through :func:`_read_for_update`.
     """
     try:
         text = _ledger_path().read_text(encoding="utf-8")
@@ -485,7 +488,9 @@ def read_ledger() -> dict[str, dict[str, str]]:
 def _records_over(text: str) -> dict[str, dict[str, str]]:
     """This process's records over the entries of the ledger document *text*.
 
-    A document that is not a JSON object reads as empty.
+    A document that is not a JSON object reads as empty. A failed count never
+    drops below the one *text* holds for the same version: a try counted while
+    the file could not be read starts from this process's records alone.
     """
     on_disk: dict[str, dict[str, str]] = {}
     try:
@@ -502,19 +507,44 @@ def _records_over(text: str) -> dict[str, dict[str, str]]:
             for k, v in data.items()
             if isinstance(k, str) and isinstance(v, dict)
         }
-    return {**on_disk, **{k: dict(v) for k, v in _RECORDED.items()}}
+    merged = dict(on_disk)
+    for name, mine in _RECORDED.items():
+        entry, theirs = dict(mine), on_disk.get(name, {})
+        if (
+            entry.get("outcome") == theirs.get("outcome") == OUTCOME_FAILED
+            and entry.get("version") == theirs.get("version")
+            and _tries(theirs) > _tries(entry)
+        ):
+            entry["attempts"] = str(_tries(theirs))
+        merged[name] = entry
+    return merged
+
+
+def _read_for_update() -> str:
+    """The ledger file's text, for a read that decides an update or what is written back.
+
+    Retried through a Windows sharing violation. A missing or undecodable file
+    reads as empty, as in :func:`read_ledger`. Any other read error raises
+    :class:`OSError`: a file another program holds is not an empty ledger.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    try:
+        return read_bytes_with_retry(_ledger_path()).decode("utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        return ""
 
 
 def record(name: str, version: str, outcome: str, *, attempts: int = 0) -> None:
     """Store *outcome* for *name* at *version*, in memory and on disk. Never raises.
 
     *attempts* counts the failed tries at *version*; it is stored only for ``failed``.
-    The write replaces the whole file, so it starts from its own read of the file,
-    retried through a Windows sharing violation. A missing or malformed file reads
-    as empty, as in :func:`read_ledger`. Any other read error leaves the file as it
-    is: writing back an empty base would erase every other app's settled outcome.
+    The write replaces the whole file, so it starts from its own read of the file
+    (:func:`_read_for_update`). A missing or malformed file reads as empty. Any
+    other read error leaves the file as it is: writing back an empty base would
+    erase every other app's settled outcome.
     """
-    from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+    from kiro_crew.atomic_write import atomic_write
 
     entry = {"version": version, "outcome": outcome}
     if attempts:
@@ -522,9 +552,7 @@ def record(name: str, version: str, outcome: str, *, attempts: int = 0) -> None:
     _RECORDED[name] = entry
     path = _ledger_path()
     try:
-        text = read_bytes_with_retry(path).decode("utf-8")
-    except (FileNotFoundError, UnicodeDecodeError):
-        text = ""
+        text = _read_for_update()
     except OSError:
         logger.warning(
             "app auto-update: could not read %s, so left it as it is; this run "
@@ -550,8 +578,13 @@ def failed_attempts(ledger: dict[str, dict[str, str]], candidate: Candidate) -> 
     """How many automatic updates to this published version have failed so far."""
     if not already_noted(ledger, candidate, OUTCOME_FAILED):
         return 0
+    return _tries(ledger[candidate.name])
+
+
+def _tries(entry: dict[str, str]) -> int:
+    """The failed tries a ledger entry counts: its ``attempts``, at least 1."""
     try:
-        return max(1, int(ledger[candidate.name].get("attempts", "1")))
+        return max(1, int(entry.get("attempts", "1")))
     except (TypeError, ValueError):
         return 1
 
@@ -848,12 +881,18 @@ async def update_one(state: Any, candidate: Candidate) -> str:
         await asyncio.to_thread(record, candidate.name, candidate.published, OUTCOME_NO_CHANGE)
         deliver(state, no_change_note(candidate, ""))
         return OUTCOME_NO_CHANGE
-    ledger = await asyncio.to_thread(read_ledger)
     error = str(body.get("error") or "")
     if body.get("code") == NEEDS_CONSENT_CODE:
         await asyncio.to_thread(record, candidate.name, candidate.published, OUTCOME_NEEDS_CONSENT)
         deliver(state, consent_note(candidate, error))
         return OUTCOME_NEEDS_CONSENT
+    try:
+        text = await asyncio.to_thread(_read_for_update)
+    except OSError:
+        # This run's records decide both, as in read_ledger(): the note can repeat
+        # once per run, and a count taken from them never lowers the one the file holds.
+        text = ""
+    ledger = _records_over(text)
     noted = already_noted(ledger, candidate, OUTCOME_FAILED)
     attempts = failed_attempts(ledger, candidate) + 1
     await asyncio.to_thread(
@@ -871,12 +910,29 @@ async def run_check(state: Any, config: Any) -> dict[str, str]:
     Returns ``name -> outcome`` for the apps it acted on (``""`` for put off).
     One at a time because each update stops and restarts an app's backend and
     may build it; running several at once would multiply that load for no gain.
+
+    Which versions are settled comes from a read of the ledger file retried
+    through a Windows sharing violation (:func:`_read_for_update`). When that
+    read still fails the check updates no app and returns ``{}``: the next check
+    reads the file again.
     """
     if not checks_wanted(config):
         return {}
     await refresh_published()
     candidates = await asyncio.to_thread(find_candidates, config)
-    ledger = await asyncio.to_thread(read_ledger)
+    try:
+        text = await asyncio.to_thread(_read_for_update)
+    except OSError:
+        # Not an empty ledger: read as one, every version settled in an earlier run
+        # would be due again, and each try stops and restarts its app.
+        logger.warning(
+            "app auto-update: could not read %s, so this check updates no app; "
+            "the next check reads it again. If this repeats, repair or remove that file.",
+            LEDGER_FILENAME,
+            exc_info=True,
+        )
+        return {}
+    ledger = _records_over(text)
     outcomes: dict[str, str] = {}
     for candidate in candidates:
         if _STOP["requested"]:

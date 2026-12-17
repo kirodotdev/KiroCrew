@@ -177,8 +177,15 @@ def coerce_branch_prefix(value: object) -> str:
     parts = value.removesuffix("/").split(sep="/")
     if all(_name(part) == part for part in parts):
         return "/".join(parts) + "/"
-    logger.warning(
-        "agent.member_branch_prefix %r is not a legal branch prefix; using %r", value, BRANCH_PREFIX
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    # Imported here (circular import): the config loader imports this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
+        "agent.member_branch_prefix %r is not a legal branch prefix; using %r",
+        value,
+        BRANCH_PREFIX,
+        log=logger.warning,
     )
     return BRANCH_PREFIX
 
@@ -514,10 +521,11 @@ def ensure(
     handed), or in one the edition works in place (its build needs the checkout
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
     checkout filter, an unlistable worktree table, something else at the place, a
-    registration still locked ``initializing`` by an add that did not finish, one
-    still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that holds anything
-    (:func:`_unprepared_keep_reason`) or whose folder could not be removed to make it
-    again, or the edition's ``prepare_worktree`` raising).
+    registration still locked ``initializing`` by an add that did not finish and
+    that :func:`~kiro_crew.crewmate_worktree_disposable.remove_dead_add` did not
+    remove, one still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that
+    holds anything (:func:`_unprepared_keep_reason`) or whose folder could not be
+    removed to make it again, or the edition's ``prepare_worktree`` raising).
     One git already registers at the place is used as it is, whatever branch the
     worker has checked out there: that is the worker's own work. Only a worktree
     made here takes *prefix* (:func:`branch_for`). With a *worker* (its session
@@ -555,9 +563,16 @@ def ensure(
         else:
             lock = wt._lock_reason(repo, dest)
             if lock == wt._GIT_ADD_LOCK_REASON:
-                # A killed add whose tree could not be removed (Windows keeps a
-                # folder with content): git's own lock says the tree is partial.
-                raise WorktreeRefused(f"{dest} is from a worktree add that did not finish")
+                from kiro_crew.crewmate_worktree_disposable import remove_dead_add
+
+                # A killed add: git's own lock says the tree is partial. Once that
+                # add cannot still be running, the tree is removed and made again,
+                # on the branch it was registered on.
+                if why := remove_dead_add(wt, repo, dest):
+                    raise WorktreeRefused(
+                        f"{dest} is from a worktree add that did not finish and is kept: {why}"
+                    )
+                _create(wt, repo, dest, registered, workspace_dir, parents)
             if lock in _UNPREPARED_LOCK_REASONS:
                 if why := _unprepared_keep_reason(wt, repo, dest):
                     raise WorktreeRefused(f"{dest} was never prepared and is kept: {why}")
@@ -962,7 +977,9 @@ def _allowed_anchor(parent: str, allowed_roots: list[str]) -> tuple[str, tuple[s
     return best
 
 
-def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWorktree:
+def make_run_worktree(
+    cwd: str, run_id: str, allowed_roots: list[str], *, pre_add: Callable[[str], None] | None = None
+) -> RunWorktree:
     """The worktree isolated run *run_id* works in, made from the checkout *cwd* is in.
 
     Detached at that checkout's HEAD (uncommitted changes there are not carried
@@ -972,9 +989,11 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
     one), a repository the edition works in place or lays out per worker, a checkout filter,
-    no parent folder, no allowed root, the place taken by something else, no HEAD, a folder
+    no parent folder, no allowed root, the place taken by something else, a registered
+    worktree there that git still locks as an add that did not finish, no HEAD, a folder
     on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
-    registration or ref behind). Blocks; callers run it off the loop.
+    registration or ref behind). *pre_add*, given the folder, runs just before the add;
+    a :class:`WorktreeRefused` it raises refuses so too. Blocks; callers run it off the loop.
     """
     from kiro_crew.pinned_fs import PinnedPathRefusal
 
@@ -1008,6 +1027,9 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
             raise WorktreeRefused("isolate: git could not list this repository's worktrees")
         registered = wt._norm_path(dest) in trees
         if registered and os.path.isdir(dest) and not os.path.islink(dest):
+            if wt._lock_reason(repo, dest) == wt._GIT_ADD_LOCK_REASON:
+                # A killed add: git's own lock says the tree is partial, as in ensure.
+                raise WorktreeRefused(f"isolate: {dest} is from a worktree add that did not finish")
             base = wt._resolve_commit(dest, "HEAD")
             if not base:
                 raise WorktreeRefused(f"isolate: cannot read the HEAD of {dest}")
@@ -1034,10 +1056,12 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         except OSError as exc:
             raise WorktreeRefused(f"isolate: cannot make {dest}: {exc.strerror or exc}") from None
         try:
+            if pre_add is not None:
+                pre_add(dest)
             proc = wt._run_git(
                 ["worktree", "add", "--detach", dest, base], repo, env=wt._c_locale_env()
             )
-        except (subprocess.TimeoutExpired, OSError):
+        except (subprocess.TimeoutExpired, OSError, WorktreeRefused):
             _unwind_add(wt, repo, dest, "", made, claimed=False, base_sha="")
             raise
         if proc.returncode != 0 or not os.path.exists(os.path.join(dest, ".git")):
@@ -1078,10 +1102,15 @@ def remove_run_worktree(
     nothing (untracked files included, whatever the config), it holds no
     ignored files and no file flagged assume-unchanged or skip-worktree (which
     both git checks skip) is still in the folder; only then ``git worktree
-    remove`` runs, never with ``--force``.
+    remove`` runs, never with ``--force``. An empty *base* (recorded before an add that
+    never returned) is removed forced, only while git locks it with its own add reason.
+    What a removal leaves unregistered is cleared or kept as
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says.
     *remove* false only reports the commits ``base..HEAD``.
     Never raises; blocks, so callers run it off the loop.
     """
+    from kiro_crew import crewmate_worktree_leftover as leftover
+
     wt = _wt()
 
     def kept(why: str, commits: tuple[str, ...] = (), count: int = -1) -> RunWorktreeReport:
@@ -1109,7 +1138,10 @@ def remove_run_worktree(
             if not remove:
                 return kept("", commits, count)
             why = ""
-            if wt._resolve_commit(expected, "HEAD") != base:
+            if not base:
+                if wt._lock_reason(repo, expected) != wt._GIT_ADD_LOCK_REASON:
+                    why = "its add never returned and git does not lock it as unfinished"
+            elif wt._resolve_commit(expected, "HEAD") != base:
                 why = "it has commits" if count > 0 else "its HEAD moved"
             elif wt._checkout_filter(expected):
                 why = "the repository configures a checkout filter"
@@ -1136,12 +1168,19 @@ def remove_run_worktree(
                     why = f"it holds files flagged assume-unchanged or skip-worktree ({flagged})"
             if why:
                 return kept(why, commits, count)
-            proc = wt._run_git(["worktree", "remove", expected], repo)
+            # Forced twice: git removes a locked tree only so; its own add lock marks it partial.
+            force = [] if base else ["--force", "--force"]
+            identity = leftover.folder_identity(expected)
+            proc = wt._run_git(["worktree", "remove", *force, expected], repo)
+            left: str | None = None
+            if proc.returncode != 0:
+                left = leftover.clear_half_removed(wt, repo, expected, identity)
     except Exception:  # noqa: BLE001 - no sandbox, no git: keep it
         logger.warning("Run worktree %s could not be checked; kept", path, exc_info=True)
         return RunWorktreeReport(path, False, "it could not be checked", (), -1)
-    if proc.returncode != 0:
-        return kept(wt._git_error(proc), commits, count)
+    if proc.returncode != 0 and left != "":
+        partly = f"{left}: " if left else ""
+        return kept(partly + wt._git_error(proc), commits, count)
     logger.info("Run worktree %s removed", expected)
     return RunWorktreeReport(path, True, "", commits, count)
 
@@ -1211,8 +1250,10 @@ def remove_crewmate_worktrees(
     ``None`` means that cannot be told (a process with no slot map), and keeps
     every worker's own folder that way. A shared worktree in *keep_shared* (real
     paths) stays too: a session may still resume into it. Every kept one is listed
-    in ``kept``. Branches stay, and the repository's own checkout is never touched. A link
-    where the folder should be is not followed.
+    in ``kept``, and one git left half-removed is cleared as
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says. Branches
+    stay, and the repository's own checkout is never touched. A link where the folder
+    should be is not followed.
     """
     wt = _wt()
     root = _root(workspace_dir, slug)
@@ -1420,6 +1461,8 @@ def _remove_one(
 def _remove_one_locked(
     wt, dest: str, removed: list[str], kept: list[str], keep_reason: _KeepReason
 ) -> None:
+    from kiro_crew import crewmate_worktree_leftover as leftover
+
     force: list[str] = []
     try:
         repo = repo_root(dest) or ""
@@ -1436,15 +1479,19 @@ def _remove_one_locked(
             logger.warning("Bot worktree %s kept: %s", dest, why)
             kept.append(dest)
             return
+        identity = leftover.folder_identity(dest)
         proc = wt._run_git(["worktree", "remove", *force, dest], repo)
     except Exception:  # noqa: BLE001 - no sandbox, no git: keep it
         logger.warning("Bot worktree %s could not be removed", dest, exc_info=True)
         kept.append(dest)
         return
     if proc.returncode != 0:
-        logger.warning("Bot worktree %s kept: %s", dest, wt._git_error(proc))
-        kept.append(dest)
-        return
+        left = leftover.clear_half_removed(wt, repo, dest, identity)
+        if left != "":
+            partly = f"{left}: " if left else ""
+            logger.warning("Bot worktree %s kept: %s%s", dest, partly, wt._git_error(proc))
+            kept.append(dest)
+            return
     removed.append(dest)
     _release(repo, dest)
 

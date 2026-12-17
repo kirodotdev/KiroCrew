@@ -272,6 +272,14 @@ internal-secret transport (the agent `artifact_*` tools, the CLI and app
 drivers) and app tokens within their manifest grant are not dashboard subjects
 and keep their own rules. Pinned by `test/test_artifacts_owner_gate.py`.
 
+These artifact reads are owner-only for dashboard callers in the same way:
+the library list, the session documents, and an artifact's detail, asset,
+named assets, comments, Word export, events, upstream status, versions and
+app preview. A Shared Crew teammate passes as
+it does on the other owner routes. The share panel's provider list names no
+artifact and stays open. Pinned by
+`test/test_owner_or_teammate_route_gates.py`.
+
 ### Downloading a Bot's Dashboard
 
 The Bot's live Dashboard tab carries a **Download as HTML** button
@@ -539,7 +547,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version). A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps its closing re-emit hint or reference link |
+| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -790,7 +798,7 @@ code for a responsibility goes to its module:
 
 | Owner | Responsibility |
 |---|---|
-| `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
+| `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`). A route that sends the content calls `_serialize` on a worker thread (`asyncio.to_thread`): its two redaction passes over the whole content take seconds for a page of a few MB, and on the loop every chat, cron run and heartbeat would wait. The detail route then adds the session title on the loop, where the dashboard state is read |
 | `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner (`_run_off_loop`) and folder-reference resolution (`_resolve_folder_ref_off_loop`), both on the artifact store's own four-worker `mc-artifacts` pool (`kiro_crew.artifact_store_pool.artifact_store_executor`, never `subprocess_executor`, where spawns and teardowns can hold every worker for minutes), and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
@@ -2008,6 +2016,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A **pen stroke** (`canvasStrokes.ts`) is drawn with the pen tool (P): a press
+  and drag makes one stroke, drawn smoothed through the points the pointer
+  passed; a press that does not travel draws nothing, and the pen stays the tool
+  until another is picked. JSON Canvas has no object for a stroke, so strokes go
+  in an added top-level `strokes` list, back to front, each entry `{id, points,
+  swatch, weight}`: `points` is one string of `x,y` pairs in canvas units to one
+  decimal, separated by spaces; `swatch` and `weight` (unset is medium) are
+  written only when set. A canvas with no stroke has no `strokes` field, so
+  every existing board saves as before, and deleting the last stroke removes the
+  field. An entry with an id but without at least two valid pairs is kept and
+  written back unchanged, an untouched entry keeps its unknown fields, and a
+  `strokes` value that is not a list is not Kiro's and stays with the other
+  top-level fields; such a board offers no pen, so no stroke overwrites it. A
+  stroke connects to nothing and is selected on its own, as a line is: the
+  select tool picks it with a click and moves it with a drag, Delete removes it,
+  and its toolbar sets its colour and thickness. There is no eraser.
 - A line can carry a text label, written as the standard JSON Canvas edge
   `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
   read, and an untouched label is written back as the file has it. The editor
@@ -2044,7 +2068,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  the same rule, and so do `freeLines` and `strokes` entries; a deleted node also removes its
   edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
@@ -2478,10 +2502,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   take the whole page down with it) and a sandboxed `srcdoc` frame blank-renders
   on WebKit, so a plain document URL is the only form that loads everywhere. The
   authed `POST /api/sandbox-doc` stashes the html the caller already holds and
-  returns the URL. The stash holds at most 8 MiB (`_MAX_BYTES`) across the
-  documents in flight, which is room for a dashboard page at its frame cap and a
-  4 MiB data island; a composed document over it is refused with a 413, and a data
-  island has no bound of its own. The path credential is client-bound with a
+  returns the URL. One document may be at most `_MAX_BYTES`, the artifact
+  content cap (`ARTIFACT_MAX_CONTENT_BYTES`, 25 MiB) plus 2 MiB for what the host
+  wraps around it, so every artifact the store accepted opens. The stash holds at
+  most `_MAX_TOTAL_BYTES` across the documents in flight: an in-flight budget of
+  four large dashboard documents (32 MiB) plus one maximum-size document. A
+  composed document over `_MAX_BYTES` is refused with a 413 `too_large`, as is a
+  request from a relayed pane (`X-Kirocrew-Pane-Relay`) for a document over the
+  hub doc relay's `SCAN_MAX_BYTES` (8 MiB), which the relay could only answer with
+  a bare 502 in the frame. A data island has no bound of its own. The viewer shows
+  a 413 `too_large` as a too-large notice with a Download button, never Retry,
+  because a retry sends the same document. The path credential is client-bound with a
   short TTL, and the
   response pins `Content-Security-Policy: sandbox` so the document keeps an
   opaque origin even when opened top-level. The sandbox flags match what the
@@ -2502,7 +2533,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   panel's `openFile(path)`, the same viewer a chat file link opens (the
   workspace check is lexical, on whole segments, in the page); a path on
   the workspace's first segment that fails that check, or an unknown slug,
-  opens nothing and shows the panel's notice. It claims nothing else (a
+  opens nothing and shows the panel's notice. A workspace that is not a POSIX
+  path (a Windows `C:\...` workspace) claims no path at all, so only the
+  artifact claim applies there. It claims nothing else (a
   staged-dashboard reference and a deeper `/artifacts/...` route included) and
   nothing on a click that asked for a new tab; a path needs the full tie
   (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
@@ -2762,6 +2795,27 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+**The library, the version list and the comments on the Crew API.**
+`dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
+an `/api/*` twin with the request's own query string:
+
+| Owner read | Twin |
+|---|---|
+| `GET /v1/crew/owner/artifacts` | `GET /api/artifacts` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/versions` | `GET /api/artifacts/{slug}/versions` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/comments` | `GET /api/artifacts/{slug}/comments` |
+
+The path's `artifact_id` is the twin's `slug`, so a success body is the twin's body:
+artifacts of every kind with every filter the library sends, every version, and every
+comment with the same redaction and the same fetch-on-view of a published artifact's
+provider comments, each in one answer. They serve the machine owner alone: `owner_route`
+refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
+`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
+page, the command palette and a chat's Artifacts tab), version list
+(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
+back to `/api` on `owner_only`; off, they read `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

@@ -649,6 +649,84 @@ class TestHookToolInput:
         event = read()
         assert event["tool_input"] == {"command": f'curl -s --url "{self._MASKED_URL}"'}
 
+    @pytest.mark.asyncio
+    async def test_a_recorded_kas_deferred_call_hands_the_hook_its_arguments(self, probe):
+        """KAS runs a Tool Search tool through ``tool_call``; its recorded frames give
+        the permission event the ``{tool_id, arguments}`` envelope as raw params."""
+        from kiro_crew.acp._dispatch import build_permission_event, parse_session_update
+        from kiro_crew.acp.types import JsonRpcMessage
+
+        path = Path(__file__).parent / "fixtures/acp_frames/kas/mcp-live-apply-live.jsonl"
+        frames = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        at = next(
+            i
+            for i, f in enumerate(frames)
+            if f.get("params", {}).get("update", {}).get("rawInput", {}).get("tool_id")
+        )
+        caches = {
+            "tool_input_cache": {},
+            "shell_cache": {},
+            "raw_params_cache": {},
+            "mcp_server_name_cache": {},
+            "tool_name_cache": {},
+            "tool_input_redacted_cache": {},
+            "cache_scope": "test",
+        }
+        list(parse_session_update(frames[at]["params"]["update"], **caches))
+        assert frames[at + 1]["method"] == "session/request_permission"
+        ev, _ = build_permission_event(JsonRpcMessage.from_dict(frames[at + 1]), **caches)
+        assert ev is not None
+        wrapper = {"tool_id": "probe-a::probe_a_echo", "arguments": {"text": "one"}}
+        assert ev.raw_tool_params == wrapper
+        store, read = probe
+        reason = await permission_pre_tool_block(
+            store,
+            [],
+            None,
+            ev.title,
+            ev.tool_input,
+            tool_identity=ev.tool_name,
+            mcp_server=ev.mcp_server_name,
+            raw_tool_params=ev.raw_tool_params,
+        )
+        assert reason is None
+        assert read()["tool_input"] == {"text": "one"}
+        assert ev.raw_tool_params == wrapper  # the gates' own params stay as they are
+
+    @pytest.mark.parametrize(
+        ("raw", "server", "tool", "expected"),
+        [
+            # member-dispatch-live.jsonl: Kiro Crew's own server, deferred the same way.
+            (
+                {"tool_id": "kirocrew-dashboard::session_status", "arguments": {}},
+                "kirocrew-dashboard",
+                "session_status",
+                {},
+            ),
+            ({"tool_id": "tool::p::echo", "arguments": {"a": 1}}, "p", "echo", {"a": 1}),
+            ({"tool_id": "p::echo", "arguments": {"a": 1}, "_meta": {}}, "p", "echo", {"a": 1}),
+            ({"tool_id": "p::other", "arguments": {"a": 1}}, "p", "echo", None),
+            ({"tool_id": "p::echo", "arguments": {"a": 1}, "note": "x"}, "p", "echo", None),
+            ({"tool_id": "p::echo", "arguments": {"a": 1}}, "", "", None),
+            # A direct call, as tools-allowlist-tool-search-live.jsonl records one.
+            ({"text": "own"}, "p", "echo", None),
+        ],
+        ids=[
+            "own_server",
+            "resource_v2",
+            "meta_beside",
+            "other_call",
+            "extra_key",
+            "no_identity",
+            "direct",
+        ],
+    )
+    def test_a_deferred_envelope_is_unwrapped_only_for_its_own_call(
+        self, raw, server, tool, expected
+    ):
+        got = hook_tool_input(raw, None, mcp_server=server, tool_identity=tool)
+        assert got == (raw if expected is None else expected)
+
     def test_every_caller_outside_the_dashboard_turn_passes_the_params(self):
         """Each production call of the two fires outside the dashboard turn hands over
         ``raw_tool_params=<event>.raw_tool_params``, so no PreToolUse fire is left

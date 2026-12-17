@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,24 @@ def _folder_history_counts(state: DashboardState) -> dict[str, int]:
         if fid:
             counts[fid] = counts.get(fid, 0) + 1
     return counts
+
+
+def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]:
+    """Archived sessions per folder id, and whether the session store was listed in full.
+
+    The folder deletes that keep a folder holding closed chats count them here:
+    the person's delete of a folder inside a Bot's home, the empty-folder
+    cleanup and an agent's ``if_empty`` delete. Both come from one listing, so a
+    zero is judged by the scan that made it: a scan that could not read the
+    store, or a transcript in it, leaves an unknown archive, not an empty one,
+    as for the cron store. Blocking (a scan of the store), so callers run it
+    off the loop.
+    """
+    log = state.conversation_log
+    if not log:
+        return {}, True
+    rows, complete = log.list_sessions_status()
+    return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
 
 
 def _folders_with_history_counts(state: DashboardState) -> list[dict]:

@@ -8,12 +8,13 @@ and the diff content block names the file as a ``file://`` URI.
 from __future__ import annotations
 
 import os
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import validate_file_path
+    from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_RECONSTRUCT_BYTES,
         _MAX_SNAPSHOT_PATH_CHARS,
@@ -28,6 +29,11 @@ if TYPE_CHECKING:
 # ``{path, oldStr, newStr, replace_all}``.
 _COMMANDLESS_WRITE_KEYS = frozenset({"path", "text", "oldStr", "newStr", "replace_all"})
 
+# A Windows drive whose colon kiro-cli percent-encoded (``file:///d%3A/...``).
+# ``url2pathname`` finds a drive only by a literal colon, so it read this one as
+# a rootless ``\d:\...`` that no tool path ever equals.
+_ENCODED_DRIVE = re.compile(r"^/([A-Za-z])%3[Aa](?=/|$)")
+
 
 def _content_block_path(diff_path: str) -> str:
     """The local path a diff content block names, or ``""``.
@@ -40,12 +46,16 @@ def _content_block_path(diff_path: str) -> str:
     parsed = urlparse(diff_path)
     if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
         return ""
-    return url2pathname(parsed.path)
+    return url2pathname(_ENCODED_DRIVE.sub(r"/\1:", parsed.path))
 
 
 def _same_spelling(path: str) -> str:
-    """One spelling of a local path for comparing a call's path with its block's."""
-    return os.path.normpath(os.path.expanduser(path))
+    """One spelling of a local path for comparing a call's path with its block's.
+
+    Case-folded where the filesystem is (``normcase``): on Windows the block names
+    the drive ``d:`` while the call's path says ``D:``.
+    """
+    return os.path.normcase(os.path.normpath(os.path.expanduser(path)))
 
 
 def _snapshot_commandless_write(
@@ -82,7 +92,7 @@ def _snapshot_commandless_write(
         or _same_spelling(block_path) != _same_spelling(path)
     ):
         return _snapshot_blockless_replace(raw_params, path)
-    canonical = validate_file_path(path)
+    canonical = validate_file_path(_share_as_drive(path))
     if canonical is None:
         return None
     # The turn-end after is read from disk with newlines folded to LF
@@ -118,7 +128,7 @@ def _snapshot_blockless_replace(raw_params: dict, path: str) -> dict | None:
     """
     if (
         not isinstance(raw_params.get("oldStr"), str)
-        or (canonical := validate_file_path(path)) is None
+        or (canonical := validate_file_path(_share_as_drive(path))) is None
     ):
         return None
     replace = {"oldStr": raw_params["oldStr"], "newStr": raw_params.get("newStr")}

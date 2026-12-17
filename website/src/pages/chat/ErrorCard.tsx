@@ -125,13 +125,25 @@ export const limitResetTime = (meta: ChatMessage['meta']): string | undefined =>
 const limitResetIso = (meta: ChatMessage['meta']): string | undefined =>
   limitResetAt(meta) === undefined ? undefined : String((meta as { reset_at?: unknown }).reset_at)
 
+/** The reset line in the words of the row's `meta.window`, the Kiro window that ran
+ *  out. The backend stamps it only while the `usage_limit_windows` preview is on;
+ *  absent or unknown, the line is the one it always was. */
+function limitResetText(meta: ChatMessage['meta'], time: string): string {
+  switch ((meta as { window?: unknown } | undefined)?.window) {
+    case 'five_hour': return i18nT('pages.chat.errorCard.limit_resets_at_five_hour', { time })
+    case 'weekly': return i18nT('pages.chat.errorCard.limit_resets_at_weekly', { time })
+    case 'monthly': return i18nT('pages.chat.errorCard.limit_resets_at_monthly', { time })
+    default: return i18nT('pages.chat.errorCard.limit_resets_at', { time })
+  }
+}
+
 /** The one read-only line a usage-limit card adds under the provider's sentence. */
 function LimitResetLine({ meta }: { meta: ChatMessage['meta'] }) {
   const time = limitResetTime(meta)
   if (!time) return null
   return (
     <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-limit-reset">
-      {i18nT('pages.chat.errorCard.limit_resets_at', { time })}
+      {limitResetText(meta, time)}
     </div>
   )
 }

@@ -106,8 +106,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bounded_json_error_as_exception,
         bounded_json_error_code,
         message_required_error,
+        next_part,
         open_multipart,
         read_bounded_json,
+        read_capped_body,
         string_field_error,
     )
     from kiro_crew.dashboard.handlers._shared_route_guards import (  # noqa: F401
@@ -167,6 +169,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_memory_mode,
         _read_session_key,
         _session_has_persisted_history,
+        closed_dashboard_session_blocks_reads,
         inherited_session_memory_mode,
         is_restricted_session_key,
         live_session_memory_mode,
@@ -209,6 +212,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _agents_loading_skill_indexed,
         _alias_leaves,
         _build_agent_match_index,
+        _collect_skills_in_view,
         _expand_agent_globs,
         _expand_resource_uri,
         _fold_leaf,
@@ -231,6 +235,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         skill_rows_for_globs,
     )
     from kiro_crew.dashboard.handlers._shared_skill_roots import (  # noqa: F401
+        _LISTING_VIEW,
         LEAF_SYMLINK_PREFIX,
         _canonical_skill_roots,
         _declared_app_skill_dirs,
@@ -238,12 +243,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _edition_package_roots,
         _edition_skill_roots,
         _leaf_is_contained,
+        _names_another_share,
         _path_at_or_under,
         _path_identity,
         _resolve_package_skill_path,
         _resolve_skill_root,
+        _resolve_whole,
         _resolved_set,
+        _ResolveView,
+        _unc_share,
         fold_package_keys,
+        listing_resolve,
+        one_listing_view,
         package_root_qualifier,
         resolved_skill_file,
     )

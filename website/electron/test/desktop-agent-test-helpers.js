@@ -1,0 +1,400 @@
+"use strict";
+
+// Shared by the desktop-agent-*.test.js files (not itself a *.test.js file, so
+// `node --test test/*.test.js` does not run it). Fakes for the Electron pieces
+// runtime/desktop-agent/ is handed, and a harness that composes the real owner
+// around them.
+
+const { createShortcutReservations } = require("../shell-shortcut-reservations");
+const { parseRecordedHotkey } = require("../global-hotkey");
+const { watchRealInput } = require("../computer-use-grant");
+const { init } = require("../runtime/desktop-agent/index");
+
+const BACKEND_URL = "http://localhost:5476";
+
+/**
+ * The ceiling for a test that awaits one of these fakes' own signals (a load,
+ * a gate call, a prompt): a signal that never comes fails that test by name
+ * instead of holding the whole run.
+ */
+const BOUNDED = Object.freeze({ timeout: 5_000 });
+
+/** A WebContents double: events, sends, the per-contents `ipc`, and a session. */
+function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
+  const listeners = new Map();
+  const ipcListeners = new Map();
+  const wc = {
+    url,
+    sent: [],
+    loads: [],
+    fetches: [],
+    destroyed: false,
+    windowOpenHandler: null,
+    mainFrame: { url },
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, []);
+      listeners.get(name).push(fn);
+      return wc;
+    },
+    once(name, fn) {
+      const wrapped = (...args) => {
+        wc.off(name, wrapped);
+        fn(...args);
+      };
+      return wc.on(name, wrapped);
+    },
+    off(name, fn) {
+      listeners.set(name, (listeners.get(name) || []).filter((f) => f !== fn));
+      return wc;
+    },
+    emit(name, ...args) {
+      for (const fn of [...(listeners.get(name) || [])]) fn(...args);
+    },
+    listenerCount: (name) => (listeners.get(name) || []).length,
+    send(channel, ...args) {
+      wc.sent.push([channel, ...args]);
+    },
+    ipc: {
+      on(channel, fn) {
+        ipcListeners.set(channel, fn);
+      },
+    },
+    askSync(channel) {
+      const event = { returnValue: undefined };
+      ipcListeners.get(channel)(event);
+      return event.returnValue;
+    },
+    setWindowOpenHandler(fn) {
+      wc.windowOpenHandler = fn;
+    },
+    session: {
+      fetch: async (target) => {
+        wc.fetches.push(target);
+        return { arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+    },
+    loadURL(target) {
+      wc.loads.push(target);
+      wc.url = target;
+      wc.resolveLoaded(target);
+    },
+    getURL: () => wc.url,
+    isDestroyed: () => wc.destroyed,
+  };
+  /** Resolves with the URL of the first loadURL, the signal a load test waits on. */
+  wc.loaded = new Promise((resolve) => { wc.resolveLoaded = resolve; });
+  return wc;
+}
+
+/** A BrowserWindow double that records how it was made and shown. */
+function fakeBrowserWindowClass() {
+  const made = [];
+  class FakeBrowserWindow {
+    constructor(options) {
+      this.options = options;
+      this.calls = [];
+      this.visible = false;
+      this.destroyed = false;
+      this.handlers = new Map();
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
+      this.webContents = fakeWebContents({ url: "" });
+      made.push(this);
+    }
+    record(name, ...args) {
+      this.calls.push([name, ...args]);
+    }
+    on(name, fn) {
+      if (!this.handlers.has(name)) this.handlers.set(name, []);
+      this.handlers.get(name).push(fn);
+    }
+    emit(name, ...args) {
+      for (const fn of this.handlers.get(name) || []) fn(...args);
+    }
+    setAlwaysOnTop(...args) { this.record("setAlwaysOnTop", ...args); }
+    setVisibleOnAllWorkspaces(...args) { this.record("setVisibleOnAllWorkspaces", ...args); }
+    setContentProtection(...args) { this.record("setContentProtection", ...args); }
+    setBounds(bounds, animate) {
+      if (animate === undefined) this.record("setBounds", bounds);
+      else this.record("setBounds", bounds, animate);
+      this.bounds = bounds;
+      this.emit("resize");
+    }
+    getBounds() { return { ...this.bounds }; }
+    invalidateShadow() { this.record("invalidateShadow"); }
+    showInactive() { this.record("showInactive"); this.visible = true; }
+    show() { this.record("show"); this.visible = true; }
+    focus() { this.record("focus"); }
+    hide() { this.record("hide"); this.visible = false; }
+    isVisible() { return this.visible; }
+    isDestroyed() { return this.destroyed; }
+    destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.webContents.destroyed = true;
+      this.emit("closed");
+    }
+  }
+  return { FakeBrowserWindow, made };
+}
+
+/** globalShortcut double: `taken` names chords another program holds. */
+function fakeGlobalShortcut({ taken = [], throws = [] } = {}) {
+  const registered = new Map();
+  const log = [];
+  return {
+    registered,
+    log,
+    taken: new Set(taken),
+    register(accelerator, fn) {
+      log.push(["register", accelerator]);
+      if (throws.includes(accelerator)) throw new Error("bad accelerator");
+      if (this.taken.has(accelerator) || registered.has(accelerator)) return false;
+      registered.set(accelerator, fn);
+      return true;
+    },
+    unregister(accelerator) {
+      log.push(["unregister", accelerator]);
+      registered.delete(accelerator);
+    },
+    unregisterAll() {
+      throw new Error("the desktop agent must never unregister every chord");
+    },
+  };
+}
+
+/**
+ * The gateway the shell's own requests reach (run-stop.js), as a `fetch`
+ * double. Unheld, a stop answers with a stopped run and a state read with an
+ * idle one. `hold()` makes every later request wait for the test: `next()`
+ * resolves with the next request, which the test answers with
+ * `respond({ ok, status, body })` or `fail()`.
+ */
+function fakeGatewayFetch() {
+  const calls = [];
+  const unclaimed = [];
+  const waiting = [];
+  let held = false;
+  const answer = (call) => (call.method === "POST"
+    ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
+    : { body: { run: { state: "idle", reason: "", target_app: "" } } });
+  function fetchFn(url, init = {}) {
+    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
+    calls.push(call);
+    const answered = new Promise((resolve, reject) => {
+      call.respond = ({ ok = true, status = ok ? 200 : 500, body = {} } = {}) => {
+        resolve({ ok, status, json: async () => body });
+      };
+      call.fail = (err = new TypeError("fetch failed")) => reject(err);
+    });
+    if (!held) call.respond(answer(call));
+    else if (waiting.length) waiting.shift()(call);
+    else unclaimed.push(call);
+    return answered;
+  }
+  return {
+    fetchFn,
+    calls,
+    hold() { held = true; },
+    next: () => (unclaimed.length
+      ? Promise.resolve(unclaimed.shift())
+      : new Promise((resolve) => { waiting.push(resolve); })),
+    /** The requests as `METHOD /path`, each signed in, none naming another origin. */
+    seen: () => calls.map((call) => `${call.method} ${call.url.pathname}`),
+  };
+}
+
+/**
+ * Electron's `screen` double: the pointer and the work area of the display
+ * under it, which a test moves, and its display events, which a test emits.
+ */
+function fakeScreen() {
+  const listeners = new Map();
+  const screen = {
+    pointer: { x: 2000, y: 300 },
+    workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+    getCursorScreenPoint: () => ({ ...screen.pointer }),
+    getDisplayNearestPoint: () => ({ workArea: { ...screen.workArea } }),
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, []);
+      listeners.get(name).push(fn);
+      return screen;
+    },
+    removeListener(name, fn) {
+      const list = listeners.get(name) || [];
+      const at = list.indexOf(fn);
+      if (at >= 0) list.splice(at, 1);
+      return screen;
+    },
+    emit(name, ...args) {
+      for (const fn of [...(listeners.get(name) || [])]) fn({}, ...args);
+    },
+    listenerCount: (name) => (listeners.get(name) || []).length,
+  };
+  return screen;
+}
+
+function fakeStore(initial = {}) {
+  const data = { ...initial };
+  const writes = [];
+  return {
+    data,
+    writes,
+    get: (key) => data[key],
+    set(key, value) {
+      data[key] = value;
+      writes.push([key, value]);
+    },
+  };
+}
+
+/**
+ * Compose the real desktop agent owner around fakes. `local` is the set of
+ * senders the stand-in local-dashboard gate admits (plus any surface the owner
+ * admits itself, as the registrar's gate does).
+ */
+function harness({
+  platform = "darwin",
+  ownership = "spawned",
+  listener = async () => true,
+  storeValues = {},
+  taken = [],
+  throws = [],
+  micStatus = "not-determined",
+  askAnswer = true,
+} = {}) {
+  const handlers = new Map();
+  const listeners = new Map();
+  const appListeners = [];
+  const lines = [];
+  const gated = [];
+  const local = new WeakSet();
+  const admitted = new WeakMap();
+  const allContents = [];
+  const asks = [];
+  let clock = 1_000_000;
+  let trayRebuilds = 0;
+  // `probe`, when set, stands in for the port probe the registrar's gate awaits
+  // after its other checks: a test holds a call at the gate with it.
+  const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
+  const gateway = fakeGatewayFetch();
+  let mints = 0;
+  const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
+  const screen = fakeScreen();
+  const globalShortcut = fakeGlobalShortcut({ taken, throws });
+  const reservations = createShortcutReservations({ platform: "darwin" });
+  const store = fakeStore(storeValues);
+  const app = { on: (name, fn) => appListeners.push({ name, fn }) };
+  const inputWatch = watchRealInput({ app, now: () => clock });
+  const created = (wc) => {
+    allContents.push(wc);
+    for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
+  };
+  const OriginalWindow = FakeBrowserWindow;
+  class TrackedWindow extends OriginalWindow {
+    constructor(options) {
+      super(options);
+      created(this.webContents);
+    }
+  }
+  const agent = init({
+    electron: {
+      ipcMain: {
+        handle: (channel, fn) => handlers.set(channel, fn),
+        on: (channel, fn) => listeners.set(channel, fn),
+      },
+      globalShortcut,
+      BrowserWindow: TrackedWindow,
+      screen,
+      webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
+      systemPreferences: {
+        getMediaAccessStatus: (kind) => {
+          if (kind !== "microphone") throw new Error(`asked for ${kind}`);
+          if (typeof state.micStatus === "function") return state.micStatus();
+          return state.micStatus;
+        },
+        askForMediaAccess: async (kind) => {
+          asks.push(kind);
+          if (typeof state.askAnswer === "function") return state.askAnswer();
+          return state.askAnswer;
+        },
+      },
+    },
+    store,
+    platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: "/virtual/electron/preload.js",
+    mintLocalToken: async () => {
+      mints += 1;
+      return state.token;
+    },
+    fetchFn: gateway.fetchFn,
+    assertLocalDashboard: async (event, channel) => {
+      gated.push(channel);
+      const sender = event && event.sender;
+      if (!sender || !(local.has(sender) || admitted.has(sender))) {
+        throw new Error(`${channel} is restricted to the local dashboard`);
+      }
+      if (state.probe) await state.probe(channel);
+    },
+    admitLocalSurface: (wc, win) => {
+      admitted.set(wc, win);
+      return () => admitted.delete(wc);
+    },
+    isLocalSurface: (win) => Boolean(win) && !win.isDestroyed() && win._mcBackendUrl === BACKEND_URL,
+    getGatewayOwnership: () => state.ownership,
+    ownsLocalListener: () => state.listener(),
+    inputWatch,
+    parseRecordedHotkey,
+    reservations,
+    refreshTrayMenu: () => { trayRebuilds += 1; },
+    log: (line) => lines.push(line),
+  });
+
+  /** A dashboard document the gate admits, already watched for input. */
+  function dashboard({ admit = true, url = `${BACKEND_URL}/settings/computer-use` } = {}) {
+    const wc = fakeWebContents({ url });
+    if (admit) local.add(wc);
+    created(wc);
+    return wc;
+  }
+  const eventFor = (sender, overrides = {}) => ({ sender, senderFrame: sender && sender.mainFrame, ...overrides });
+  const invoke = (channel, sender, ...args) => handlers.get(channel)(eventFor(sender), ...args);
+  const send = (channel, sender, ...args) => listeners.get(channel)(eventFor(sender), ...args);
+  const panel = () => made.at(-1) || null;
+
+  return {
+    agent,
+    handlers,
+    listeners,
+    lines,
+    gated,
+    made,
+    panel,
+    screen,
+    store,
+    globalShortcut,
+    reservations,
+    asks,
+    state,
+    dashboard,
+    eventFor,
+    invoke,
+    send,
+    gateway,
+    mints: () => mints,
+    advance: (ms) => { clock += ms; },
+    trayRebuilds: () => trayRebuilds,
+  };
+}
+
+module.exports = {
+  BACKEND_URL,
+  BOUNDED,
+  fakeWebContents,
+  fakeBrowserWindowClass,
+  fakeScreen,
+  fakeGatewayFetch,
+  fakeGlobalShortcut,
+  fakeStore,
+  harness,
+};

@@ -74,3 +74,13 @@ async def kas_command_call(
     if call is None:
         return None
     return await self._guarded(call(command, params))
+
+
+async def kas_job_call(
+    self: AcpSessionProvider, method: str, params: dict[str, Any], timeout: float
+) -> dict[str, Any] | None:
+    """Forward to the session handle: one of KAS's job client methods for this session."""
+    call = getattr(self._handle, "kas_job_call", None)
+    if call is None:
+        return None
+    return await self._guarded(call(method, params, timeout))

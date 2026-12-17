@@ -354,7 +354,10 @@ On a Bot's Dashboard tab two forms open in the Bot's side panel instead:
 `/artifacts/<slug>` for a saved artifact, and the absolute path of a file in
 the Bot's workspace (`/home/.../drafts/receipt.md`, percent-encoded where
 needed), each with that same `target="_blank"`. A path outside the workspace
-opens nothing.
+opens nothing. File links need a workspace on a POSIX path: when the Bot's
+workspace is a Windows path (`C:\...`), a file link, inside the workspace or
+not, does not open in the side panel and shows no notice, while an
+`/artifacts/<slug>` link still does.
 Data-driven changes stay readable
 while ambient layers give the page continuity. When a bound value moves or a
 new item lands, the `living-ui` skill says how that motion should feel. Skip

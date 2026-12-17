@@ -51,7 +51,7 @@ import { i18nT } from '../../i18n/t'
 import { useProvider } from '../../providers'
 import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
@@ -436,6 +436,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       ? i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out')
       : i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out_copy')
     : i18nT('pages.settings.chatPanel.failed_to_load_config')
+  // Each load notice's lines, also given to the Retry beside it (HiddenWhileWaiting).
+  const dashFailure = loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)
+  const configFailure = loadFailure(
+    i18nT('pages.settings.chatPanel.failed_to_load_config'),
+    [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
+  )
+  const modelsFailure = loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)
   const banner = (
     <>
       {/* No hand-off: `localRoleOther`, `localBudget` and `localKeepChars` are
@@ -459,9 +466,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               cannot clear still says why. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)}
+            {...dashFailure}
           />
-          <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={dashFailure.message}><Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
       {(mcQ.isError || agentsQ.isError || resolvedQ.isError || optimizerResolvedQ.isError) && (
@@ -476,21 +483,20 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               their own. Under it, the first failed read's own error. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(
-              i18nT('pages.settings.chatPanel.failed_to_load_config'),
-              [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
-            )}
+            {...configFailure}
           />
-          <Btn
-            onClick={() => {
-              if (mcQ.isError) mcQ.refetch()
-              if (agentsQ.isError) agentsQ.refetch()
-              if (resolvedQ.isError) resolvedQ.refetch()
-              if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
-            }}
-          >
-            {i18nT('pages.settings.chatPanel.retry')}
-          </Btn>
+          <HiddenWhileWaiting message={configFailure.message}>
+            <Btn
+              onClick={() => {
+                if (mcQ.isError) mcQ.refetch()
+                if (agentsQ.isError) agentsQ.refetch()
+                if (resolvedQ.isError) resolvedQ.refetch()
+                if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
+              }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {(availableModelsQ.isError || availableModelsQ.isDegraded) && (
@@ -503,11 +509,11 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               the failed fetch's own error under the generic lead. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)}
+            {...modelsFailure}
           />
           {kiroSignInRequired && <KiroCliSignInButton signIn={{ run: kiroCliSignIn.askToSignIn, command: kiroCliSignIn.command, canRun: kiroCliCanRun }} />}
           {kiroCliSignIn.dialog}
-          <Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={modelsFailure.message}><Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
     </>
@@ -1136,6 +1142,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_steps')}>
         <SettingsCard index={1}>
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_thinking_inline')} hint={i18nT('pages.settings.chatPanel.show_intermediate_reasoning_text_between_tool_ca')} checked={!chatCfg.collapseAllSteps} onChange={v => setChat('collapseAllSteps', !v)} />
+          {/* no-config-key: browser-local, like the toggles around it */}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.show_section_markers')} hint={i18nT('pages.settings.chatPanel.show_section_markers_desc')} checked={chatCfg.showSectionMarkers} onChange={v => setChat('showSectionMarkers', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_last_prompt')} hint={i18nT('pages.settings.chatPanel.pin_last_prompt_desc')} checked={chatCfg.pinLastPrompt} onChange={v => setChat('pinLastPrompt', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.simplified_tool_call_names')} hint={i18nT('pages.settings.chatPanel.when_enabled_inline_tool_pills_show_simplified_t')} checked={chatCfg.simplifiedToolNames} onChange={v => setChat('simplifiedToolNames', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.tool_calls_start_expanded')} hint={i18nT('pages.settings.chatPanel.tool_calls_start_expanded_desc')} checked={chatCfg.toolCallsStartExpanded} onChange={v => setChat('toolCallsStartExpanded', v)} />

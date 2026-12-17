@@ -23,9 +23,9 @@ How each verb is delivered, and what it never does:
   (``GrabFocus``, which GTK 3 answers by raising the field's window) and reports
   it (``DriverResult.took_focus``).
 * **A coordinate click or drag is posted** to the app's own X window
-  (``SendEvent``), so the pointer does not move either. X11 cannot confirm a
-  posted event arrived, and some toolkits ignore posted events, so the result
-  says to check.
+  (``SendEvent``), so the pointer does not move either. Some toolkits ignore
+  posted events, which the result says, and X11 cannot confirm one arrived,
+  which its Effect line says.
 * **The real pointer moves only for ``global``**, the method the model must
   name; ``auto`` never resolves onto it.
 * **Keystrokes XTest must deliver take keyboard focus first** and verify it.
@@ -184,6 +184,8 @@ class LinuxBackend(ComputerUseBackend):
         self._exe_trusted = exe_trusted or exe_is_trusted
         self._atspi_lock = threading.Lock()
         self._atspi: AtspiClient | None = None
+        #: The private desktop's start the shared client was opened on (-1: none).
+        self._atspi_start = -1
         #: Set by a close() that could not wait for the call holding the lock, so
         #: that call closes the connection when it lets the lock go.
         self._close_pending = False
@@ -201,14 +203,18 @@ class LinuxBackend(ComputerUseBackend):
     def _environ(self) -> Mapping[str, str]:
         """The environment the session checks, the buses and launched apps read.
 
-        An injected one as it is. Otherwise ``os.environ``, which is only read; when it
+        An injected one as it is. While the keystone asks for the private desktop,
+        ``os.environ`` without its own session plus the private desktop's while it runs,
+        and nothing is discovered. Otherwise ``os.environ``, which is only read; when it
         names no display server, as in a gateway started as a service,
         ``x11_discovery`` puts the display and cookie of this user's desktop on top.
         """
         if self._env is not None:
             return self._env
-        from kiro_crew.computer_use import linux_session, x11_discovery
+        from kiro_crew.computer_use import linux_session, private_desktop, x11_discovery
 
+        if private_desktop.wanted():
+            return private_desktop.get_shared().session_env(os.environ)
         return x11_discovery.session_env(
             os.environ,
             deadline=self._clock() + linux_session.CLASSIFY_DEADLINE_SECS,
@@ -378,8 +384,13 @@ class LinuxBackend(ComputerUseBackend):
         try:
             from kiro_crew.dbus_client import DBusConnectionLost
 
+            start = self._private_start()
+            if self._atspi is not None and self._atspi_start != start:
+                # A client of an earlier private desktop start talks to a bus that ended.
+                self._drop_client()
             if self._atspi is None or self._atspi.closed:
                 self._atspi = self._open_client(deadline, x_conn)
+                self._atspi_start = start
             try:
                 yield self._atspi
             except DBusConnectionLost:
@@ -407,6 +418,14 @@ class LinuxBackend(ComputerUseBackend):
             proc_root=self._proc_root,
             x_conn=x_conn,
         )
+
+    def _private_start(self) -> int:
+        """Which start of the private desktop this process is on; -1 when it has none."""
+        if self._env is not None:
+            return -1
+        from kiro_crew.computer_use import private_desktop
+
+        return private_desktop.current_start()
 
     def _drop_client(self) -> None:
         """Close and forget the shared client. The caller holds the lock."""
@@ -526,6 +545,10 @@ class LinuxBackend(ComputerUseBackend):
     # -- status --------------------------------------------------------------------
 
     def status(self) -> BackendStatus:
+        """The session's verdict; with no desktop, the private desktop's answer first.
+
+        Never starts anything and never raises.
+        """
         try:
             classify = self._classify
             if classify is None:
@@ -538,6 +561,14 @@ class LinuxBackend(ComputerUseBackend):
                 clock=self._clock,
                 proc_root=self._proc_root,
             )
+            if not verdict.supported and self._env is None:
+                from kiro_crew.computer_use import private_desktop
+
+                answer = private_desktop.status_answer()
+                if answer is not None:
+                    return BackendStatus(
+                        supported=answer[0], platform_id=PLATFORM_LINUX, reason=answer[1]
+                    )
             return BackendStatus(
                 supported=verdict.supported, platform_id=PLATFORM_LINUX, reason=verdict.reason
             )
@@ -548,12 +579,46 @@ class LinuxBackend(ComputerUseBackend):
                 reason=_ERR_STATUS.format(error=type(exc).__name__),
             )
 
+    def session_refusal(self) -> "str | None":
+        """Why no call can run on the private desktop the keystone asks for, read only.
+
+        ``None`` while it runs; otherwise why it does not run now. It never starts the
+        desktop and never takes the stop notice the next call is owed, so the live view
+        may ask it. With the key off there is no refusal here, and each call refuses a
+        session it cannot drive. An injected environment is used as it is. Never raises.
+        """
+        if self._env is not None:
+            return None
+        from kiro_crew.computer_use import private_desktop as pd
+
+        try:
+            if not pd.wanted():
+                return None
+            snapshot = pd.get_shared().status()
+        except Exception:  # noqa: BLE001 -- a desktop that cannot be read is not running
+            logger.debug("private desktop read failed", exc_info=True)
+            return pd.TEXT_NOT_RUNNING
+        if snapshot.state == pd.STATE_RUNNING:
+            return None
+        return snapshot.reason or pd.TEXT_NOT_STARTED
+
+    def session_refusal_for_call(self) -> "str | None":
+        """While the keystone asks for the private desktop, start it for this call.
+
+        ``None`` once it runs; otherwise why no call can run on it yet. With the key off
+        there is no refusal here, and each call refuses a session it cannot drive. An
+        injected environment is used as it is. Never raises.
+        """
+        if self._env is not None:
+            return None
+        from kiro_crew.computer_use import private_desktop
+
+        return private_desktop.dispatch_refusal()
+
     def probe_permissions(self) -> PermissionProbe:
         # X11 and AT-SPI have no per-app permission a user grants.
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
 
     # -- apps (linux_driver_apps) --------------------------------------------------
@@ -739,6 +804,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _find_in,
         _launch_keys,
         _per_process,
+        _place,
         _runs_launched,
         _toolkit_label,
         _unread_launched,

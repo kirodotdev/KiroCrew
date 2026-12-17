@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         is_read_only_bash,
         logger,
         name_grant,
+        reads_unfamiliar_share,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
@@ -208,10 +209,16 @@ def _interactive_approval(
         # the parent session (a sub-agent of the Bot's worker). No shortcut below
         # approves it; only the person's prompt at the end can.
         from kiro_crew import mate_held_rules
+        from kiro_crew.subagent_backend_guards import BackendGuardHold
 
-        _held_call = mate_held_rules.call_is_held() or bool(
-            await asyncio.to_thread(mate_held_rules.held_for, event, session_key=parent_session_key)
-        )
+        # The limits it is held under. When only guard holds are marked, the Bot's
+        # own are read too, so the audit row below can tell the two apart.
+        _held_limits = mate_held_rules.current_held()
+        if all(isinstance(limit, BackendGuardHold) for limit in _held_limits):
+            _held_limits += await asyncio.to_thread(
+                mate_held_rules.held_for, event, session_key=parent_session_key
+            )
+        _held_call = bool(_held_limits)
         # A call only a person may approve (``person_ask``): only
         # the person's prompt may answer it, as for a held Bot limit.
         from kiro_crew import person_ask
@@ -247,6 +254,13 @@ def _interactive_approval(
             if _web_ask
             else {}
         )
+        from kiro_crew.subagent_backend_guards import guard_hold_in
+
+        # A start held for a backend guard: a bulk Trust or YOLO change is not a
+        # person's answer to it, and its card offers a one-time answer only.
+        _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
+        if _guard_held:
+            _person_only.setdefault("person_only", True)
         _held_call = _held_call or bool(_web_ask)
         if _held_call:
             _child_grant_eligible = False
@@ -361,10 +375,18 @@ def _interactive_approval(
                 getattr(event, "is_shell", False)
                 and (not is_read_only_bash(_shell_command) or command_invokes_git(_shell_command))
             )
+            # Nor is a Windows read of a share the tool gate asks for.
+            _reads_share = await asyncio.to_thread(
+                reads_unfamiliar_share,
+                _shell_command if getattr(event, "is_shell", False) else None,
+                getattr(event, "raw_tool_params", None),
+                project_dir=getattr(event, "session_cwd", "") or "",
+            )
             approve = self._approval_mode == "yolo" or (
                 self._approval_mode == "reads"
                 and not _child_lf
                 and not _reads_git
+                and not _reads_share
                 and _is_read_only_tool(event.title or "")
             )
             if approve and self._approval_mode == "reads":
@@ -453,11 +475,14 @@ def _interactive_approval(
                 # here like any other (``_slot_is_trusted``): it covers the
                 # worker's spawn_run and its subagents' tools.
                 if _ps_trusted and _held_call:
-                    # Slot IS trusted; a limit the Bot's move could not apply
-                    # is what blocks the auto-approve, so the audit names it.
+                    # Slot IS trusted; a limit the Bot's move could not apply, or
+                    # a backend guard hold, blocks the auto-approve, so the audit
+                    # names which.
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
-                        operation=f"{source}.{person_ask.held_audit_reason(_web_ask)}",
+                        operation=(
+                            f"{source}.{person_ask.held_audit_reason(_web_ask, _held_limits)}"
+                        ),
                         outcome="not_auto_approved",
                         resources=_safe_title,
                     )
@@ -591,9 +616,10 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
+                # A start held for a backend guard: no Trust button.
                 blocks = _build_approval_blocks(
                     event,
-                    is_dm=is_dm,
+                    is_dm=is_dm and not _guard_held,
                     source=source,
                     notice=person_ask.soft_card_text(_person_only),
                 )
@@ -617,6 +643,7 @@ def _interactive_approval(
                     provider=None,  # type: ignore[arg-type]
                     request_id=request_id,
                     session_key=parent_session_key,
+                    one_time=_guard_held,
                 )
                 key = f"{channel}:{approval_ts}"
                 _pending_approvals[key] = pending
@@ -633,6 +660,7 @@ def _interactive_approval(
                             tool_purpose=event.tool_purpose,
                             slot=prompt_slot,
                             is_background=is_background,
+                            requester=requester,
                             **_person_only,
                         )
                     )
@@ -727,6 +755,7 @@ def _interactive_approval(
                 tool_purpose=event.tool_purpose,
                 slot=prompt_slot,
                 is_background=is_background,
+                requester=requester,
                 **_person_only,
                 on_host_decision=(
                     None

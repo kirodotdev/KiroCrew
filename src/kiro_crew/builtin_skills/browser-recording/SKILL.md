@@ -182,7 +182,7 @@ to a screenshot sequence and say explicitly that motion could not be captured.
 
 - `feature-demo-recording` — a cinematic, narrated mp4 demo for Slack
   (auto-zoom, caption cards, camera polish). Use it for showing off a
-  finished feature. (Ships with the dev_fleet app, not as a built-in skill,
+  finished feature. (Ships with the Dev Fleet app, not as a built-in skill,
   so it is only available where that app is installed.)
 - `browser-recording` (this skill) — the GIF-for-PR evidence gate. Use it to
   prove a GUI change works, embedded in the PR from the real server flow.

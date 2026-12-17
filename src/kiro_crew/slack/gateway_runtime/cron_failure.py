@@ -320,8 +320,9 @@ async def _alert_cron_failure(
     Contract, so the two failure surfaces cannot drift:
 
     * ``record_failure()`` is NOT called here. Every call site already
-      counted the run (or deliberately did not, for a policy denial), and
-      the counter has one owner per run — see :func:`_apply_gate_verdict`.
+      counted the run (or deliberately did not, as for a policy denial or a
+      run that never started), and the counter has one owner per
+      run — see :func:`_apply_gate_verdict`.
       Callers therefore alert AFTER counting, so ``consecutive_failures``
       reads true if a future body wants it.
     * Dedup reuses the SAME ``last_failure_hash`` / ``last_failure_at``
@@ -359,11 +360,15 @@ async def _alert_cron_failure(
     recorded run, as a told one is.
     """
     try:
+        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
+        if denied:
+            # A fire-time denial stops the run before it starts: logged at
+            # WARNING, the gateway's default level, silent job or not.
+            logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
         if job.silent and not awaiting_sign_in:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
-        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
@@ -381,8 +386,10 @@ async def _alert_cron_failure(
         # as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
         fh = _result_hash(f"{kind}:{reason}")
-        # Every call site counted the run already, so the streak is the counter.
-        streak = job.consecutive_failures
+        # The streak is the counter, floored at 1 as _failure_alert_due floors it:
+        # a run its call site did not count (a policy denial, a run that never
+        # started) is still one failure, never "failure 0 of N".
+        streak = max(job.consecutive_failures, 1)
         if not _failure_alert_due(job, streak, denied=denied or awaiting_sign_in):
             limit = job.alert_after_limit()
             logger.info(
@@ -759,6 +766,13 @@ async def _cron_single_failure(
     # sees its runtime being killed.
     teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
     if teardown == "cancelled":
+        return
+    # A spent usage limit that names its reset holds the job until then, uncharged,
+    # with one bell per window (the usage_limit_pause rule; None with it off).
+    from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+
+    _limit_exc = _rerun_exc if _rerun_exc is not None else exc
+    if not teardown and hold_for_usage_limit(job, _limit_exc, self.dashboard_state) is not None:
         return
     if self.dashboard_state is not None:
         ending = exc_detail

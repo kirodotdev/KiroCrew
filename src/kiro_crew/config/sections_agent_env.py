@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os as _os
 import re as _re
+from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
 
@@ -79,14 +80,20 @@ def coerce_deepseek_env(raw: object) -> dict[str, str]:
 #: Crew's agent environment scrub removes it from every agent child (Bedrock
 #: travels as ``AWS_BEARER_TOKEN_BEDROCK``); and ``AWS_PROFILE`` because it names
 #: a profile in ``~/.aws``, which the sandbox masks from the child. The one list:
-#: the dashboard write check and the harness's spawn check both read it.
+#: the dashboard write check and the harness's spawn check both read it. The two
+#: base URLs and ``ANTHROPIC_AUTH_TOKEN`` are not CLI names: Kiro Crew's gate module
+#: reads them in the Python worker to point the ``openai`` and ``anthropic``
+#: providers at another endpoint.
 STRANDS_ENV_NAMES = frozenset(
     {
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
         "AWS_BEARER_TOKEN_BEDROCK",
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "GEMINI_API_KEY",
         "OLLAMA_HOST",
         "OLLAMA_MODEL",
@@ -104,12 +111,98 @@ STRANDS_ENV_NAMES = frozenset(
 #: scheme is spelled out rather than built from ``SECRET_URI_PREFIX``: code scanning
 #: reads that name as a secret and would flag the log line this text reaches.
 STRANDS_ENV_LITERAL_GUIDANCE = (
-    "Every value in this mapping, including a URL, region or host, must be a "
+    "Every value in this mapping except a base URL (ANTHROPIC_BASE_URL, "
+    "OPENAI_BASE_URL, LITELLM_BASE_URL, OLLAMA_HOST), including a region, must be a "
     "'secret://<vault name>' reference, so config.json never holds the value "
     "itself. The Model provider card under Settings > Agent Harness saves each value "
     "to Secrets and maps it for you. To map one by hand, save the value under "
     "Settings > Secrets, then map it as 'secret://<vault name>'."
 )
+
+#: The ``agent.strands_env`` names that hold an address rather than a key. Each may
+#: be plain text (the owner has to see where the key goes), and every value of one,
+#: plain or from the vault, passes :func:`strands_base_url_issue` at save and spawn.
+STRANDS_ENV_URL_NAMES = frozenset(
+    {"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "LITELLM_BASE_URL", "OLLAMA_HOST"}
+)
+
+#: The two URL names that point at a server the owner runs, which may also be plain
+#: ``http`` to a private-range IP literal. A host name is not enough: it can resolve
+#: anywhere. The vendor wires keep ``http`` to this machine only.
+STRANDS_ENV_LAN_URL_NAMES = frozenset({"LITELLM_BASE_URL", "OLLAMA_HOST"})
+
+_PRIVATE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+
+
+def _is_loopback_host(host: str) -> bool:
+    # Imported here: this module's globals are mirrored by the sections facade,
+    # whose import list is frozen.
+    import ipaddress
+
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def strands_base_url_issue(name: str, url: str) -> str:
+    """Why *url* may not be the address under *name*, or ``""``.
+
+    ``https://`` anywhere; ``http://`` only to this machine, or, for
+    :data:`STRANDS_ENV_LAN_URL_NAMES`, to a private-range IP literal. Never a user
+    name, password or fragment. A bare ``host:port`` under ``OLLAMA_HOST`` reads as
+    ``http``, as Ollama's own client reads it. The answer never quotes the URL: it
+    can carry a token, and the refusal reaches the log and the chat. Kiro Crew's
+    gate module carries a copy of this rule; a test runs the same cases on both.
+    """
+    value = url.strip()
+    if name == "OLLAMA_HOST" and "://" not in value:
+        value = f"http://{value}"
+    try:
+        parts = _urlsplit(value)
+        parts.port  # noqa: B018 -- raises on a port that is not a number
+    except ValueError:
+        return "is not a URL"
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        return "must be an https:// URL"
+    if "@" in parts.netloc:
+        return "must not carry a user name or password"
+    if "#" in value:
+        return "must not carry a #fragment"
+    if parts.scheme == "https" or _is_loopback_host(parts.hostname):
+        return ""
+    if name in STRANDS_ENV_LAN_URL_NAMES:
+        import ipaddress
+
+        try:
+            address = ipaddress.ip_address(parts.hostname)
+        except ValueError:
+            return "uses http with a host name; use the server's IP address, or https"
+        if any(address in ipaddress.ip_network(net) for net in _PRIVATE_NETWORKS):
+            return ""
+        return "uses http to a public address; use https"
+    return "uses http to another machine; use https"
+
+
+def strands_env_plaintext_keys(raw: object) -> tuple[str, ...]:
+    """:func:`deepseek_env_plaintext_keys` for ``agent.strands_env``: a base URL is
+    not a key, so a plain-text one under :data:`STRANDS_ENV_URL_NAMES` that passes
+    :func:`strands_base_url_issue` is left out. One the rule refuses (a user name and
+    password in it, say) is still refused at write time, so it never reaches disk."""
+    if not isinstance(raw, dict):
+        return ()
+    return tuple(
+        key
+        for key in deepseek_env_plaintext_keys(raw)
+        if not (
+            key in STRANDS_ENV_URL_NAMES
+            and isinstance(raw[key], str)
+            and not strands_base_url_issue(key, raw[key])
+        )
+    )
 
 
 #: The one name a dashboard write may map under ``agent.deepseek_env``: the key the
@@ -129,7 +222,12 @@ DASHBOARD_KEYED_ENV_MAPS: dict[str, str] = {
 
 
 def _validate_env_patch(
-    path: str, value: object, names: frozenset[str], unknown_name: str, literal: str
+    path: str,
+    value: object,
+    names: frozenset[str],
+    unknown_name: str,
+    literal: str,
+    url_names: frozenset[str] = frozenset(),
 ) -> dict[str, str | None]:
     """Validate a CHANGE to the env map at *path*, written through the dashboard.
 
@@ -143,8 +241,10 @@ def _validate_env_patch(
     refused, not repaired, so nothing a person did not see lands on disk. Every
     key must be one of *names* and every value ``None`` or a
     ``secret://<vault name>`` reference whose name can round-trip through the
-    vault (non-empty, no surrounding whitespace). The publish floor refuses a
-    plaintext value again at write time; this is the first line.
+    vault (non-empty, no surrounding whitespace). A name in *url_names* may also
+    hold a plain-text address that passes :func:`strands_base_url_issue`. The
+    publish floor refuses a plaintext value again at write time; this is the
+    first line.
 
     Raises ``ValueError`` naming the offending KEY only, never a value or a vault
     name, because the message is returned to the client and logged; *unknown_name*
@@ -158,6 +258,12 @@ def _validate_env_patch(
             raise ValueError(f"{path} {unknown_name}")
         if ref is None:
             out[key] = None
+            continue
+        if isinstance(ref, str) and key in url_names and not ref.startswith(SECRET_URI_PREFIX):
+            issue = strands_base_url_issue(key, ref)
+            if issue:
+                raise ValueError(f"{path} entry {key!r} {issue}")
+            out[key] = ref
             continue
         if not isinstance(ref, str) or not ref.startswith(SECRET_URI_PREFIX):
             raise ValueError(f"{path} entry {key!r} {literal}")
@@ -176,6 +282,7 @@ def validate_strands_env_patch(value: object) -> dict[str, str | None]:
         STRANDS_ENV_NAMES,
         "names a variable the Strands harness does not read",
         "holds a literal value. " + STRANDS_ENV_LITERAL_GUIDANCE,
+        url_names=STRANDS_ENV_URL_NAMES,
     )
 
 

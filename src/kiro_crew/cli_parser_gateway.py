@@ -639,6 +639,8 @@ Examples:
   kirocrew usage --days 1 --json     # today, as one JSON document
   kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
   kirocrew usage models --by-effort  # the same, one row per model and reasoning effort
+  kirocrew usage models --by-kind    # the same, one row per model and kind of work
+  kirocrew usage models --by-tier    # the same, one row per model and routed difficulty tier
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -685,6 +687,16 @@ Examples:
         "--by-effort",
         action="store_true",
         help="One row per model and reasoning effort instead of one per model",
+    )
+    models.add_argument(
+        "--by-kind",
+        action="store_true",
+        help="Split each row by the kind of work the spawn named (research, coding, ...)",
+    )
+    models.add_argument(
+        "--by-tier",
+        action="store_true",
+        help="Split each row by the difficulty tier a routed sub-agent start was put in",
     )
 
 

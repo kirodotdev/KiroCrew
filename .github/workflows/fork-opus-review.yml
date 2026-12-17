@@ -1,4 +1,6 @@
 name: Fork Opus 5.5 Review
+# The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
+run-name: "Fork Opus 5.5 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
 # STAGE 2 (privileged) of the fork AI-review pipeline — the Opus 5.5 reviewer.
 # Triggered by the completion of "Fork AI Review (collect)" (Stage 1). Runs from

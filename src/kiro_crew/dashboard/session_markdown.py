@@ -118,7 +118,13 @@ _ROLE_LABELS = {"user": "User", "assistant": "Assistant"}
 #: gateway sent on someone else's behalf, ``session_transfer._assemble_bundle``),
 #: so a cron's message does not read as one the person typed. A kind not listed
 #: gets the generic label.
-_INJECTED_LABELS = {"cron": "Cron", "mcp_app": "App", "workflow": "Workflow"}
+_INJECTED_LABELS = {
+    "cron": "Cron",
+    "mcp_app": "App",
+    "workflow": "Workflow",
+    "subagent": "Sub-agent",
+    "nudge": "Wake",
+}
 _INJECTED_LABEL = "Injected"
 
 #: Provenance rows, in display order: the bundle/``source`` key and its label. A

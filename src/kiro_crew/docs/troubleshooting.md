@@ -418,6 +418,24 @@ the agent's servers before their first prompt, because such a run may have only
 one turn. On an agent harness that reports no server states, the agent is told
 nothing about them.
 
+### An MCP tool says a path under `$KIROCREW_SCRATCH` does not exist
+
+A chat stages a file or folder in its scratch directory (`$KIROCREW_SCRATCH`)
+and passes that path to a tool of an MCP server you added, which the MCP
+gateway shares across chats. The tool answers that the path does not exist or
+is not a directory, while the same call on a copy outside the scratch directory
+works.
+
+On Linux and macOS this is by design. Each session's scratch is private: the
+sandbox hides the whole scratch root and opens only that session's own folder
+inside it. A shared server runs once for every chat, in a sandbox of its own
+with no such folder, so it cannot see any session's scratch. Kiro Crew's own
+tools are not affected.
+
+Copy the file or folder into a new folder under `~/.kiro/crew/workspace/`, pass
+that path to the tool, and delete the copy when you are done with it. The
+agent's instructions say to do this.
+
 ### MCP tools missing on an enterprise (work) account
 
 If the probe above reports every server healthy but the tools are still absent in

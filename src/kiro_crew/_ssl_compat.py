@@ -1,11 +1,12 @@
 """Make platform trust available before any HTTPS client caches an SSL context.
 
-macOS trust is policy-aware and cannot be represented faithfully as a static
-PEM bundle: the Keychain carries user/admin/system trust, explicit distrust,
-hostname policy, and validity decisions. Applications must therefore ask
-Security.framework to evaluate each connection. Other platforms keep the
-file-based bootstrap used for Linux distributions whose Python default points
-at the wrong CA location.
+macOS and Windows trust is policy-aware and cannot be represented faithfully
+as a static PEM bundle: the Keychain and the Windows certificate store carry
+user/admin/system trust, explicit distrust, hostname policy, and validity
+decisions. Applications must therefore ask the platform (Security.framework,
+CryptoAPI) to evaluate each connection. Other platforms keep the file-based
+bootstrap used for Linux distributions whose Python default points at the
+wrong CA location.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ try:
 except ImportError:  # a server started without OpenSSL (kiro_crew.mcp_no_openssl)
     ssl = None  # type: ignore[assignment]
 
-try:  # macOS-only dependency (setup.cfg marker); absent on other platforms.
+try:  # macOS and Windows dependency (setup.cfg marker); absent on other platforms.
     import truststore
 
     _TRUSTSTORE_IMPORT_ERROR: str | None = None
@@ -53,7 +54,7 @@ _CA_BUNDLE_ENV = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
 # warning names the way out.
 _EXPORTED_ENV_PREFIX = "KIROCREW_EXPORTED_"
 _TRUSTSTORE_INJECTED = False
-# Why the macOS system trust store is NOT in use for this process, once an
+# Why the system trust store is NOT in use for this process, once an
 # attempt to enable it failed. ``None`` while it is in use or was never tried.
 # Read by system_trust_note() so a failed download and ``kirocrew doctor`` can
 # say which CA set was actually trusted.
@@ -70,13 +71,14 @@ TRUST_FALLBACK = "fallback"
 TRUST_NOT_MACOS = "not-macos"
 
 
-def _inject_macos_system_trust() -> bool:
-    """Install Security.framework-backed SSL contexts once per process.
+def _inject_system_trust() -> bool:
+    """Install platform-verified SSL contexts once per process (macOS, Windows).
 
-    ``truststore`` evaluates the real server chain through SecTrust instead of
-    flattening every certificate stored in a Keychain into an unconditional
-    OpenSSL trust anchor.  Return ``False`` on failure so startup can retain the
-    prior file-based behavior rather than losing all HTTPS capability.
+    ``truststore`` evaluates the real server chain through SecTrust on macOS
+    and CryptoAPI on Windows, instead of flattening every certificate in the
+    Keychain or the certificate store into an unconditional OpenSSL trust
+    anchor.  Return ``False`` on failure so startup can retain the prior
+    behavior rather than losing all HTTPS capability.
     """
     global _TRUSTSTORE_INJECTED, _TRUSTSTORE_FAILURE
 
@@ -85,7 +87,9 @@ def _inject_macos_system_trust() -> bool:
 
     if truststore is None:
         _TRUSTSTORE_FAILURE = f"truststore could not be imported ({_TRUSTSTORE_IMPORT_ERROR})"
-        logger.warning("truststore is not installed; falling back to file-based CA discovery")
+        logger.warning(
+            "truststore is not installed; falling back to the CA sources each HTTPS client loads"
+        )
         return False
 
     try:
@@ -96,8 +100,8 @@ def _inject_macos_system_trust() -> bool:
         # a warning becomes an exception inside the startup prelude, turning
         # the fallback this function promises into a startup crash.
         logger.warning(
-            "Could not enable the macOS system trust store; falling back to "
-            "file-based CA discovery: %s",
+            "Could not enable the system trust store; falling back to the CA sources "
+            "each HTTPS client loads: %s",
             exc,
         )
         return False
@@ -161,7 +165,7 @@ def system_trust_context() -> ssl.SSLContext:
     """A verifying client context whose CAs come from the platform trust store.
 
     On macOS this is a ``truststore`` context built directly, so a caller does
-    not depend on :func:`_inject_macos_system_trust` having patched ``ssl`` --
+    not depend on :func:`_inject_system_trust` having patched ``ssl`` --
     unless the operator set ``SSL_CERT_FILE``: then it is the same
     ``ssl.create_default_context()`` every other HTTPS client in the process
     gets, because startup skips the system trust store for that variable too.
@@ -194,6 +198,38 @@ def system_trust_context() -> ssl.SSLContext:
             _TRUSTSTORE_CONTEXT_BUILT = True
             return ctx
     return ssl.create_default_context()
+
+
+def requests_trust_file() -> str | None:
+    """The CA file to pass as ``requests``' ``verify``, or ``None`` to leave it to ``requests``.
+
+    ``requests`` reads neither ``SSL_CERT_FILE`` nor OpenSSL's default paths:
+    ``verify=True`` trusts ``REQUESTS_CA_BUNDLE``, then ``CURL_CA_BUNDLE``, then
+    certifi. :func:`_derive_trust` sets neither variable when the operator set
+    ``SSL_CERT_FILE`` or the interpreter's default cafile exists, so this names
+    the file this process's ``ssl`` clients load then: that ``SSL_CERT_FILE``,
+    else the default cafile (not on Windows, whose clients load the system
+    store), when it exists. ``requests`` takes the file alone, without the
+    default directory (Debian, Ubuntu) or the Windows store ``ssl`` clients also
+    trust, so an operator's ``SSL_CERT_FILE`` is its whole CA set, as
+    ``REQUESTS_CA_BUNDLE`` is where truststore is not injected. Where it is
+    (macOS, and Windows without ``SSL_CERT_FILE``), a file a client loads is
+    tried after the system store, never instead of it.
+
+    ``None`` when either ``requests`` variable is set, since ``requests`` reads
+    those itself, and while truststore is injected (macOS, and Windows without
+    ``SSL_CERT_FILE``): ``requests``' contexts are truststore's then, which leave
+    trust to the platform, and a file handed to them would add every root in it
+    as a static anchor.
+    Changes no environment variable.
+    """
+    if os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE"):
+        return None
+    if sys.platform == "darwin" and _TRUSTSTORE_INJECTED:
+        return None
+    if sys.platform == "win32" and not os.environ.get("SSL_CERT_FILE"):
+        return None
+    return ssl.get_default_verify_paths().cafile
 
 
 def _ssl_context_has_ca_trust(context: ssl.SSLContext) -> bool:
@@ -273,7 +309,8 @@ def _ensure_ssl_certs() -> None:
 
     Windows takes none of this: the derivation exports nothing there, so no
     Kiro Crew process can have left a value behind and whatever is set is an
-    operator's.
+    operator's. It does install system-store evaluation (CryptoAPI) for every
+    HTTPS client of this process, as macOS does below.
 
     macOS additionally installs Security.framework evaluation for this
     process's own clients, but ``inject_into_ssl()`` is process-local, so the
@@ -323,8 +360,9 @@ def _ensure_ssl_certs() -> None:
 def _derive_trust() -> None:
     """The clean-start trust derivation, in precedence order.
 
-    An operator's ``SSL_CERT_FILE`` wins outright; Windows exports nothing;
-    macOS injects system trust for this process; then the interpreter's own
+    An operator's ``SSL_CERT_FILE`` wins outright; Windows injects system
+    trust for this process and exports nothing; macOS injects system trust
+    for this process; then the interpreter's own
     default cafile (nothing to export), the Linux distribution bundles, and
     this install's certifi bundle, exported for children by
     :func:`_export_ca_bundle`.
@@ -342,10 +380,11 @@ def _derive_trust() -> None:
         return
 
     if sys.platform == "win32":
+        _inject_system_trust()
         return
 
     if sys.platform == "darwin":
-        _inject_macos_system_trust()
+        _inject_system_trust()
 
     defaults = ssl.get_default_verify_paths()
     if defaults.cafile and Path(defaults.cafile).exists():

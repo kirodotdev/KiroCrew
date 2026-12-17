@@ -34,6 +34,7 @@ from kiro_crew.platform_compat_native import (
     _close_process_handle,
     _open_process_query_handle,
     _ProcessEntry32,
+    _windows_last_error,
 )
 from kiro_crew.platform_compat_proctable import (
     ProcessStartIdentity,
@@ -48,7 +49,7 @@ from kiro_crew.platform_compat_proctable import (
     read_proc_stat,
     read_proc_status_int,
 )
-from kiro_crew.platform_compat_trust import trusted_system_bin
+from kiro_crew.platform_compat_trust import trusted_system_bin, windows_powershell_env
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 
@@ -166,6 +167,58 @@ def process_executable_path(pid: int) -> str | None:
     except Exception:
         return None
     return None
+
+
+#: ``QueryFullProcessImageNameW`` buffer sizes in characters: the first read, and the one
+#: retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+_WINDOWS_IMAGE_PATH_CHARS = (1024, 32768)
+_ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def windows_process_image_path(pid: int, start_id: str) -> str | None:
+    """The program file Windows process *pid* runs, while it is the process *start_id* names.
+
+    The path is the kernel's record of the image the process was created from
+    (``QueryFullProcessImageNameW``), which the process cannot change afterwards.
+    It is read through one query-only handle, and the creation time read through
+    that same handle must equal *start_id* (:func:`get_process_start_id`). An
+    open handle keeps the pid from being reused, so the path belongs to that
+    process and no other. None off Windows, on any failure, on a cut-off path,
+    and when *pid* now names another process.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 0 or not start_id:
+        return None
+    handle = _open_process_query_handle(pid)
+    if handle is None:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        path = ""
+        for chars in _WINDOWS_IMAGE_PATH_CHARS:
+            buf = ctypes.create_unicode_buffer(chars)
+            size = wintypes.DWORD(chars)
+            if kernel32.QueryFullProcessImageNameW(
+                wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)
+            ):
+                path = buf.value if 0 < size.value < chars else ""
+                break
+            if _windows_last_error() != _ERROR_INSUFFICIENT_BUFFER:
+                return None
+        identity = _windows_process_handle_identity(handle, await_exit_time=False)
+    except Exception:
+        return None
+    finally:
+        _close_process_handle(handle)
+    if not path or identity is None or identity[0] != pid or str(identity[1]) != start_id:
+        return None
+    return path
 
 
 def _is_python_interpreter_path(path: str) -> bool:
@@ -1130,18 +1183,15 @@ def process_command_line(pid: int) -> str:
                 process_command_line_log.log_unread(pid, "no_powershell", started)
                 return ""
             # A command line is arbitrary user text (an install path under a
-            # non-ASCII account name is the common case), and PowerShell is one
-            # of the console-encoding children ``subprocess_utf8`` says NOT to
-            # decode as UTF-8: it writes stdout in ``[Console]::OutputEncoding``,
-            # so pinning UTF-8 on this end alone raises UnicodeDecodeError on a
-            # legacy code page. Set the child's output encoding instead, which
-            # makes the encoding KNOWN and so brings the site inside that
-            # module's own precondition. UTF8Encoding(false) rather than
-            # ``[Text.Encoding]::UTF8`` so no host can prepend a BOM to the
-            # first field. Without this the code page silently best-fits an
-            # unrepresentable character away (cp950 turns "é" into "e"), and the
-            # callers below compare the result to decide whether a listening PID
-            # is our own gateway -- a corrupted string fails that check quietly.
+            # non-ASCII account name is the common case), and PowerShell writes
+            # stdout in the console code page, which silently best-fits or drops
+            # what it cannot represent. The callers compare the result to decide
+            # whether a listening PID is our own gateway, so a corrupted string
+            # fails that check quietly. PowerShell therefore writes the UTF-16
+            # code units as decimal numbers, which read the same in every code
+            # page, using only casts to core types and an operator, which
+            # Constrained Language Mode allows. That mode refuses to set
+            # ``[Console]::OutputEncoding``, so changing the code page cannot work.
             try:
                 out = subprocess.check_output(
                     [
@@ -1149,20 +1199,23 @@ def process_command_line(pid: int) -> str:
                         "-NoProfile",
                         "-NonInteractive",
                         "-Command",
-                        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
-                        ".CommandLine",
+                        "[int[]][char[]](Get-CimInstance Win32_Process"
+                        f" -Filter 'ProcessId={int(pid)}').CommandLine -join ' '",
                     ],
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                     creationflags=_SUBPROCESS_NO_WINDOW,
+                    env=windows_powershell_env(os.environ),
                     **UTF8_TEXT,
                 )
+                text = "".join(chr(int(unit)) for unit in out.split())
+                # A surrogate pair becomes one character; a lone one becomes U+FFFD.
+                result = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 reason = process_command_line_log.unread_reason(exc)
                 process_command_line_log.log_unread(pid, reason, started, exc)
                 return ""
-            result = out.strip()
+            result = result.strip()
             if not result:
                 # A process that has gone, or one this account may not read.
                 process_command_line_log.log_unread(pid, "empty_output", started)

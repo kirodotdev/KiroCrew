@@ -5,8 +5,8 @@ author: iamwhatever
 created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 72ed34965c
-doc-pr: null
-implementation-prs: []
+doc-pr: 52937
+implementation-prs: [52974, 52984, 53262]
 tracking-issues: [1693]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,11 @@ superseded-by: []
 
 # RFC: A user provider list on the Strands harness — own keys and base URLs, many providers, switch per chat
 
-**Status:** in progress: accepted 2026-12-14 (merged in #52937); nothing on main yet. Measured
+**Status:** in progress: accepted 2026-12-14 (merged in #52937). PR1a (#52974, the 0.7.0 pins) and
+PR1 (#52984, the engine side driven by `agent.strands_env`) are on main, and so is PR2
+(#53262: `agent.strands_providers`, its settings list, the chat picker and Test connection).
+Of PR4, the one-click Python environment is on main from #53701
+(`agent_sdk/strands_python_env.py`); PR3 and the rest of PR4 are not. Measured
 against `main` at `72ed34965c`; paths are under `src/kiro_crew/` unless they start with `docs/`,
 `test/`, `website/` or `.github/`. Upstream code was read in `@strands-agents/cli` 0.6.0 and 0.7.0,
 `strands-harness` 0.6.0 and 0.7.0, `strands-agents` 1.69.0 and `anthropic` 2.20.0. `gate` means
@@ -149,12 +153,13 @@ The owner ruled on these before this RFC. They are inputs, not open questions.
 | Field | Type | Example | Rules |
 |---|---|---|---|
 | `id` | slug | `kimi` | unique; not a built-in prefix (`openai`, `anthropic`, `bedrock`, …); shown as `kimi/<model>` |
-| `preset` | string | `moonshot` | UI only; spawn ignores it |
+| `preset` | string | `moonshot` | spawn uses it only to look up the preset's flags in a Crew-side table (`acp/harness/strands_presets.py`); unknown → none |
 | `wire` | enum | `openai-chat` | `openai-responses`, `openai-chat`, `anthropic`, `bedrock`, `bedrock-mantle`, `google` |
 | `base_url` | string | `https://api.moonshot.cn/v1` | plain text; checked ([Base URL rules](#base-url-rules)); refused for `bedrock`, `bedrock-mantle`, `google` |
 | `key` | `secret://<name>` or empty | `secret://STRANDS_P_kimi_KEY` | a plain-text key is refused at load and save; empty only with a loopback base URL |
 | `models` | list of ids | `["kimi-k2.7"]` | free text in v1 |
 | `region` | string | `us-west-2` | required for `bedrock` and `bedrock-mantle`, refused otherwise; checked with the rule the gate already uses for mantle |
+| `headers` | object of header name → `secret://<name>` | `{"X-Relay-Token": "secret://STRANDS_P_relay_HEADER_1"}` | optional, default `{}`; only on the three base-URL wires; values are vault references only. Rules in [Secret headers](#secret-headers) |
 
 The last three `wire` values reuse today's built-in prefixes, so OpenAI, Anthropic, Bedrock and Gemini
 can be list entries too (several Bedrock regions or accounts, for example).
@@ -174,7 +179,11 @@ refused at its next start with a remedy that names the entry.
 `agent.strands_providers` joins `_CODE_EXEC_SETTINGS` (`change_card_catalog_kinds.py`) beside
 `agent.strands_env`. `config.json` is outside the agent's write reach, but an agent can propose a
 change card; a card that rewrites `base_url` would send the vault key to a host the agent chose once
-a person clicks yes. So the card shows the base URL's **host before and after**. The plaintext-key
+a person clicks yes. So no card may carry it: a proposal for `agent.strands_providers` is refused
+with "set in Settings > Agent Harness > Strands > Your providers", as the keyed `agent.strands_env`
+already is, and only a person adds or edits an entry. (Amended in the PR that built the list; the
+first draft had the card show the base URL's host before and after, which a keyed change cannot
+carry.) The plaintext-key
 refusal in `config/loader_document.py` and the secrets-usage scan both extend to
 `strands_providers[].key`.
 
@@ -291,6 +300,99 @@ withheld from children → load-marker proof. Rules added:
    also closes problem 3 for the built-in `anthropic` provider.
 3. `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` join `STRANDS_ENV_NAMES`; `ANTHROPIC_AUTH_TOKEN` joins
    `STRANDS_CREDENTIAL_NAMES`.
+
+### Secret headers
+
+(Amendment, PR4 scope.) Many relays (中转站) want one more header beside the key, such as a
+tenant id or a second token. An entry may carry `headers`, and the gate sends them as the SDK
+client's `default_headers`. This adds a persisted field that holds `secret://` references and new
+`KIROCREW_` key-file names, so it is recorded here before the code PR.
+
+**Shape and limits.** Checked by `strands_provider_entry_issue` (`config/strands_providers.py`) at
+save, at spawn and in Test connection; load only repairs types (`coerce_strands_provider_entry`
+gains the field):
+
+- `headers` is an object of header name to value, at most **8** pairs. Absent and `{}` mean the
+  same: no extra header. A non-object is coerced to `{}`, like the other fields' type repair.
+- Allowed only on `openai-responses`, `openai-chat` and `anthropic`, the wires that send to a base
+  URL the owner named. `bedrock`, `bedrock-mantle` and `google` refuse it ("has headers, which the
+  `<wire>` wire does not take"). The built-in `agent.strands_env` gets no header names: every
+  `KIROCREW_` name stays refused there.
+- A name matches `[A-Za-z0-9][A-Za-z0-9-]{0,63}`, and names are unique ignoring case.
+- These names are refused, ignoring case, because the SDK, the transport or the key route owns
+  them: `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `cookie`, `host`,
+  `content-type`, `content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`,
+  `trailer`, `upgrade`, and any name starting `anthropic-`, `openai-`, `x-stainless-`, `proxy-` or
+  `sec-`. The entry's key keeps one place, `key`, with its auth style set by the preset flag; a
+  header cannot send a second copy around it or override the SDK's own fields.
+- Every value is a `secret://<name>` reference. A plain-text value is refused at save and at
+  spawn with "save it under Settings > Secrets", the rule `key` already has. Two places extend to
+  `strands_providers[].headers.*`: the config-write refusal in `config/loader_document.py` (through
+  `strands_providers_plaintext_ids`) and the config view's mask
+  (`dashboard/handlers/core_config_view.py`).
+- At spawn, after the vault read, each value must be non-empty, at most 4096 bytes and printable
+  ASCII (`0x20`–`0x7E`, so no CR or LF). A missing secret or a bad value refuses the chat with a
+  remedy that names the entry and the header name, never the value.
+- The settings card stores each value in the vault as `STRANDS_P_<id>_HEADER_<n>` (the next free
+  `n`), as it stores the key under `STRANDS_P_<id>_KEY`. The secrets-usage scan
+  (`dashboard/handlers/secrets_usage.py`) counts header references, so removing an entry offers to
+  delete a header secret only when nothing else uses it.
+
+**How values travel.** The key's route: vault → one-shot key file → gate `os.environ` → file
+deleted → non-dumpable → withheld from children. Never a launch env, never argv. The names list is
+a preset-style flag, so the gate pops it from its `os.environ` on import, as it pops the five flags
+it reads today. The values are vault-class, like the provider keys: they stay in the gate's own
+`os.environ`, because the child-env proof needs every withheld name there (`parent_missing`), and
+the gate reads them where it builds the client (per request on the two OpenAI wires, once on the
+Anthropic wire), never at import. The key file gains:
+
+| Name | Holds | Class in the launch |
+|---|---|---|
+| `KIROCREW_STRANDS_HEADER_NAMES` | a JSON list of the header names, in entry order | a preset-style flag: plain, its real value in the read-back boot, listed in `key_flag_names` |
+| `KIROCREW_STRANDS_HEADER_1` … `KIROCREW_STRANDS_HEADER_<n>` | the resolved value of the `n`th name | a vault value: popped from the child env, listed in `KIROCREW_STRANDS_WITHHELD`, given a canary in the read-back boot, passed as `child_scrub_names` |
+
+An entry with no headers writes none of these names. The gate refuses to start when the count of
+`KIROCREW_STRANDS_HEADER_<i>` names differs from the list's length, or when a name fails the gate's
+own copy of the name rule (the gate is sealed, so it is a copy; one test runs the same cases
+against both, as for the URL check). It then passes the pairs as `default_headers`: in the per-call
+client args of the two OpenAI wires (`_openai_client_args`) and on the `AsyncAnthropic` client the
+Anthropic wire builds once. With no headers it passes no `default_headers` argument, as today.
+Redirects stay off on all three wires, so a header never follows a 3xx to another host.
+
+**Key-route proof.** `_strands_keys_route_issue` (`agent_sdk/tool_gate.py`) expects the gate's load
+marker to list exactly the names it read from the key file, `child_scrub_names` plus
+`key_flag_names`. No proof code changes: with the table above, those two lists already carry
+`KIROCREW_STRANDS_HEADER_NAMES` and `KIROCREW_STRANDS_HEADER_1` … `_<n>` for the active entry's `n`
+headers. A marker missing one, or listing one more, refuses the chat with the existing count-only
+message.
+
+**Never shown.** A header value never appears in logs, the gate's load marker (names only), the
+settings card, the config view, a change card, a refusal or error text, a Test connection reply,
+a fixture or the agent's shell (the withheld names plus the non-dumpable worker cover the shell).
+The card shows each header name with "saved" and a write-only value field, as it does for the key.
+Header names are not secrets and may appear in the card and in refusals. Test connection sends the
+entry's headers on its one probe request and still returns only a status and a short reason.
+
+**Agent-approval card.** None. An agent proposal for `agent.strands_providers` is already refused
+with "set in Settings > Agent Harness > Strands > Your providers" (`change_card_catalog_plans.py`),
+whatever it changes. A proposal that adds, removes or changes a header is refused the same way, so
+no card ever carries a header name or value, and only a person adds a header.
+
+**LTS.** The same as the rest of this feature: LTS cannot select Strands
+([LTS stays off](#lts-stays-off)), so headers are off there with no new switch.
+
+**Backward compatibility.** An entry without `headers`, every entry on disk today, launches exactly
+as now: no new key-file names and no change to the proof. An older build reading a config with
+`headers` drops the field when it coerces the entry, and launches without the headers. If that
+build's card then saves the entry, the field is gone from disk; the vault secrets stay. An older
+build's secrets-usage scan counts only `key`, so it shows the `STRANDS_P_<id>_HEADER_<n>` secrets as
+unused; if the owner deletes one there, the newer build refuses the entry at spawn with a
+missing-secret remedy that names the entry and the header.
+
+Red-before tests for the code PR: each wire sends the header on two requests to a local stub; a 3xx
+is not followed with it; the value is absent from the marker, the child env and the logs; a plain
+value and each refused name are refused at save; the proof refuses a marker without the header
+names.
 
 ### Presets
 
@@ -429,7 +531,7 @@ PR0 RFC ─► PR1a 0.7.0 ─► PR1 engine ─► PR2 list + card ─► PR3 mi
 | PR2 | `agent.strands_providers` (dataclass, loader, schema, keyed patch), entry resolution in `strands_configured_model`, one entry per key file, picker lists every `<entry>/<model>`, change-card class, plaintext and secrets-usage scans, the settings card with presets that passed PR1, Test connection, mirror install text, LTS test rows | PR1 merged |
 | PR2b | Weekly canary: `schedule` + `workflow_dispatch` on `main` only, never on pull requests; four owner-held secrets (DeepSeek, Kimi, MiniMax, Qwen; all three wires); redacted output | PR2 merged, secrets stored |
 | PR3 | #52004 migration: doctor row and notice when the `kiro-byo` App is found (it names the new install steps), refuse that App's integrate action, user guide, CHANGELOG. Then #52004 closes | PR2 merged |
-| PR4 | Model discovery, one-click Python env (optional index URL), secret headers for relays | PR2 merged |
+| PR4 | Model discovery, one-click Python env (optional index URL), secret headers for relays ([Secret headers](#secret-headers)) | PR2 merged |
 | PR5 | Bedrock profiles/SSO/roles via `aws_vend` (RFC amendment first) | PR2 merged |
 
 Each code PR states its red-before tests. The key ones: an inherited `ANTHROPIC_BASE_URL` does not
@@ -441,6 +543,7 @@ base URL and a non-Claude id sends no adaptive thinking.
 - No existing config moves. The built-in Strands settings keep their meaning, and `[]` is the
   default for the list.
 - `secret://` base URLs keep loading.
+- An entry without `headers` launches as before ([Secret headers](#secret-headers)).
 - Behaviour change on `main` (PR1): a host `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` or
   `OPENAI_BASE_URL` no longer reaches the Strands child. An owner who relied on that maps the URL in
   `agent.strands_env` instead.
@@ -458,6 +561,9 @@ base URL and a non-Claude id sends no adaptive thinking.
   `agent.strands_env`.
 - **Key exposure.** Unchanged mechanism: the key file, non-dumpable gate, withheld names and the
   load-marker proof. No key in argv, env, config, fixtures, logs or Test connection replies.
+- **Secret headers.** Values are vault references only, travel in the key file under
+  `KIROCREW_STRANDS_HEADER_<n>` names the key-route proof expects, and are never shown or logged.
+  Names that carry auth or that the SDK owns are refused ([Secret headers](#secret-headers)).
 - **Test connection** is a new network route. Owner-only, the same URL rules as the gate, no body
   echoed. Loopback is allowed because local servers are a feature.
 - **LAN `http`.** Only for `OLLAMA_HOST` and `LITELLM_BASE_URL`, only to private IP literals.

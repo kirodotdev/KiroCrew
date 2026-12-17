@@ -595,6 +595,20 @@ def _protected_homes() -> set[Path]:
     return homes
 
 
+def _holds_a_main_home(target: Path) -> bool:
+    """Whether the resolved *target* holds a main gateway home, which emptying it would delete.
+
+    A main home counts where it resolves to and where each entry on its own path is stored
+    (that entry's parent resolved, then its name), so a main home that is a link, or sits
+    below one, is found in the folder holding that link too.
+    """
+    for home in (_default_home(), _legacy_home()):
+        stored = [p.parent.resolve() / p.name for p in (home, *home.parents)]
+        if any(path.is_relative_to(target) for path in (home.resolve(), *stored)):
+            return True
+    return False
+
+
 def _resolve_target(*, for_main_home_check: bool = False) -> Path:
     """Return ``$KIROCREW_HOME`` as a ``Path``, or raise ``SeedError``.
 
@@ -643,7 +657,8 @@ def seed(fixture_name: str, *, replace: bool = False) -> None:
     Raises ``SeedError`` on guardrail violations. Enforces, in order:
 
     1. **Main-home guardrail** — refuses when ``$KIROCREW_HOME`` resolves to
-       ``~/.kiro/crew`` (the dev's live gateway home). This guardrail is
+       ``~/.kiro/crew`` (the dev's live gateway home) or to a folder holding it
+       (:func:`_holds_a_main_home`). This guardrail is
        ABSOLUTE: ``replace=True`` does NOT override it. Clobbering the
        main gateway is the one outcome we never want to enable.
     2. **Non-empty guardrail** — refuses when the target exists and contains
@@ -671,6 +686,13 @@ def seed(fixture_name: str, *, replace: bool = False) -> None:
     if dst_resolved in _protected_homes():
         raise SeedError(
             f"refusing to seed main gateway home: {dst_resolved}. "
+            "Point $KIROCREW_HOME at a separate dev directory "
+            "(e.g. ~/.kirocrew-dev).",
+            guardrail=SeedError.GUARDRAIL_MAIN_HOME,
+        )
+    if _holds_a_main_home(dst_resolved):
+        raise SeedError(
+            f"refusing to seed {dst_resolved}: it holds a main gateway home. "
             "Point $KIROCREW_HOME at a separate dev directory "
             "(e.g. ~/.kirocrew-dev).",
             guardrail=SeedError.GUARDRAIL_MAIN_HOME,

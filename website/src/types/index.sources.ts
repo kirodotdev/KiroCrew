@@ -247,4 +247,7 @@ export interface PullRequestSource {
   partialSections?: string[]
   /** The subset of `partialSections` whose provider read failed (not a page/output limit). */
   failedSections?: string[]
+  /** Authoritative aggregate CI for the chip glyph (GitLab's pipeline status), when the provider stamps one:
+   *  `running`, `passed` or `failed` from a built-in provider, any string from a plugin. */
+  ciStatus?: string
 }

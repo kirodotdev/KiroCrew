@@ -22,10 +22,13 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import _sqlite_compat, diagnose_probes, sqlite_wal
+from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.vector_memory import (
     VectorMemoryStore,
@@ -254,6 +257,56 @@ def test_a_member_reopen_on_a_network_mount_keeps_the_wal_a_lockless_writer_uses
     finally:
         reader.close()
     assert {"pref.before", "pref.after"} <= keys
+
+
+def _member_keys(db: Path) -> set[str]:
+    """A new connection from the store's own SQLite library, as the next open makes one."""
+    reader = _sqlite_compat.sqlite3.connect(read_only_uri(db.resolve()), uri=True)
+    try:
+        assert reader.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        return {row[0] for row in reader.execute("SELECT key FROM semantic_memory")}
+    finally:
+        reader.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot delete a file a process holds open")
+def test_a_repair_visit_reopens_a_store_whose_wal_was_deleted_and_keeps_its_commits(
+    tmp_path: Path, opened, monkeypatch: pytest.MonkeyPatch
+):
+    db = tmp_path / "member-alice" / "memory.db"
+    db.parent.mkdir()
+    create_member_database(db, member_id="alice", store_id="member-alice")
+    store = opened(open_member_database(db, member_id="alice", store_id="member-alice"))
+    store.set_semantic("pref.before", "1", 0.9, "user_explicit", defer_embedding=True)
+    with store._db_lock:
+        store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    shm = Path(f"{db}-shm")
+    os.unlink(f"{db}-wal")  # what another opener's close did
+    os.unlink(shm)
+    assert _member_keys(db) == {"pref.before"}  # leaves a new, empty -wal on disk
+    store.set_semantic("pref.split", "2", 0.9, "user_explicit", defer_embedding=True)
+    monkeypatch.setattr(
+        "kiro_crew.context.cached_vector_store_entries", lambda: (("member-alice", store),)
+    )
+    monkeypatch.setattr(
+        "kiro_crew.slack.gateway.reembed_progress", lambda: SimpleNamespace(is_active=lambda: False)
+    )
+    monkeypatch.setattr(GatewayOrchestrator, "_repair_store_once", lambda *a, **k: True)
+    gateway = object.__new__(GatewayOrchestrator)
+    gateway.vector_memory = None
+    gateway._auto_migrate_task = None
+    gateway._memory_repair_cursor = ""
+    gateway._memory_repair_stop = threading.Event()
+    reopens: list[None] = []
+    reopen = store.init
+    monkeypatch.setattr(store, "init", lambda: reopens.append(None) or reopen())
+
+    gateway._repair_member_memory_once()
+    gateway._repair_member_memory_once()  # the store holds the files on disk again
+
+    store.set_semantic("pref.after", "3", 0.9, "user_explicit", defer_embedding=True)
+    assert _member_keys(db) == {"pref.before", "pref.split", "pref.after"}
+    assert len(reopens) == 1 and shm.exists()
 
 
 @pytest.mark.parametrize("driver", ["store-driver", "without-setconfig"])

@@ -139,6 +139,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
   'TouchLayoutSetting.tsx': 'general',
+  // The Agent data and Back up & restore configuration sections below GeneralSettings.
+  // Buttons only; mapped so their manual entries (`general.import-from-another-agent`,
+  // `general.back-up-restore-configuration`) stay anchored to their source.
+  'ImportPanel.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
@@ -153,6 +157,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Browser tab's managed-browser and existing-browser sections, mounted by
   // BrowserPanel. Mapped with it so a control either one gains stays indexed.
   'ComputerUsePanel.tsx': 'computer-use',
+  // The setup card ComputerUsePanel mounts. Its Private desktop switch is drawn only on
+  // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
+  'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.

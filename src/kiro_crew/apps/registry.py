@@ -29,25 +29,31 @@ responsibility (``docs/system-specs/modules/app-kit-platform.md`` §20 has the
 map), and every name they hold resolves here. Three constructs stay in this file
 because repository guards read them here by path: the build step
 (:func:`_run_app_build`) and the two index-entry name gates
-(:func:`_admit_cached_index_entries`, :func:`_admit_fetched_index_entries`).
+(:func:`_admit_cached_index_entries`, :func:`_admit_fetched_index_entries`). The two
+helpers that write the build's pip constraints (:func:`_gateway_dependency_ranges`,
+:func:`_write_gateway_ranges`) sit beside the build step they serve.
 """
 
 from __future__ import annotations
 
 import asyncio
 import builtins as _builtins
+import contextlib as _contextlib
 import importlib as _importlib
+import importlib.metadata
 import importlib.util
 import json
 import logging
 import shutil
 import sys as _sys
+import tempfile as _tempfile
 import typing as _typing
 from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
     cgroup_scope_argv,
@@ -55,6 +61,8 @@ from kiro_crew.sandbox import (
     wrap_argv,
     wrap_argv_async,
 )
+from packaging.requirements import Requirement as _Requirement
+from packaging.utils import canonicalize_name as _canonicalize_name
 
 # ``importlib.reload`` of this module re-executes it in its existing namespace, and
 # the one-module registry re-evaluated every module-level value when that happened --
@@ -86,6 +94,63 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _BUILD_TIMEOUT = 600  # 10 minutes — frontend bundlers / packagers can be slow
+
+
+def _gateway_dependency_ranges() -> str:
+    """The pip constraints file text that keeps an app build inside the gateway's ranges.
+
+    One ``name<specifier>`` line per requirement the gateway's own distribution
+    declares and, recursively, per requirement of each installed distribution those
+    reach, with markers evaluated for this interpreter and only the extras a
+    requirement asks for (an ``extra == "dev"`` line of ours constrains nothing). A
+    requirement naming a distribution that is not installed is left out: no copy of
+    it is imported. Ranges, never the installed versions, so an app that needs any
+    release inside them still installs, while one outside them fails pip's
+    resolution instead of replacing the copy the gateway runs on.
+    """
+    installed: dict[str, importlib.metadata.Distribution] = {}
+    for dist in importlib.metadata.distributions():
+        installed.setdefault(_canonicalize_name(dist.metadata["Name"] or ""), dist)
+    ranges: dict[str, None] = {}
+    seen: set[tuple[str, str]] = set()
+    todo = [(_canonicalize_name(_distribution_name()), "")]
+    while todo:
+        name, extra = todo.pop()
+        if (name, extra) in seen or name not in installed:
+            continue
+        seen.add((name, extra))
+        for spec in installed[name].requires or ():
+            try:
+                req = _Requirement(spec)
+                wanted_here = req.marker.evaluate({"extra": extra}) if req.marker else extra == ""
+            except (ValueError, KeyError):  # a line packaging cannot read constrains nothing
+                continue
+            if not wanted_here:
+                continue
+            dep = _canonicalize_name(req.name)
+            if dep in installed:
+                if req.specifier:
+                    ranges[f"{dep}{req.specifier}"] = None
+                todo.extend((dep, wanted) for wanted in ("", *req.extras))
+    return "".join(f"{line}\n" for line in ranges)
+
+
+def _write_gateway_ranges() -> str:
+    """Write :func:`_gateway_dependency_ranges` to a new temporary file and return its path.
+
+    The build step passes it to pip as ``-c`` and removes it when the build ends. A
+    write that fails removes the file before the error propagates.
+    """
+    ranges = _gateway_dependency_ranges()
+    fd, path = _tempfile.mkstemp(prefix="kirocrew-gateway-ranges-", suffix=".txt")
+    try:
+        with open(fd, "w", encoding="utf-8") as ranges_file:
+            ranges_file.write(ranges)
+    except BaseException:
+        with _contextlib.suppress(OSError):
+            Path(path).unlink()
+        raise
+    return path
 
 
 async def _run_app_build(
@@ -135,6 +200,7 @@ async def _run_app_build(
     """
     build_cmds: list[list[str]] = []
     build_env = minimal_env()
+    constraints = ""
 
     if await asyncio.to_thread((build_dir / "package.json").is_file):
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
@@ -306,75 +372,90 @@ async def _run_app_build(
                 "pip not available in the gateway interpreter — skipping Python build step"
             )
         else:
-            pip_cmd = platform_compat.isolated_python_argv("-m", "pip")
-            if await asyncio.to_thread((build_dir / "requirements.txt").is_file) and not (
+            requirements_only = await asyncio.to_thread(
+                (build_dir / "requirements.txt").is_file
+            ) and not (
                 await asyncio.to_thread((build_dir / "pyproject.toml").is_file)
                 or await asyncio.to_thread((build_dir / "setup.py").is_file)
-            ):
-                build_cmds.append([*pip_cmd, "install", "-r", "requirements.txt"])
-            else:
-                build_cmds.append([*pip_cmd, "install", "."])
+            )
+            # This pip installs into the interpreter the gateway imports from, so it is
+            # held to the ranges the gateway declares (`_gateway_dependency_ranges`).
+            constraints = await asyncio.to_thread(_write_gateway_ranges)
+            install = [
+                *platform_compat.isolated_python_argv("-m", "pip"),
+                "install",
+                "-c",
+                constraints,
+            ]
+            build_cmds.append(
+                [*install, "-r", "requirements.txt"] if requirements_only else [*install, "."]
+            )
 
     if not build_cmds:
         log_lines.append("No build step detected — using source as-is")
         return {"ok": True}
 
-    for cmd in build_cmds:
-        log_lines.append(f"Running {' '.join(cmd)} in {build_dir}...")
-        # The build runs third-party hooks (npm lifecycle scripts, a pip source build).
-        # ``npm install`` and ``pip install .`` write into the checkout, which sits under
-        # the read-only ``app-sources`` root: re-open that one checkout, never the root.
-        from kiro_crew.apps.registry_pipeline import recovery as _recovery
+    try:
+        for cmd in build_cmds:
+            log_lines.append(f"Running {' '.join(cmd)} in {build_dir}...")
+            # The build runs third-party hooks (npm lifecycle scripts, a pip source build).
+            # ``npm install`` and ``pip install .`` write into the checkout, which sits under
+            # the read-only ``app-sources`` root: re-open that one checkout, never the root.
+            from kiro_crew.apps.registry_pipeline import recovery as _recovery
 
-        sandboxed_cmd, _cleanup = await wrap_argv_async(
-            cmd,
-            mode="standard",
-            _prepare=wrap_argv,
-            extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
-            extra_writable_dirs=await asyncio.to_thread(
-                _recovery.checkout_write_carveout, build_dir
-            ),
-        )
-        sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-        proc = await create_subprocess_limited(
-            *sandboxed_cmd,
-            cwd=str(build_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            env=build_env,
-        )
-        assert proc.stdout is not None
+            sandboxed_cmd, _cleanup = await wrap_argv_async(
+                cmd,
+                mode="standard",
+                _prepare=wrap_argv,
+                extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+                extra_writable_dirs=await asyncio.to_thread(
+                    _recovery.checkout_write_carveout, build_dir
+                ),
+            )
+            sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
+            proc = await create_subprocess_limited(
+                *sandboxed_cmd,
+                cwd=str(build_dir),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                env=build_env,
+            )
+            assert proc.stdout is not None
 
-        async def _drain() -> None:
-            async for raw_line in proc.stdout:  # type: ignore[union-attr]
-                log_lines.append(raw_line.decode(errors="replace").rstrip())
-            await proc.wait()
+            async def _drain() -> None:
+                async for raw_line in proc.stdout:  # type: ignore[union-attr]
+                    log_lines.append(raw_line.decode(errors="replace").rstrip())
+                await proc.wait()
 
-        try:
-            await asyncio.wait_for(_drain(), timeout=_BUILD_TIMEOUT)
-        except asyncio.TimeoutError:
-            await _kill_process_group(proc)
-            return {
-                "ok": False,
-                "name": app_name,
-                "error": f"build timed out after {_BUILD_TIMEOUT}s ({' '.join(cmd)})",
-            }
-        except asyncio.CancelledError:
-            # The build runs in its own session, so once this coroutine stops
-            # awaiting it nothing else will stop it: no timeout is left.
-            # kill_and_reap shields the kill, so a repeated cancel cannot skip it.
-            if proc.returncode is None:
-                await platform_compat.kill_and_reap(proc)
-            raise
+            try:
+                await asyncio.wait_for(_drain(), timeout=_BUILD_TIMEOUT)
+            except asyncio.TimeoutError:
+                await _kill_process_group(proc)
+                return {
+                    "ok": False,
+                    "name": app_name,
+                    "error": f"build timed out after {_BUILD_TIMEOUT}s ({' '.join(cmd)})",
+                }
+            except asyncio.CancelledError:
+                # The build runs in its own session, so once this coroutine stops
+                # awaiting it nothing else will stop it: no timeout is left.
+                # kill_and_reap shields the kill, so a repeated cancel cannot skip it.
+                if proc.returncode is None:
+                    await platform_compat.kill_and_reap(proc)
+                raise
 
-        if proc.returncode != 0:
-            return {
-                "ok": False,
-                "name": app_name,
-                "error": f"build failed (exit {proc.returncode}): {' '.join(cmd)}",
-            }
+            if proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "name": app_name,
+                    "error": f"build failed (exit {proc.returncode}): {' '.join(cmd)}",
+                }
+    finally:
+        if constraints:
+            with _contextlib.suppress(OSError):
+                await asyncio.to_thread(Path(constraints).unlink)
 
     log_lines.append("build succeeded")
     return {"ok": True}
@@ -525,6 +606,7 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "sources",
         "recovery",
         "clone_metadata",
+        "process_wait",
         "checkout",
         "store_art",
         "indexes",
@@ -753,7 +835,6 @@ if _typing.TYPE_CHECKING:
         _clone_carveout_settled,
         _clone_origin_matches,
         _clone_origin_url,
-        _communicate_with_timeout,
         _config_record,
         _ensure_directory,
         _exists_sync,
@@ -763,6 +844,7 @@ if _typing.TYPE_CHECKING:
         _git_fetch_commit,
         _git_fetch_ref,
         _is_checkout,
+        _kill_group_members,
         _local_checkout,
         _mkdtemp_settled,
         _names_a_missing_ref,
@@ -812,6 +894,7 @@ if _typing.TYPE_CHECKING:
         _FETCH_CAUSE_GH_STRICT,
         _FETCH_CAUSE_HOST_KEY,
         _FETCH_CAUSE_NETWORK,
+        _FETCH_CAUSE_NO_ACCESS,
         _FETCH_CAUSE_OTHER,
         _FETCH_CAUSE_TIMEOUT,
         _GH_FETCH_CAUSES,
@@ -822,6 +905,7 @@ if _typing.TYPE_CHECKING:
         _GIT_HOST_KEY_FAILURE_MARKERS,
         _GIT_NETWORK_FAILURE_HINT,
         _GIT_NETWORK_FAILURE_MARKERS,
+        _GIT_NO_ACCESS_FAILURE_MARKERS,
         _GIT_NO_FSMONITOR_PAIR,
         _GIT_NO_HOOKS_PAIR,
         _GIT_NO_REDIRECTS_PAIR,
@@ -956,6 +1040,12 @@ if _typing.TYPE_CHECKING:
         _resolve_manifest,
         official_catalog,
         sanitize_links,
+    )
+    from kiro_crew.apps.registry_pipeline.process_wait import (  # noqa: F401
+        _CLONE_CEILING,
+        _TRANSFER_OUTPUT_TAIL,
+        _communicate_while_progressing,
+        _communicate_with_timeout,
     )
     from kiro_crew.apps.registry_pipeline.recovery import (  # noqa: F401
         _STALE_CHECKOUT_PATTERN,

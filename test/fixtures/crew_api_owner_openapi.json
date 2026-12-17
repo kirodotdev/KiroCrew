@@ -113,6 +113,30 @@
           "403": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "post": {
+        "operationId": "post_v1_crew_owner_grants",
+        "summary": "Make an entry grant for an app on another machine; its secret is shown once",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateEntryGrantRequest"}}}},
+        "responses": {
+          "201": {
+            "description": "The grant, its client_id and its client_secret",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryGrantCreated"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
       }
     },
     "/v1/crew/owner/grants/{grant_id}": {
@@ -334,6 +358,338 @@
           "503": {"$ref": "#/components/responses/Error"}
         }
       }
+    },
+    "/v1/crew/owner/artifacts": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts",
+        "summary": "The artifact library, as GET /api/artifacts lists it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "tag", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "kind", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "content", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "snippet", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "source", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "source_path", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "folder", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "session", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "touched_by", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "chat_folder", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "pinned", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The artifacts",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactList"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/artifacts/{artifact_id}/versions": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts_artifact_id_versions",
+        "summary": "An artifact's version numbers, as GET /api/artifacts/{slug}/versions lists them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts/{slug}/versions",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "artifact_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactVersions"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/artifacts/{artifact_id}/comments": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts_artifact_id_comments",
+        "summary": "An artifact's comments, as GET /api/artifacts/{slug}/comments lists them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts/{slug}/comments",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "artifact_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "include_app_comments", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "exclude_resolved", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The comments",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactComments"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug_goals",
+        "summary": "A Bot's goal record, as GET /api/members/{slug}/goals answers it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/members/{slug}/goals",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/long-term": {
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug_goals_long_term",
+        "summary": "Add or change one goal, as PUT /api/members/{slug}/goals/long-term does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}": {
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug_goals_items_goal_id",
+        "summary": "Remove one goal, as DELETE /api/members/{slug}/goals/items/{goal_id} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/members/{slug}/goals/items/{goal_id}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "goal_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore",
+        "summary": "Put back the goal removed last, as POST /api/members/{slug}/goals/items/{goal_id}/restore does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/members/{slug}/goals/items/{goal_id}/restore",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "goal_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "410": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results": {
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug_goals_key_results",
+        "summary": "Replace the key results, as PUT /api/members/{slug}/goals/key-results does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/members/{slug}/goals/key-results",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}": {
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id",
+        "summary": "Remove one key result, as DELETE /api/members/{slug}/goals/key-results/{kr_id} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/members/{slug}/goals/key-results/{kr_id}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "kr_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore",
+        "summary": "Put back the key result removed last, as POST /api/members/{slug}/goals/key-results/{kr_id}/restore does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/members/{slug}/goals/key-results/{kr_id}/restore",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "kr_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The goal record",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotGoals"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "410": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
     }
   },
   "components": {
@@ -441,7 +797,7 @@
         "properties": {
           "id": {"type": "string", "pattern": "^grt_"},
           "object": {"const": "grant"},
-          "kind": {"const": "local", "description": "Made through local authorization, by this gateway"},
+          "kind": {"enum": ["local", "entry"], "description": "local: made through local authorization; entry: made by the owner for an app on another machine. Both by this gateway"},
           "namespace": {"const": "default", "description": "Stored on every record; one fixed value today"},
           "client_id": {"type": "string", "maxLength": 128, "description": "As the app reported it"},
           "app": {
@@ -492,6 +848,29 @@
           "first_id": {"type": ["string", "null"]},
           "last_id": {"type": ["string", "null"]},
           "has_more": {"type": "boolean"}
+        }
+      },
+      "CreateEntryGrantRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "client_name", "scopes"],
+        "properties": {
+          "kind": {"const": "entry"},
+          "client_name": {"type": "string", "minLength": 1, "maxLength": 80},
+          "scopes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "not": {"enum": ["bots:chat", "bots:wake"]}}},
+          "bots": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+          "chat_titles": {"type": "boolean"},
+          "expires_in_days": {"type": "integer", "minimum": 1, "maximum": 365}
+        }
+      },
+      "EntryGrantCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["grant", "client_id", "client_secret"],
+        "properties": {
+          "grant": {"$ref": "#/components/schemas/Grant"},
+          "client_id": {"type": "string", "pattern": "^ent_[A-Za-z0-9_-]{16}$"},
+          "client_secret": {"type": "string", "pattern": "^ecs_[A-Za-z0-9_-]{43}$"}
         }
       },
       "UpdateGrantRequest": {
@@ -568,6 +947,80 @@
               "principal": {"type": "string"},
               "via": {"type": "string"}
             }
+          },
+          "background_request": {
+            "description": "Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.",
+            "properties": {
+              "aws_first_use": {
+                "description": "Set when the call is a first use of an AWS account and role, which a person must approve.",
+                "type": "string"
+              },
+              "deny_override_command": {
+                "description": "The refused command, redacted.",
+                "type": "string"
+              },
+              "deny_override_detail": {
+                "description": "More detail on the rule, redacted.",
+                "type": "string"
+              },
+              "deny_override_family": {
+                "description": "The rule's family, which names what it protects.",
+                "type": "string"
+              },
+              "deny_override_reason": {
+                "description": "The rule's reason.",
+                "type": "string"
+              },
+              "deny_override_rule": {
+                "description": "Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The id the job gave the request. It can recur; instance names this request.",
+                "type": "string"
+              },
+              "instance": {
+                "type": "string"
+              },
+              "requester": {
+                "description": "Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.",
+                "type": "string"
+              },
+              "run_task_id": {
+                "description": "The task run a task gate belongs to.",
+                "type": "string"
+              },
+              "soft_confirm": {
+                "description": "Names the high-risk row the call matched, set when a person must confirm it.",
+                "type": "string"
+              },
+              "soft_confirm_why": {
+                "description": "That row's reason.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Which kind of job raised it. Open set.",
+                "type": "string"
+              },
+              "task_index": {
+                "description": "The task in that run.",
+                "type": "integer"
+              },
+              "ts": {
+                "description": "When the request was raised, in Unix seconds.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "instance",
+              "source",
+              "ts"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           }
         }
       },
@@ -628,6 +1081,49 @@
           "last_message": {"type": "string"},
           "has_dm_message": {"type": "boolean"},
           "projections": {"type": "object"}
+        }
+      },
+      "OwnerArtifactList": {
+        "type": "object",
+        "required": ["artifacts", "output_cap"],
+        "properties": {
+          "artifacts": {"type": "array", "items": {"type": "object"}},
+          "output_cap": {"type": "integer"}
+        }
+      },
+      "OwnerArtifactComments": {
+        "type": "object",
+        "required": ["comments", "remote_sync_error"],
+        "properties": {
+          "comments": {"type": "array", "items": {"type": "object"}},
+          "remote_sync_error": {"type": ["string", "null"]}
+        }
+      },
+      "OwnerArtifactVersions": {
+        "type": "object",
+        "required": ["slug", "versions"],
+        "properties": {
+          "slug": {"type": "string"},
+          "versions": {"type": "array", "items": {"type": "integer"}}
+        }
+      },
+      "OwnerBotGoals": {
+        "type": "object",
+        "required": ["slug", "member", "goals", "key_results", "schedules", "reports", "removed_key_result", "removed_goal", "limits"],
+        "properties": {
+          "ok": {"type": "boolean"},
+          "slug": {"type": "string"},
+          "member": {"type": "string"},
+          "goals": {"type": "array", "items": {"type": "object"}},
+          "key_results": {"type": "array", "items": {"type": "object"}},
+          "schedules": {"type": "object"},
+          "reports": {"type": "array", "items": {"type": "object"}},
+          "removed_key_result": {"type": ["object", "null"]},
+          "removed_goal": {"type": ["object", "null"]},
+          "goal_id": {"type": "string"},
+          "dropped_characters": {"type": "array", "items": {"type": "string"}},
+          "spend": {"type": ["object", "null"]},
+          "limits": {"type": "object"}
         }
       }
     },

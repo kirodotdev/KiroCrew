@@ -64,7 +64,7 @@ def _turn(*, stop_reason: str, emitted: bool, landed: bool) -> SimpleNamespace:
         _member_session_start_pending=False,
         _slim_resume_pending=False,
         _first_turn_history_assembled=False,
-        _agent_spawn_context_resent=False,
+        _agent_spawn_context_sent=False,
         is_slash=False,
         _kas_observe=False,
         _turn_landed=landed,

@@ -2,8 +2,8 @@
 
 Pooled backends are session leaders (``start_new_session=True``), so they
 outlive a ``gatewayd`` that dies without draining them. The daemon therefore
-publishes its live backends beside its socket in ``<socket>.backends`` on every
-heartbeat, and whoever finds that record left behind by a dead generation reaps
+publishes its live backends beside its socket in ``<socket>.backends`` as its
+pool changes, and whoever finds that record left behind by a dead generation reaps
 it: the supervising manager after it force-kills a wedged daemon, and the next
 daemon at boot once it holds the singleton lock -- which is what covers a crash,
 an OOM-kill or an outside SIGKILL, where no supervisor ever kills anything.
@@ -39,9 +39,9 @@ def record_path(socket_path: str | Path) -> Path:
 
 
 def detach(path: Path) -> list[Path]:
-    """Move a dead generation's record out of the heartbeat's way, unread.
+    """Move a dead generation's record out of the record writer's way, unread.
 
-    The next heartbeat writes *path* afresh, so a boot reap that has not
+    The record writer writes *path* afresh, so a boot reap that has not
     finished by then would lose the list it is working from. The record is
     therefore RENAMED (``os.replace``, atomic, no bytes rewritten) to a name of
     its own, ``<path>.reaping.<pid>.<ns>``, and the kills run off the startup
@@ -53,7 +53,7 @@ def detach(path: Path) -> list[Path]:
     if path.exists():
         target = path.with_name(f"{path.name}.reaping.{os.getpid()}.{time.time_ns()}")
         # Propagates. A record that cannot be moved aside is still at the path
-        # this daemon's heartbeat writes and its clean shutdown unlinks, so a
+        # this daemon's record writer writes and its clean shutdown unlinks, so a
         # daemon that went on to serve would destroy the only list of the
         # previous generation's backends. The caller refuses to start instead.
         os.replace(path, target)
@@ -75,7 +75,7 @@ def render(identities: Iterable[tuple[int, Optional[str]]]) -> str:
     """Render the record for ``(pid, start_id)`` pairs.
 
     The start id is the one each backend captured at spawn
-    (``Backend.start_id``), never read here: a read at heartbeat time can meet a
+    (``Backend.start_id``), never read here: a read at write time can meet a
     backend that has since exited and had its pid recycled, and would publish
     the stranger's identity as the backend's. A pair with no start id is
     written as a bare pid and will therefore never be reaped from this record.

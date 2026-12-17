@@ -1475,8 +1475,14 @@ class ChannelTurns:
             if landed:
                 # Per-interaction telemetry, on the landed verdict alone and
                 # before delivery is judged: a reply the channel failed to carry
-                # was still a model turn. On the provider this turn ran on.
-                record_interaction_event(_turn_provider, session_key, channel)
+                # was still a model turn. On the provider this turn ran on, with the
+                # driver's completion usage, which folds every prompt of a continued turn.
+                record_interaction_event(
+                    _turn_provider,
+                    session_key,
+                    channel,
+                    usage=getattr(driver, "completion_usage", None),
+                )
             stop_reason = (
                 (getattr(driver, "last_stop_reason", "") or "")
                 if getattr(driver, "completion_observed", False)

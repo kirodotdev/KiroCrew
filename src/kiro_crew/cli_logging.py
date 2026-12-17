@@ -21,6 +21,7 @@ import os
 import queue
 import stat
 import sys
+import threading
 import time
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
@@ -323,13 +324,28 @@ class _CliLogQueueHandler(QueueHandler):
 
 # Commands that run an asyncio event loop for hours -- the ones the loop-stall
 # watchdog guards. Only these need file-handler I/O moved off the calling
-# thread, and none of them ever exec-over-self, so the atexit / bounded
-# force-exit drains cover every exit path they have. Short-lived CLI verbs
-# keep synchronous handlers: several replace the process via ``os.exec*``
-# (``logs -f`` -> tail/journalctl, ``pod exec``),
+# thread. The atexit and bounded hard-exit drains cover how they exit, and the
+# gateway's in-place exec writes the queue first (``flush_log_queue_before_exec``).
+# Short-lived CLI verbs keep synchronous handlers: several replace the process via
+# ``os.exec*`` (``logs -f`` -> tail/journalctl, ``pod exec``),
 # which skips atexit and would strand queued records -- and none of them runs
 # an event loop, so the queue buys them nothing.
 _LONG_LIVED_COMMANDS = {"serve", "gateway", "chat", None}
+
+
+class _FileLogQueueListener(QueueListener):
+    """The ``gateway.log`` listener; a :class:`threading.Event` on its queue is a flush barrier.
+
+    The listener handles its queue in order on one thread, so the event is set once
+    every record queued before it is written: :func:`_flush_file_log_queue`.
+    """
+
+    def handle(self, record: logging.LogRecord | threading.Event) -> None:
+        if isinstance(record, threading.Event):
+            record.set()
+        else:
+            super().handle(record)
+
 
 _LOG_QUEUE_LISTENER: QueueListener | None = None
 
@@ -559,6 +575,59 @@ async def drain_log_queue_before_hard_exit(timeout: float = 2.0) -> None:
         pass  # includes TimeoutError: reaching the exit is what matters
 
 
+def _flush_file_log_queue(timeout: float) -> bool:
+    """Wait up to *timeout* for every record queued so far to reach ``gateway.log``.
+
+    Unlike :func:`_stop_file_log_listener` the listener keeps running, so whatever
+    is logged next is still written. Returns whether the queued records got there.
+    """
+    listener = _LOG_QUEUE_LISTENER
+    if listener is None:
+        return True
+    written = threading.Event()
+    listener.queue.put_nowait(written)
+    return written.wait(timeout)
+
+
+async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
+    """Write the queued ``gateway.log`` tail before an in-place exec; never raises.
+
+    The exec runs no ``atexit`` handler, so the records still queued would die with
+    the image. :func:`drain_log_queue_before_hard_exit` would stop the listener, and an
+    exec that fails still logs why before it exits, so this one waits for the queue
+    instead. On the teardown pool under an outer deadline, as that drain is.
+    """
+    from kiro_crew.executors import subprocess_executor
+
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), _flush_file_log_queue, timeout
+            ),
+            timeout=timeout + 1.0,
+        )
+    except Exception:
+        pass  # includes TimeoutError: the exec goes on
+
+
+def _under_kiro_crew(name: str) -> bool:
+    """Whether logger *name* sits under the ``kiro_crew`` logger, by name or by parent.
+
+    An admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so its records reach every
+    ``kiro_crew`` handler although the name does not say so.
+    """
+    if name == "kiro_crew" or name.startswith("kiro_crew."):
+        return True
+    kiro_crew = logging.getLogger("kiro_crew")
+    node = logging.Logger.manager.loggerDict.get(name)
+    while isinstance(node, logging.Logger):
+        if node is kiro_crew:
+            return True
+        node = node.parent
+    return False
+
+
 def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
     """False for an internal ``kiro_crew`` record below ERROR, which is already in ``gateway.log``.
 
@@ -568,8 +637,7 @@ def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
     name = record.name
     if record.levelno >= logging.ERROR or name == own:
         return True
-    internal = name == "kiro_crew" or name.startswith("kiro_crew.")
-    return not internal or str(record.msg).startswith("SECURITY")
+    return not _under_kiro_crew(name) or str(record.msg).startswith("SECURITY")
 
 
 def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
@@ -678,7 +746,9 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     In every shape the ``kiro_crew`` logger is the SINGLE level gate: the file
     handler and the queue handler carry no level of their own, so a runtime
     ``agent.log_level`` change (``handlers/updates_streams.py::apply_log_level``) that
-    moves the logger reaches ``gateway.log`` with nothing else to update.
+    moves the logger reaches ``gateway.log`` with nothing else to update. An
+    admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so the same gate covers it.
 
     Only the ``gateway`` command rotates ``gateway.log``. Every other process
     writes through ``_AppendOnlyLogFileHandler``, which never rotates and holds
@@ -821,14 +891,14 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
                 lgr.removeHandler(stale)  # re-entrant call: orphaned producer
         for handler in prior_console:
             logging.getLogger().addHandler(handler)
-        log_queue: "queue.SimpleQueue[logging.LogRecord]" = queue.SimpleQueue()
+        log_queue: "queue.SimpleQueue[logging.LogRecord | threading.Event]" = queue.SimpleQueue()
         # No level on the queue handler either, and no handler-level re-check at
         # dequeue: the loggers decide what enters the queue, and everything that
         # enters is written. A level here would be a second copy of `level` that
         # the runtime applier does not move; a re-check at dequeue would judge
         # records already queued by a level set after they were logged.
         queue_handler = _CliLogQueueHandler(log_queue)
-        _LOG_QUEUE_LISTENER = QueueListener(log_queue, fh)
+        _LOG_QUEUE_LISTENER = _FileLogQueueListener(log_queue, fh)
         _LOG_QUEUE_LISTENER.start()
         atexit.register(_stop_log_queue_listener)
         target_logger.addHandler(queue_handler)

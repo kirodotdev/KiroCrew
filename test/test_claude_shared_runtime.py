@@ -170,9 +170,9 @@ def test_no_envelope_is_built_before_the_spec_is_adopted(harness, tmp_path):
 def _pinned_scenario(monkeypatch, state: ClaudeSharedSession) -> None:
     """A session the pin applies to: the operator asked for inherited modes to be
     pinned, and the session carries Crew's tools."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     state._mcp_mount_servers = ["kirocrew-core"]
 
 
@@ -375,9 +375,9 @@ def test_a_start_the_host_refuses_leaves_no_seed(harness, tmp_path):
 def test_a_failed_pin_closes_that_session_and_keeps_the_process(
     harness, tmp_path, monkeypatch, failure
 ):
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     plane = _Plane(
         {"sessionId": "s-2", "modes": {"currentModeId": "bypassPermissions"}},
         refuse=METHOD_SET_MODE,
@@ -400,9 +400,9 @@ def test_a_failed_pin_closes_that_session_and_keeps_the_process(
 
 def test_a_start_cancelled_during_its_pin_closes_that_session(harness, tmp_path, monkeypatch):
     """A cancel the pin does not catch still reaches the start's shielded close."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     plane = _Plane(
         {"sessionId": "s-3", "modes": {"currentModeId": "bypassPermissions"}},
         refuse=METHOD_SET_MODE,
@@ -566,12 +566,14 @@ def test_a_claude_chat_takes_the_runtime_arm_only_with_a_placement(tmp_path, mon
     refused = _claude_chat_provider(tmp_path, "dashboard:chat-2-1790000000")
     assert asyncio.run(acp_lifecycle._chat_takes_shared_runtime(refused)) is False
     assert refused._prejoined_chat_share is None
-    # The chat's own choices travel with its session start.
+    # The chat's own choices travel with its session start, the app it runs under included.
+    shared.owning_app = "notes"
     assert _harness_session_options(shared) == {
         "permission_mode": "acceptEdits",
         "side_read_only": True,
         "include_memory": False,
         "model": "",
+        "governance_app": "notes",
     }
 
 
@@ -1082,9 +1084,9 @@ _CREW_SERVER = {"name": "kirocrew-core", "command": "kirocrew", "args": [], "env
 def test_a_start_cancelled_inside_the_mode_pin_closes_its_session(harness, tmp_path, monkeypatch):
     """The session exists on the host once session/new answered: a cancel during the
     pin closes it, so it is not left on a process other chats keep alive."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
 
     async def scenario() -> tuple[Any, list]:
         plane = _HeldPinPlane(
@@ -1115,10 +1117,10 @@ def test_a_pin_the_shared_connection_refuses_stops_only_this_session(
 ):
     """A JSON-RPC error on the shared connection reads as a failed pin, as on the
     per-chat client: the session is closed and the start refused."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
     from kiro_crew.acp.runtime_reader_loop import _runtime_rpc_exception
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
 
     class _RpcRefusingPlane(_Plane):
         async def send_and_await(self, method: str, params: dict, timeout: Any = None) -> dict:

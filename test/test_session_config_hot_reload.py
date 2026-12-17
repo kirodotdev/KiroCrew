@@ -163,6 +163,8 @@ class TestAdoptOnChange:
         await mgr._on_config_change(_change(new_cfg, "session.timeout_secs"))
         assert mgr._cfg is new_cfg
         mgr.refresh_defaults.assert_not_awaited()
+        # The factory still runs the config it was built from.
+        assert mgr._factory_cfg is not new_cfg
 
     def test_the_warm_pool_agent_source_is_a_factory_path(self) -> None:
         """``WarmPoolState.agent`` is ``session.pool_agent or agent.default_agent``,
@@ -294,6 +296,7 @@ class TestRefreshDefaultsRederivesThePool:
         # The factory is rebuilt from the handed-in config, not from a re-read.
         build.assert_called_once_with(new_cfg)
         assert mgr._cfg is new_cfg
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert mgr._pool_size == 3
         assert mgr._pool_agent == "reviewer"
@@ -316,6 +319,7 @@ class TestRefreshDefaultsRederivesThePool:
         ):
             await mgr.reload_provider_factory(cfg=new_cfg)
         load.assert_not_called()
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert (mgr._pool_size, mgr._pool_agent, mgr._pool_ttl_secs, mgr._pool_cwd) == (
             3,

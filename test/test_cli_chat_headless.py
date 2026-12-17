@@ -283,7 +283,12 @@ class FakeGateway:
         if path == "/api/agents/catalog":
             return self.catalog
         if path == "/api/chat/slots" and method == "POST":
-            return {"key": ROOT, "agent": (body or {}).get("agent", "kirocrew"), **self.slot_extra}
+            return {
+                "key": ROOT,
+                "agent": (body or {}).get("agent", "kirocrew"),
+                "trust": (body or {}).get("start_mode") == "trust",
+                **self.slot_extra,
+            }
         if path.startswith("/api/chat/slots?") and method == "GET":
             self.i = min(self.i + 1, len(self.states) - 1)
             state = self.states[self.i]
@@ -370,13 +375,30 @@ def test_single_turn_done(monkeypatch, capsys):
     assert "headless: poll=2 busy=0" in capsys.readouterr().err
 
 
-def test_approval_mode_trust_sets_trust_on_own_slot_only(monkeypatch):
+def test_approval_mode_trust_opens_its_chat_on_trust_at_create(monkeypatch):
     gw = FakeGateway([REPLY])
     r = _run(_opts(approval_mode="trust"), gw, monkeypatch)
-    modes = [c for c in gw.calls if c[1] == "/api/chat/mode"]
-    assert modes == [("POST", "/api/chat/mode", {"slot": ROOT, "mode": "trust"})]
-    # Never `normal` at the end: on the owner route that also ends a process-wide YOLO.
-    assert r.approval_mode == "trust"
+    (create,) = [c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots")]
+    assert create["start_mode"] == "trust"
+    # No `/api/chat/mode` at all: on the owner route a pick ends a declared YOLO grant.
+    assert not any(c[1] == "/api/chat/mode" for c in gw.calls)
+    assert (r.status, r.approval_mode) == ("done", "trust")
+
+
+@pytest.mark.parametrize(
+    "refusal, why",
+    [
+        ({"default_mode_refused": "policy"}, "the approval_modes policy does not allow it"),
+        ({}, "the gateway did not apply it"),
+    ],
+)
+def test_a_chat_that_did_not_open_on_trust_ends_the_run(monkeypatch, refusal, why):
+    gw = FakeGateway([REPLY], slot_extra={"trust": False, **refusal})
+    r = _run(_opts(approval_mode="trust"), gw, monkeypatch)
+    assert r.status == "error" and r.error == f"slot {ROOT} did not open in Trust: {why}"
+    assert r.to_json()["exit_code"] == h.EXIT_ERROR
+    assert not any(c[1] == "/api/chat?ws=1" for c in gw.calls)
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
 
 
 def test_a_clean_done_disarms_automation_too(monkeypatch):
@@ -1519,7 +1541,8 @@ def test_detach_returns_once_the_turn_runs_and_stops_nothing(monkeypatch):
     r = _run(_opts(mode="conductor", approval_mode="trust", detach=True), gw, monkeypatch)
     assert (r.status, r.started, r.completed, r.slot) == ("detached", True, False, ROOT)
     assert r.to_json()["exit_code"] == h.EXIT_DONE
-    assert ("POST", "/api/chat/mode", {"slot": ROOT, "mode": "trust"}) in gw.calls
+    create = next(c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots"))
+    assert create["start_mode"] == "trust"
     seed = next(c for c in gw.calls if c[1] == "/api/chat?ws=1")
     assert seed[2]["unattended"] is True and seed[2]["run_id"] == r.run_id
     assert _owned_run_calls(gw) == []

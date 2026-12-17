@@ -188,11 +188,12 @@ cross-home flake three tests later.
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
      itself, as a fresh process does.
-   * ``diag.threads._prev_reading`` -- the per-thread CPU sample the thread
-     ledger reports deltas against. The diag recorder takes one on every
-     sample (``DEFAULT_SAMPLE_SECS``) and ``debug_threads mode=now`` takes one
-     on request, so whether a boot leaves entries depends on how long it ran;
-     a fresh process has none.
+   * ``diag.threads._prev_reading`` and ``_ondemand_prev`` -- the per-thread
+     CPU samples the thread ledger reports deltas against. The diag recorder
+     takes one into both on every sample (``DEFAULT_SAMPLE_SECS``) and
+     ``debug_threads mode=now`` takes one into ``_ondemand_prev`` on request, so
+     whether a boot leaves entries depends on how long it ran; a fresh process
+     has none.
    * ``notifications.resource_pressure``'s published posture, its decline step
      and the per-session growth marks -- the boot's notifier writes them from
      live host memory and disk samples, so what a boot leaves depends on the
@@ -247,7 +248,7 @@ cross-home flake three tests later.
      this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
-   exit: the SIGINT/SIGTERM handlers ``run()`` installs; the event loop's
+   exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
    exception handler ``crash_guard.install_loop_handler`` replaces; the
    ``RLIMIT_NOFILE`` soft limit ``raise_nofile_soft_limit`` raises; and the
    ``os.environ`` keys startup writes (``KIROCREW_BOUND_PORT`` /
@@ -794,6 +795,12 @@ class IntegrationGateway:
         return self
 
 
+#: The signals ``run()`` puts a shutdown handler on (SIGHUP only where it exists).
+SHUTDOWN_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
 @dataclass
 class _ProcessSnapshot:
     """What ``booted_gateway`` puts back on every exit (docstring, item 2)."""
@@ -806,7 +813,7 @@ class _ProcessSnapshot:
     @classmethod
     def take(cls, loop: asyncio.AbstractEventLoop) -> "_ProcessSnapshot":
         return cls(
-            signals={sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)},
+            signals={sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS},
             environ=dict(os.environ),
             loop_exception_handler=loop.get_exception_handler(),
             nofile_limit=(
@@ -954,6 +961,7 @@ def _reset_home_bound_globals() -> None:
     resource_pressure._session_marks.clear()
     with diag_threads._prev_lock:
         diag_threads._prev_reading.clear()
+        diag_threads._ondemand_prev.clear()
     resource_pressure._current_posture = None
     resource_pressure._worsened = None
     # Cleared in place, never rebound: the second-boot witness compares each
@@ -1438,13 +1446,16 @@ async def booted_gateway(
 
 #: Home-override variables production reads that neither the agent auth table
 #: nor the import sources declare: the OpenClaw adapter's config, workspace and
-#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data root
-#: (``env.mise_data_dir``).
+#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data,
+#: config and state roots (``env.mise_data_dir``; a gateway child inherits all
+#: three from ``env_mise._pin_mise_dirs``).
 _UNDECLARED_HOME_OVERRIDES = (
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_PROFILE",
     "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_STATE_DIR",
 )
 
 

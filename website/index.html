@@ -442,6 +442,18 @@
     // it last served (dashboard.instance_label). Synced by useBranding.
     try { var il = localStorage.getItem('mc-instance-label'); if (il) document.title = il + ' — ' + document.title; } catch (e) {}
   </script>
+  <!-- The desktop agent's panel window is transparent
+       (electron/runtime/desktop-agent/panel-window.js), so its document paints
+       nothing from the first frame: marked here, before the body exists, not
+       when the page mounts (useIslandDocument), which would first paint the
+       body's background and then fade it out over the body's transition. The
+       rule is unlayered, so it wins over the base layer's body, and the
+       attribute name is useIslandWindow.ts's ISLAND_DOCUMENT_ATTR
+       (desktopAgentIslandDocument.test.ts). -->
+  <style>html[data-desktop-agent-island],html[data-desktop-agent-island] body{background:transparent}html[data-desktop-agent-island] body::before{content:none}</style>
+  <script>
+    if (location.pathname === '%BASE_URL%desktop-agent') document.documentElement.setAttribute('data-desktop-agent-island', '')
+  </script>
 </head>
 <body>
   <!-- Keeps #root from being <body>'s first child. A layer that opens (a Radix

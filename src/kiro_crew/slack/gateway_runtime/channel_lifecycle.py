@@ -18,6 +18,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import contextlib
+
     from kiro_crew.slack.gateway import (
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
@@ -282,7 +284,9 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
         return False
     try:
         await self._socket_client.connect()
-        print("👻 Kiro Crew gateway connected to Slack")
+        # Best-effort, like the line below: a closed terminal must not undo a connect.
+        with contextlib.suppress(Exception):
+            print("👻 Kiro Crew gateway connected to Slack")
         return True
     except Exception as exc:
         # Keep a short reason for status surfaces (settings badge). Slack
@@ -303,10 +307,11 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
             "dashboard-only mode (Slack DM disabled this session)",
             exc_info=True,
         )
-        print(
-            "⚠️  Slack connect failed — running dashboard-only "
-            "(check network/proxy; details in gateway.log)"
-        )
+        with contextlib.suppress(Exception):
+            print(
+                "⚠️  Slack connect failed — running dashboard-only "
+                "(check network/proxy; details in gateway.log)"
+            )
         return False
 
 

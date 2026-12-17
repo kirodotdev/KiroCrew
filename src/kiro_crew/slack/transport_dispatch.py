@@ -65,7 +65,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.slack import thread_trust
+from kiro_crew.slack import roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import (
     chat_runs_bot,
@@ -332,6 +332,7 @@ async def handle_message_transport(
     spool_attachments: int = 0,
     spool_attachment_names: tuple[str, ...] = (),
     had_voice_input: bool = False,
+    team_id: str = "",
 ) -> None:
     """Drive a Slack message through the new transport path end-to-end.
 
@@ -547,7 +548,14 @@ async def handle_message_transport(
         await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
         return
     if await maybe_route_linked_thread(
-        text, session_key, user_id, channel, slack, reply_ts, had_voice_input=had_voice_input
+        text,
+        session_key,
+        user_id,
+        channel,
+        slack,
+        reply_ts,
+        had_voice_input=had_voice_input,
+        team_id=team_id,
     ):
         return
 
@@ -963,6 +971,19 @@ async def handle_message_transport(
         from kiro_crew.slack.turn_requester import note_slack_turn
 
         note_slack_turn(session_key, user_id)
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=True,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=post_thread_ts,
+            sessions=sessions,
+        )
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner
@@ -1091,6 +1112,9 @@ async def handle_message_transport(
 
             midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
+        # The owner is told once that the people they share Slack access with are guests.
+        await roles_notice.send_if_due(slack)
+
         # ── Build message with context ──
         if context_builder:
             # This conversation's own silo, from the session's RECORDED binding and
@@ -1137,6 +1161,8 @@ async def handle_message_transport(
                 # the same text as the current request.
                 exclude_last_n=1 if _logged_user_turn else 0,
                 tab_notices=_tab_notices,
+                # A Slack message opened this turn: its sender's role line and block.
+                slack_sender=user_id,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -1365,7 +1391,9 @@ async def handle_message_transport(
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
             # or a stream with no completion returns normally but did not land.
-            record_interaction_event(client, session_key, "slack")
+            record_interaction_event(
+                client, session_key, "slack", usage=getattr(driver, "completion_usage", None)
+            )
         if _unfinished:
             Stats().inc_message_failed()
         else:

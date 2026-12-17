@@ -79,6 +79,7 @@ const PAUSED_STATUS_KEY: Record<string, string> = {
   structural_terminal: 'components.autoNudgePopover.paused_last_cycle_failed',
   session_start_failures: 'components.autoNudgePopover.paused_last_cycle_failed',
   interrupted_cycle: 'components.autoNudgePopover.paused_interrupted_cycle',
+  unverified_row: 'components.autoNudgePopover.paused_unverified_row',
   claim_unsaved: 'components.autoNudgePopover.paused_claim_unsaved',
   consecutive_failures: 'components.autoNudgePopover.paused_consecutive_failures',
   model_refused: 'components.autoNudgePopover.paused_model_refused',

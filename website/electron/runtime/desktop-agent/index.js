@@ -1,0 +1,404 @@
+"use strict";
+
+// The desktop agent's shell side: a global shortcut that shows a small panel
+// over whatever app is in front, the panel itself, its tray items, its IPC
+// channels and the microphone hand-off. main.js composes it once, after the
+// IPC registrar, and disposes it at quit.
+//
+// It is offered only on macOS and only while this app runs the gateway it
+// spawned (the ownership test computer-use-grant.js uses): only then does the
+// gateway act under this app's grants. Until the person turns it on in setup,
+// nothing is registered.
+//
+// Settings live in the app's electron-store: `desktopAgent.enabled` (only a
+// stored true is on) and `desktopAgent.hotkey` (an accelerator, "" for none).
+//
+// A run the panel reported live outlives the panel's document only under the
+// shell's watch. The panel asks for a run only once the shell has answered its
+// live report (ipc.js `desktop-agent:state`), so every run it starts is live
+// here first, and stays live here when the panel goes away right after that
+// answer. When that document goes away during a run (its renderer died, it
+// closed, it navigated, or the app quits), the shell stops the run at the
+// gateway itself (run-stop.js) and keeps Stop in the tray until the stop
+// answered or a read of the state says the run is not going.
+//
+// Every stop that starts in the shell (the tray's Stop, the shortcut pressed
+// during a run, a lost panel, quit) is sent by the shell, once, and only by
+// the shell: a hung or reloading panel cannot swallow it. The panel hears it on
+// `desktop-agent:shell-stop`, to end its own listening and sends, and sends no
+// stop of its own, since a second one would find the first winding down and
+// end the turn hard. The panel's own Stop button is the panel's one request.
+
+const { createDesktopAgentHotkey, SUGGESTED_HOTKEY } = require("./hotkey");
+const { createPanelWindow } = require("./panel-window");
+const { desktopAgentTrayItems } = require("./tray-items");
+const { registerDesktopAgentIpc } = require("./ipc");
+const { createMicOwner } = require("./mic-owner");
+const { createRunStopper } = require("./run-stop");
+const { ownsSpawnedGateway } = require("../../computer-use-grant");
+
+const ENABLED_KEY = "desktopAgent.enabled";
+const HOTKEY_KEY = "desktopAgent.hotkey";
+
+/**
+ * @param {object} deps
+ * @param {object} deps.electron `ipcMain`, `globalShortcut`, `BrowserWindow`,
+ *   `screen`, `webContents` and `systemPreferences`
+ * @param {{ get: Function, set: Function }} deps.store the app's electron-store
+ * @param {string} deps.platform `process.platform`
+ * @param {string} deps.backendUrl
+ * @param {string} deps.preloadPath the dashboard preload
+ * @param {(url: string) => Promise<string>} deps.mintLocalToken
+ * @param {(event: object, channel: string) => Promise<void>} deps.assertLocalDashboard
+ * @param {(webContents: object, win: object) => () => void} deps.admitLocalSurface
+ * @param {(win: object) => boolean} deps.isLocalSurface
+ * @param {() => string} deps.getGatewayOwnership
+ * @param {() => Promise<boolean>} deps.ownsLocalListener
+ * @param {{ arrival: Function }} deps.inputWatch computer-use-grant.js `watchRealInput`
+ * @param {(value: unknown) => (string|null)} deps.parseRecordedHotkey
+ * @param {{ reserve: Function, isReserved: Function }} deps.reservations
+ * @param {() => void} deps.refreshTrayMenu
+ * @param {(url: string) => void} [deps.openExternal]
+ * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
+ *   shell's own requests to the gateway (run-stop.js)
+ * @param {(line: string) => void} [deps.log]
+ * @returns {{ refresh: () => Promise<void>, trayItems: () => object[],
+ *   isPanelContents: (webContents: object) => boolean,
+ *   whenStopSettled: () => Promise<void>, dispose: () => void }}
+ */
+function init({
+  electron,
+  store,
+  platform,
+  backendUrl,
+  preloadPath,
+  mintLocalToken,
+  assertLocalDashboard,
+  admitLocalSurface,
+  isLocalSurface,
+  getGatewayOwnership,
+  ownsLocalListener,
+  inputWatch,
+  parseRecordedHotkey,
+  reservations,
+  refreshTrayMenu,
+  openExternal = () => {},
+  fetchFn,
+  log = () => {},
+}) {
+  const { ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences } = electron;
+
+  let offered = false;
+  let live = false;
+  let disposed = false;
+  // The panel's document went away while it reported a run: until the stop
+  // below answers, nothing else will say the run ended.
+  let orphaned = false;
+  // Bumped by every state the panel reports, so a stop that answers after a
+  // newer document reported does not overwrite that report.
+  let reports = 0;
+  /** The shell's stop in flight, or null. */
+  let settling = null;
+
+  const stopper = createRunStopper({ backendUrl, mintLocalToken, fetchFn, log });
+
+  const rebuildTray = () => {
+    try {
+      refreshTrayMenu();
+    } catch (err) {
+      log(`desktop agent: tray rebuild failed: ${err && err.message}`);
+    }
+  };
+
+  const panel = createPanelWindow({
+    BrowserWindow,
+    screen,
+    platform,
+    backendUrl,
+    preloadPath,
+    mintLocalToken,
+    isLocalSurface,
+    admitLocalSurface,
+    openExternal,
+    log,
+    onGone: () => panelGone(),
+  });
+  const mic = createMicOwner({ webContents, systemPreferences, platform, backendUrl, log });
+  const hotkey = createDesktopAgentHotkey({
+    globalShortcut,
+    reservations,
+    parseRecordedHotkey,
+    onPress: () => press(),
+    log,
+  });
+
+  function setLive(next) {
+    if (live === next) return;
+    live = next;
+    rebuildTray();
+    hideIfUnusable();
+  }
+
+  // The panel's document is gone. During a run nothing on screen can stop it
+  // now, so the shell stops it; Stop stays in the tray until that answers.
+  // `live` holds every run that document started: it asked only after this
+  // shell applied its live report.
+  function panelGone() {
+    if (disposed || !live) return;
+    orphaned = true;
+    void settle();
+  }
+
+  /**
+   * Stop the run at the gateway, one attempt at a time. A lost panel's run is
+   * cleared from the tray only once the stop answered, or a read of the state
+   * says nothing is going. An answer to a stop sent before a newer document
+   * reported says nothing about that document's run, so when that one is lost
+   * too the run is stopped once more. Never rejects.
+   */
+  function settle() {
+    if (!settling) {
+      settling = settleOnce().finally(() => {
+        settling = null;
+      });
+    }
+    return settling;
+  }
+
+  async function settleOnce() {
+    // Goes round again only after a newer document reported and was lost in
+    // turn, so it cannot spin on its own.
+    for (;;) {
+      const seen = reports;
+      let notGoing = false;
+      try {
+        notGoing = await stopper.stop();
+      } catch (err) {
+        log(`desktop agent: stop failed: ${err && err.message}`);
+      }
+      if (disposed || !orphaned) return;
+      if (seen !== reports) continue;
+      if (notGoing) {
+        orphaned = false;
+        setLive(false);
+      } else {
+        log("desktop agent: the run may still be going; Stop stays in the tray");
+      }
+      return;
+    }
+  }
+
+  // The agent turned off, or this app no longer runs its gateway: the panel
+  // goes away, except during a run, whose Stop stays in reach until it ends.
+  function hideIfUnusable() {
+    if (!live && !usable()) panel.hide();
+  }
+
+  /** The stored settings, read fail-closed: a bad chord reads as none. */
+  function stored() {
+    let enabled = false;
+    let chord = "";
+    try {
+      enabled = store.get(ENABLED_KEY) === true;
+      chord = hotkey.parse(store.get(HOTKEY_KEY)) || "";
+    } catch (err) {
+      log(`desktop agent: settings read failed: ${err && err.message}`);
+    }
+    return { enabled, hotkey: chord };
+  }
+
+  const configured = (settings) => (settings.enabled && settings.hotkey ? settings.hotkey : "");
+
+  async function readOffered() {
+    const next = !disposed && platform === "darwin"
+      && (await ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener)) === true;
+    if (next !== offered) {
+      offered = next;
+      rebuildTray();
+    }
+    return offered;
+  }
+
+  // Settings changes and re-checks run one at a time, so two overlapping
+  // calls never interleave a release and a register.
+  let queue = Promise.resolve();
+  function serial(fn) {
+    const run = queue.then(fn);
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Match what is registered to the stored settings and the gateway's owner. Never rejects. */
+  function refresh() {
+    return serial(async () => {
+      if (disposed) return;
+      const active = await readOffered();
+      const settings = stored();
+      hotkey.apply({ configured: configured(settings), active });
+      rebuildTray();
+      hideIfUnusable();
+      // A lost panel's stop that could not reach the gateway tries again once
+      // this app runs it. Not awaited: a slow gateway must not hold settings.
+      if (active && orphaned) void settle();
+    }).catch((err) => log(`desktop agent: refresh failed: ${err && err.message}`));
+  }
+
+  /** The request `setConfig` may apply, or null when it is malformed. */
+  function parseRequest(cfg) {
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return null;
+    const own = (key) => Object.prototype.hasOwnProperty.call(cfg, key);
+    if (Object.keys(cfg).some((key) => key !== "enabled" && key !== "hotkey")) return null;
+    const request = {};
+    if (own("enabled")) {
+      if (typeof cfg.enabled !== "boolean") return null;
+      request.enabled = cfg.enabled;
+    }
+    if (own("hotkey")) {
+      const chord = hotkey.parse(cfg.hotkey);
+      if (chord === null) return null;
+      request.hotkey = chord;
+    }
+    return request;
+  }
+
+  async function getConfig() {
+    await refresh();
+    const settings = stored();
+    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered };
+  }
+
+  function setConfig(cfg) {
+    return serial(async () => {
+      const request = parseRequest(cfg);
+      if (!request) return { ok: false, error: "invalid" };
+      if (disposed) return { ok: false, error: "unavailable" };
+      const before = stored();
+      const next = { ...before, ...request };
+      // A change that leaves no chord to hold (turning the agent off, clearing
+      // its chord) registers nothing, so it applies whoever runs the gateway:
+      // the person can always give a reserved chord back.
+      const holds = configured(next) !== "";
+      if (holds && !(await readOffered())) {
+        hotkey.apply({ configured: configured(before), active: false });
+        return { ok: false, error: "unavailable" };
+      }
+      const error = hotkey.apply({ configured: configured(next), active: holds, previous: configured(before) });
+      if (error) return { ok: false, error };
+      store.set(ENABLED_KEY, next.enabled);
+      store.set(HOTKEY_KEY, next.hotkey);
+      rebuildTray();
+      hideIfUnusable();
+      return { ok: true, error: "" };
+    });
+  }
+
+  /** May the panel be shown now: the agent is on and offered. */
+  const usable = () => !disposed && offered && stored().enabled;
+
+  // Shows the panel when it is hidden. With nothing live it also takes key, so
+  // the field, Enter, Escape and Command+D hear the person's keys instead of
+  // the app in front. During a run a press means stop, and the keys stay where
+  // they are.
+  function present() {
+    panel.show({ focus: !live });
+  }
+
+  // During a run a press is the shell's stop. Otherwise what it means (listen,
+  // send) is the panel document's to decide.
+  function press() {
+    if (!usable()) return;
+    present();
+    if (live) {
+      void shellStop();
+      return;
+    }
+    panel.send("desktop-agent:shortcut");
+  }
+
+  // A stop that starts in the shell: the panel hears it, to end its own
+  // listening and sends, and the shell sends the one stop request. A press
+  // while that one is out joins it.
+  function shellStop() {
+    if (!live) return Promise.resolve();
+    panel.send("desktop-agent:shell-stop");
+    return settle();
+  }
+
+  function trayItems() {
+    return desktopAgentTrayItems({
+      shown: usable(),
+      accelerator: hotkey.live(),
+      // Stop stays while a run is live and this app runs the gateway that can
+      // stop it, even with the agent turned off or its panel gone.
+      live: live && offered && !disposed,
+      onAsk: () => {
+        if (!usable()) return;
+        present();
+        // During a run the tray's own Stop is the stop; Ask only shows the panel.
+        if (!live) panel.send("desktop-agent:shortcut");
+      },
+      onStop: () => shellStop(),
+    });
+  }
+
+  registerDesktopAgentIpc({
+    ipcMain,
+    assertLocalDashboard,
+    inputWatch,
+    log,
+    agent: {
+      getConfig,
+      setConfig,
+      micStatus: () => mic.status(),
+      askMic: async (arrival) => {
+        if (!(await readOffered())) return { granted: false, error: "unavailable" };
+        return mic.ask(arrival);
+      },
+      reportState: ({ live: running }) => {
+        // A panel document that reports owns the run's state again. Applied
+        // before the report is answered, so a live report the panel was told
+        // the shell took is live here whatever happens to the panel next.
+        reports += 1;
+        orphaned = false;
+        setLive(running === true);
+      },
+      hidePanel: () => panel.hide(),
+      claimMic: (sender) => mic.claim(sender),
+      fitPanel: (size) => panel.fitSize(size),
+      isPanelContents: (wc) => panel.isPanelContents(wc),
+      panelDocument: (wc) => panel.panelDocument(wc),
+    },
+  });
+
+  return {
+    refresh,
+    trayItems,
+    isPanelContents: (wc) => panel.isPanelContents(wc),
+    /** Resolves once the stop in flight has answered, at once when none is (tests await it). */
+    whenStopSettled: () => settling || Promise.resolve(),
+    /**
+     * Release the chord and close the panel; for the app's quit. A run still
+     * live is stopped at the gateway, best effort: quit never waits for it. A
+     * stop already out is that stop, so quit sends no second one.
+     */
+    dispose() {
+      if (!disposed && live && !settling) {
+        void stopper.stop();
+      }
+      disposed = true;
+      offered = false;
+      try {
+        hotkey.dispose();
+      } catch (err) {
+        log(`desktop agent: hotkey release failed: ${err && err.message}`);
+      }
+      try {
+        panel.dispose();
+      } catch (err) {
+        log(`desktop agent: panel close failed: ${err && err.message}`);
+      }
+    },
+  };
+}
+
+module.exports = { init, ENABLED_KEY, HOTKEY_KEY };

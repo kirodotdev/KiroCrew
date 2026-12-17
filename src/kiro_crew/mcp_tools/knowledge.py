@@ -95,7 +95,19 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     # and the embedder availability probe.
     cfg_path = Path(mcp_core.config_dir()) / "config.json"
     store, embedder = mcp_core._get_knowledge_search(db_path, cfg_path)
+    try:
+        return _search(store, embedder, query, limit, source_id, namespace)
+    finally:
+        # Each call runs on a thread of its own and nothing else closes this thread's
+        # connection. The garbage collector's close keeps the -wal only where the
+        # driver has the keep_wal_on_close option; KnowledgeStore.close also keeps it
+        # on a driver without it.
+        store.close()
 
+
+def _search(
+    store: Any, embedder: Any, query: str, limit: int, source_id: str | None, namespace: str | None
+) -> str:
     # The query is caller-supplied free text and SEL is persisted and
     # dashboard-readable, so redact it before any audit write (mirrors
     # knowledge_add_document's audit_title). The search itself keeps the
@@ -328,7 +340,7 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     try:
         results = mcp_core.dedup_sweep(store, apply=apply)
     finally:
-        store.db.close()
+        store.close()
     mcp_core.sel().log_tool_invocation(
         session_key=mcp_core._resolve_session_key(),
         source="mcp",

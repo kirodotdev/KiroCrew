@@ -117,6 +117,13 @@ and unmirrored directional icons, so an RTL catalog would render correct text in
 visibly wrong shell. Adding one needs `dir="rtl"` plus a logical-property
 conversion (`ps-*`/`pe-*`, `start-*`/`end-*`) first, not just a catalog.
 
+Content direction is independent of the interface language. Hebrew and mixed-script
+chat prose, titles and drafts use local automatic direction inside the English
+shell. Markdown preserves authored `dir`/`lang` attributes; technical code and paths
+retain LTR isolation. This does not register a Hebrew interface locale or change
+the document direction. The renderer and composer contract is in
+[frontend-conventions](frontend-conventions.md).
+
 Adding a language is a **data change**: no component changes. A left-to-right
 language takes these edits, all in one commit:
 
@@ -144,7 +151,8 @@ language takes these edits, all in one commit:
 6. The authored-catalog cap in `src/i18n/catalogParity.test.ts`; then
    `npm run gen:ui` regenerates `src/kiro_crew/docs/ui-index.generated.json`.
 7. The per-locale test arrays that hold every shipped catalog to a sentence or
-   label check (`src/test/*WholeMessage*.i18n.test.ts`,
+   label check (`src/test/ChatWholeMessageJoins.i18n.test.ts`,
+   `src/test/SettingsWholeMessageJoins.i18n.test.ts`,
    `src/test/SubagentProgressBar*.i18n.test.tsx` and their siblings; find them
    with `git grep -nE "'hi'.*'bn'|'bn'.*'hi'" -- src`), and the shipped-language
    lists in this doc, `docs/system-specs/modules/config.md` and

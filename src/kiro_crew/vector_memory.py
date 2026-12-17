@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import consolidation_relevance as _consolidation_relevance
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -610,6 +611,9 @@ class VectorMemoryStore:
         self._db: sqlite3.Connection | None = None
         # Whether _db's own close is kept from deleting the -wal (sqlite_wal.keep_wal_on_close).
         self._wal_kept_on_close = False
+        # The database path SQLite opened, and (st_dev, st_ino) of the -wal and -shm beside it;
+        # None when the file is not in WAL.
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         # POSIX permits replacing an open SQLite file. Private V2 stores hold a
         # shared lock outside the swappable store directory for the full
         # connection lifetime so startup restore can refuse rather than move a
@@ -792,6 +796,11 @@ class VectorMemoryStore:
     import_memory = _bulk_ingest.import_memory
     promote_episodic_patterns = _bulk_ingest.promote_episodic_patterns
 
+    # ── bound from vector_memory_runtime/consolidation_relevance.py ──
+    score_consolidation_rows = _consolidation_relevance.score_consolidation_rows
+    consolidation_rotation_cursor = _consolidation_relevance.consolidation_rotation_cursor
+    advance_consolidation_rotation = _consolidation_relevance.advance_consolidation_rotation
+
     # ── bound from vector_memory_lifecycle.py ──
     _secret_bearing_files = _lifecycle._secret_bearing_files
     _restrict_memory_files = _lifecycle._restrict_memory_files
@@ -802,6 +811,7 @@ class VectorMemoryStore:
     _crew_stamps_missing = _lifecycle._crew_stamps_missing
     _stamp_crew_lineage = _lifecycle._stamp_crew_lineage
     close = _lifecycle.close
+    reopen_if_wal_unlinked = _lifecycle.reopen_if_wal_unlinked
     _release_store_use_lock = _lifecycle._release_store_use_lock
 
     # ── bound from vector_memory_member.py ──
@@ -1259,7 +1269,6 @@ class VectorMemoryStore:
 
     # ── Episodic CRUD ──
 
-    @timed("vector", "search")
     def _episodic_relevance_threshold(self, text: str, *, instructed: bool = False) -> float:
         """Minimum RAW cosine for a memory to be admitted as relevant context."""
         return _episodic_search.episodic_relevance_threshold(self, text, instructed=instructed)
@@ -1270,6 +1279,7 @@ class VectorMemoryStore:
         """Drop candidates below the length-aware raw-cosine relevance gate."""
         return _episodic_search.filter_by_relevance(self, candidates, instructed=instructed)
 
+    @timed("vector", "search")
     def search_episodic(
         self,
         query_embedding: list[float] | None = None,
