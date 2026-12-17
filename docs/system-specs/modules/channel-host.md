@@ -39,10 +39,7 @@ control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
 posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
 off, the workspace check on each envelope, the `users.info` bot check, the
 mention-only backfill rule, the state-directory lock, the exit with its host and
-the `O_NOFOLLOW` state files. Its `markdown.rs` posts a bot's text as the Python
-server's `markdown.py` does: one `markdown` block with the text as fallback, cut
-between paragraphs, fences and tables past 12,000 characters, `format: "mrkdwn"`
-for classic text, and a refused block sent again as text. Only its text scrub comes from elsewhere: it cannot
+the `O_NOFOLLOW` state files. Only its text scrub comes from elsewhere: it cannot
 import `kiro_crew`, so it sends each model call's arguments as an `{"args": ...}`
 line to the `CHANNEL_POSTURE_GATE` process it keeps running (`posture --serve`
 answers those with `channel_host/scrub_gate.py`), refuses a call that gets no

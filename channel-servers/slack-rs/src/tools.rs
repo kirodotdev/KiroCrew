@@ -55,13 +55,6 @@ fn model(name: &'static str, description: impl Into<String>, params: Vec<Param>)
     }
 }
 
-const FMT_HELP: &str = " format: markdown (default; standard Markdown, tables render) or mrkdwn \
-                        (Slack's classic text).";
-
-fn fmt() -> Param {
-    opt("format", "Format", Ty::Str, json!("markdown"))
-}
-
 /// The tools in the Python server's registration order.
 pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool) -> Vec<ToolDef> {
     let conv = || p("conversation", "Conversation");
@@ -75,31 +68,19 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
                 } else {
                     ""
                 }
-            ) + FMT_HELP,
-            vec![conv(), p("text", "Text"), fmt()],
+            ),
+            vec![conv(), p("text", "Text")],
         ),
         model(
             "reply_in_thread",
             "Reply in a Slack thread. thread_id is the id of the thread's top-level message; \
-             passing a top-level message that has no thread yet opens one under it."
-                .to_string()
-                + FMT_HELP,
-            vec![
-                conv(),
-                p("thread_id", "Thread Id"),
-                p("text", "Text"),
-                fmt(),
-            ],
+             passing a top-level message that has no thread yet opens one under it.",
+            vec![conv(), p("thread_id", "Thread Id"), p("text", "Text")],
         ),
         model(
             "update_message",
-            "Edit a message this bot posted.".to_string() + FMT_HELP,
-            vec![
-                conv(),
-                p("message_id", "Message Id"),
-                p("text", "Text"),
-                fmt(),
-            ],
+            "Edit a message this bot posted.",
+            vec![conv(), p("message_id", "Message Id"), p("text", "Text")],
         ),
         model(
             "add_reaction",
