@@ -122,7 +122,7 @@ def _kas_turn_job_wake_reader(slot: Any) -> Callable[[str], bool]:
     (``BackgroundTaskStore.in_wake_turn``), so a run started before the chat's turn
     marks the wake, or after a Stop ended that turn while Kiro Agent's goes on, is
     read as the wake's. The turn's own mark (``slot._turn_kas_wake_sid``, while the
-    turn runs) counts too, for a session the store no longer holds.
+    turn runs) counts too, for a session the store has dropped.
     """
     from kiro_crew.agent_sdk import background_tasks as bt
     from kiro_crew.dashboard import background_tasks

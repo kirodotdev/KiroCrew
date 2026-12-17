@@ -448,7 +448,7 @@ def _note_run_start(self: KasWorkflowRouter, workflow_id: str, start: RunStart) 
     """Keep what the turn that started *workflow_id* had, for the run's whole life.
 
     Kept in memory until Kiro Crew restarts. Past ``MAX_ROUTED_RUNS`` records, the
-    oldest record of a run the mirror no longer holds goes first, as the run routes
+    oldest record of a run the mirror does not hold goes first, as the run routes
     go (``KasWorkflowRouter._prune_routes``), and no other: a run the mirror holds
     keeps its record, and the mirror holds at most that many runs. A run reattached
     after a restart, or one the mirror let go and Kiro Agent sends again, may then
