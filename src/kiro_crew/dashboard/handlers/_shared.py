@@ -165,6 +165,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _persisted_session_memory_mode,
         _persisted_session_path,
         _persisted_session_paths,
+        _probe_full_key_transcript,
         _probe_persisted_session,
         _read_memory_mode,
         _read_session_key,
