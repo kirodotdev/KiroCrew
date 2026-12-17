@@ -205,7 +205,7 @@ def test_a_slow_lookup_never_holds_the_message() -> None:
 
     class _Slow(_Web):
         def users_info(self, user: str) -> dict[str, Any]:
-            gate.wait(5)
+            assert gate.wait(5), "the test never let the lookup answer"
             return super().users_info(user)
 
     web = _Slow({"W1": BOLIN}, {})
