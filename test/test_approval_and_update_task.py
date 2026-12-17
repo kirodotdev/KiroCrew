@@ -415,3 +415,9 @@ def test_parse_tasks_drops_nan_and_infinite_dependencies() -> None:
 
     text = '[{"title": "a"}, {"title": "b", "depends_on": [NaN, Infinity, 1]}]'
     assert [t.depends_on for t in parse_tasks(text)] == [[], [1]]
+
+
+def test_dep_indices_drops_an_integer_past_float_range() -> None:
+    from kiro_crew.task_planner import dep_indices
+
+    assert dep_indices([10**400, -(10**400), 1], 3) == [1]

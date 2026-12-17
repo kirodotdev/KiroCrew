@@ -179,7 +179,9 @@ def dep_indices(deps: list, index: int) -> list[int]:
     return [
         int(d)
         for d in deps
-        if isinstance(d, (int, float)) and math.isfinite(d) and 0 < int(d) < index
+        if isinstance(d, (int, float))
+        and (isinstance(d, int) or math.isfinite(d))
+        and 0 < int(d) < index
     ]
 
 
