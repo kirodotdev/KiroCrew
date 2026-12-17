@@ -447,6 +447,22 @@ describe('one Back entry per session open, none per close', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  it('steps Back when closing the session on screen before its switch push commits', async () => {
+    const { store, router } = await openOrigin()
+    router.hold()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    expect(idx()).toBe(1)
+
+    await act(async () => { await store.dispatch(deleteSlot(NEW.key)) })
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    for (let i = 0; i < 4; i++) await act(async () => { store.dispatch(sseSlots([ORIGIN, THIRD])) })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    expect(liveSid()).toBe(ORIGIN.key)
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+  })
+
   it('still steps Back on a tab close after the title changed the entry in place', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
     const { store } = await openOrigin()
@@ -482,6 +498,21 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(committedPath).toBe('/chat/beta'))
 
     await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('steps Back when closing a tab whose switch push has not committed', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store, router } = await openOrigin()
+    router.hold()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    expect(idx()).toBe(1)
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+    await act(async () => { router.release() })
+
     await waitFor(() => expect(idx()).toBe(0))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
     expect(liveSid()).toBe(ORIGIN.key)

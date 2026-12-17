@@ -1245,9 +1245,19 @@ export function useChatPageSessionController({
     // other entry's state, so an entry under it that a close later rewrote in
     // place still reads as the session recorded here, and a close landing on
     // what it now names replaces. Upgrade if that case is reported in practice.
-    const below = inFlight || !isTopLevelDocument() ? null : liveSessionBelow()
+    // An uncommitted write already stands on the entry it wrote, with its record,
+    // so the live entry is the one to read either way.
+    const below = isTopLevelDocument() ? liveSessionBelow() : null
     if (!isSessionSwitch && !!current && current !== activeSlot && below === activeSlot) {
-      steppedBackFromKeyRef.current = locationKey
+      if (inFlight) {
+        // The step leaves our write's entry as the Forward target before the
+        // router commits it, so the key it claimed is recorded here, and the write
+        // is no longer in flight.
+        if (pushedEntryPending.current) pushedSessionEntryKeys.current.add(liveHistoryKey())
+        pushedEntryPending.current = false
+        inFlightWriteRef.current = null
+      }
+      steppedBackFromKeyRef.current = inFlight ? liveHistoryKey() : locationKey
       navigate(-1)
       return
     }
