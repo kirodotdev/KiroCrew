@@ -314,8 +314,9 @@ cannot reach the hardcoded shadow value.
 An agent cannot call `POST /api/themes/install`: the route needs the owner's dashboard
 session, and Kiro Crew does not mint that token for an agent shell. It proposes a
 `theme.install` change card instead (`propose_change`), with `source` set to
-`{type: "local", path}`, `{type: "github", url}` or `{type: "zip", path}` and an optional
-`select` (default `false`). The card's params use the installer's own rules: the GitHub
+`{type: "local", path}`, `{type: "github", url}` or `{type: "zip", path}`. Its `select`
+is the owner's opt-in: `propose_in_slot` stores every proposal with `select: false`, so
+only the owner's edit of the card (a re-preview) turns it on. The card's params use the installer's own rules: the GitHub
 URL goes through `theme_validate._theme_github_url_error`, the same check `_clone_github`
 runs, and a folder or archive path goes through the same screens as the dashboard's
 field (`_screen_local_path`, then `is_sensitive_canonical_path`). A URL `urlparse` itself
@@ -332,17 +333,24 @@ route `400`.
   `_validate_theme_dir(installing=True)` on that snapshot (`preview_theme_install`),
   so a pack the install would refuse never becomes a card. Whether a validated pack may be
   promoted is one decision, `_promotion_refusal`, which the preview and `_do_install` both
-  call under every possible destination's install lock, so the two cannot disagree. It
+  call under every possible destination's install lock, so the two cannot disagree. Those
+  locks are a fixed pool of 64 that a slug hashes into (`_theme_install_lock`), so a
+  preview of any number of new slugs adds nothing to memory; two slugs on one lock are
+  taken once, in pool order (`_enter_theme_install_locks`). It
   resolves the effective destination (legacy `themes/custom` continuity included) and
   refuses, in this order: a source that contains the themes directory (`400`; the install
   also refuses it before staging, because its staging snapshot lives there), a source
   that is the destination or lies inside it (`400`), a destination tree whose digest
-  cannot be taken (`400`), and a slug an editor-created `<slug>.json` record owns (`409`
+  cannot be taken (`400`, only when a card binds it: an install no card sent passes
+  `bind=False` and never reads the old pack, so a Settings reinstall still replaces a
+  malformed one), and a slug an editor-created `<slug>.json` record owns (`409`
   `a custom theme named '<slug>' already exists`). The preview returns the refusal's
   message as its error, so the proposal answers `400 invalid_theme` in the install route's
   own words and no card is stored. Otherwise the preview records the resolved
   destination and its current tree digest (or an explicit `absent` marker). The live-tree
-  digest opens files without following links, hashes in fixed-size chunks, and refuses a
+  digest opens files without following links, hashes in fixed-size chunks, refuses a tree
+  with more entries than a pack may hold (`_THEME_ENTRIES_BY_LEVEL`'s largest) before it
+  keeps any path or digest, and refuses a
   file or cumulative tree beyond the install validator's existing byte ceilings, so a
   malformed installed pack cannot make preview or apply allocate an unbounded file or
   record a partial identity. The card then shows the pack name and the slug it installs

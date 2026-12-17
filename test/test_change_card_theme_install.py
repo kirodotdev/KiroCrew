@@ -379,7 +379,7 @@ def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeyp
     ]
 
 
-def test_preview_refuses_an_oversized_installed_file_without_reading_it_whole(
+def test_preview_refuses_an_oversized_installed_file_and_settings_still_replaces_it(
     tmp_path, monkeypatch
 ):
     themes_root = _isolate_themes(tmp_path, monkeypatch)
@@ -398,11 +398,56 @@ def test_preview_refuses_an_oversized_installed_file_without_reading_it_whole(
 
     monkeypatch.setattr(Path, "read_bytes", _guarded_read_bytes)
     preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
-    theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
-
     assert "per-file limit" in preview["error"]
-    assert (theme, error, status) == (None, preview["error"], 400)
     assert oversized.stat().st_size > max(theme_handlers._THEME_FILE_CAPS.values())
+
+    # An install no card sent binds no destination digest, so it never reads the
+    # old pack's files: a Settings reinstall still repairs the malformed pack.
+    theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
+    assert (error, status) == (None, 200)
+    assert theme is not None and theme["slug"] == "lcars"
+    assert not oversized.exists()
+    assert (themes_root / "lcars" / "theme.json").is_file()
+
+
+def test_a_destination_snapshot_refuses_more_entries_than_a_pack_may_hold(tmp_path):
+    from kiro_crew.dashboard.theme_install_snapshot import _theme_tree_digests
+    from kiro_crew.dashboard.theme_validate import _THEME_ENTRIES_BY_LEVEL
+
+    cap = max(_THEME_ENTRIES_BY_LEVEL.values())
+    tree = tmp_path / "installed"
+    tree.mkdir()
+    for i in range(cap):
+        (tree / f"f{i}").touch()
+    assert len(_theme_tree_digests(tree)) == cap
+    (tree / "one-more").touch()
+    with pytest.raises(ValueError, match=f"more than {cap} entries"):
+        _theme_tree_digests(tree)
+
+
+def test_install_locks_are_a_fixed_pool_and_a_shared_lock_is_taken_once():
+    from contextlib import ExitStack
+
+    pool = theme_handlers._THEME_INSTALL_LOCKS
+    locks = {id(theme_handlers._theme_install_lock(f"pack-{i}")) for i in range(1000)}
+    assert theme_handlers._THEME_INSTALL_LOCKS is pool
+    assert locks <= {id(lock) for lock in pool}
+    assert theme_handlers._theme_install_lock("lcars") is theme_handlers._theme_install_lock(
+        "lcars"
+    )
+
+    # Two slugs on one lock (the legacy "custom" and another): holding both takes
+    # it once instead of blocking on itself.
+    index = theme_handlers._theme_install_lock_index("custom")
+    other = next(
+        f"pack-{i}"
+        for i in range(10_000)
+        if theme_handlers._theme_install_lock_index(f"pack-{i}") == index
+    )
+    with ExitStack() as stack:
+        theme_handlers._enter_theme_install_locks(stack, ("custom", other))
+        assert theme_handlers._theme_install_lock("custom").locked()
+    assert not theme_handlers._theme_install_lock("custom").locked()
 
 
 def test_zip_source_validates_like_an_upload(tmp_path, monkeypatch):
@@ -628,6 +673,31 @@ async def _propose(c: TestClient, params: dict[str, Any]):
         json={"kind": KIND, "params": params},
         headers=AGENT,
     )
+
+
+def test_a_proposal_cannot_tick_select_for_the_owner(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        source = {"type": "local", "path": str(src)}
+        r = await _propose(c, {"source": source, "select": True})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        assert card["params"]["select"] is False
+        rows = {row["label"]: row for row in card["changes"]}
+        assert rows["Current theme"]["after"] == "matrix (unchanged)"
+
+        # The owner's own edit of the card is what turns it on.
+        r = await c.post(
+            f"/api/cards/{card['id']}/preview",
+            json={"revision": card["revision"], "params": {"source": source, "select": True}},
+            headers=OWNER,
+        )
+        assert r.status == 200, await r.text()
+        assert (await r.json())["params"]["select"] is True
+
+    _run(state, go, monkeypatch, tmp_path)
 
 
 def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch):
@@ -1215,7 +1285,7 @@ def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
         pytest.param(
             _installed_pack_holds_a_link,
             "theme snapshot contains a linked file at: link.json",
-            400,
+            None,
             id="unreadable-destination",
             marks=requires_symlinks,
         ),
@@ -1229,6 +1299,13 @@ def test_the_preview_refuses_what_the_install_refuses(
     before = _tree(tmp_path)
 
     assert theme_handlers.preview_theme_install(source) == {"error": message}
+    if status is None:
+        # Only a card binds the destination's digest, so an install no card sent
+        # never reads the old pack and replaces it.
+        theme, error, got = theme_handlers._do_install("local", source)
+        assert (error, got) == (None, 200) and theme is not None
+        assert not (themes_root / "lcars" / "link.json").exists()
+        return
     assert theme_handlers._do_install("local", source) == (None, message, status)
     assert _tree(tmp_path) == before
     assert not list(themes_root.glob(".*")), "a refused install left residue"

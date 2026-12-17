@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.dashboard.theme_validate import (
+    _THEME_ENTRIES_BY_LEVEL,
     _THEME_FILE_CAPS,
     _THEME_MANIFEST_NAME,
     _THEME_MAX_FILE_BYTES,
@@ -26,7 +27,15 @@ def _theme_tree_digests(root: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     total = 0
     total_cap = max(_THEME_TOTAL_BYTES_BY_LEVEL.values())
+    # The validator's own entry ceiling, counted before anything is kept: an
+    # installed tree that outgrew it (empty files cost no bytes) is refused,
+    # not held in memory one path and digest at a time.
+    entries = 0
+    entry_cap = max(_THEME_ENTRIES_BY_LEVEL.values())
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        entries += len(dirnames) + len(filenames)
+        if entries > entry_cap:
+            raise ValueError(f"theme snapshot has more than {entry_cap} entries")
         for name in dirnames:
             entry = Path(dirpath) / name
             if is_link_or_junction(entry):

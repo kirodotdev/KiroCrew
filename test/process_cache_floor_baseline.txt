@@ -312,7 +312,6 @@ dashboard/handlers/sessions.py::_usage_cache_user_id
 dashboard/handlers/sessions.py::_vault_signin_marker
 dashboard/handlers/telemetry.py::_lifetime_total_gauges
 dashboard/handlers/telemetry.py::_non_ms_units
-dashboard/handlers/themes.py::_THEME_INSTALL_LOCKS
 dashboard/handlers/ui_prefs.py::_lock
 dashboard/handlers/updates_check.py::_check_task
 dashboard/handlers/updates_check.py::_check_task_generation

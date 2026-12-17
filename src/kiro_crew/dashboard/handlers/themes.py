@@ -30,6 +30,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+import zlib
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -498,13 +499,31 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
 # or backup trees (_do_install runs in executor threads, so these are
 # threading locks, not asyncio locks). Unique per-attempt dir names plus a
 # per-slug lock around the stage+swap make re-install safe under races.
-_THEME_INSTALL_LOCKS: dict[str, threading.Lock] = {}
-_THEME_INSTALL_LOCKS_GUARD = threading.Lock()
+# The locks are a fixed pool a slug hashes into, so a preview of any number of
+# new slugs adds nothing to memory; two slugs may share a lock, which only
+# serialises them.
+_THEME_INSTALL_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def _theme_install_lock_index(slug: str) -> int:
+    return zlib.crc32(slug.encode("utf-8")) % len(_THEME_INSTALL_LOCKS)
 
 
 def _theme_install_lock(slug: str) -> threading.Lock:
-    with _THEME_INSTALL_LOCKS_GUARD:
-        return _THEME_INSTALL_LOCKS.setdefault(slug, threading.Lock())
+    return _THEME_INSTALL_LOCKS[_theme_install_lock_index(slug)]
+
+
+def _enter_theme_install_locks(stack: ExitStack, slugs: tuple[str, ...]) -> None:
+    """Hold every slug's pool lock once, in pool order.
+
+    Two slugs that share a lock take it once (it is not reentrant), and every
+    caller takes its locks in the same order, so two installs cannot deadlock.
+    """
+    first: dict[int, str] = {}
+    for slug in slugs:
+        first.setdefault(_theme_install_lock_index(slug), slug)
+    for index in sorted(first):
+        stack.enter_context(_theme_install_lock(first[index]))
 
 
 def _atomic_write_theme_json(target: Path, text: str) -> None:
@@ -690,22 +709,29 @@ def _installed_destination_identity(slug: str) -> str:
 
 
 def _promotion_refusal(
-    summary: dict[str, Any], source: Path
+    summary: dict[str, Any], source: Path, *, bind: bool = True
 ) -> tuple[dict[str, str] | None, str, int]:
     """Resolve a validated pack's destination, or say why promotion refuses it.
 
     The one decision preview and install share, made holding every lock from
     :func:`_theme_destination_lock_slugs`: ``(destination, "", 200)`` with the
     slug and digest a card binds, or ``(None, error, status)``.
+
+    *bind* digests the installed destination, which only a card needs (its
+    preview records the digest, its press compares it). An install no card
+    sent passes ``False`` and never reads the old pack's files, so a Settings
+    reinstall still replaces a pack whose files the snapshot reader refuses.
     """
     slug = _effective_theme_destination(summary, source)
     error = _source_containment_error(source, _installed_theme_dir(slug))
     if error is not None:
         return None, error, 400
-    try:
-        digest = _installed_destination_identity(slug)
-    except ValueError as exc:
-        return None, str(exc), 400
+    digest = ""
+    if bind:
+        try:
+            digest = _installed_destination_identity(slug)
+        except ValueError as exc:
+            return None, str(exc), 400
     # An editor-created record owns this slug; its create takes the same lock.
     if (_themes_dir() / f"{slug}.json").exists():
         return None, f"a custom theme named '{slug}' already exists", 409
@@ -876,9 +902,10 @@ def _do_install(
         # Decide and promote under every lock this pack's destinations take. The preview
         # shares ``_promotion_refusal``; only the match against a preview is the press's own.
         with ExitStack() as locks:
-            for lock_slug in _theme_destination_lock_slugs(summary):
-                locks.enter_context(_theme_install_lock(lock_slug))
-            destination, refusal, status = _promotion_refusal(summary, containment_source)
+            _enter_theme_install_locks(locks, _theme_destination_lock_slugs(summary))
+            destination, refusal, status = _promotion_refusal(
+                summary, containment_source, bind=expect is not None
+            )
             if destination is None:
                 shutil.rmtree(stage, ignore_errors=True)
                 return None, refusal, status
@@ -1226,8 +1253,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
         files, total, level2 = _tree_file_stats(stage)
         identity = _staged_theme_identity(stage, summary)
         with ExitStack() as locks:
-            for lock_slug in _theme_destination_lock_slugs(summary):
-                locks.enter_context(_theme_install_lock(lock_slug))
+            _enter_theme_install_locks(locks, _theme_destination_lock_slugs(summary))
             destination, refusal, _status = _promotion_refusal(summary, source_root)
             if destination is None:
                 return {"error": refusal}

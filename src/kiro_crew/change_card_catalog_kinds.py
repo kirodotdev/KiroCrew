@@ -839,9 +839,10 @@ KINDS: dict[str, KindDef] = {
             "path. The card shows the pack, its validator result, and whether it "
             "replaces an installed pack; nothing is installed until the user "
             "presses the button. `source` is {type: 'local', path}, "
-            "{type: 'github', url} or {type: 'zip', path}. `select` defaults to "
-            "false: the user's current theme stays selected unless they tick "
-            "'select it after install'.",
+            "{type: 'github', url} or {type: 'zip', path}. `select` is the "
+            "user's choice: a proposal's card always starts with it off, and the "
+            "user's current theme stays selected unless they tick 'select it "
+            "after install'.",
             _obj(
                 {
                     "source": {
