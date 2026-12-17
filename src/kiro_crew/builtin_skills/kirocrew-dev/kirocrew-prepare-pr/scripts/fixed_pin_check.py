@@ -4,14 +4,16 @@
 Reviewers ask for "a test of the exact case" on fixed findings more than on any
 other disposition. This script checks the part a machine can see: between the head
 the finding was raised on (the disposition's ``head=``) and the fix sha, some test
-file changed that reaches the flagged file's module. A test reaches it when its file
-name holds the module's stem, or its text names the dotted module
-(``kiro_crew.a.b``), or an import line names the stem. Whether that test drives the
-finding's exact input, caller and branch stays a reviewer's call.
+file was added or edited that reaches the flagged file's module. A test reaches it
+when its file name holds the module's stem, or, for Python, one of its imports binds
+the dotted module. "Is a test" is ``prove.py``'s rule and "what a file imports" is
+``green_age.py``'s, loaded here, so the three scripts read both the same way. Whether
+that test drives the finding's exact input, caller and branch stays a reviewer's call.
 
-shortcut: "reaches the module" is a name and import match, not a call graph; a test
-that exercises the module through another entry point is reported unpinned and the
-disposition says why. Upgrade when a coverage map per test exists.
+shortcut: "reaches the module" is a name and import match, not a call graph, and a
+frontend test counts only by file name; a test that exercises the module another way
+is reported unpinned and the disposition says why. Upgrade when a per-test coverage
+map exists.
 
 Usage:  python3 fixed_pin_check.py --disposition-file FILE [--github OWNER/REPO]
 Without --github, git runs in the current directory, which must hold the judged head
@@ -35,9 +37,12 @@ from urllib.parse import quote
 
 NOT_PINNED = 3
 
-FIX_SHA_RE = re.compile(r"^\s*>\s*\**fixed\**\s+in\s+`?([0-9a-f]{7,40})\b", re.I | re.M)
-PY_IMPORT_RE = r"^\s*(?:from|import)\s[^\n]*\b{}\b"
-TS_IMPORT_RE = r"""\bfrom\s+['"][^'"]*/{}(?:\.[a-z]+)?['"]"""
+# The two quoted outcome shapes `_review_rounds.declared_outcome` reads:
+# `> fixed in <sha>` (bold allowed) and `> Outcome: fixed in <sha>`.
+FIX_SHA_RE = re.compile(
+    r"^\s*>\s*(?:\*{0,2}Outcome\*{0,2}:\*{0,2}\s*)?\**fixed\**\s+in\s+`?([0-9a-f]{7,40})\b",
+    re.I | re.M,
+)
 
 
 class _NoBytecodeSourceLoader(importlib.machinery.SourceFileLoader):
@@ -57,34 +62,23 @@ def _load_sibling(filename):
     return module
 
 
+_prove = _load_sibling("prove.py")
+_green_age = _load_sibling("green_age.py")
+
+
 def is_test(path):
-    """A Python or frontend test file by this repo's layout and naming."""
-    # Paths come from git or the GitHub API, so they are always POSIX.
-    parts = PurePosixPath(path).parts
-    name, dirs = parts[-1], parts[:-1]
-    return (
-        bool(dirs and dirs[0] in ("test", "tests"))
-        or any(d in ("test", "tests", "__tests__") for d in dirs)
-        or name.startswith("test_")
-        or name.endswith("_test.py")
-        or ".test." in name
-        or ".spec." in name
-    )
+    """A Python or frontend test file, by ``prove.py``'s own two rules."""
+    return _prove.is_test_path(path) or _prove.is_frontend_test_path(path)
 
 
 def module_names(path):
-    """(stem, dotted module or "") for a flagged file."""
+    """(file stem, dotted module or "") for a flagged file."""
     pure = PurePosixPath(path)
     stem = pure.name.split(".", 1)[0]
     if stem in ("__init__", "index") and len(pure.parts) > 1:
         stem = pure.parts[-2]
-    dotted = ""
-    if pure.parts[:1] == ("src",) and pure.suffix == ".py":
-        mod = list(pure.with_suffix("").parts[1:])
-        if mod and mod[-1] == "__init__":
-            mod.pop()
-        dotted = ".".join(mod)
-    return stem, dotted
+    dotted = sorted(_green_age.dotted_module_paths([path]))
+    return stem, (dotted[0] if dotted else "")
 
 
 def reaches(flagged, test_path, test_text):
@@ -92,12 +86,9 @@ def reaches(flagged, test_path, test_text):
     stem, dotted = module_names(flagged)
     if stem and stem.lower() in PurePosixPath(test_path).name.lower():
         return True
-    if dotted and dotted in test_text:
-        return True
-    if not stem:
+    if not dotted or not test_path.endswith(".py"):
         return False
-    pattern = PY_IMPORT_RE if test_path.endswith(".py") else TS_IMPORT_RE
-    return re.search(pattern.format(re.escape(stem)), test_text, re.M) is not None
+    return dotted in _green_age.imported_modules(test_text, test_path)
 
 
 def fixed_findings(body, contract, candidates):
@@ -169,16 +160,21 @@ class GitHubRepo:
             raise RuntimeError("gh api {} failed".format(route))
         return json.loads(out)
 
-    def tree(self, sha):
+    def _blobs(self, sha):
         data = self._api("git/trees/{}?recursive=1".format(sha))
-        return [e["path"] for e in data.get("tree", []) if e.get("type") == "blob"]
+        if data.get("truncated"):
+            raise RuntimeError("the tree of {} is too large to read through the API".format(sha))
+        return {e["path"]: e["sha"] for e in data.get("tree", []) if e.get("type") == "blob"}
+
+    def tree(self, sha):
+        return sorted(self._blobs(sha))
 
     def added_or_modified(self, head, fix):
-        # shortcut: compare lists at most 300 files; a larger fix range reads as unpinned.
-        data = self._api("compare/{}...{}".format(head, fix))
-        return [
-            f["filename"] for f in data.get("files", []) if f.get("status") in ("added", "modified")
-        ]
+        # The two trees compared blob by blob, as `git diff head fix` does. The
+        # compare API diffs from the merge base instead, which after a rebase
+        # counts the branch's own older tests as added.
+        before, after = self._blobs(head), self._blobs(fix)
+        return sorted(p for p, blob in after.items() if before.get(p) != blob)
 
     def text(self, sha, path):
         try:

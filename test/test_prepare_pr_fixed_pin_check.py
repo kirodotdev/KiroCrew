@@ -13,7 +13,6 @@ import base64
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -49,6 +48,7 @@ FLAGGED = "src/kiro_crew/monitoring/watch_loop.py"
         ("test/test_watch_loop.py", ""),
         ("test/test_monitor_stop.py", "from kiro_crew.monitoring.watch_loop import run\n"),
         ("test/test_monitor_stop.py", "from kiro_crew.monitoring import watch_loop\n"),
+        ("test/test_monitor_stop.py", "import kiro_crew.monitoring.watch_loop as wl\n"),
     ],
 )
 def test_a_test_reaches_the_flagged_module(test_path: str, text: str) -> None:
@@ -59,13 +59,11 @@ def test_an_unrelated_test_does_not_reach_it() -> None:
     assert not mod.reaches(FLAGGED, "test/test_cron.py", "from kiro_crew.cron import loop\n")
 
 
-def test_a_frontend_test_reaches_a_component_by_import() -> None:
+def test_a_frontend_test_reaches_a_component_by_file_name_only() -> None:
     flagged = "website/src/components/chat/ToolCard.tsx"
-    assert mod.reaches(
-        flagged, "website/src/components/chat/cards.test.tsx", "import { X } from './ToolCard';\n"
-    )
+    assert mod.reaches(flagged, "website/src/components/chat/ToolCard.test.tsx", "")
     assert not mod.reaches(
-        flagged, "website/src/components/chat/cards.test.tsx", "import { Y } from './Other';\n"
+        flagged, "website/src/components/chat/cards.test.tsx", "import { X } from './ToolCard';\n"
     )
 
 
@@ -108,6 +106,12 @@ def test_an_opus_span_maps_through_its_own_reviewer_name() -> None:
     head = "a" * 40
     span = contract.span_hash(FLAGGED, "opus/BLOCKING")
     body = _disposition(head, span, "fixed in bbbbbbbbbbbb: x").replace("target=gpt", "target=opus")
+    assert mod.fixed_findings(body, contract, _tree) == (head, "bbbbbbbbbbbb", [FLAGGED])
+
+
+def test_an_outcome_prefixed_fix_is_in_scope() -> None:
+    head = "a" * 40
+    body = _disposition(head, _span(FLAGGED), "Outcome: fixed in bbbbbbbbbbbb: stop on cancel")
     assert mod.fixed_findings(body, contract, _tree) == (head, "bbbbbbbbbbbb", [FLAGGED])
 
 
@@ -161,7 +165,9 @@ def _commit(repo: Path, files: dict[str, str], msg: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _run(tmp_path: Path, with_test: bool, delete_test: bool = False) -> tuple[int, str]:
+def _run(
+    tmp_path: Path, monkeypatch, capsys, with_test: bool, delete_test: bool = False
+) -> tuple[int, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -178,37 +184,28 @@ def _run(tmp_path: Path, with_test: bool, delete_test: bool = False) -> tuple[in
     disposition.write_text(
         _disposition(head, _span(FLAGGED), f"fixed in {fix[:12]}: x"), encoding="utf-8"
     )
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            str(SCRIPT),
-            "--disposition-file",
-            str(disposition),
-        ],
-        cwd=repo,
-        env=_git_env(),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+    # In process, not a child interpreter: the script's git calls run in the cwd.
+    monkeypatch.chdir(repo)
+    for key, value in _git_env().items():
+        monkeypatch.setenv(key, value)
+    rc = mod.main(["fixed_pin_check.py", "--disposition-file", str(disposition)])
+    captured = capsys.readouterr()
+    return rc, captured.out + captured.err
 
 
-def test_a_code_only_fix_is_fixed_but_not_pinned(tmp_path: Path) -> None:
-    rc, out = _run(tmp_path, with_test=False)
+def test_a_code_only_fix_is_fixed_but_not_pinned(tmp_path: Path, monkeypatch, capsys) -> None:
+    rc, out = _run(tmp_path, monkeypatch, capsys, with_test=False)
     assert rc == mod.NOT_PINNED, out
     assert f"FIXED BUT NOT PINNED: {FLAGGED}" in out
 
 
-def test_deleting_the_modules_test_does_not_pin_it(tmp_path: Path) -> None:
-    rc, out = _run(tmp_path, with_test=False, delete_test=True)
+def test_deleting_the_modules_test_does_not_pin_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    rc, out = _run(tmp_path, monkeypatch, capsys, with_test=False, delete_test=True)
     assert rc == mod.NOT_PINNED, out
 
 
-def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path) -> None:
-    rc, out = _run(tmp_path, with_test=True)
+def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path, monkeypatch, capsys) -> None:
+    rc, out = _run(tmp_path, monkeypatch, capsys, with_test=True)
     assert rc == 0, out
     assert "Pinned:" in out
 
@@ -216,32 +213,43 @@ def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path) -> None:
 # ------------------------------------------------------------ GitHub API backend
 
 
-def test_the_api_backend_counts_only_added_and_modified_tests(monkeypatch) -> None:
-    calls: list[list[str]] = []
-    compare = {
-        "files": [
-            {"filename": "test/test_watch_loop.py", "status": "removed"},
-            {"filename": "test/test_monitor_stop.py", "status": "added"},
-            {"filename": FLAGGED, "status": "modified"},
-        ]
-    }
-    text = base64.b64encode(b"from kiro_crew.monitoring.watch_loop import x\n").decode()
-
+def _fake_trees(trees: dict, text: bytes, calls: list):
     def fake_run(args: list[str]) -> tuple[int, str]:
         calls.append(args)
         route = args[-1]
-        if "/compare/" in route:
-            return 0, json.dumps(compare)
+        if "/git/trees/" in route:
+            sha = route.split("/git/trees/")[1].split("?")[0]
+            tree = [{"path": p, "sha": b, "type": "blob"} for p, b in trees[sha].items()]
+            return 0, json.dumps({"tree": tree, "truncated": False})
         if "/contents/" in route:
-            return 0, json.dumps({"content": text})
+            return 0, json.dumps({"content": base64.b64encode(text).decode()})
         return 1, ""
 
-    monkeypatch.setattr(mod, "_run", fake_run)
+    return fake_run
+
+
+def test_the_api_backend_diffs_the_two_trees_blob_by_blob(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    trees = {
+        "h": {FLAGGED: "1", "test/test_watch_loop.py": "t1", "test/test_gone.py": "t0"},
+        "f": {FLAGGED: "2", "test/test_watch_loop.py": "t1", "test/test_monitor_stop.py": "t2"},
+    }
+    text = b"from kiro_crew.monitoring.watch_loop import x\n"
+    monkeypatch.setattr(mod, "_run", _fake_trees(trees, text, calls))
     repo = mod.GitHubRepo("o/r")
-    assert repo.added_or_modified("h", "f") == ["test/test_monitor_stop.py", FLAGGED]
+    assert repo.added_or_modified("h", "f") == [FLAGGED, "test/test_monitor_stop.py"]
     assert mod.unpinned(repo, "h", "f", [FLAGGED]) == []
     assert all(c[:2] == ["gh", "api"] for c in calls)
-    assert "repos/o/r/contents/test/test_monitor_stop.py?ref=f" in calls[-1][-1]
+    assert not any("/compare/" in c[-1] for c in calls)
+
+
+def test_an_unchanged_branch_test_does_not_pin_a_rebased_fix(monkeypatch) -> None:
+    trees = {
+        "h": {FLAGGED: "1", "test/test_watch_loop.py": "t1"},
+        "f": {FLAGGED: "2", "test/test_watch_loop.py": "t1"},
+    }
+    monkeypatch.setattr(mod, "_run", _fake_trees(trees, b"", []))
+    assert mod.unpinned(mod.GitHubRepo("o/r"), "h", "f", [FLAGGED]) == [FLAGGED]
 
 
 # ------------------------------------------------------------ wiring
