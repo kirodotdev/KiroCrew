@@ -305,6 +305,38 @@ async def test_relay_rejects_non_loopback_before_network(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("\ud83d", id="half-a-surrogate-pair"),
+        pytest.param("\U0001f600", id="whole-emoji"),
+    ],
+)
+async def test_relay_refuses_a_lone_surrogate_like_any_unusable_address(monkeypatch, code):
+    """JSON can escape half of a surrogate pair, which has no UTF-8 form: the
+    paste gets the route's coded 400, as a whole emoji does, not a bare 500."""
+    relay_app = web.Application()
+    relay_app.router.add_post("/api/mcp/oauth/relay", connections.api_mcp_oauth_relay)
+    as_owner(relay_app)
+    relay_client = TestClient(TestServer(relay_app))
+    await relay_client.start_server()
+    audit = MagicMock()
+    monkeypatch.setattr(connections, "sel", lambda: audit)
+
+    redirect_url = f"http://127.0.0.1:8976/callback?code={code}"
+
+    try:
+        response = await relay_client.post(
+            "/api/mcp/oauth/relay", json={"server": "notion", "redirect_url": redirect_url}
+        )
+        assert response.status == 400
+        assert (await response.json())["code"] == "invalid_loopback_return_address"
+        audit.log_api_access.assert_not_called()
+    finally:
+        await relay_client.close()
+
+
+@pytest.mark.asyncio
 async def test_relay_sends_bracketed_ipv6_host_header(monkeypatch):
     captured: dict[str, bytes] = {}
 

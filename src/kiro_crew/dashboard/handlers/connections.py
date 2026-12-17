@@ -103,7 +103,12 @@ def _validated_loopback_return_address(value: object) -> _LoopbackCallback | Non
     if not isinstance(value, str):
         return None
     candidate = value.strip()
-    if not candidate or len(candidate.encode("utf-8")) > _MAX_RETURN_ADDRESS_BYTES:
+    try:
+        size = len(candidate.encode("utf-8"))
+    except UnicodeEncodeError:
+        # JSON can escape half of a surrogate pair, which has no UTF-8 form.
+        return None
+    if not candidate or size > _MAX_RETURN_ADDRESS_BYTES:
         return None
     if not _URL_SCHEME_RE.match(candidate):
         candidate = f"http://{candidate}"
