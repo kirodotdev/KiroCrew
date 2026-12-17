@@ -12,6 +12,7 @@ turn. What a cancelled turn left (``note_left``) is skipped by ``oldest()`` as b
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from typing import TYPE_CHECKING
 
@@ -26,24 +27,28 @@ def install_reshow(handle: AcpSessionHandle) -> None:
     event, queue = handle._turn_done, handle._queue
     if "set" in vars(event) or not getattr(queue, "requests_only", False):
         return
-    plain_set = event.set
+    plain_set, plain_rearm, waiting = event.set, handle._rearm_agent_turn, False
 
-    def set_and_reshow() -> None:
-        plain_set()
+    def show() -> None:  # early set: shown again by the old turn's last rearm
+        nonlocal waiting
+        waiting = handle._session_id in getattr(handle._runtime, "_turn_active_sessions", ())
         start = queue.oldest()  # type: ignore[attr-defined]
-        if start is None or handle._on_agent_turn is None:
+        if waiting or start is None or handle._on_agent_turn is None:
             return
         frames = list(queue._queue)  # type: ignore[attr-defined]
-        request = next(
-            (
-                f
-                for f in frames[next(i for i, f in enumerate(frames) if f is start) :]
-                if f and _is_permission_request(f)
-            ),
-            None,
-        )
+        tail = frames[next(i for i, f in enumerate(frames) if f is start) :]
+        request = next((f for f in tail if f and _is_permission_request(f)), None)
         if request:
-            with contextlib.suppress(RuntimeError):  # no running loop: nothing could read it
-                _note_requested_turn(handle, queue, request)  # type: ignore[arg-type]
+            _note_requested_turn(handle, queue, request)  # type: ignore[arg-type]
 
-    event.set = set_and_reshow  # type: ignore[method-assign]
+    def set_and_show() -> None:
+        plain_set()
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().call_soon(show)
+
+    def rearm_and_show() -> None:
+        plain_rearm()
+        if waiting:
+            show()
+
+    event.set, handle._rearm_agent_turn = set_and_show, rearm_and_show  # type: ignore[method-assign]

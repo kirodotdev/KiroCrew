@@ -23,10 +23,18 @@ from test_kas_step_request_between_turns import (
 
 from kiro_crew.acp.elicitation import ELICITATION_METHODS
 from kiro_crew.acp.fabric_session_handle_reshow import install_reshow
-from kiro_crew.acp.types import JsonRpcMessage
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.acp.runtime import AcpSessionHandle
+from kiro_crew.acp.session_handle_agent_turns import AgentTurnQueue, KasJobsFrameQueue
+from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, JsonRpcMessage
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+
+async def _settle() -> None:
+    """Let the show scheduled by a set run, and the hand-off callback it schedules."""
+    for _ in range(3):
+        await asyncio.sleep(0)
 
 
 def _end_turn_over(handle, *frames) -> None:
@@ -50,7 +58,7 @@ async def test_a_request_queued_in_the_step_of_a_prompt_terminal_is_handed_off()
     rt.send_request = AsyncMock(side_effect=answered)
     async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
         pass
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 71
     events = handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
     assert await _read_and_decide(rt, handle, events, "yolo") == [71]
@@ -82,7 +90,7 @@ async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_
     with pytest.raises(asyncio.CancelledError):
         async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
             pass
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == ["turn"] and handle.agent_turn_pending()
     assert sorted(m.id for m in queue._queue) == [61, 62]  # type: ignore[attr-defined]
 
@@ -91,7 +99,7 @@ async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_
 async def test_two_requests_queued_unread_are_one_hand_off_and_both_stay_queued():
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     _end_turn_over(handle, _parent_request(71), _parent_request(72))
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 71
     assert [m.id for m in queue._queue] == [71, 72]  # type: ignore[attr-defined]
 
@@ -101,7 +109,7 @@ async def test_a_request_behind_tool_call_frames_starts_the_turn_at_the_first_ca
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     call = JsonRpcMessage.from_dict(_step_tool_call())
     _end_turn_over(handle, call, _parent_request(71))
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == ["turn"] and handle._agent_turn_start is call
 
 
@@ -110,7 +118,7 @@ async def test_a_turn_end_with_no_request_queued_hands_off_nothing():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     _end_turn_over(handle, JsonRpcMessage.from_dict(_step_tool_call()))
     _end_turn_over(handle)
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == [] and not handle.agent_turn_pending()
 
 
@@ -118,12 +126,12 @@ async def test_a_turn_end_with_no_request_queued_hands_off_nothing():
 async def test_the_death_sentinel_alone_hands_off_nothing():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     _end_turn_over(handle, _parent_request(71))  # installs the seam; hands 71 off
-    await asyncio.sleep(0)
+    await _settle()
     handle._agent_turn_start = None
     calls.clear()
     handle._queue._queue.clear()  # type: ignore[attr-defined]
     _end_turn_over(handle, None)
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == []
 
 
@@ -133,7 +141,7 @@ async def test_a_second_turn_end_while_a_turn_is_pending_adds_no_hand_off():
     _end_turn_over(handle, _parent_request(71))
     handle._turn_done.clear()
     handle._turn_done.set()
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == ["turn"]
 
 
@@ -146,18 +154,19 @@ async def test_no_hand_off_while_a_response_is_awaited_or_the_prompt_reader_left
     handle._abandoned_prompt_id = 4
     handle._turn_done.clear()
     handle._turn_done.set()
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == [] and not handle.agent_turn_pending()
 
 
 @pytest.mark.asyncio
 async def test_a_watcher_that_stopped_gets_no_hand_off():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    install_reshow(handle)
     handle._turn_done.clear()
     handle._queue.put_nowait(_parent_request(71))
     handle.watch_agent_turns(None)
     handle._turn_done.set()
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == [] and not handle.agent_turn_pending()
 
 
@@ -186,5 +195,41 @@ async def test_an_equal_earlier_frame_does_not_move_the_scan_to_a_left_request()
     queue._queue.extend([old_call, left, new_call])  # type: ignore[attr-defined]
     queue.note_left([old_call, left])
     handle._turn_done.set()
-    await asyncio.sleep(0)
+    await _settle()
     assert calls == [] and not handle.agent_turn_pending()
+
+
+@pytest.mark.asyncio
+async def test_the_hand_off_waits_until_the_old_turn_has_unwound():
+    """A request in the terminal's step: the set comes first, the consumer is slow to
+    leave, and the next turn must not start under the old one's ``finally``."""
+    rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+
+    async def answered(*_args, **_kwargs) -> int:
+        queue.put_nowait(JsonRpcMessage(id=9, result={"stopReason": "end_turn"}))
+        queue.put_nowait(_parent_request(71))
+        return 9
+
+    rt.send_request = AsyncMock(side_effect=answered)
+    at_complete, leave = asyncio.Event(), asyncio.Event()
+
+    async def consume() -> None:
+        async for event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
+            if event.kind == EVENT_COMPLETE:
+                at_complete.set()
+                await leave.wait()
+
+    task = asyncio.ensure_future(consume())
+    await finished(at_complete.wait(), "the terminal")
+    await _settle()
+    assert calls == [], "the next turn was started while the old one had not unwound"
+    leave.set()
+    await finished(task, "the old turn's end")
+    await _settle()
+    assert calls == ["turn"]
+    seen = []
+    async for event in handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS):
+        if event.kind == EVENT_PERMISSION_REQUEST:
+            seen.append((handle._agent_turn_reading, handle._turn_done.is_set()))
+            break
+    assert seen == [(True, False)]
