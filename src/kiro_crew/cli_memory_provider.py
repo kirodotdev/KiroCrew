@@ -16,6 +16,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
+
 # How long a lesson verb waits for the gateway's answer; the busy line names it.
 _LESSON_CALL_TIMEOUT_SECS = 30
 
@@ -34,6 +36,11 @@ def refuse(verb: str) -> None:
         file=sys.stderr,
     )
     sys.exit(2)
+
+
+def _say(text: str, *, err: bool = False) -> None:
+    """Print *text* through the same printing path as Crew's own ``learn`` branch."""
+    print(_TERMINAL_CTRL_RE.sub("", text), file=sys.stderr if err else sys.stdout)
 
 
 def _call(method: str, path: str, body: dict[str, Any] | None, port: int | None) -> dict:
@@ -96,6 +103,15 @@ def learn(
 ) -> None:
     if action == "add":
         answer = _call("POST", "/api/lessons", cleaned_add, port)
+        if answer.get("ok") and answer.get("outcome") == "deduped":
+            # The provider kept a stored lesson that covers this one and wrote nothing:
+            # Crew's own branch says so for its ``deduped`` outcome, and the route names
+            # the stored lesson as ``winner``.
+            because = f" ({answer['reason']})" if answer.get("reason") else ""
+            _say(f"Not saved: an existing lesson already covers this{because}")
+            if answer.get("winner"):
+                _say(f"  The stored lesson that covers it: {answer['winner']}")
+            return
         if answer.get("ok"):
             print(f"Saved ({answer.get('outcome', 'inserted')}): {cleaned_add.get('rule', '')}")
             return
