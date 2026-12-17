@@ -672,10 +672,11 @@ class ResourceStatus:
         # The macOS kernel pressure level describes the gateway, like the figure.
         gateway_pressed = self.under_pressure or self.memory_pressure_held
         if not gateway_pressed and not ws_tight:
+            gateway = self._gateway_clause()
             if self.slice_tasks_tight:
                 tasks_line = self._tasks_only_line().removeprefix("[RESOURCES] ")
-                return "[RESOURCES] (gateway machine) " + tasks_line
-            return ""
+                return "[RESOURCES] (gateway machine) " + tasks_line + gateway
+            return "[RESOURCES]" + gateway if gateway else ""
         parts = []
         if self.under_pressure:
             level = "CRITICALLY low" if self.posture == POSTURE_CRITICAL else "tight"
@@ -705,7 +706,12 @@ class ResourceStatus:
                 "Your workspace is a separate remote machine this does not measure, so "
                 "do not narrow builds, tests or shells there for it."
             )
-        return "[RESOURCES] " + " ".join(parts) + self._tasks_clause(name_gateway=True)
+        return (
+            "[RESOURCES] "
+            + " ".join(parts)
+            + self._tasks_clause(name_gateway=True)
+            + self._gateway_clause()
+        )
 
     def _tasks_clause(self, *, name_gateway: bool = False) -> str:
         """Sentence appended to a memory advisory when tasks are ALSO near the cap.
@@ -1417,7 +1423,7 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         memory_pressure_level=read_memory_pressure_level(),
         agent_ceiling=agent_ceiling,
         memory_limit_out_of_view=memory_limit_out_of_view,
-        gateway_cap=_read_gateway_cap(),
+        gateway_cap=_read_gateway_cap(pressure_gb),
     )
 
 

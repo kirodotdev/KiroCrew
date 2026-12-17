@@ -412,15 +412,19 @@ naming that limit and the settings to lower
 (`resource_status_container_limit.start_container_limit_notice`).
 
 **A limit on the gateway's own unit is reported apart.** The container term counts only
-the levels of the gateway's own cgroup ancestry whose subtree holds this slice
-(`subagent.CGROUP_SCOPE_AGENTS`). A level that does not, such as a dev-fleet pod unit's
+the levels of the probing process's own cgroup ancestry that bound agent work: those the
+slice is at or under, and those at or under the slice, so a tool server inside an agent
+scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). The slice term reads this
+instance's own child slice as well as the shared one, since a pod puts its agents'
+`MemoryMax` there. A level that does not, such as a dev-fleet pod unit's
 `MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
 and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB
 host as "~1.9 GB free, critical" and made the memory guard stop agent trees all day. That
 level is the `gateway` scope instead (`resource_status_gateway_cap`):
-`ResourceStatus.gateway_cap` carries its limit and headroom, the `resource_status` tool
-prints it, and once its headroom is at or under `min(agent.resource_pressure_gb, limit / 4)`
-the `[RESOURCES]` line gains a sentence and the bell gets one "Gateway process near its own
+`ResourceStatus.gateway_cap` carries one level's limit and headroom, paired (the low level
+with the least headroom, else the level with the least), the `resource_status` tool prints
+it, and once its headroom is at or under `min(agent.resource_pressure_gb, limit / 4)`
+the `[RESOURCES]` line gains a sentence (remote-workspace turns included) and the bell gets one "Gateway process near its own
 memory limit" note per low spell. It moves no posture: the guard, the spawn floor, the
 work-ledger gate and `admission_check` never read it. Session import admission still reads
 every level, because an import parses inside the gateway. With no slice in view, or a slice

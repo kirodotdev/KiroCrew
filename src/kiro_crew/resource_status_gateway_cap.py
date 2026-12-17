@@ -63,22 +63,27 @@ class GatewayCap:
         )
 
 
-def read_gateway_cap() -> GatewayCap | None:
+def read_gateway_cap(pressure_gb: float) -> GatewayCap | None:
     """The cap on this process alone, or None when there is none or it cannot be measured.
 
-    Never raises.
+    With more than one capped level, the one reported is the low level with the
+    least headroom, else the level with the least headroom; each keeps its own
+    limit, so a large parent nearly full is not judged against a small child's
+    size. Never raises.
     """
     if not platform_compat.IS_LINUX:
         return None
     try:
         # Through ``subagent_standalone``, like the other probes, so a tool server
         # answering ``resource_status`` does not load the sub-agent manager.
-        from kiro_crew.subagent_standalone import gateway_cgroup_reading
+        from kiro_crew.subagent_standalone import gateway_cgroup_levels
 
-        limit, headroom_gb = gateway_cgroup_reading()
+        levels = gateway_cgroup_levels()
     except Exception:  # pragma: no cover - defensive; the probe must never raise
         logger.debug("gateway memory cap probe failed", exc_info=True)
         return None
-    if limit is None or headroom_gb < 0:
+    caps = [GatewayCap(limit_gb=limit / _GIB, headroom_gb=headroom) for limit, headroom in levels]
+    if not caps:
         return None
-    return GatewayCap(limit_gb=limit / _GIB, headroom_gb=headroom_gb)
+    low = [cap for cap in caps if cap.low(pressure_gb)]
+    return min(low or caps, key=lambda cap: cap.headroom_gb)

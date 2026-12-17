@@ -1,6 +1,6 @@
 """A memory cap on the gateway's own unit is reported apart and never gates agent work.
 
-The figures are one dev host's, read on 2026-12-17: the pod gateway ran in
+The figures are one dev host's: the pod gateway ran in
 ``kirocrew-pod@test-crew-wt.service`` (``MemoryMax=4G``, 2.32 GiB used, 0.26 GiB
 of it file cache) while its agents ran in ``kirocrew.slice/kirocrew-agents.slice``
 (185 GiB ``memory.high``, 144 GiB used, 83 GiB of it file cache), on a host with
@@ -82,6 +82,10 @@ def host(tmp_path, monkeypatch):
     write_slice()
     state["write_slice"] = write_slice
     state["pod"] = pod
+    state["slice_dir"] = slice_dir
+    state["root"] = PurePosixPath(str(tmp_path))
+    state["manager"] = manager
+    monkeypatch.setattr(sa, "_agents_slice_name", lambda: "kirocrew-agents-0123456789ab.slice")
     root = PurePosixPath(str(tmp_path))
     monkeypatch.setattr(sa, "_cgroup_memory_roots", lambda: [(PurePosixPath(str(pod)), root, True)])
     template = str(tmp_path / "user.slice" / "user-{uid}.slice" / "user@{uid}.service")
@@ -118,7 +122,7 @@ def test_the_gateway_unit_cap_does_not_set_the_agent_figure(host):
 
 
 def test_the_gateway_unit_cap_is_reported_apart(host):
-    limit, headroom = sa.gateway_cgroup_reading()
+    [(limit, headroom)] = sa.gateway_cgroup_levels()
     assert limit == POD_MAX
     assert headroom == pytest.approx(POD_HEADROOM_GB)
     status = _probe()
@@ -181,3 +185,43 @@ def test_psi_on_a_tight_agent_figure_still_trips_the_guard(host):
     notifier = _notifier([])
     notifier._psi = resource_pressure.GUARD_PSI_FULL_AVG10
     assert notifier.guard_trigger(status) == "psi"
+
+
+def test_a_process_inside_the_agents_slice_counts_its_own_scope_as_agent_memory(host, monkeypatch):
+    """A tool server answering resource_status sits in an agent scope under the slice."""
+    instance = host["slice_dir"] / "kirocrew-agents-0123456789ab.slice"
+    scope = instance / "kirocrew-rt-0.scope"
+    _write_level(instance, maximum="max", current=GIB)
+    _write_level(scope, maximum=2 * GIB, current=int(1.5 * GIB))
+    monkeypatch.setattr(
+        sa, "_cgroup_memory_roots", lambda: [(PurePosixPath(str(scope)), host["root"], True)]
+    )
+    assert sa._container_cgroup_available_gb() == pytest.approx(0.5)
+    assert sa.gateway_cgroup_levels() == []
+    assert _probe().gateway_cap is None
+
+
+def test_this_instance_child_slice_ceiling_binds_agent_memory(host):
+    """A pod puts its agents' MemoryMax on its own child of the shared slice."""
+    instance = host["slice_dir"] / "kirocrew-agents-0123456789ab.slice"
+    _write_level(instance, maximum=8 * GIB, current=int(6.5 * GIB))
+    assert sa._agents_slice_available_gb() == pytest.approx(1.5)
+    assert _probe().decision_posture == rs.POSTURE_CRITICAL
+
+
+def test_each_gateway_level_is_judged_against_its_own_limit(host):
+    """A 32 GiB parent with 1.5 GiB left is low even when its 4 GiB child is not."""
+    _write_level(host["pod"], maximum=POD_MAX, current=GIB)
+    _write_level(host["pod"].parent, maximum=32 * GIB, current=int(30.5 * GIB))
+    status = _probe()
+    assert status.gateway_cap is not None
+    assert status.gateway_cap.limit_gb == pytest.approx(32.0)
+    assert status.gateway_cap.headroom_gb == pytest.approx(1.5)
+    assert status.gateway_cap_low
+
+
+def test_a_remote_turn_still_carries_the_gateway_cap_sentence(host):
+    _write_level(host["pod"], maximum=POD_MAX, current=int(3.6 * GIB))
+    line = _probe().context_line(remote=True)
+    assert line.startswith("[RESOURCES]")
+    assert "near its own memory limit" in line

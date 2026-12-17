@@ -148,9 +148,9 @@ def _container_cgroup_available_gb(**options: Any) -> float:
     return _facade_first(host_memory, "_container_cgroup_available_gb")(**options)
 
 
-def gateway_cgroup_reading() -> tuple[int | None, float]:
-    """The cap on this process alone, limit and headroom (``subagent.gateway_cgroup_reading``)."""
-    return _facade_first(host_memory, "gateway_cgroup_reading")()
+def gateway_cgroup_levels() -> list[tuple[int, float]]:
+    """The caps on this process alone, per level (``subagent.gateway_cgroup_levels``)."""
+    return _facade_first(host_memory, "gateway_cgroup_levels")()
 
 
 def _dedicated_start_price_gb(*args: Any, **options: Any) -> float:

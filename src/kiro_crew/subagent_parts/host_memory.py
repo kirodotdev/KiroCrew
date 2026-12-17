@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from kiro_crew import platform_compat
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.mcp_gateway import STUB_MODULE
+from kiro_crew.sandbox_cgroup import _agents_slice_name
 from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
 
@@ -567,54 +568,39 @@ CGROUP_SCOPE_AGENTS = "agents"
 CGROUP_SCOPE_GATEWAY = "gateway"
 
 
-def _holds_agents_slice(directory: PurePosixPath, slice_dir: Path | None) -> bool:
-    """Whether *slice_dir* sits at or under *directory*; True without a slice."""
+def _bounds_agents(directory: PurePosixPath, slice_dir: Path | None) -> bool:
+    """Whether a limit at *directory* bounds agent work: True without a slice.
+
+    It does when the slice sits at or under *directory* (a container or the user
+    manager above both), and when *directory* sits at or under the slice (an
+    agent's own scope, its instance slice, a tool server inside it).
+    """
     if slice_dir is None:
         return True
-    return PurePosixPath(slice_dir).is_relative_to(directory)
+    slice_path = PurePosixPath(slice_dir)
+    return slice_path.is_relative_to(directory) or directory.is_relative_to(slice_path)
 
 
-def _container_cgroup_reading(
-    *, measured_only: bool = False, scope: str = CGROUP_SCOPE_OWN
-) -> tuple[int | None, float]:
-    """Tightest visible cgroup memory limit (bytes) and headroom (GB) under it.
+def _cgroup_level_readings(*, measured_only: bool, scope: str) -> list[tuple[int, float]]:
+    """``(limit bytes, headroom GB)`` for each limited level *scope* counts.
 
-    ``(None, -1.0)`` when no level carries a finite limit. *scope* picks the
-    levels (:data:`CGROUP_SCOPE_OWN`). Spawn admission and the posture read the
-    ``agents`` headroom (:func:`_container_cgroup_available_gb`), and so does the
-    dashboard's memory gauge; session import admission reads ``own``, because an
-    import parses in this process; ``resource_status`` reports ``gateway`` apart.
-    The slice is matched on the v2 hierarchy only, and only under the mount being
-    walked: a v1 level, or a level of a mount the slice is not under, is always
-    counted as one agents run under.
-
-    Reads cgroup v2 (``memory.max``/``memory.current``) then v1
-    (``memory.limit_in_bytes``/``memory.usage_in_bytes``) at the process's
-    cgroup and its visible ancestors. Each limit is paired with usage at the
-    SAME level, including siblings charged to a parent. A finite limit with
-    unknown usage contributes zero headroom, never zero usage. Ancestors
-    hidden above a mount cannot be measured. Usage excludes the level's
-    clean page cache (:func:`_read_reclaimable_file_bytes`). An unknown usage
-    records :data:`MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE` so a deferral can say
-    the headroom is unknown rather than exhausted. ``measured_only`` leaves
-    such a level out of the minimum instead, so the result is the tightest
-    headroom that was measured (the cause is still recorded).
+    Headroom is ``-1.0`` for a level whose usage cannot be read when
+    *measured_only*, else ``0.0`` for it. See :func:`_container_cgroup_reading`.
     """
-    tightest: int | None = None
-    available = -1.0
+    readings: list[tuple[int, float]] = []
     slice_dir = None if scope == CGROUP_SCOPE_OWN else _agents_slice_cgroup_dir()
     for leaf, mount, v2 in _cgroup_memory_roots():
         limit_name = "memory.max" if v2 else "memory.limit_in_bytes"
         usage_name = "memory.current" if v2 else "memory.usage_in_bytes"
         # A slice outside this mount cannot be placed in it, so every level counts.
-        in_view = slice_dir if _holds_agents_slice(mount, slice_dir) else None
+        in_view = slice_dir if _bounds_agents(mount, slice_dir) else None
         directory = leaf
         while True:
-            holds = not v2 or _holds_agents_slice(directory, in_view)
+            bounds = not v2 or _bounds_agents(directory, in_view)
             in_scope = (
                 scope == CGROUP_SCOPE_OWN
-                or (scope == CGROUP_SCOPE_AGENTS and holds)
-                or (scope == CGROUP_SCOPE_GATEWAY and not holds)
+                or (scope == CGROUP_SCOPE_AGENTS and bounds)
+                or (scope == CGROUP_SCOPE_GATEWAY and not bounds)
             )
             # Older v1 kernels can disable descendant accounting per group.
             if in_scope and (
@@ -636,23 +622,62 @@ def _container_cgroup_reading(
                         # gateway-only level never reaches.
                         if scope != CGROUP_SCOPE_GATEWAY:
                             _memory_check_cause.value = MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE
-                    if headroom >= 0:
-                        available = headroom if available < 0 else min(available, headroom)
-                    tightest = limit if tightest is None else min(tightest, limit)
+                    readings.append((limit, headroom))
             if directory == mount:
                 break
             directory = directory.parent
-    return tightest, available
+    return readings
 
 
-def gateway_cgroup_reading() -> tuple[int | None, float]:
-    """The cap on this process alone: limit (bytes) and measured headroom (GB).
+def _container_cgroup_reading(
+    *, measured_only: bool = False, scope: str = CGROUP_SCOPE_OWN
+) -> tuple[int | None, float]:
+    """Tightest visible cgroup memory limit (bytes) and headroom (GB) under it.
 
-    The ``gateway`` scope of :func:`_container_cgroup_reading`: ``(None, -1.0)``
-    when every limited level also holds the agents slice. Reported and alerted on
-    by ``resource_status``, never gated on: the agents it would stop run outside it.
+    ``(None, -1.0)`` when no level carries a finite limit. *scope* picks the
+    levels (:data:`CGROUP_SCOPE_OWN`). Spawn admission and the posture read the
+    ``agents`` headroom (:func:`_container_cgroup_available_gb`), and so does the
+    dashboard's memory gauge; session import admission reads ``own``, because an
+    import parses in this process; ``resource_status`` reports ``gateway`` apart
+    (:func:`gateway_cgroup_levels`). A level bounds agents when the slice is at or
+    under it or it is at or under the slice (:func:`_bounds_agents`). The slice is
+    matched on the v2 hierarchy only, and only under the mount being walked: a v1
+    level, or a level of a mount the slice is not under, always counts as one
+    agents run under.
+
+    Reads cgroup v2 (``memory.max``/``memory.current``) then v1
+    (``memory.limit_in_bytes``/``memory.usage_in_bytes``) at the process's
+    cgroup and its visible ancestors. Each limit is paired with usage at the
+    SAME level, including siblings charged to a parent. A finite limit with
+    unknown usage contributes zero headroom, never zero usage. Ancestors
+    hidden above a mount cannot be measured. Usage excludes the level's
+    clean page cache (:func:`_read_reclaimable_file_bytes`). An unknown usage
+    records :data:`MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE` so a deferral can say
+    the headroom is unknown rather than exhausted. ``measured_only`` leaves
+    such a level out of the minimum instead, so the result is the tightest
+    headroom that was measured (the cause is still recorded).
     """
-    return _container_cgroup_reading(measured_only=True, scope=CGROUP_SCOPE_GATEWAY)
+    readings = _cgroup_level_readings(measured_only=measured_only, scope=scope)
+    if not readings:
+        return None, -1.0
+    measured = [headroom for _limit, headroom in readings if headroom >= 0]
+    return min(limit for limit, _headroom in readings), min(measured) if measured else -1.0
+
+
+def gateway_cgroup_levels() -> list[tuple[int, float]]:
+    """The caps on this process alone: ``(limit bytes, headroom GB)`` per measured level.
+
+    The ``gateway`` scope: empty when every limited level also bounds agent work,
+    as it does for any process inside the agents slice. Each limit stays paired
+    with its own headroom, so a low level is judged against its own size.
+    Reported and alerted on by ``resource_status``, never gated on: the agents it
+    would stop run outside it.
+    """
+    return [
+        reading
+        for reading in _cgroup_level_readings(measured_only=True, scope=CGROUP_SCOPE_GATEWAY)
+        if reading[1] >= 0
+    ]
 
 
 #: Upper bound on one small cgroup, PSI or kernel file read (``cgroup.controllers``,
@@ -774,12 +799,28 @@ def _agents_slice_available_gb() -> float:
     The slice directory comes from ``sandbox._agents_slice_cgroup_dir`` (which
     knows systemd's dash-hierarchy); the files are read through the same
     ``_read_int_file`` as the container probe so ``max`` and an absent file
-    both mean "does not constrain". -1.0 when not Linux, the slice is not
-    materialized, or neither ceiling is set.
+    both mean "does not constrain". The tighter of the shared slice and this
+    instance's own child slice (``sandbox._agents_slice_name``) binds. -1.0 when
+    not Linux, the slice is not materialized, or no ceiling is set.
     """
     slice_dir = _agents_slice_cgroup_dir()
     if slice_dir is None:
         return -1.0
+    # This instance's own child slice can carry a tighter ceiling of its own (a
+    # pod puts its MemoryMax there), and its agents run under both.
+    readings = [
+        gb
+        for gb in (
+            _slice_dir_headroom_gb(slice_dir),
+            _slice_dir_headroom_gb(slice_dir / _agents_slice_name()),
+        )
+        if gb >= 0
+    ]
+    return min(readings) if readings else -1.0
+
+
+def _slice_dir_headroom_gb(slice_dir: Path) -> float:
+    """``min(memory.high, memory.max) - working set`` at *slice_dir* in GB, floored at 0; -1.0 if unset."""
     ceilings = [
         limit
         for limit in (
