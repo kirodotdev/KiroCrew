@@ -282,7 +282,9 @@ def _require_deliverables(value: Any) -> list[str]:
                 code=CODE_FIELD_TOO_LONG,
                 field=where,
             )
-        if not (ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.fullmatch(ref)):
+        if not (
+            ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.fullmatch(ref)
+        ):
             raise WorkLedgerError(
                 f"{where} must be an absolute path or an http(s) URL; got {ref[:80]!r}",
                 code=CODE_INVALID_VALUE,
