@@ -250,7 +250,10 @@ before the turn ends **whenever the retained record is readable**.
 `/api/autonudge/session-monitor` endpoint `monitor_inspect` reads and, when the
 binding holds an inactive record whose outcome is retained evidence, returns a
 refusal naming the retained outcome, its target, and the owner-only clear —
-instead of an ack. This closes a false acknowledgement rather than adding a
+instead of an ack. A record the session's own agent stopped (`user_stop` outcome
+with the stop reason `agent_stop`, `monitoring.models.agent_stop_admits_rearm`) is
+not refused: `monitor_watch` and `monitor_start` arm over it, and only
+`monitor_update` is told the watch ended and to call `monitor_watch`. This closes a false acknowledgement rather than adding a
 capability: the tool answers the model over its own pipe DURING the turn while
 `apply_session_directive` runs after the turn's result is processed, so the
 authorizer's refusal and the `ARM_REFUSAL_NOTICE_PREFIX` transcript notice both
@@ -359,9 +362,10 @@ A delivered wake may arm a monitor (`monitor_start`, `monitor_watch`) only
 while the loop that fired it is still its own: the wake carries that loop's id,
 and `apply_session_directive` reads the row back before the authorizer runs. A
 row that is gone (a prompt-loop Stop removes it) or that a person stopped (a
-retained `USER_STOP` record, a manual pause, an empty reason) refuses the arm; a
-row that is active, or that its own cycle cap, runtime budget, terminal subject,
-stop file or dropped sentinel deactivated, admits it, and the create-only and
+retained `USER_STOP` record with the stop reason `user_stop`, a manual pause, an
+empty reason) refuses the arm; a row that is active, that the session's own agent
+stopped (stop reason `agent_stop`), or that its own cycle cap, runtime budget,
+terminal subject, stop file or dropped sentinel deactivated, admits it, and the create-only and
 `replace_stopped` rules then decide as for any other arm. The self-arm tests in
 `test_autonudge_member_self_arm.py` and `test_monitor_directive_apply_wake_authority.py` pin
 the four answers. When the wake carries a loop id, its `monitor_update`,

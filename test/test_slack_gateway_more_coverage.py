@@ -1362,6 +1362,7 @@ class TestNotifyNudgeExpired:
         }
         never_a_blocker = {
             monitor_models.MONITOR_STOP_USER,
+            monitor_models.MONITOR_STOP_AGENT,
             monitor_models.MONITOR_STOP_SESSION_CLOSE,
         }
         reasons = (
