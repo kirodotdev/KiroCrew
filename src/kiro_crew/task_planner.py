@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -173,6 +174,15 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     return tasks
 
 
+def dep_indices(deps: list, index: int) -> list[int]:
+    """The entries of *deps* naming an earlier step; NaN and infinity (valid JSON) are dropped."""
+    return [
+        int(d)
+        for d in deps
+        if isinstance(d, (int, float)) and math.isfinite(d) and 0 < int(d) < index
+    ]
+
+
 # ── Task Parsing ──
 
 
@@ -252,7 +262,7 @@ def parse_tasks(text: str) -> list[Task]:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
-            valid_deps = [int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < i]
+            valid_deps = dep_indices(deps, i)
             tasks.append(
                 Task(
                     index=i,
@@ -608,7 +618,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         deps = item.get("depends_on", [])
         if not isinstance(deps, list):
             deps = []
-        valid_deps = [int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < i]
+        valid_deps = dep_indices(deps, i)
         # force_approval is user-controlled. Preserve existing value when key absent
         # to avoid silent gate removal by callers that don't include the field.
         if "force_approval" in item:

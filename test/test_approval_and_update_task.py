@@ -408,3 +408,10 @@ class TestApprovalCancelledError:
         task.cancel()
         result = await task
         assert result is False
+
+
+def test_parse_tasks_drops_nan_and_infinite_dependencies() -> None:
+    from kiro_crew.task_planner import parse_tasks
+
+    text = '[{"title": "a"}, {"title": "b", "depends_on": [NaN, Infinity, 1]}]'
+    assert [t.depends_on for t in parse_tasks(text)] == [[], [1]]
