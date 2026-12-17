@@ -50,6 +50,7 @@ def test_a_summary_is_stored_and_versioned_with_the_page():
         ({**SUMMARY, "prompt": "x" * 401}, "1 to 400"),
         ({**SUMMARY, "extra": 1}, "unknown key"),
         ({**SUMMARY, "from": [{}]}, "1 to 4 distinct"),
+        ({**SUMMARY, "name": "app__ci"}, "reserved for app records"),
     ],
 )
 def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
@@ -79,9 +80,13 @@ def wired(monkeypatch, tmp_path):
         return f"CI is {inputs['ci']['state']}."
 
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
-    monkeypatch.setattr(
-        page_summaries, "_record", lambda *a: world.setdefault("records", []).append(a[-1]) or True
-    )
+
+    def record(_slot, _slug, _member, name, text):
+        world.setdefault("records", []).append(text)
+        world["latest"][name] = {"data": {"text": text}, "writer": page_summaries.WRITER}
+        return True
+
+    monkeypatch.setattr(page_summaries, "_record", record)
     return world
 
 
@@ -183,3 +188,37 @@ def test_the_model_text_is_redacted_before_it_is_shown(monkeypatch) -> None:
         page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "slot-1")
     )
     assert text.startswith("CI is green") and token not in text
+
+
+def test_a_summary_that_left_the_fold_is_written_back_with_no_model_call(wired) -> None:
+    _tick()
+    del wired["latest"]["ci_summary"]  # evicted, or overwritten by another writer
+    wired["clock"].advance(60)
+    assert _tick() == 1
+    assert len(wired["calls"]) == 1 and wired["records"] == ["CI is green."] * 2
+    assert _tick() == 0
+
+
+def test_a_tick_during_a_run_is_run_after_it(wired, monkeypatch) -> None:
+    two = {**SUMMARY, "name": "deploys_summary", "from": ["deploys"]}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY, two])
+
+    async def summarize(_state, summary, inputs, _slot):
+        wired["calls"].append(summary["name"])
+        if summary["name"] == "ci_summary":
+            # The second source lands while this call is in flight, and its tick comes.
+            wired["latest"]["deploys"] = {"data": {"ok": 3}}
+            assert await page_summaries.run_due(None, "ada-bot", "ada", "slot-1") == 0
+        return "ok"
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    assert _tick() == 2
+    assert wired["calls"] == ["ci_summary", "deploys_summary"]
+
+
+def test_inputs_over_the_budget_say_so_on_the_page(wired) -> None:
+    wired["latest"] = {"ci": {"data": {"log": "x" * page_summaries.MAX_INPUT_CHARS}}}
+    assert _tick() == 1
+    assert wired["calls"] == []  # no model call
+    assert wired["records"][-1].startswith("Not summarized: its data is ")
+    assert _tick() == 0

@@ -44,6 +44,9 @@ MAX_TEXT_CHARS: Final[int] = 600
 
 #: Bots with a run in flight, so a burst of records starts one run.
 _RUNNING: set[str] = set()
+#: Bots that got a tick while their run was in flight: the run reads the fold once
+#: more when it ends, so a record that landed meanwhile is not left unsummarized.
+_AGAIN: set[str] = set()
 _TASKS: set[asyncio.Task[int]] = set()
 
 
@@ -122,8 +125,10 @@ def due(
     """The summaries to run now, each with its inputs and their hash.
 
     A summary whose inputs have no record at all yet is not due (nothing to say),
-    one whose hash is the one it last summarized is not due, and one that ran
-    inside :data:`FLOOR_S` waits for a later tick.
+    one whose hash is the one it last summarized and whose record the page still
+    shows is not due, and one that ran inside :data:`FLOOR_S` waits for a later tick.
+    One whose record left the fold (evicted, or overwritten by another writer) over
+    unchanged inputs is due again, and :func:`run_due` writes its kept text back.
     """
     out = []
     for summary in summaries:
@@ -142,7 +147,12 @@ def due(
         last = seen.get(summary["name"]) if isinstance(seen, dict) else None
         last = last if isinstance(last, dict) else {}
         if last.get("hash") == digest:
-            continue
+            shown = latest.get(summary["name"])
+            if isinstance(shown, dict) and shown.get("writer") == WRITER:
+                continue
+            if isinstance(last.get("text"), str) and last["text"]:
+                out.append((summary, inputs, digest))  # restored, no model call
+                continue
         # The floor counts ATTEMPTS, so a failing model call or write is not retried
         # on every refresh tick.
         at = last.get("tried", last.get("at"))
@@ -156,15 +166,27 @@ def due(
 MAX_INPUT_CHARS: Final[int] = 8000
 
 
+def _input_chars(inputs: dict[str, Any]) -> int:
+    return len(json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str))
+
+
+def _over_budget_text(chars: int) -> str:
+    """What the page shows in place of a summary whose inputs do not fit one prompt."""
+    return (
+        f"Not summarized: its data is {chars} characters, over the {MAX_INPUT_CHARS} "
+        "one summary reads."
+    )
+
+
 def _prompt(summary: dict[str, Any], inputs: dict[str, Any]) -> str | None:
     """The model prompt, or ``None`` when the inputs do not fit whole.
 
     The data goes in as whole, valid JSON: a cut would drop a source while the
     summary still read as covering it.
     """
-    data = json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)
-    if len(data) > MAX_INPUT_CHARS:
+    if _input_chars(inputs) > MAX_INPUT_CHARS:
         return None
+    data = json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)
     return (
         "You write one short summary for a dashboard. Reply with the summary text only: "
         "one to three plain sentences, no heading, no list, no preamble.\n\n"
@@ -177,11 +199,27 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
     """Run each due summary of Bot *slug* and record it; returns how many ran.
 
     TOTAL: a failed model call or write is logged and leaves the hash unrecorded, so
-    the next tick tries again.
+    the next tick tries again. A tick that arrives during a run is not dropped: the
+    run goes round once more on the fold as it then stands.
     """
     if slug in _RUNNING:
+        _AGAIN.add(slug)
         return 0
     _RUNNING.add(slug)
+    ran = 0
+    try:
+        while True:
+            _AGAIN.discard(slug)
+            ran += await _run_once(state, slug, member, slot)
+            if slug not in _AGAIN:
+                return ran
+    finally:
+        _RUNNING.discard(slug)
+        _AGAIN.discard(slug)
+
+
+async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
+    """One pass of :func:`run_due` over the fold as it stands now."""
     try:
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
@@ -190,33 +228,49 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
         if latest is None:
             return 0
         book = await asyncio.to_thread(_read_book)
+        seen = book.get(slug) or {}
         ran = 0
-        for summary, inputs, digest in due(summaries, latest, book.get(slug) or {}, time.time()):
-            await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time())
-            text = await _summarize(state, summary, inputs, slot)
+        for summary, inputs, digest in due(summaries, latest, seen, time.time()):
+            last = seen.get(summary["name"]) if isinstance(seen, dict) else None
+            kept = (
+                last.get("text") if isinstance(last, dict) and last.get("hash") == digest else None
+            )
+            chars = _input_chars(inputs)
+            if isinstance(kept, str) and kept:
+                text = kept  # the same inputs' text, written back with no model call
+            elif chars > MAX_INPUT_CHARS:
+                # Shown on the page where the summary goes, not only in the log.
+                logger.warning("page summary %r: its inputs do not fit one prompt", summary["name"])
+                text = _over_budget_text(chars)
+            else:
+                await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time())
+                text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
             if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
                 continue
-            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time())
+            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), text)
             ran += 1
         return ran
     except Exception:
         logger.warning("page summaries for %s failed", slug, exc_info=True)
         return 0
-    finally:
-        _RUNNING.discard(slug)
 
 
 #: Serializes the book's read-modify-write across the worker threads that mark it.
 _BOOK_LOCK = threading.Lock()
 
 
-def _mark(slug: str, name: str, digest: str, at: float) -> None:
-    """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read."""
+def _mark(slug: str, name: str, digest: str, at: float, text: str) -> None:
+    """Record that *name*'s inputs *digest* were summarized at *at* as *text*, from a
+    strict read. The text is kept so a record that leaves the fold is written back."""
     with _BOOK_LOCK:
         book = _read_book_strict()
-        book.setdefault(slug, {})[name] = {"hash": digest, "at": at, "tried": at}
+        prior = (book.get(slug) or {}).get(name)
+        # The floor's clock moves only on a model call (_mark_attempt): a write-back
+        # or an over-budget note spends no call.
+        tried = prior.get("tried", at) if isinstance(prior, dict) else at
+        book.setdefault(slug, {})[name] = {"hash": digest, "at": at, "tried": tried, "text": text}
         _write_book(book)
 
 
