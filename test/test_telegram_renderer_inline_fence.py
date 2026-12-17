@@ -80,3 +80,9 @@ def test_a_backtick_inside_a_span_does_not_let_the_fallback_join_a_split_key() -
     secret = github_classic()
     payload = f"```a`b``` `{secret[:12]}[{secret[12:]}]`(https://x.y)"
     assert secret not in _plain_after_the_screen(payload)
+
+
+def test_a_nested_span_shows_no_backtick_the_screen_readings_drop() -> None:
+    assert "`" not in _on_screen("a ` ```js``` ` b")
+    secret = github_classic()
+    assert secret not in _on_screen(f"` ```{secret[:12]}``` {secret[12:]}`")
