@@ -615,7 +615,9 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
-        if not isinstance(item["title"], str) or not isinstance(item.get("description", ""), str):
+        # A null description is read as empty everywhere, so it stays accepted.
+        desc = item.get("description")
+        if not isinstance(item["title"], str) or not (desc is None or isinstance(desc, str)):
             raise ValueError(f"Step {i}: title and description must be strings")
         deps = item.get("depends_on", [])
         if not isinstance(deps, list):

@@ -260,7 +260,7 @@ class TestUpdatePlanTasksForceApproval:
 
     @pytest.mark.parametrize(
         "steps",
-        [[{"title": 123}], [{"title": "ok", "description": None}], None, "abc"],
+        [[{"title": 123}], [{"title": "ok", "description": 5}], None, "abc"],
     )
     def test_non_string_fields_rejected_and_run_left_untouched(self, steps: object) -> None:
         run = Project(spec_path="s.md", spec_content="s", status="failed", task_id="r1")
@@ -421,3 +421,10 @@ def test_dep_indices_drops_an_integer_past_float_range() -> None:
     from kiro_crew.task_planner import dep_indices
 
     assert dep_indices([10**400, -(10**400), 1], 3) == [1]
+
+
+def test_update_plan_tasks_accepts_a_null_description() -> None:
+    run = Project(spec_path="s.md", spec_content="s", status="planned", task_id="r1")
+    run.tasks = [Task(index=1, title="Old", description="o")]
+    updated = update_plan_tasks(run, [{"title": "Old", "description": None}])
+    assert [t.title for t in updated.tasks] == ["Old"]
