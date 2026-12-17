@@ -3729,7 +3729,7 @@ pins the contract.
   - An install made before that step existed gets the step once, from the
     gateway (`service/linger_keep.py::catch_up_once`), at gateway start before the
     agents slice limits (`slack/gateway_runtime/process_entry.py`). This applies
-    the 2026-11-11 decision to older installs; it does not change it. A record in
+    the 2026-11-11 decision to older installs; it extends that decision. A record in
     the data home (`service-linger-step.json`) says the step ran: `service install`
     writes it after its linger step (`linger_keep.note_install_step`), and the
     catch-up writes it whatever its outcome, so the step never runs twice and
