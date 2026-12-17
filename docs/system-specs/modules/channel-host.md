@@ -32,6 +32,42 @@ they ask for one it does not use. Its unit tests are `test/channel_slack/`; the 
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
+`channel-servers/slack-rs/` is a Rust build of the same server: the same
+environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
+and marks, so either can take over the other's state directory. It holds every
+control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
+posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
+off, the workspace check on each envelope, the `users.info` bot check, the
+mention-only backfill rule, the state-directory lock, the exit with its host and
+the `O_NOFOLLOW` state files. Only its text scrub comes from elsewhere: it cannot
+import `kiro_crew`, so it sends each model call's arguments as an `{"args": ...}`
+line to the `CHANNEL_POSTURE_GATE` process it keeps running (`posture --serve`
+answers those with `channel_host/scrub_gate.py`), refuses a call that gets no
+answer, and so needs that gate on fake Slack too; it starts no second Python
+process. Measured on a fake Slack after one scrubbed post: the Rust server about
+5 MB resident plus about 49 MB for that gate, against about 77 MB for the Python
+server; on real Slack the Python server also runs a posture gate (about 48 MB), so
+a bot there costs about 54 MB on the Rust build against about 125 MB.
+`channel-slack-rs.yml` checks the crate's format, lint and tests on every change to
+it, and runs `e2e_fake_slack.py` and `e2e_files.py` against the built binary (they
+run it when `SERVER_COMMAND` holds its argv as a JSON list) on every change to
+either server, the channel host or those scripts.
+
+Each platform wheel (`build-platform-wheels.yml`: Linux x86_64 and aarch64, macOS
+arm64 and x86_64) carries the Rust build at
+`kirocrew_channel_slack/bin/kirocrew-channel-slack`
+(`scripts/kas_platform_wheel.py --channel-slack-bin`), with the license and notice
+texts of every crate it is built from beside it in `THIRD-PARTY-NOTICES.txt`
+(`packaging/slack_rs_notices.py`, which fails the leg when a crate has no license
+file). The Linux legs build it in the
+digest-pinned `manylinux_2_28` image, so it needs no glibc past the 2.28 floor the
+wheel's tag promises, and a gate fails the leg when `objdump -T` shows a later
+`GLIBC_` version. `python -m kirocrew_channel_slack` execs it only when the entry's
+`env` sets `SLACK_RUST_SERVER=1` and it is there and executable; otherwise (the
+default, the pure wheel, Windows, a source checkout) the Python server runs, so an
+entry's `command` is the same everywhere. The build stays opt-in until it has run
+against real Slack on each platform wheel.
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for
@@ -196,9 +232,10 @@ decision through, rather than on a second relay.
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
   `channels` member), and it passes every string argument through the same
-  `redact_exfiltration_urls_then_credentials` scrub. The Slack server imports that
-  scrub from the package it ships in, and a real Slack server without it does not
-  start.
+  `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
+  that scrub from the package it ships in, the Rust build asks it of its posture
+  gate process and refuses the call when that gate gives no answer, and a real
+  Slack server without it does not start.
 - The bot holds only its action key, and each bot's key file holds only its own
   key. A key file holds no chat credential.
   On one uid the bot's own shell can still read the key file and the server's
@@ -338,8 +375,9 @@ bad entry is skipped with a warning that names the field, never a value.
 ## Tests
 
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
-upload gate command), `test/test_channel_host_runtime.py` (the CLI, the MCP
-client, the server process loop, boot wiring, delivery lookups) and
-`test/test_bot_channels.py` (the Bots page catalog, the grant and the routes);
-`test/channel_slack/` for the Slack server. The `scripts/channel_slack/e2e_*.py`
+upload and posture gate commands, the scrub the posture gate also answers),
+`test/test_channel_host_runtime.py` (the CLI, the MCP client, the server process
+loop, boot wiring, delivery lookups) and `test/test_bot_channels.py` (the Bots page
+catalog, the grant and the routes); `test/channel_slack/` for the Slack server, and
+the crate's own `cargo test` for its Rust build. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.

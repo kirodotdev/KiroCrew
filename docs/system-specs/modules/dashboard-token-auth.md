@@ -725,6 +725,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      entitlement `workflows.run` and the scope `workflows:run`: it starts only a saved
      workflow whose current revision the owner allowed for apps and sees only the runs
      of its own grant, and
+     `POST /v1/crew/memory/recall` (`crew_api_memory`), which searches the user's
+     Global memory for a credential that holds the entitlements `memory.read` and
+     `memory.global`, the scope `memory:read` and the grant's Global memory switch, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds

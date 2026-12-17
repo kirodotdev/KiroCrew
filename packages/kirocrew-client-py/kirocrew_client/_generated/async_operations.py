@@ -1040,6 +1040,45 @@ async def search_knowledge(
     return result
 
 
+async def search_memory(
+    t: AsyncTransport,
+    body: m.RecallRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.RecallResult:
+    """Memory recall (off by default)
+
+    Needs the entitlements memory.read and memory.global, the scope memory:read and the grant's memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403 entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global off on the grant, 403 insufficient_scope. Recall never reads a Bot's private memory. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-16: (1) The machine owner may call it, and so may a delegated credential that holds both entitlements, the scope and the switch; the switch is read from the grant on every call, so dropping memory.global, a pause or a revoke stops the next call. (2) It runs the recall the dashboard runs on Global memory, with no session or project, and answers at most limit rows of its facts and episodes, best first; lessons, memory files and a memory provider's rows are not returned. A query that matches nothing is 200 with an empty results. (3) A row carries text, source, which is fact or episode and never where the memory came from, and score. The text of a fact or summary that holds a credential, including one inside a link, is withheld whole as [REDACTED: withheld memory], and a row the recall cut short is [REDACTED: truncated memory]; other text and links come back as stored. (4) The query is not written to any log or audit row, and a recall from the Crew API counts as no use of a memory. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a recall changes nothing. (7) Global memory that is not ready, a recall that fails or one past the recall deadline is 503 instance_unavailable.
+    """
+    result: m.RecallResult = await t.call(
+        "POST",
+        "/v1/crew/memory/recall",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.RecallResult},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def create_notification(
     t: AsyncTransport,
     body: m.CreateNotificationRequest | dict[str, Any],

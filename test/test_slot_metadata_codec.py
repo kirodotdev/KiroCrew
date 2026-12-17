@@ -79,6 +79,7 @@ _POPULATED: dict = {
     "_turn_in_flight_prompt": PROMPT,
     "mode": "focus",
     "_created_by": "member-x",
+    "_nest_parent": "chat-parent",
     "folder_id": "folder-1",
     "_channel_folder_filed": True,
     "_origin": "cron",
@@ -160,6 +161,7 @@ _BASE_LINE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "artifact",
@@ -221,6 +223,7 @@ _BASE_MERGE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "linked_session_key",
@@ -400,6 +403,7 @@ def test_the_table_declares_every_asymmetry_the_readers_had():
         "instance_id": ["recent", "restore"],
         "remote_slot": ["recent", "restore"],
         "created_by": ["recent", "restore"],
+        "nest_parent": ["recent", "restore"],
         "app": ["recent", "restore"],
         "theme_consent": ["resume"],
         "theme_consent_sha": ["resume"],
@@ -527,7 +531,8 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
     assert {key: merge[key] for key in cleared} == cleared
     assert not set(cleared) & set(line)
     # Identity and once-flags are never written as cleared values by either form.
-    for key in ("agent", "app", "origin", "created_by", "auto_tagged", "human_seen", "executor"):
+    identity = ("agent", "app", "origin", "created_by", "nest_parent", "auto_tagged", "human_seen")
+    for key in (*identity, "executor"):
         assert key not in merge and key not in line, key
     # The two forms differ on the default workspace.
     assert merge["workspace"] == "default" and "workspace" not in line
