@@ -102,8 +102,9 @@ def test_a_closed_pipe_is_read_once_not_polled_until_the_deadline(
     real_read = os.read
 
     def counting_read(fd, n):
-        reads.append(fd)
-        assert len(reads) <= 2, "the read loop kept reading a closed pipe"
+        if fd == r:  # only this pipe: another thread's read is not the loop's
+            reads.append(fd)
+            assert len(reads) <= 2, "the read loop kept reading a closed pipe"
         return real_read(fd, n)
 
     monkeypatch.setattr(footprint_probe.os, "read", counting_read)
