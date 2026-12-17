@@ -1880,6 +1880,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         admit_inbound_callback,
         hold_inbound_callback,
         is_pure_cancel,
+        person_window,
     )
     from kiro_crew.messaging.dispatch_contract import (  # noqa: F401
         DISCORD_DRIFT,
