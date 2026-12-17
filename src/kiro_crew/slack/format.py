@@ -957,9 +957,21 @@ def ends_inside_code_fence(text: str, start: bool = False) -> bool:
     """
     in_code = start
     for line in text.split("\n"):
-        if line.strip().startswith("```"):
+        if _toggles_fence(line, in_code):
             in_code = not in_code
     return in_code
+
+
+def _toggles_fence(line: str, in_code: bool) -> bool:
+    """Whether *line* opens or closes a ``` fence.
+
+    An opener whose info string holds a backtick (```` ```x``` ````) is an inline
+    code span, as the shared splitter reads it.
+    """
+    stripped = line.strip()
+    if not stripped.startswith("```"):
+        return False
+    return in_code or "`" not in stripped.lstrip("`")
 
 
 def to_slack_mrkdwn(
@@ -1015,8 +1027,7 @@ def to_slack_mrkdwn(
 
     out: list[str] = []
     for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("```"):
+        if _toggles_fence(line, in_code):
             in_code = not in_code
             out.append(line)
         elif in_code:
@@ -1119,12 +1130,11 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
     # ~~strike~~ → ~strike~
     line = _STRIKE_RE.sub(r"~\1~", line)
 
-    line = _restore_inline_code(line, spans)
-
-    # [text](url) → <url|text>
+    # [text](url) → <url|text>, with code spans still hidden so a link written
+    # inside one stays as typed.
     line = _LINK_RE.sub(r"<\2|\1>", line)
 
-    return line
+    return _restore_inline_code(line, spans)
 
 
 def _labelled_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
