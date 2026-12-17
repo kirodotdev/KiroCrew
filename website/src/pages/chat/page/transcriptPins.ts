@@ -339,10 +339,21 @@ export function useTranscriptPins({
     // message on the oldest page would be reported unavailable one commit
     // before its row draws. A jump to a message that is not loaded yet
     // decides nothing from the rows: it needs the next older page either way.
-    if (rowsTrailList && indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0) return
+    const targetLoaded = indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0
+    if (rowsTrailList && targetLoaded) return
     // The cursor still describes the chat we left; wait for the switch to settle
     // rather than read its has-more as this chat's.
     if (!cursorIsForActiveSlot) return
+    // Loaded, with the rows caught up, yet no row draws it: the message renders
+    // as nothing here. An older page cannot draw it, so walking on would page
+    // the whole history in only to give the same answer. A bounded page is the
+    // exception: the full transcript has not replaced it yet.
+    if (targetLoaded && !activeViewIsBoundedPage) {
+      pinnedJumpPageLoadsRef.current = 0
+      setPinNotice(notFoundNotice)
+      setPendingPinnedJump(null)
+      return
+    }
     if (!slotHasMore || slotOldestIndex <= 0) {
       pinnedJumpPageLoadsRef.current = 0
       setPinNotice(notFoundNotice)
