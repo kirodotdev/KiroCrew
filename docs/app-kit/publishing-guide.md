@@ -622,7 +622,10 @@ The store's Install button (`POST /api/apps/registry/install`, or the SSE varian
    `pip install -r requirements.txt` for a Python source tree. A missing
    `npm` is a logged skip, and so is a gateway interpreter with no `pip`
    module; when pip is present the step runs on the gateway's own interpreter
-   and a failed run fails the install. **An official-catalog entry does
+   and a failed run fails the install. That pip run takes the version ranges
+   the gateway's own dependencies declare as constraints, so an app dependency
+   that needs a release outside them fails the install instead of replacing
+   the gateway's copy. **An official-catalog entry does
    not clone a branch**: it fetches exactly the commit the published catalog
    pins and hard-fails on any mismatch, never reuses a pre-existing checkout
    (the old one is set aside and restored if the install fails), and clones
