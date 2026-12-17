@@ -571,7 +571,9 @@ export function AgentRunSettings() {
 }
 
 function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => void }) {
-  const [maxTurns, setMaxTurns] = useState(cfg.agent.subagent_max_turns ?? 100)
+  // Kept as typed: 0 means no limit, so an emptied or invalid field must not read as 0.
+  const [maxTurnsText, setMaxTurnsText] = useState(String(cfg.agent.subagent_max_turns ?? 0))
+  const maxTurns = /^\d+$/.test(maxTurnsText.trim()) ? parseWholeNumber(maxTurnsText) : null
   const [maxSubs, setMaxSubs] = useState(cfg.agent.max_subagents ?? 3)
   const [autoMax, setAutoMax] = useState(cfg.agent.subagent_auto_max ?? 16)
   const hardCap = autoMax
@@ -586,18 +588,19 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   const storedSubs = cfg.agent.max_subagents
   const storedAutoMax = cfg.agent.subagent_auto_max
   useEffect(() => {
-    setMaxTurns(storedTurns ?? 100)
+    setMaxTurnsText(String(storedTurns ?? 0))
     setMaxSubs(storedSubs ?? 3)
     setAutoMax(storedAutoMax ?? 16)
   }, [storedTurns, storedSubs, storedAutoMax])
 
-  const dirty = maxTurns !== (cfg.agent.subagent_max_turns ?? 100) || maxSubs !== (cfg.agent.max_subagents ?? 3) || autoMax !== (cfg.agent.subagent_auto_max ?? 16)
+  const dirty = maxTurns !== (cfg.agent.subagent_max_turns ?? 0) || maxSubs !== (cfg.agent.max_subagents ?? 3) || autoMax !== (cfg.agent.subagent_auto_max ?? 16)
   // The drafts live only in local state until Save. On Settings > Agent Harness
   // the backend picker's error notices can hand off to the chat, which unmounts
   // this card; the guard asks before any navigation drops an unsaved draft.
   useSidePanelLeaveGuard(() => !dirty || window.confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes')), dirty)
 
   const save = async () => {
+    if (maxTurns === null) return
     setSaving(true); setSaved(false); setSaveErr('')
     try {
       const res = await api.saveKirocrewConfig({ subagent_max_turns: maxTurns, max_subagents: maxSubs, subagent_auto_max: autoMax })
@@ -612,8 +615,8 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
       <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.controls_how_many_subagents_can_run_concurrently')} /></CardTitle>
       <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
         <label htmlFor="subagent-max-turns" data-setting-id="agent.max-turns-per-subagent" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
-          <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100')} /></span>
-          <input id="subagent-max-turns" aria-label={i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} type="number" min={1} max={1000} value={maxTurns} onChange={e => setMaxTurns(parseInt(e.target.value) || 1)}
+          <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.tool_call_limit_per_subagent_0_is_no_limit')} /></span>
+          <input id="subagent-max-turns" aria-label={i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} type="number" min={0} step={1} value={maxTurnsText} aria-invalid={maxTurns === null} onChange={e => setMaxTurnsText(e.target.value)}
             className="w-20 px-2 py-1 rounded border border-border bg-bg-elevated text-text font-mono text-[13px] text-right" />
         </label>
         <label htmlFor="subagent-max-concurrent" data-setting-id="agent.max-concurrent-subagents" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
@@ -633,7 +636,7 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
         )}
       </div>
       <div className="flex flex-row-reverse items-center gap-3 mt-3">
-        <button onClick={save} disabled={!dirty || saving}
+        <button onClick={save} disabled={!dirty || saving || maxTurns === null}
           className="px-3 py-1.5 rounded text-sm font-medium bg-accent text-accent-fg hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed">
           {saving ? i18nT('pages.overview.kiroCrewCfgTab.saving') : i18nT('pages.overview.kiroCrewCfgTab.save')}
         </button>

@@ -25,7 +25,6 @@ from dashboard_handlers_core_coverage_helpers import _req
 from kiro_crew.config.loader import (
     MAX_SUBAGENTS_FIXED_FLOOR,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
 )
 from kiro_crew.dashboard.handlers import core as core_mod
 
@@ -134,11 +133,11 @@ class TestAgentSettingsPut:
         assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio
-    async def test_out_of_range_turns_is_denied(self, seeded_config, fake_sel) -> None:
+    async def test_negative_turns_is_denied(self, seeded_config, fake_sel) -> None:
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": SUBAGENT_MAX_TURNS_CEILING + 1})
+            resp = await _put_agent(client, {"subagent_max_turns": -1})
             assert resp.status == 400
-            assert "between 1 and" in (await resp.json())["error"]
+            assert "0 (no limit) or more" in (await resp.json())["error"]
 
     @pytest.mark.asyncio
     async def test_boolean_is_not_an_integer(self, seeded_config, fake_sel) -> None:

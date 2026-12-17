@@ -11,7 +11,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 
 | Mechanism | Module | Scope | Timeout / threshold | Independent watchdog? | What happens when it fires |
 |-----------|--------|-------|--------------------|-----------------------|---------------------------|
-| `asyncio.wait_for` on `_run_inner` | `subagent_parts/run_surface.py` | Subagent tasks | 3 h (`agent.subagent_timeout_secs`, `_TIMEOUT_SECS` fallback) | No (see reaper below) | Raises `TimeoutError`, marks subagent failed, resets session |
+| `asyncio.wait_for` on `_run_inner` | `subagent_parts/run_surface.py` | Subagent tasks | None by default (`agent.subagent_timeout_secs` `0`; a positive value is the deadline, `_TIMEOUT_SECS` fallback) | No (see reaper below) | Raises `TimeoutError`, marks subagent failed, resets session |
 | Periodic reaper loop | `subagent_parts/monitor_surface.py` | Subagent tasks | 60s sweep (`_REAPER_INTERVAL`), kills at the same deadline | Yes, runs independently of the spawning session | `_force_reap`: reset, SIGKILL fallback, mark done, SEL audit, announce |
 | Startup watchdog | `subagent_parts/manager.py` | Pre-first-turn subagents | Two handshake rounds of the spawn's `initialize` budget plus the session-start budget, plus the late-start collector wait plus a 30s margin, at least 120s, with no runtime; measured on a clock that pauses while the start is queued (`SubagentManager._startup_deadline`) | Yes | Reaps a subagent that never got a runtime |
 | Reset timeout in `_run` finally | `subagent_parts/run_surface.py` | Subagent cleanup | 30s (`_RESET_TIMEOUT`) | No | SIGKILL fallback plus SEL audit if `reset()` hangs |
@@ -739,10 +739,12 @@ itself and the injection works as described above.
 
 ## Known gaps
 
-1. **`agent.subagent_timeout_secs` is not settable from the dashboard.** The knob is
-   clamped at load like the other resource dimensions, but the config PUT allowlist
-   still covers only the turn budget and the concurrency caps, so raising the subagent
-   deadline needs the CLI or a `config.json` edit.
+1. **`agent.subagent_timeout_secs` is not settable from the dashboard.** A positive
+   value is raised to a floor at load, but the config PUT allowlist still covers only
+   the turn limit and the concurrency caps, so setting a subagent deadline needs the
+   CLI or a `config.json` edit. With the default `0` a run has no clock bound; the
+   bounds on it are its parent, the person (the stalled badge and Stop) and
+   `agent.subagent_max_credits`.
 
 2. **`cleanup_orphaned_sessions` only runs at startup and shutdown.** Between those, the
    cleanup tick's `_sweep_periodic_pids` (`_periodic_pid_sweep` in `session_pid.py`) covers a

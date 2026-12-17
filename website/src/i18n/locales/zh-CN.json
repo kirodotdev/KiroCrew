@@ -14287,7 +14287,7 @@
         "session_timeout": "会话超时",
         "subagent_settings": "子代理设置",
         "takes_effect_on_next_session_range_60_86400s": "下次会话生效。范围：60–86400 秒。",
-        "tool_call_budget_per_subagent_1_1000_default_100": "一个子代理停止前最多可调用工具的次数。一轮就是一次工具调用（1–1000）。默认：1000。",
+        "tool_call_limit_per_subagent_0_is_no_limit": "一个子代理停止前最多可调用工具的次数。一轮就是一次工具调用。0 表示不限制。默认：0。",
         "used_by": "使用者",
         "using_global_memory_settings": "使用全局记忆设置",
         "using_legacy_mode_agent_default_agent_as_agent_t": "正在使用旧版模式 — 以 agent.default_agent 作为自定义代理",

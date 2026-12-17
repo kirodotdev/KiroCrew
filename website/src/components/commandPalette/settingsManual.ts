@@ -590,7 +590,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'agent.max-turns-per-subagent',
     labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_limit_per_subagent_0_is_no_limit',
     tab: 'agent',
     type: 'input',
     occurrence: 1,

@@ -55,7 +55,6 @@ from kiro_crew.config.sections import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     TOOL_APPROVAL_TIMEOUT_MAX,
     TOOL_APPROVAL_TIMEOUT_MIN,
     AgentConfig,
@@ -82,7 +81,7 @@ from kiro_crew.config.sections import (
     coerce_role_efforts,
     coerce_role_models,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
+from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
 from kiro_crew.crewmate_worktree import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
@@ -170,16 +169,16 @@ def launched_as_managed_service() -> bool:
 
 
 def _subagent_timeout_from(raw: object, default: int) -> int:
-    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` sentinel.
+    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` value.
 
-    ``0`` means "use the default" and is normalized by the manager, so it must
-    survive coercion: running it through the ``[MIN, MAX]`` clamp turns a
-    documented sentinel into a 60-second deadline that kills healthy subagents.
-    Coercion still happens here as well as in ``_clamp_security_bounds``, because
-    that clamp skips non-int values and a numeric STRING (``"30"``) reaches this
-    site unbounded. A value it cannot read takes *default*, the field's.
+    ``0`` means no deadline, so it must survive coercion: running it through the
+    floor turns it into a 60-second deadline that kills healthy subagents. The
+    floor applies to a positive value only. Coercion happens here as well as in
+    the load-time floor in ``_clamp_security_bounds``, because that one skips
+    non-int values and a numeric STRING (``"30"``) reaches this site. A value it
+    cannot read takes *default*, the field's.
     """
-    value = _safe_int(raw, default, 0, SUBAGENT_TIMEOUT_MAX)
+    value = _safe_int(raw, default, 0)
     return value if value == 0 else max(SUBAGENT_TIMEOUT_MIN, value)
 
 
@@ -268,18 +267,16 @@ def _session_sort_from(raw: object, default: str) -> str:
 # (``subagent._LEGACY_DEFAULT_MAX`` — the auto-size minimum), so a value < 3 is
 # clamped UP to 3 with a warning, mirroring the > ceiling clamp. max_subagents
 # keeps a 0 floor here (0 = auto sentinel) — its 0-or-(>=3) rule is applied as a
-# special case after the generic loop. subagent_timeout_secs keeps a 0 floor for
-# the same reason: 0 is its documented "use the default" sentinel, which the
-# manager normalizes, so a MIN floor in the generic loop would turn it into a
-# 60-second deadline. Only out-of-range values are altered.
+# special case after the generic loop. subagent_max_turns and
+# subagent_timeout_secs are not here: each is 0 (no limit) or a positive limit the
+# operator chose, with no upper bound, and the timeout's floor for a positive value
+# is its own special case below. Only out-of-range values are altered.
 # The dashboard's generic write rule for a listed key with no `_EDITABLE_CONFIG`
 # rule reads this table (`config_all_settings._security_bounds`), so a save from
 # Settings -> Advanced stays inside the same range and never trips the clamp.
 _SECURITY_BOUNDED_FIELDS: tuple[tuple[str, str, int, int], ...] = (
     ("agent", "subagent_auto_max", 3, SUBAGENT_AUTO_MAX_CEILING),
     ("agent", "max_subagents", 0, SUBAGENT_AUTO_MAX_CEILING),
-    ("agent", "subagent_max_turns", 1, SUBAGENT_MAX_TURNS_CEILING),
-    ("agent", "subagent_timeout_secs", 0, SUBAGENT_TIMEOUT_MAX),
     ("agent", "chat_turn_timeout_secs", CHAT_TURN_TIMEOUT_MIN, CHAT_TURN_TIMEOUT_MAX),
     (
         "agent",
@@ -430,19 +427,16 @@ def _clamp_security_bounds(data: dict) -> None:
                 SUBAGENT_AUTO_MAX_CEILING,
             )
 
-    # subagent_timeout_secs special case, and the reason its table floor is 0:
-    # 0 is the field's documented "use the default" sentinel, which the manager
-    # normalizes (``SubagentManager.__init__``). A MIN floor in the generic loop
-    # would rewrite that 0 to 60 and hand a healthy subagent a one-minute
-    # deadline, so 0 is preserved here and only a NON-zero value below the floor
-    # is raised to it.
+    # subagent_timeout_secs floor: 0 is no deadline and is kept; only a POSITIVE
+    # value below the floor is raised to it, because a deadline that short kills
+    # ordinary work.
     if isinstance(agent, dict):
         st = agent.get("subagent_timeout_secs")
         if isinstance(st, int) and not isinstance(st, bool) and 0 < st < SUBAGENT_TIMEOUT_MIN:
             agent["subagent_timeout_secs"] = SUBAGENT_TIMEOUT_MIN
             logger.warning(
                 "config agent.subagent_timeout_secs=%d is below the floor of %d "
-                "(0 = use the default); clamped UP to %d",
+                "(0 = no deadline); clamped UP to %d",
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
@@ -452,7 +446,7 @@ def _clamp_security_bounds(data: dict) -> None:
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
-                SUBAGENT_TIMEOUT_MAX,
+                SUBAGENT_TIMEOUT_MIN,
             )
 
     # tool_approval_timeout_secs cross-field case: the approval window must end
@@ -1077,9 +1071,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             if section.get("interactive_command_policy") == "wait"
             else section.default("interactive_command_policy")
         ),
-        subagent_max_turns=section.read(
-            "subagent_max_turns", _safe_int, 1, SUBAGENT_MAX_TURNS_CEILING
-        ),
+        subagent_max_turns=section.read("subagent_max_turns", _safe_int, 0),
+        subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),
         completion_keep=_validated_completion_keep(section.get("completion_keep")),

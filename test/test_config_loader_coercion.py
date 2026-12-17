@@ -699,15 +699,23 @@ class TestSecurityBoundClamping:
             assert _load_from_dict({"agent": {"max_subagents": 3}}).agent.max_subagents == 3
             assert _load_from_dict({"agent": {"max_subagents": 8}}).agent.max_subagents == 8
 
-    def test_subagent_max_turns_clamped_to_ceiling(self) -> None:
-        from kiro_crew.config.loader import SUBAGENT_MAX_TURNS_CEILING
-
-        with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event"):
-            cfg = _load_from_dict({"agent": {"subagent_max_turns": 99999}})
-        assert cfg.agent.subagent_max_turns == SUBAGENT_MAX_TURNS_CEILING == 1000
+    def test_subagent_max_turns_has_no_upper_bound(self) -> None:
+        """A limit is the operator's own: 0 is no limit, a large value is kept, a negative is 0."""
+        with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event") as mock_event:
+            assert (
+                _load_from_dict({"agent": {"subagent_max_turns": 99999}}).agent.subagent_max_turns
+                == 99999
+            )
+            assert (
+                _load_from_dict({"agent": {"subagent_max_turns": 0}}).agent.subagent_max_turns == 0
+            )
+            assert (
+                _load_from_dict({"agent": {"subagent_max_turns": -5}}).agent.subagent_max_turns == 0
+            )
+        mock_event.assert_not_called()
 
     def test_subagent_timeout_zero_sentinel_survives_the_clamp(self) -> None:
-        """``0`` means "use the default", so a MIN floor must not rewrite it.
+        """``0`` means no deadline, so a MIN floor must not rewrite it.
 
         Clamping it to the 60s floor hands a healthy subagent a one-minute
         deadline -- the opposite of what the field's own help text promises.
@@ -737,13 +745,13 @@ class TestSecurityBoundClamping:
                 == 60
             )
 
-    def test_subagent_timeout_clamped_to_bounds(self) -> None:
-        from kiro_crew.config.loader import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
+    def test_subagent_timeout_has_a_floor_and_no_ceiling(self) -> None:
+        from kiro_crew.config.loader import SUBAGENT_TIMEOUT_MIN
 
         with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event"):
             hi = _load_from_dict({"agent": {"subagent_timeout_secs": 999999}})
             lo = _load_from_dict({"agent": {"subagent_timeout_secs": 1}})
-        assert hi.agent.subagent_timeout_secs == SUBAGENT_TIMEOUT_MAX == 86400
+        assert hi.agent.subagent_timeout_secs == 999999
         assert lo.agent.subagent_timeout_secs == SUBAGENT_TIMEOUT_MIN == 60
 
     def test_pool_size_clamped_to_max(self) -> None:
@@ -836,51 +844,40 @@ class TestSecurityBoundClamping:
                     "agent": {
                         "subagent_auto_max": 200,
                         "max_subagents": 200,
-                        "subagent_max_turns": 99999,
                     },
                     "session": {"pool_size": 1000},
                 }
             )
         assert cfg.agent.subagent_auto_max == 64
         assert cfg.agent.max_subagents == 64
-        assert cfg.agent.subagent_max_turns == 1000
         assert cfg.session.pool_size == 10
 
         d = cfg.to_dict()
         assert d["agent"]["subagent_auto_max"] == 64
         assert d["agent"]["max_subagents"] == 64
-        assert d["agent"]["subagent_max_turns"] == 1000
         assert d["session"]["pool_size"] == 10
 
     def test_numeric_string_ceiling_is_still_enforced_at_extraction(self) -> None:
         """A numeric string is clamped at extraction, not only by the raw-dict pass.
 
         ``_clamp_security_bounds`` skips non-int values, so the coercion site must
-        clamp ``max_subagents``, ``subagent_max_turns``, ``subagent_auto_max`` and
-        ``pool_size``."""
-        from kiro_crew.config.loader import (
-            POOL_SIZE_MAX,
-            SUBAGENT_AUTO_MAX_CEILING,
-            SUBAGENT_MAX_TURNS_CEILING,
-        )
+        clamp ``max_subagents``, ``subagent_auto_max`` and ``pool_size``."""
+        from kiro_crew.config.loader import POOL_SIZE_MAX, SUBAGENT_AUTO_MAX_CEILING
 
         cfg = _load_from_dict(
             {
                 "agent": {
                     "max_subagents": "200",
-                    "subagent_max_turns": "99999",
                     "subagent_auto_max": "500",
                 },
                 "session": {"pool_size": "1000"},
             }
         )
         assert cfg.agent.max_subagents == SUBAGENT_AUTO_MAX_CEILING == 64
-        assert cfg.agent.subagent_max_turns == SUBAGENT_MAX_TURNS_CEILING == 1000
         assert cfg.agent.subagent_auto_max == SUBAGENT_AUTO_MAX_CEILING == 64
         assert cfg.session.pool_size == POOL_SIZE_MAX == 10
         for v in (
             cfg.agent.max_subagents,
-            cfg.agent.subagent_max_turns,
             cfg.agent.subagent_auto_max,
             cfg.session.pool_size,
         ):

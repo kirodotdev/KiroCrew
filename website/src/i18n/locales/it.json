@@ -15017,7 +15017,7 @@
         "session_timeout": "Timeout della sessione",
         "subagent_settings": "Impostazioni dei subagenti",
         "takes_effect_on_next_session_range_60_86400s": "Ha effetto dalla prossima sessione. Intervallo: 60–86400 s.",
-        "tool_call_budget_per_subagent_1_1000_default_100": "Quante chiamate a strumenti può fare un subagente prima di fermarsi. Un turno è una chiamata (1–1000). Predefinito: 1000.",
+        "tool_call_limit_per_subagent_0_is_no_limit": "Quante chiamate a strumenti può fare un subagente prima di fermarsi. Un turno è una chiamata. 0 significa nessun limite. Predefinito: 0.",
         "used_by": "Utilizzato da",
         "using_global_memory_settings": "Vengono usate le impostazioni globali della memoria",
         "using_legacy_mode_agent_default_agent_as_agent_t": "Modalità legacy in uso — agent.default_agent come agente personalizzato",

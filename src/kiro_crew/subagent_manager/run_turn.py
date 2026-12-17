@@ -509,12 +509,14 @@ async def _run_inner_impl(
     # Where the prompt in flight began streaming into ``result_text``.
     _prompt_text_start = 0
     turns = 0
+    from kiro_crew.subagent_manager import limit_bail as _lb
+
     turn_limit = self._manager._effective_turn_limit(info)
     # Separate volume bound for child-origin permission escalations —
     # they are exempt from the parent's turn budget (see the
     # EVENT_PERMISSION_REQUEST branch) but must not be unbounded.
     child_escalations = 0
-    child_escalation_limit = max(turn_limit * 3, 60)
+    child_escalation_limit = _lb.child_escalation_limit(turn_limit)
     await _session.persist_spawn_records(self, info, session_key, agent, client)
 
     # Off the loop: the display path resolves the run directory, a realpath that
@@ -654,7 +656,7 @@ async def _run_inner_impl(
     # cancel landing on this await still leaves a tombstone whose provider
     # files can be reclaimed.
     prompt_timeout = await asyncio.to_thread(
-        capture_prompt_timeout, client, float(info.timeout_secs)
+        capture_prompt_timeout, client, float(info.timeout_secs or _lb.NO_DEADLINE_SECS)
     )
     # ── Per-turn usage row: attribute subagent spend. ──
     # One row per prompt settled into the run's credits, so a Stop-hook or
@@ -818,6 +820,8 @@ async def _run_inner_impl(
                 yield _ev
 
         while True:
+            if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+                return
             usage.begin(client)
             # A new prompt starts with nothing in flight. A call the last
             # attempt or turn never closed would otherwise wait in the
@@ -1026,6 +1030,8 @@ async def _run_inner_impl(
                 # Written before the wait, which a stop can cut.
                 _persist_usage_row(_withheld)
                 await _fire_stop_hooks(_withheld, may_continue=False)
+                if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+                    return
                 if _infra is not None:
                     _nudge = await self._manager._yield_for_infra_retry(info, _infra)
                 else:
@@ -1050,6 +1056,8 @@ async def _run_inner_impl(
                     raise
                 usage.settle()
                 await _send_text(_text.release_at_boundary())
+                if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+                    return  # before the park or the backoff below, not after it
                 if not acp_error_is_transient(exc):
                     msg = await _park(self, info, exc, client, result_text or turns, full_message)
                     continue
@@ -1299,25 +1307,21 @@ async def _run_inner_impl(
 
     async def _end_limited_prompt(cause: tool_permission.BailReason) -> None:
         # The limit's prompt is cancelled and read on to the terminal that bills it.
-        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt, keep_limit_partial
-
         _limit_bailed[0] = True
-        _keep = (self._manager._completion_keep, self._manager._completion_keep_chars)
-        keep_limit_partial(info, result_text, *_keep)
-        try:
-            await end_limited_prompt(
-                client,
-                _stream_ref,
-                lambda request: tool_permission.bail(
-                    tool_permission.Ask(request, _wire, session_key), _policy, cause
-                ),
-                usage,
-                _persist_usage_row,
-                log=logger,
-                run_id=info.id,
-            )
-        finally:
-            await self._manager._write_tombstone_off_loop(info, cause)
+        await _lb.end_limited_run(
+            self._manager,
+            info,
+            client,
+            _stream_ref,
+            usage,
+            _persist_usage_row,
+            lambda request: tool_permission.bail(
+                tool_permission.Ask(request, _wire, session_key), _policy, cause
+            ),
+            result_text,
+            cause,
+            log=logger,
+        )
 
     async for event in _held_stream.pop():
         # Refresh the activity clock for every event kind that BELONGS to
@@ -1463,9 +1467,9 @@ async def _run_inner_impl(
                 # backend may surface it ONLY as this request), so the
                 # final segment starts again after it.
                 _final_segment = ""
-                from kiro_crew.subagent_manager.limit_bail import warn_near_turn_limit
-
-                await warn_near_turn_limit(client, turns, turn_limit, log=logger, run_id=info.id)
+                await _lb.warn_near_turn_limit(
+                    client, turns, turn_limit, log=logger, run_id=info.id
+                )
             else:
                 # Child escalation: counted toward its own volume bound
                 # here; side-effect activity (tool_count) is counted at
@@ -1474,7 +1478,7 @@ async def _run_inner_impl(
                 # run's replay budget (tool_count gates prompt replay
                 # and cancel-respawn).
                 child_escalations += 1
-                if child_escalations > child_escalation_limit:
+                if child_escalations > child_escalation_limit and not _lb.ending_owned(info):
                     # Answer the triggering request BEFORE bailing: this
                     # event is already dequeued, so returning without a
                     # response would strand the child's oneshot — under
@@ -1484,19 +1488,12 @@ async def _run_inner_impl(
                         await tool_permission.bail(_ask, _policy, "child_escalation_limit")
                     except Exception:
                         logger.exception("failed to reject escalation-limit trigger request")
-                    info.result = result_text or "_Partial output._"
-                    info.error = f"child_escalation_limit:{child_escalation_limit}"
-                    info.done = True
-                    # In-run terminal flip: the report is spawned only
-                    # after this return unwinds to ``_run``'s ``finally``
-                    # -- arm with the flip.
-                    self._manager.arm_report_in_flight(info)
-                    Stats().inc_subagent_failed()
-                    logger.warning(
-                        "Subagent %s hit child escalation limit (%d)",
-                        info.id,
-                        child_escalation_limit,
-                    )
+                    # In-run terminal flip, armed with it: the report is spawned only
+                    # after this return unwinds to ``_run``'s ``finally``.
+                    _error = f"child_escalation_limit:{child_escalation_limit}"
+                    if not _lb.mark_limit_ended(self._manager, info, result_text, _error):
+                        usage.settle()
+                        return  # a Stop took the ending while the request was answered
                     await _end_limited_prompt("child_escalation_limit")
                     return
             # Diagnostic pointer is written for BOTH origins — orphan
@@ -1533,23 +1530,19 @@ async def _run_inner_impl(
                     "tool_call_id": _redact(event.tool_call_id or ""),
                 },
             )
-            if turns > turn_limit:
-                # Same contract as the child_escalation_limit bail: the
-                # triggering request is already dequeued and must be
-                # answered before this loop exits, or its oneshot strands.
+            _limit_cause, _limit_error = _lb.limit_reached(
+                self._manager, turns, turn_limit, usage, info
+            )
+            if _limit_cause is not None:
+                # As for the child_escalation_limit bail: answer the dequeued request first.
                 try:
-                    await tool_permission.bail(_ask, _policy, "turn_limit")
+                    await tool_permission.bail(_ask, _policy, _limit_cause)
                 except Exception:
-                    logger.exception("failed to reject turn-limit trigger request")
-                info.result = result_text or "_Partial output._"
-                info.error = f"turn_limit:{turn_limit}"
-                info.done = True
-                # In-run terminal flip -- same arm as the escalation-limit
-                # return above.
-                self._manager.arm_report_in_flight(info)
-                Stats().inc_subagent_failed()
-                logger.warning("Subagent %s hit turn limit (%d)", info.id, turn_limit)
-                await _end_limited_prompt("turn_limit")
+                    logger.exception("failed to reject %s trigger request", _limit_cause)
+                if not _lb.mark_limit_ended(self._manager, info, result_text, _limit_error):
+                    usage.settle()
+                    return  # a Stop took the ending while the request was answered
+                await _end_limited_prompt(_limit_cause)
                 return
             settled = await tool_permission.settle(_ask, _policy)
             if settled.outcome == "rejected":
@@ -1608,11 +1601,7 @@ async def _run_inner_impl(
             _policy = _policy_for(_spec)
             await refuse_stale_switch(client, event.text or "")
         elif event.kind == EVENT_TOOL_CALL:
-            # Auto-allowed (kiro-internal) tools surface here as informational
-            # tool_call updates and NEVER as EVENT_PERMISSION_REQUEST, so this
-            # is the only progress signal a simple/read-only subagent task emits.
-            # Count it, record it, and broadcast the same subagent_tool event
-            # the permission path uses so the running-card shows live activity.
+            # Auto-allowed tools surface here, never as EVENT_PERMISSION_REQUEST; counted alike.
             info.tool_count += 1
             _final_segment = ""
             info.last_tool = event.title or info.last_tool
@@ -1746,12 +1735,20 @@ async def _run_inner_impl(
                     )
                 except Exception:
                     logger.warning("PostToolUse hook error in subagent", exc_info=True)
+            # An auto-allowed call raises no request to refuse, so the budget is read here,
+            # once every dispatched call has returned and its audit row and hooks have run.
+            if _terminal and info._inflight_tool is None:
+                _args = (self._manager, info, usage, result_text, _end_limited_prompt)
+                if await _lb.end_if_spent(*_args):
+                    return
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
             info.stale_idle_secs = getattr(event, "stale_idle_secs", None)
             usage.settle(event)
             break
 
+    if _limit_bailed[0]:
+        return
     # The run's end lands whatever the thinking and text redactors still hold.
     await _send_thinking(_thinking.flush())
     await _send_text(_text.flush())

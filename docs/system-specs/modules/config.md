@@ -931,10 +931,11 @@ whose stored value equals the old default, comparing type as well as value so a
 stored `0` is not read as `False`.
 
 Every registered row is listed once, in the table under *Auto-adoption* below,
-with its change and the reason it adopts or only reports. **Five** carry
-`auto_adopt` -- the agent timeout budgets, the spawn memory floor, the KAS
-MCP sign-in vault and the Windows unsandboxed-exec acknowledgement -- and every
-other row is report-only.
+with its change and the reason it adopts or only reports (a key with two old
+defaults has two rows). The rows that carry `auto_adopt` are the ones the table
+marks `adopts` -- the chat-turn ceiling, the spawn memory floor, the KAS MCP
+sign-in vault, the Windows unsandboxed-exec acknowledgement and the memory index
+mode -- and every other row is report-only.
 `test_the_spec_table_lists_every_registered_row` keeps that table equal to the
 registry.
 
@@ -984,10 +985,12 @@ an operator's deliberate cap. The three-hour execution timeout remains separate.
 ### Auto-adoption, and the line it does not cross
 
 Reporting is the right answer only while the two readings of a stored value are
-indistinguishable AND holding the old value is survivable. On the two agent timeout
-budgets neither holds: an install carrying `agent.subagent_timeout_secs: 1800` reaps
-every subagent at 30 minutes on a build whose default is 10800, and its operator
-sees timeouts instead of results having never chosen 1800. Nor on the spawn
+indistinguishable AND holding the old value is survivable. On the chat-turn ceiling
+neither holds: an install carrying `agent.chat_turn_timeout_secs: 7200` cuts a turn at
+two hours, below the longest turn the shipped budgets produce, and its operator sees
+the agent stop mid-work having never chosen 7200. (The sub-agent deadline adopted
+the same way until its default became no deadline at all; a row whose adoption would
+remove a limit outright is report-only.) Nor on the spawn
 memory floor: a materialized `agent.spawn_min_memory_gb: 4.0` keeps 4 GB free after
 every start, which a 16 GB laptop rarely has, so its subagents wait in the queue
 and essentially never start. The existing mechanism's
@@ -1003,7 +1006,6 @@ names that test; every other report-only row gives its plain reason:
 
 | Key | Change | | Pinned by, or why |
 |---|---|---|---|
-| `agent.subagent_timeout_secs` | 1800 -> 10800, #8891 | adopts | -- |
 | `agent.chat_turn_timeout_secs` | 7200 -> 14400, #8949 | adopts | -- |
 | `agent.spawn_min_memory_gb` | 4.0 -> 2.0, #15890 | adopts | -- (the 4.0 inputs in the admission tests set a floor, they do not pin a stored 4.0 as supported; the opt-out is `0`, not the old default) |
 | `agent.kas_persist_mcp_sign_in` | false -> true, #28630 | adopts | -- (false was the default until this change, so the only value an owner had reason to write was true; a false set back after the one-shot adoption is kept as the opt-out) |
@@ -1016,6 +1018,9 @@ names that test; every other report-only row gives its plain reason:
 | `stt.model` | "turbo" -> "base", 0.5.0 | reports | a picker value; adopting changes transcription accuracy |
 | `instances.warm_set_cap` | 5 -> 0, #7248 | reports | 5 is an ordinary deliberate cap |
 | `agent.subagent_max_turns` | 100 -> 1000, #12203 | reports | an explicitly stored 100 is a supported cost/turn cap |
+| `agent.subagent_max_turns` | 1000 -> 0, #54932 | reports | a stored 1000 may be a cap the operator chose; adopting it removes the limit, which only the operator decides |
+| `agent.subagent_timeout_secs` | 1800 -> 0, #8891 | reports | a stored 1800 adopted onto 10800 until the default became no deadline; adopting it now leaves the run with none, so an unacknowledged 1800 (possibly typed after the ledger was written) is reported. Installs already adopted keep their ledger record |
+| `agent.subagent_timeout_secs` | 10800 -> 0, #54932 | reports | a stored 10800 may be a deadline the operator chose; adopting it removes the deadline, which only the operator decides |
 | `agent.session_control` | false -> true, #8375 | reports | false is the supported withdrawal of peer-session tools from ordinary agents; crew members and the owner-tab Conductor keep a creator-fenced dispatch bypass unless `agent.member_dispatch` is also false; its `note` reaches the load line too (`meaning_moved`, above) |
 | `skills.lazy_load` | false -> true, #12131 | reports | false is the supported switch to the short skill entry; its `note` reaches the load line too (`meaning_moved`, above) |
 | `agent.subagent_spawn_stagger_secs` | 2.0 -> 0.25, #12203 | reports | the knob to raise when the host or provider is the bottleneck |
@@ -1104,6 +1109,9 @@ contended acquire raises `BlockingIOError`, which the migration treats as "defer
 the next load" -- the same deferral `_persist_config_migration` already takes on a
 contended config lock. A CLI caller keeps the wait: no loop to stall, no later retry.
 
+An acknowledgment answers the one stored value it was given for (`drift_is_acked`, type
+included): a key can have a row per old default, so keeping an old 100 does not affirm a
+1000 stored later, in the load line, the listing, `doctor` or a bare `--keep`/`--adopt`.
 `--keep` still wins: an acknowledged value is not drift, so affirming a key before
 it is adopted keeps it, which is the answer for an operator who did choose 1800.
 
@@ -4142,8 +4150,9 @@ class AgentConfig:
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
-    subagent_max_turns: int = 1000  # default per-subagent tool-call budget. Load-time clamped to [1, 1000]
-    subagent_timeout_secs: int = 10800  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 uses the default; load-time clamped to 60..86400
+    subagent_max_turns: int = 0  # per-subagent tool-call limit; 0 is no limit, a positive value has no upper bound. Read with a floor of 0
+    subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
+    subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
     subagent_result_ttl_secs: int = 3600  # seconds a delivered subagent's result.txt is retained before the reaper prunes it
     chat_turn_timeout_secs: int = 14400  # wall-clock ceiling for one chat turn. Load-time clamped to [300, 86400]; the ACP prompt wait follows it (resolve_prompt_timeout)
     tool_approval_timeout_secs: int = 600  # how long a chat turn waits for a human to answer a tool-approval prompt. Load-time clamped to [30, 7200] AND to 60s below chat_turn_timeout_secs
@@ -4851,8 +4860,6 @@ and re-exported by `sections.py` and `loader.py`; the load-time clamp lives in
 | Constant | Value | Field |
 |----------|-------|-------|
 | `SUBAGENT_AUTO_MAX_CEILING` | 64 | `agent.subagent_auto_max`, `agent.max_subagents` |
-| `SUBAGENT_MAX_TURNS_CEILING` | 1000 | `agent.subagent_max_turns` |
-| `SUBAGENT_TIMEOUT_MAX` (`constants.py`, beside `SUBAGENT_TIMEOUT_MIN`) | 86400 | `agent.subagent_timeout_secs` |
 | `POOL_SIZE_MAX` | 10 | `session.pool_size` |
 | `CHAT_TURN_TIMEOUT_MIN` / `_MAX` | 300 / 86400 | `agent.chat_turn_timeout_secs` |
 | `TOOL_APPROVAL_TIMEOUT_MIN` / `_MAX` | 30 / 7200 | `agent.tool_approval_timeout_secs` |
@@ -6022,9 +6029,10 @@ read. An integer listed in `loader_builders._SECURITY_BOUNDED_FIELDS` takes that
 range instead (`_security_bounds`): the loader records a clamp of one of those as
 possible tampering, so a save from this page must never need one. A curated rule
 for such a key already uses the same range, and a test checks every row of the
-table. A bounded key that `_clamp_security_bounds` also clamps past the table's
-range is read-only instead: `agent.subagent_timeout_secs` (`safety`; a non-zero
-value below `SUBAGENT_TIMEOUT_MIN` is raised) and `agent.tool_approval_timeout_secs`
+table. A key that `_clamp_security_bounds` also clamps past the range the page
+can state is read-only instead: `agent.subagent_timeout_secs` (`safety`; no table
+row, because the rule is 0 or at least `SUBAGENT_TIMEOUT_MIN`, and a non-zero
+value below it is raised) and `agent.tool_approval_timeout_secs`
 (`compound`; lowered to `chat_turn_timeout_secs` less `APPROVAL_TURN_MARGIN_SECS`).
 A number field that declares `min` or `max` in its `_meta` takes that side instead
 (`_declared_bounds`): its loader replaces a value past it with the default or an

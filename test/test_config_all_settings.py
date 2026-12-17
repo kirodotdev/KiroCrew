@@ -556,7 +556,7 @@ def test_the_record_publishes_the_exclusive_bound_the_save_enforces(path) -> Non
 @pytest.mark.parametrize(
     ("path", "value", "reason"),
     [
-        # In the table range, but a non-zero value below SUBAGENT_TIMEOUT_MIN is raised.
+        # The page has no range for "0 or at least SUBAGENT_TIMEOUT_MIN"; a lower non-zero value is raised.
         ("agent.subagent_timeout_secs", 30, all_settings.WHY_SAFETY),
         # In the table range, but above chat_turn_timeout_secs less the margin.
         ("agent.tool_approval_timeout_secs", 7200, all_settings.WHY_COMPOUND),

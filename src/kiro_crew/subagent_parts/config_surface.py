@@ -125,6 +125,10 @@ def apply_limits(
     except (TypeError, ValueError):
         pass
     try:
+        self._default_max_credits = max(0.0, float(agent.subagent_max_credits))
+    except (TypeError, ValueError):
+        pass
+    try:
         stall = int(agent.subagent_stall_idle_secs)
         self._stall_idle_secs = stall if stall > 0 else _STALL_IDLE_SECS
     except (TypeError, ValueError):

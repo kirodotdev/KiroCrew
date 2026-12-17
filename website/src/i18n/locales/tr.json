@@ -16322,7 +16322,7 @@
         "session_timeout": "Oturum Zaman Aşımı",
         "subagent_settings": "Alt Ajan Ayarları",
         "takes_effect_on_next_session_range_60_86400s": "Bir sonraki oturumda geçerli olur. Aralık: 60–86400 sn.",
-        "tool_call_budget_per_subagent_1_1000_default_100": "Bir alt ajanın durmadan önce yapabileceği araç çağrısı sayısı. Bir tur, bir araç çağrısıdır (1–1000). Varsayılan: 1000.",
+        "tool_call_limit_per_subagent_0_is_no_limit": "Bir alt ajanın durmadan önce yapabileceği araç çağrısı sayısı. Bir tur, bir araç çağrısıdır. 0, sınır yok demektir. Varsayılan: 0.",
         "type_workspace_name_to_confirm": "Onaylamak için “{{name}}” yazın",
         "used_by": "Kullanan",
         "using_global_memory_settings": "Genel bellek ayarları kullanılıyor",

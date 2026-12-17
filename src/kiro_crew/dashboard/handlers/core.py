@@ -57,7 +57,6 @@ from kiro_crew.config.loader import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     ConfigReadError,
     ConfigWriteRefused,

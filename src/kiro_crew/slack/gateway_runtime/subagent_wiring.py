@@ -721,6 +721,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         max_concurrent=resolve_max_subagents(self._cfg),
         default_turn_limit=self._cfg.agent.subagent_max_turns,
         default_timeout=self._cfg.agent.subagent_timeout_secs,
+        default_max_credits=self._cfg.agent.subagent_max_credits,
         stall_idle_secs=self._cfg.agent.subagent_stall_idle_secs,
         on_tool_approval=_approve_subagent,
         on_spawn_approval=_spawn_approve,

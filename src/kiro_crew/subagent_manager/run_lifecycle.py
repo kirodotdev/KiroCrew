@@ -516,10 +516,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         bound = getattr(above, "_session_cwd", "")
         note_parent(session_key, parent_key, bound if isinstance(bound, str) else "")
         # Capture the deadline once, when execution starts. A record that
-        # unexpected-cancel recovery respawns keeps its nonzero value, so a
-        # config reload between the two attempts cannot move it.
-        if info.timeout_secs == 0:
-            info.timeout_secs = self._manager._default_timeout
+        # unexpected-cancel recovery respawns keeps what it captured, no
+        # deadline included, so a config reload between the two attempts
+        # cannot move it.
+        if not info._deadline_captured:
+            info.timeout_secs = info.timeout_secs or self._manager._default_timeout
+            info._deadline_captured = True
         # This run's turns sit under the spawn that admitted it, in the parent's
         # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents
@@ -527,7 +529,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
 
         _trace_root = trace_subagents.bind_child(info)
         try:
-            async with asyncio.timeout(info.timeout_secs) as info._exec_timeout:
+            async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
                 await self._manager._run_inner(info, session_key)
         finally:
             info._exec_timeout = None

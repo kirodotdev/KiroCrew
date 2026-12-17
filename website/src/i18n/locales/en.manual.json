@@ -8079,7 +8079,7 @@
         "named_workspace_directories_each_agent_binds_to": "Named workspace directories. Each agent binds to one workspace.",
         "save": "Save",
         "saving": "Saving…",
-        "tool_call_budget_per_subagent_1_1000_default_100": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000.",
+        "tool_call_limit_per_subagent_0_is_no_limit": "How many tool calls one subagent may make before it stops. A turn is one tool call. 0 means no limit. Default: 0.",
         "max_age_for_pooled_processes_0_disables_expiry": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it.",
         "number_of_pre_spawned_processes_0_disables": "How many agents to keep started and waiting. 0 turns this off.",
         "agent_for_pool_processes_empty_uses_default_agent": "Which bot the waiting agents start as. Empty uses the default bot.",
