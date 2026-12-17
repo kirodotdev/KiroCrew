@@ -1554,7 +1554,12 @@ manifest has neither key infers its home from saved paths and the manifest's
 imports change nothing. Home relocation supports POSIX homes only. The summary
 may also carry `home_paths_moved` and `sessions_project_cleared`. The latter counts
 only chats this import installs. The Import / Export page shows the
-`import_chats_folder_missing` line for that count.
+`import_chats_folder_missing` line for that count. On an install whose home is
+unknown (Windows) no path moves. `home_paths_unmoved` then counts each folder
+that is not found here and that a `dashboard.default_project` or chat `project`
+installed by this import names, once per folder (left out when 0). A share path
+outside the gateway's own folders is not looked up. The page shows the count as
+the `import_home_paths_unmoved` warning.
 
 Image references inside a transcript are absolute paths into the source's
 `sessions/` directory, so an image renders after import only when the target's

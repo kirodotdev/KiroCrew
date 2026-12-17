@@ -15395,6 +15395,7 @@
         "import_chats_result": "Chat aggiunte: {{added}}. Già presenti in questa installazione: {{existing}}.",
         "import_chats_withheld": "Chat non importate perché Incognito, Temporanee o illeggibili: {{withheld}}.",
         "import_chats_folder_missing": "Chat importate la cui cartella non esiste su questo computer: {{cleared}}. Si aprono invece nello spazio di lavoro predefinito.",
+        "import_home_paths_unmoved": "Cartelle di progetto salvate che non esistono su questo computer: {{unmoved}}. Imposta di nuovo il progetto se una chat si apre nella cartella sbagliata.",
         "export_memory_only": "Esporta solo la memoria",
         "export_memory_only_hint": "Condividi con qualcun altro ciò che l'agente ha imparato.",
         "share_memory_title": "Esportare questa memoria?",

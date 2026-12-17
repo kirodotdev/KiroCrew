@@ -15395,6 +15395,7 @@
         "import_chats_result": "Conversas adicionadas: {{added}}. Já estavam nesta instalação: {{existing}}.",
         "import_chats_withheld": "Conversas não importadas por estarem no modo Anônimo ou Temporário ou por serem ilegíveis: {{withheld}}.",
         "import_chats_folder_missing": "Conversas importadas cuja pasta não existe neste computador: {{cleared}}. Elas abrem no espaço de trabalho padrão.",
+        "import_home_paths_unmoved": "Pastas de projeto salvas que não existem neste computador: {{unmoved}}. Defina o projeto de novo se uma conversa abrir na pasta errada.",
         "export_memory_only": "Exportar apenas a memória",
         "export_memory_only_hint": "Compartilhe com outra pessoa o que o agente aprendeu.",
         "share_memory_title": "Exportar esta memória?",

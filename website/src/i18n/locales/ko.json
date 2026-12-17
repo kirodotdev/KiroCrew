@@ -14625,6 +14625,7 @@
         "import_chats_result": "추가한 채팅: {{added}}. 이 설치에 이미 있음: {{existing}}.",
         "import_chats_withheld": "시크릿, 임시 또는 읽을 수 없어 가져오지 않은 채팅: {{withheld}}.",
         "import_chats_folder_missing": "이 컴퓨터에 폴더가 없는 가져온 채팅: {{cleared}}. 대신 기본 워크스페이스에서 열립니다.",
+        "import_home_paths_unmoved": "이 컴퓨터에 없는 저장된 프로젝트 폴더: {{unmoved}}. 채팅이 다른 폴더에서 열리면 프로젝트를 다시 설정하세요.",
         "export_memory_only": "메모리만 내보내기",
         "export_memory_only_hint": "에이전트가 배운 내용을 다른 사람과 공유합니다.",
         "share_memory_title": "이 메모리를 내보낼까요?",

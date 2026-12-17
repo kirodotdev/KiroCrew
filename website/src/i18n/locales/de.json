@@ -15010,6 +15010,7 @@
         "import_chats_result": "Hinzugefügte Chats: {{added}}. Bereits in dieser Installation: {{existing}}.",
         "import_chats_withheld": "Nicht importierte Chats, weil sie Inkognito, temporär oder unlesbar sind: {{withheld}}.",
         "import_chats_folder_missing": "Importierte Chats, deren Ordner es auf diesem Computer nicht gibt: {{cleared}}. Sie öffnen sich stattdessen im Standard-Workspace.",
+        "import_home_paths_unmoved": "Gespeicherte Projektordner, die es auf diesem Computer nicht gibt: {{unmoved}}. Lege das Projekt neu fest, wenn sich ein Chat im falschen Ordner öffnet.",
         "export_memory_only": "Nur das Gedächtnis exportieren",
         "export_memory_only_hint": "Teile, was der Agent gelernt hat, mit jemand anderem.",
         "share_memory_title": "Dieses Gedächtnis exportieren?",

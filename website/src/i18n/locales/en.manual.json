@@ -8533,6 +8533,7 @@
         "import_chats_result": "Chats added: {{added}}. Already on this install: {{existing}}.",
         "import_chats_withheld": "Chats not imported because they are Incognito, Temporary or unreadable: {{withheld}}.",
         "import_chats_folder_missing": "Imported chats whose folder this computer doesn't have: {{cleared}}. They open in the default workspace instead.",
+        "import_home_paths_unmoved": "Saved project folders this computer doesn't have: {{unmoved}}. Set the project again if a chat opens in the wrong folder.",
         "include_agent_templates": "Include agent templates",
         "include_agent_templates_hint": "Keys and passwords in their tool settings are blanked; fill them in after you import. Anything inside a command or web address is copied as is.",
         "archive_agent_templates": "Agent templates in this file. Tick the ones to add here.",

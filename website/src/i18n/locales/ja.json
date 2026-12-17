@@ -14625,6 +14625,7 @@
         "import_chats_result": "追加したチャット: {{added}}。このインストールに既にあるもの: {{existing}}。",
         "import_chats_withheld": "「プライベート」「一時的」または読み取れないためインポートしなかったチャット: {{withheld}}。",
         "import_chats_folder_missing": "このコンピューターにフォルダーがないインポート済みチャット: {{cleared}}。代わりに既定のワークスペースで開きます。",
+        "import_home_paths_unmoved": "このコンピューターにない保存済みプロジェクトフォルダー: {{unmoved}}。チャットが違うフォルダーで開いたら、プロジェクトを設定し直してください。",
         "export_memory_only": "メモリのみエクスポート",
         "export_memory_only_hint": "エージェントが学んだことを他の人と共有します。",
         "share_memory_title": "このメモリをエクスポートしますか？",

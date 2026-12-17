@@ -16704,6 +16704,7 @@
         "import_apps_missing": "Diğer makinedeki şu uygulamalar burada kurulu değil: {{names}}. Bunları yeniden yükleyin veya açın; arşiv hiçbir uygulama verisi içermez.",
         "import_apps_unlisted": "Diğer makinede bulunan, ancak arşivde listelenmediği için burada denetlenmeyen uygulamalar: {{number}}.",
         "import_chats_folder_missing": "Klasörü bu bilgisayarda bulunmayan içe aktarılmış sohbetler: {{cleared}}. Bunlar varsayılan çalışma alanında açılır.",
+        "import_home_paths_unmoved": "Bu bilgisayarda bulunmayan kayıtlı proje klasörleri: {{unmoved}}. Bir sohbet yanlış klasörde açılırsa projeyi yeniden ayarlayın.",
         "import_chats_result": "Eklenen sohbetler: {{added}}. Bu kurulumda zaten bulunanlar: {{existing}}.",
         "import_chats_withheld": "Gizli, Geçici veya okunamaz olduğu için içe aktarılmayan sohbetler: {{withheld}}.",
         "import_complete_restart_gateway_one": "İçe aktarma tamamlandı ({{count}} öğe). Tüm değişiklikleri uygulamak için ağ geçidini yeniden başlatın: Ayarlar → Hakkında → Ağ geçidini yeniden başlat.",

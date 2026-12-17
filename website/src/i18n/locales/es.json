@@ -15395,6 +15395,7 @@
         "import_chats_result": "Chats añadidos: {{added}}. Ya estaban en esta instalación: {{existing}}.",
         "import_chats_withheld": "Chats no importados por ser Incógnito, Temporal o ilegibles: {{withheld}}.",
         "import_chats_folder_missing": "Chats importados cuya carpeta no existe en este equipo: {{cleared}}. Se abren en el espacio de trabajo predeterminado.",
+        "import_home_paths_unmoved": "Carpetas de proyecto guardadas que no existen en este equipo: {{unmoved}}. Vuelve a elegir el proyecto si un chat se abre en la carpeta equivocada.",
         "export_memory_only": "Exportar solo la memoria",
         "export_memory_only_hint": "Comparte con otra persona lo que el agente ha aprendido.",
         "share_memory_title": "¿Exportar esta memoria?",

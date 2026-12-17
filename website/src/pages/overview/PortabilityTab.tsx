@@ -530,6 +530,11 @@ export default function PortabilityTab() {
         if (keptFiles.length) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: fmtList(keptFiles.map(settingsFileLabel)) }))
         }
+        // An install whose home is unknown (Windows) moves no saved folder.
+        const unmoved = summaryCount(summary.home_paths_unmoved)
+        if (unmoved) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
+        }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
         setImportWarnings(warnings)

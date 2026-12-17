@@ -14625,6 +14625,7 @@
         "import_chats_result": "已添加的聊天：{{added}}。此安装中已有：{{existing}}。",
         "import_chats_withheld": "因属于隐身、临时或无法读取而未导入的聊天：{{withheld}}。",
         "import_chats_folder_missing": "这台电脑上找不到文件夹的导入聊天：{{cleared}}。它们改在默认工作区打开。",
+        "import_home_paths_unmoved": "这台电脑上找不到的已保存项目文件夹：{{unmoved}}。如果聊天在错误文件夹中打开，请重新设置项目。",
         "export_memory_only": "仅导出记忆",
         "export_memory_only_hint": "把智能体学到的内容分享给他人。",
         "share_memory_title": "要导出这些记忆吗？",
