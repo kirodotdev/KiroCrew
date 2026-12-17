@@ -158,6 +158,20 @@ waiting for the Crew's owner. A press that starts no job (each off or already ru
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
 
+## Summary fields run a model only on change
+
+A package may also carry `summaries` (`artifact_store/dashboard_summaries.py`): up to
+four `{name, from, prompt}` entries, `from` naming refresh types of the same package,
+versioned like `refresh`. `dashboard/page_summaries.run_due` runs on each Heartbeat and
+after each script record lands (the record route schedules it): it hashes each
+summary's inputs (the latest `custom.latest.<type>.data` of its `from` types) and calls
+the configured `background` model (`run_bg_oneliner`) only when the hash differs from
+the one it last summarized (`dashboard-summary-inputs.json` in the data home), at most
+once per `FLOOR_S` (10 min) per summary and one run per Bot at a time. The answer lands
+as `custom.latest.<name>` (`data.text`, writer `gateway:summary`), so a page shows it
+with its own `at`. A type with no record yet, unchanged inputs and a failed call run or
+record nothing; the raw fields stay script-fed.
+
 ## Four states, derived
 
 `empty | live | stale | error`, and the state is DERIVED at read time rather than
