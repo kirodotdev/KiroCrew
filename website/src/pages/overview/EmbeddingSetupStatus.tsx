@@ -9,7 +9,7 @@ import { AlertTriangle, Brain, CheckCircle, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { Btn } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 import TruncatedText from '../../components/TruncatedText'
@@ -128,13 +128,14 @@ export default function EmbeddingSetupStatus() {
   // The path field sits in this same card, so a path error points at it instead of repeating it.
   const pointer = embeddingSetupErrorPointer(status)
   const failed = queryReadFailed(embeddingRead)
+  const readNotice = embeddingRead.error ? extractError(embeddingRead.error) : undefined
   const disclosure = embedModelDisclosure(status)
   const retry = <Btn onClick={start}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.vectorMemoryCard.retry')}</Btn>
 
   return <div className="mb-3 flex flex-col gap-2 empty:hidden" data-testid="embedding-setup-status">
     {/* The store's counts only tell an idle store from a running one; their read failing hides nothing here. */}
-    <ErrorNotice message={embeddingRead.error ? extractError(embeddingRead.error) : undefined} askAgent={false} />
-    {failed && <Btn className="w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={embeddingRead.isFetching || undefined} onClick={() => { if (!embeddingRead.isFetching) void load() }}>{i18nT('pages.overview.vectorMemoryCard.retry')}</Btn>}
+    <ErrorNotice message={readNotice} askAgent={false} />
+    {failed && <HiddenWhileWaiting message={readNotice}><Btn className="w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={embeddingRead.isFetching || undefined} onClick={() => { if (!embeddingRead.isFetching) void load() }}>{i18nT('pages.overview.vectorMemoryCard.retry')}</Btn></HiddenWhileWaiting>}
     {warning && <p role="status" data-testid="embedding-setup-warning" className="flex items-start gap-1.5 text-[12px] text-warn">
       <AlertTriangle className="lucide-inline mt-0.5 shrink-0" />
       <span>{warning}{' '}<a href={`#${EMBED_MODEL_PATH_ID}`} className="whitespace-nowrap underline transition-colors hover:text-accent">{i18nT('pages.overview.vectorMemoryCard.open_embedding_model_settings')}</a></span>
