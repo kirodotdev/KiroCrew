@@ -28,6 +28,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _STALE_CHECKOUT_RETENTION_DAYS,
     _restore_moved_aside,
     _stale_sibling,
+    checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import minimal_env
 from kiro_crew.sandbox import (
@@ -99,7 +100,12 @@ async def _unpoison_rejected_checkout(
         return
 
     async def _run_git(argv: list[str]) -> int:
-        cmd, _cleanup = await wrap_argv_async(argv, mode="standard", _prepare=wrap_argv)
+        cmd, _cleanup = await wrap_argv_async(
+            argv,
+            mode="standard",
+            extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, pkg_dir),
+            _prepare=wrap_argv,
+        )
         cmd = cgroup_scope_argv(cmd)
         proc = await create_subprocess_limited(
             *cmd,
