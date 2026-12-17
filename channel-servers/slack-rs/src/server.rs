@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::files::{self, FileError, Gate};
 use crate::gate::{Posture, Scrub};
 use crate::inbox::{Inbox, MAX_TIMEOUT_MS, PAGE, hears_data};
+use crate::markdown;
 use crate::obj;
 use crate::slack::Slack;
 use crate::socket::SocketFeed;
@@ -43,6 +44,9 @@ Threads exist: reply_in_thread with a top-level message id opens a thread under 
 Reply in the thread a message came from. A thread is about one topic: post news \
 about another topic in that topic's own thread or the channel, not where you were asked. \
 Reactions, edits of your own messages, history and threads exist{search}. \
+Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, \
+code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work \
+too. A message past 12,000 characters is posted as several messages. \
 {session}\
 A person's attached file shows as a (file) line with its id; download_file saves it \
 in your work dir's received/ folder, and upload_file posts a file from your work dir, \
@@ -202,10 +206,46 @@ impl App {
             .map_err(|e| format!("slack {method}: {}", e.0))
     }
 
-    fn own_post(&self, bot: &str, conv: &str, r: &Value) {
+    fn own_post(&self, bot: &str, conv: &str, r: &Value) -> String {
         let ts = py_str(r.get("ts"));
         let ts = if ts.is_empty() { "None".into() } else { ts };
         self.grants.own(bot, conv, &ts);
+        ts
+    }
+
+    /// One post or edit; a block Slack refuses is sent again as its text alone.
+    async fn write(&self, method: &str, mut body: Map<String, Value>) -> ToolResult {
+        match self.slack.call(method, body.clone()).await {
+            Ok(v) => Ok(v),
+            Err(e)
+                if body.contains_key("blocks")
+                    && markdown::BLOCK_REFUSALS.contains(&e.0.as_str()) =>
+            {
+                body.remove("blocks");
+                self.api(method, body).await
+            }
+            Err(e) => Err(format!("slack {method}: {}", e.0)),
+        }
+    }
+
+    /// Post the text in `a`, cut into several messages when it passes the block cap.
+    async fn post(
+        &self,
+        bot: &str,
+        conv: &str,
+        a: &Map<String, Value>,
+        thread: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut ids = Vec::new();
+        for mut body in markdown::bodies(arg(a, "text"), arg(a, "format"))? {
+            body.insert("channel".into(), json!(conv));
+            if let Some(t) = thread {
+                body.insert("thread_ts".into(), json!(t));
+            }
+            let r = self.write("chat.postMessage", body).await?;
+            ids.push(self.own_post(bot, conv, &r));
+        }
+        Ok(ids)
     }
 
     fn folder_of(&self, bot: &str) -> Result<PathBuf, String> {
@@ -222,35 +262,31 @@ impl App {
         match name {
             "send_message" => {
                 self.check(bot, "send", conv, "")?;
-                let r = self
-                    .api(
-                        "chat.postMessage",
-                        obj! {"channel" => conv, "text" => arg(a, "text")},
-                    )
-                    .await?;
-                self.own_post(bot, conv, &r);
-                Ok(json!({"message_id": r.get("ts"), "conversation": conv}))
+                let ids = self.post(bot, conv, a, None).await?;
+                let mut out = json!({"message_id": ids[0], "conversation": conv});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
             }
             "reply_in_thread" => {
                 let thread = arg(a, "thread_id");
                 self.check(bot, "reply", conv, thread)?;
-                let r = self
-                    .api(
-                        "chat.postMessage",
-                        obj! {"channel" => conv, "text" => arg(a, "text"), "thread_ts" => thread},
-                    )
-                    .await?;
-                self.own_post(bot, conv, &r);
-                Ok(json!({"message_id": r.get("ts"), "conversation": conv, "thread_id": thread}))
+                let ids = self.post(bot, conv, a, Some(thread)).await?;
+                let mut out =
+                    json!({"message_id": ids[0], "conversation": conv, "thread_id": thread});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
             }
             "update_message" => {
                 let mid = arg(a, "message_id");
                 self.check(bot, "edit", conv, mid)?;
-                self.api(
-                    "chat.update",
-                    obj! {"channel" => conv, "ts" => mid, "text" => arg(a, "text")},
-                )
-                .await?;
+                let mut body = markdown::update_body(arg(a, "text"), arg(a, "format"))?;
+                body.insert("channel".into(), json!(conv));
+                body.insert("ts".into(), json!(mid));
+                self.write("chat.update", body).await?;
                 Ok(json!({"ok": true}))
             }
             "add_reaction" => {
