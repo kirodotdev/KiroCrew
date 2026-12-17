@@ -229,3 +229,10 @@ def test_code_in_every_markdown_delimiter_is_left_alone(code: str) -> None:
 
 def test_a_backtick_run_with_no_closer_is_literal() -> None:
     assert slack_md.to_markdown("`` x <https://e.example|l> `") == "`` x [l](https://e.example) `"
+
+
+def test_a_fence_with_a_huge_opening_line_is_not_repeated_into_many_posts() -> None:
+    text = "```" + "x" * 12000 + "\n" + "z" * 100 + "\n```\n"
+    parts = slack_md.split(text)
+    assert len(parts) == 2 and "".join(p for p, _ in parts) == text
+    assert all(len(p) <= slack_md.MARKDOWN_MAX for p, _ in parts)

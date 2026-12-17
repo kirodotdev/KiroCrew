@@ -202,7 +202,10 @@ def _refence(fence: str, limit: int) -> list[str]:
         lines.pop()  # the blank lines after the block
     if lines and lines[-1].lstrip().startswith(marker):
         lines.pop()
-    budget = max(1, limit - len(opener) - len(closer) - 1)
+    budget = limit - len(opener) - len(closer) - 1
+    if budget < limit // 2:
+        # An opener that eats half the cap would be repeated into a flood of posts.
+        return _cut(fence, limit)
     inner = "".join(lines)
     pieces = [
         opener + piece + ("" if piece.endswith("\n") else "\n") + closer
