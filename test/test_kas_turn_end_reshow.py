@@ -161,6 +161,12 @@ async def test_a_watcher_that_stopped_gets_no_hand_off():
     assert calls == [] and not handle.agent_turn_pending()
 
 
+def _tool_call(call_id: str = "t1") -> JsonRpcMessage:
+    frame = _step_tool_call()
+    frame["params"]["update"]["toolCallId"] = call_id
+    return JsonRpcMessage.from_dict(frame)
+
+
 def test_a_set_with_no_running_loop_never_raises_where_main_s_does_not():
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
@@ -168,3 +174,17 @@ def test_a_set_with_no_running_loop_never_raises_where_main_s_does_not():
     queue._queue.append(_parent_request(62))  # type: ignore[attr-defined]  # queued while a turn read
     handle._turn_done.set()
     assert handle._turn_done.is_set() and calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_equal_earlier_frame_does_not_move_the_scan_to_a_left_request():
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    install_reshow(handle)
+    handle._turn_done.clear()
+    old_call, left, new_call = _tool_call(), _parent_request(61), _tool_call()
+    assert old_call == new_call and old_call is not new_call
+    queue._queue.extend([old_call, left, new_call])  # type: ignore[attr-defined]
+    queue.note_left([old_call, left])
+    handle._turn_done.set()
+    await asyncio.sleep(0)
+    assert calls == [] and not handle.agent_turn_pending()

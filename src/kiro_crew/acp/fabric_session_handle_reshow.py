@@ -35,7 +35,12 @@ def install_reshow(handle: AcpSessionHandle) -> None:
             return
         frames = list(queue._queue)  # type: ignore[attr-defined]
         request = next(
-            (f for f in frames[frames.index(start) :] if f and _is_permission_request(f)), None
+            (
+                f
+                for f in frames[next(i for i, f in enumerate(frames) if f is start) :]
+                if f and _is_permission_request(f)
+            ),
+            None,
         )
         if request:
             with contextlib.suppress(RuntimeError):  # no running loop: nothing could read it
