@@ -238,13 +238,19 @@ def _gateway_memory_fields() -> tuple[int, int]:
     return rss_mb, max(0, ceiling)
 
 
-def _channel_servers_at_start() -> bool:
+def _slack_v2_at_start() -> bool:
     from kiro_crew.channel_host.boot import preview_at_start
 
     return preview_at_start()
 
 
-def _channel_servers_configured() -> bool:
+def _mcp_events_at_start() -> bool:
+    from kiro_crew.channel_host.auto_boot import preview_at_start
+
+    return preview_at_start()
+
+
+def _slack_v2_configured() -> bool:
     """Whether ``channel_servers.servers`` names at least one server (a config read)."""
     try:
         return bool(KiroCrewConfig.load().channel_servers.servers)
@@ -278,7 +284,7 @@ async def api_status(request: web.Request) -> web.Response:
     # Off-loop for the same reason: the RSS read is procfs I/O on Linux and the
     # ceiling is a config read.
     gateway_rss_mb, watchdog_rss_max_mb = await asyncio.to_thread(_gateway_memory_fields)
-    channel_servers_configured = await asyncio.to_thread(_channel_servers_configured)
+    slack_v2_configured = await asyncio.to_thread(_slack_v2_configured)
     # Off-loop: a few stat calls under the data home. The Settings page and the
     # New Bot dialog read it to say when another account owns the files.
     from kiro_crew.data_home_owner import check_data_home
@@ -302,10 +308,13 @@ async def api_status(request: web.Request) -> web.Response:
             "gateway_rss_mb": gateway_rss_mb,
             "watchdog_rss_max_mb": watchdog_rss_max_mb,
             "data_home_access": data_home_access,
-            # The channel_servers switch as this gateway read it at start.
-            "channel_servers_at_start": _channel_servers_at_start(),
-            # Whether config names a channel server: until it does, a restart starts none.
-            "channel_servers_configured": channel_servers_configured,
+            # The slack_v2 switch as this gateway read it at start (off while
+            # mcp_events, which it requires, was off).
+            "slack_v2_at_start": _slack_v2_at_start(),
+            # The mcp_events switch as this gateway read it at start.
+            "mcp_events_at_start": _mcp_events_at_start(),
+            # Whether config names a Slack v2 server: until it does, a restart starts none.
+            "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.
             "entry_port_closed": entry_gate.closed_reason(request.app),
             # Why session-map writes fail after an unreadable startup read, and the fix.

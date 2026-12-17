@@ -1434,6 +1434,11 @@ def _feature_previews(value: object, default: dict) -> dict:
     """
     if not isinstance(value, dict):
         return default
+    value = dict(value)
+    for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
+        # A renamed preview keeps the person's saved switch under its new name.
+        if new not in value and isinstance(value.get(old), bool):
+            value[new] = value[old]
     return {
         name: flag
         for name, flag in value.items()

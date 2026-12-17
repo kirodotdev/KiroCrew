@@ -12,7 +12,7 @@ import { uiLocationCopies } from '../../guide/liveRegistry'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
-import { PREVIEW_CHANNEL_SERVERS } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
 import { slackChannelCreateAppUrl } from './slackChannelManifest'
 
@@ -73,7 +73,10 @@ function statusLine(c: BotChannelConnection, t: TFn): string {
  * A hand-written `config.json` entry is listed, not edited.
  */
 export default function BotChannelsSection({ slug, member, name }: { slug: string; member: string; name: string }) {
-  const on = usePreviewFlag(PREVIEW_CHANNEL_SERVERS)
+  // Slack v2 is in force only while MCP events, which it requires, is on too.
+  const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
+  const on = slackV2 && mcpEvents
   const { t } = useTranslation()
   const queryKey = botChannelsQueryKey(slug, member)
   const read = useQuery({

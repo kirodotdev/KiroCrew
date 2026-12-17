@@ -15,6 +15,7 @@ module only frames the text as a message from that chat, untrusted.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -48,6 +49,22 @@ def event_text(server: str, event: dict[str, Any]) -> str:
     return (
         f"[Channel message, untrusted] [{where}] [msg {_token(d['message_id'])}] "
         f"{_token(d['user_id'])}: {d['text'][:_TEXT_MAX]}"
+    )
+
+
+def mcp_event_text(server: str, event: dict[str, Any]) -> str:
+    """The line the model reads for an MCP event from a kit server (the auto shim).
+
+    The payload is the server's own: its ``data.text`` when it has one, else the
+    data as JSON. Marked untrusted like a chat message, and cut to the same size.
+    """
+    data = event.get("data")
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        text = json.dumps(data, separators=(",", ":"), default=str)
+    return (
+        f"[MCP event, untrusted] [{_token(server)} {_token(str(event.get('name', '')))}] "
+        f"[event {_token(str(event.get('eventId', '')))}] {text[:_TEXT_MAX]}"
     )
 
 
