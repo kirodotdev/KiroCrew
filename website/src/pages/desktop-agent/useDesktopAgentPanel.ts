@@ -174,6 +174,14 @@ export function afterFieldText(field: string, words: string): string {
   return field.trim() ? `${field.trimEnd()} ${words}` : words
 }
 
+/** What the field keeps once *sent* (a send's words, trimmed) left it: the
+ *  words typed after them while the send waited, or the whole field when it
+ *  no longer starts with them. */
+export function afterSentWords(field: string, sent: string): string {
+  const now = field.trimStart()
+  return now.startsWith(sent) ? now.slice(sent.length).trimStart() : field
+}
+
 /** A receipt status no ruling below names: a compile error first, and at run
  *  time a throw the send's own catch turns into "not sent". */
 function unhandledReceipt(status: never): never {
@@ -397,9 +405,10 @@ export function useDesktopAgentPanel() {
     return row?.running === true ? 'admitted' : 'not-admitted'
   }, [store, refetchState])
 
-  /** Send *message* as a request. `fromField`: the words are the field's, which
-   *  empties once the send starts. Other words (a question card's answer) leave
-   *  the field as it is, and come back into it when they are not sent. */
+  /** Send *message* as a request. `fromField`: the words are the field's, and
+   *  leave it once `ask` readied the chat; words typed there while the send
+   *  waited stay (`afterSentWords`). Other words (a question card's answer)
+   *  leave the field as it is, and come back into it when they are not sent. */
   const sendRequest = useCallback(async (message: string, fromField: boolean) => {
     if (!message) return
     if (sendingRef.current) {
@@ -485,7 +494,7 @@ export function useDesktopAgentPanel() {
       // From here a Stop cancels the POST itself (sendTurn's stop hold).
       const stopHold = holdForStop(target)
       if (fromField) {
-        setText('')
+        setText(now => afterSentWords(now, message))
         taken = true
       }
       const prev = queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY)

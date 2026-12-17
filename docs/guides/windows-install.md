@@ -402,12 +402,22 @@ tells your own programs from an agent's
 unconfined agent, a KAS chat's shell included, can read that secret. The same
 process can read the data folder's other secrets directly, so the sign-in route
 is not the only way to an owner credential. Those secrets include the browser
-daemon's IPC token and Kiro's browser profile. These opt-ins narrow it; none is
-on by default:
+daemon's IPC token and Kiro's browser profile. They also include
+`token_signing.key`, the key the gateway signs dashboard tokens with (a holder
+can sign a token the gateway accepts), and `refresh_chains.json`, the state of
+the dashboard's sign-in refresh chains. The file tools refuse both of these
+files, but the tool gate does not match the paths a shell command names, so in
+an unconfined dashboard chat in Normal mode, the default for a new chat, a
+read-only shell command such as `type` or `Get-Content` reads either file with
+no approval card. Normal mode runs read-only shell commands without asking,
+except one that runs git or reads an unfamiliar network share
+([`dashboard.default_approval_mode`](../../src/kiro_crew/docs/configuration.md#dashboard)).
+These opt-ins narrow the agent's reach to an owner credential; none is on by
+default:
 
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
-  around the files.
+  around the files, so it does not stop a read of either file.
 - Use Codex, OpenCode or Copilot CLI, behind the
   [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
   the data folder's secrets unreadable. The copy of the local secret that a
@@ -728,6 +738,20 @@ what is created from then on: a file that already existed inside keeps its own
 DACL and — because Windows grants *Bypass Traverse Checking* to Everyone by
 default — stays reachable through the tightened parent, so repairing an
 existing install needs a per-file pass, not a parent tighten.
+
+Startup runs that pass for the trust-root files right after it locks the data
+home: the files the agent sandbox keeps read-only (`security_policy.json`,
+`admission_policy.json`, `denied_commands.json`, `computer_use.json`,
+`config.json`, the consent records, ...) and `profiles\` with the files in it.
+An entry your account owns whose DACL grants anyone but Owner Rights and you
+gets the owner-only DACL above. One whose only entries are those two grants,
+inherited from the locked folder, is already right and is not written, so a
+start with nothing to repair writes nothing. An entry another account owns is
+left as it is: on a relocated `KIROCREW_HOME` on a local volume, the gateway log
+and `kirocrew doctor` name it and say to move your data to a new folder your own
+account created, copying only files you trust. An entry owned by SYSTEM, the
+local Administrators group (an elevated run) or TrustedInstaller is left as it
+is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
 
 ### The memory store: why a per-file pass, not just the directory
 

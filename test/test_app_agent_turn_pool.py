@@ -630,6 +630,18 @@ def test_a_discarded_id_the_map_still_answers_is_never_recorded(
     assert answer.resume == "" and recorded == []
 
 
+def test_a_kas_session_records_its_session(tmp_path, streamed, admitted, recorded):
+    """KAS keeps an ended persistent session's record, so a later resume can load it."""
+    provider = _Provider(cwd=str(tmp_path))
+    manager = _Manager(provider)
+    manager.conversation_provider = lambda key: "kas"  # type: ignore[method-assign]
+    answer = _run(_sdk(manager, tmp_path).pool().run("x", agent="a1", keep_transcript=True))
+    assert answer.resume == "a" * 32 and provider.kept == [True]
+    assert recorded == [
+        {"app": APP, "sid": "sid-1", "provider": "kas", "cwd": str(tmp_path), "agent": "a1"}
+    ]
+
+
 def test_a_session_on_another_harness_records_nothing(tmp_path, streamed, admitted, recorded):
     manager = _Manager()
     manager.conversation_provider = lambda key: "claude"  # type: ignore[method-assign]

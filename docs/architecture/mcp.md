@@ -1436,7 +1436,14 @@ server's launch is re-probed by that pass
 on every `list_servers()` call, because the stored absolute path goes stale after
 an update. The invocation comes from `agent._kirocrew_mcp_invocation`, the one
 source of truth for every install layout. It is cached per server and resolved
-again only when the cached absolute command no longer exists on disk.
+again only when the cached absolute command no longer exists on disk. The
+rewrite is made in memory only, so a stored spec that names another command
+(an edition that writes its own `kirocrew-guide`, say) is rewritten again on
+every listing. The `Re-resolved <server> invocation` line goes through
+`kiro_crew.verdict_log`, keyed by server: INFO the first time in a gateway
+process and whenever the rewrite changes, DEBUG while it repeats. A listing that
+finds nothing to rewrite ends the key, so a rewrite that comes back is said at
+INFO again. Pinned by `test_mcp_discovery_agent_config.py`.
 
 A managed server that keeps running after an update pruned the install it was
 imported from checks for that before each `tools/call`, because anything it

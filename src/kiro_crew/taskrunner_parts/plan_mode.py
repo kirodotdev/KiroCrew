@@ -26,6 +26,7 @@ from kiro_crew.task_planner import (
     PlanSandboxRefused,
     auto_name,
     decompose,
+    dep_indices,
     group_parallel_tasks,
     normalize_cross_group_deps,
     parse_tasks,
@@ -365,9 +366,7 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         deps = updates["depends_on"]
         if not isinstance(deps, list):
             raise ValueError("depends_on must be a list")
-        changes["depends_on"] = [
-            int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < index
-        ]
+        changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
         changes["requires_approval"] = bool(updates["requires_approval"])
     if "force_approval" in updates:

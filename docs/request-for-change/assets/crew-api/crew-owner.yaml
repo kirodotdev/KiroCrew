@@ -10,7 +10,9 @@ info:
     - Every Owner operation is under /v1/crew/owner/, so the path alone tells the tier, and anything in
       front of the gateway can refuse a request that carries an app token to this prefix.
     - paths holds 11 new operations in full (7 for grants, 4 for capability bundles): 2 in phase 1a
-      (list and revoke a grant) and 9 in phase 2. Manifests are written over a control channel into
+      (list and revoke a grant) and 9 in phase 2.
+      Channels and boards add 7 planned operations (proposed amendment, 2026-12-16): 4 channel
+      controls and a steer in phase 2, and 2 for invitations in phase 3. Manifests are written over a control channel into
       the gateway, which is Internal and not in this file.
     - One more route wraps an existing one and is not counted in the 11: GET /v1/crew/owner/bots,
       which wraps GET /api/members from the same handler. Three more do the same for the artifact
@@ -53,6 +55,10 @@ servers:
 tags:
 - name: bundles
   description: Capability bundles
+- name: channels
+  description: Channels, the owner's controls (planned)
+- name: work
+  description: Work-ledger boards, the owner's controls (planned)
 - name: bots
   description: Bot roster and a Bot's goals (Owner view)
 - name: approvals
@@ -2016,6 +2022,377 @@ paths:
         then deletes the template, mounts, skills and site tokens, and revokes the tokens at the site when the site''s
         metadata has a revocation_endpoint (RFC 7009). A running conversation that calls these tools afterwards
         gets the tool error tools_removed from the proxy (ToolError in components.yaml).'
+  /v1/crew/owner/channels/pause-all:
+    post:
+      operationId: post_v1_crew_owner_channels_pause_all
+      summary: Pause every channel
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChannelPauseAll
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned. Pauses each active channel of this Kiro Crew as POST /v1/crew/channels/{channel_id}/pause
+        does. Resuming is one channel at a time.
+  /v1/crew/owner/channels/{channel_id}/resume:
+    post:
+      operationId: post_v1_crew_owner_channels_channel_id_resume
+      summary: Resume a channel
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: channel_id
+        in: path
+        required: true
+        description: ch_ id; a channel the caller is not a member of is 404.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Channel
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned. Only the owner resumes, because resuming spends the owner's credits again. Messages posted
+        while paused wake nobody afterwards; post again to wake. A closed channel is 409 channel_closed.
+  /v1/crew/owner/channels/{channel_id}/members/{member_id}/resume:
+    post:
+      operationId: post_v1_crew_owner_channels_channel_id_members_member_id_resume
+      summary: Resume one Bot in a channel
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: channel_id
+        in: path
+        required: true
+        description: ch_ id; a channel the caller is not a member of is 404.
+        schema:
+          type: string
+      - name: member_id
+        in: path
+        required: true
+        description: mem_ id of a member of this channel.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChannelMember
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned. Also after a pause for budget_exhausted, once the budget was raised or removed.
+  /v1/crew/owner/channels/{channel_id}/members/{member_id}/budget:
+    patch:
+      operationId: patch_v1_crew_owner_channels_channel_id_members_member_id_budget
+      summary: Set a Bot's budget in a channel
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: channel_id
+        in: path
+        required: true
+        description: ch_ id; a channel the caller is not a member of is 404.
+        schema:
+          type: string
+      - name: member_id
+        in: path
+        required: true
+        description: mem_ id of a member of this channel.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/ChannelBudgetRequest
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChannelMember
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned. No budget is set by default. Spending counts the turns this channel woke, as work/charged
+        counts an item's. When it is used up the gateway lets the running turn finish, then pauses the Bot with reason
+        budget_exhausted. credits null removes the budget.
+  /v1/crew/owner/channel-invitations:
+    get:
+      operationId: get_v1_crew_owner_channel_invitations
+      summary: Invitations for the owner's Bots
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChannelInvitationList
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: grants:manage
+      x-crew-phase: '3'
+      x-crew-reuses:
+      - None; new work.
+      description: 'Planned, phase 3: another owner asked one of this owner''s Bots into a channel. Until the owner
+        accepts, the Bot is not in the channel, reads nothing and is not woken.'
+  /v1/crew/owner/channel-invitations/{invitation_id}/decision:
+    post:
+      operationId: post_v1_crew_owner_channel_invitations_invitation_id_decision
+      summary: Accept or decline an invitation
+      tags:
+      - channels
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: invitation_id
+        in: path
+        required: true
+        description: chinv_ id.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/ChannelInvitationDecisionRequest
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChannelInvitation
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: grants:manage
+      x-crew-phase: '3'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned, phase 3. Only this Bot's owner can agree, because the Bot spends that owner's credits
+        and answers with that owner's memory.
+  /v1/crew/owner/boards/{board_id}/items/{item_id}/steer:
+    post:
+      operationId: post_v1_crew_owner_boards_board_id_items_item_id_steer
+      summary: Tell a worker something
+      tags:
+      - work
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: board_id
+        in: path
+        required: true
+        description: board_ id; a board the caller may not read is 404.
+        schema:
+          type: string
+      - name: item_id
+        in: path
+        required: true
+        description: it_ id of an item on this board.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/WorkSteerRequest
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WorkItem
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      description: Planned. The owner's line reaches the bound worker as a steer does today.
 components:
   securitySchemes:
     firstPartySession:
