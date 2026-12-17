@@ -52,7 +52,7 @@ def _otlp_available() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _otlp_available(),
-    reason='needs the optional extra: pip install "kirocrew[otlp]"',
+    reason='needs the optional extra: pip install -e ".[otlp]"',
 )
 
 

@@ -522,6 +522,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.
     ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
+    # The machine owner, and an app credential that holds responses:write
+    # (crew_api_scopes judges it); each caller deletes only its own files. Contract
+    # test: test_crew_api_files.py.
+    ("POST", "/v1/files"): RouteAccess("crew_api.files.create", PREVIEW),
+    ("DELETE", "/v1/files/{file_id}"): RouteAccess("crew_api.files.delete", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

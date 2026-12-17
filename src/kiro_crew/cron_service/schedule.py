@@ -584,7 +584,10 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         tz = ZoneInfo(tz_name)
     elif tz_name:
         resolved_tz_name = host_timezone.published_host_timezone() or "UTC"
-        tz = ZoneInfo(resolved_tz_name)
+        try:
+            tz = ZoneInfo(resolved_tz_name)
+        except Exception:  # no zone data on this host: fixed UTC, as get_local_tz falls back
+            resolved_tz_name, tz = "UTC", timezone.utc
     else:
         resolved_tz_name, tz = seams.get_local_tz()
     now = seams.datetime.now(tz)

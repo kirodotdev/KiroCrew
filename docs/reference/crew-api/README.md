@@ -20,7 +20,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
 | [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner and apps | preview |
 | [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
-| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Planned | stable |
+| [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Available now: owner and apps | preview |
 | [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner and apps | preview |
 | [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner and apps | preview |
 | [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner and apps | preview |
@@ -66,7 +66,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
-| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Planned | stable |
+| [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
 
