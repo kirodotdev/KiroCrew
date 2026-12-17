@@ -511,6 +511,34 @@ describe('useExternalPrefillReviewDialog: Submit is not ready right after the di
     }
   })
 
+  it('asks again, with a new delay, when the text changed under the open dialog', () => {
+    vi.useFakeTimers()
+    try {
+      let text = 'reviewed text'
+      const run = vi.fn()
+      function Live() {
+        const reviewDialog = useExternalPrefillReviewDialog('slot-1')
+        const press = () => { if (passExternalPrefillReview(['slot-1'], press, text)) run(text) }
+        return <><button onClick={press}>press live</button>{reviewDialog}</>
+      }
+      render(<Live />)
+      act(() => { fireEvent.click(screen.getByText('press live')) })
+      wait(EXTERNAL_PREFILL_ARM_MS)
+      // Dictation or a widget adds words while the dialog shows the old text.
+      text = 'reviewed text plus words nobody saw'
+      submit()
+      expect(run).not.toHaveBeenCalled()
+      expect(within(screen.getByRole('dialog')).getByText(text)).toBeInTheDocument()
+      expect(footerButton('Submit')).toHaveAttribute('aria-disabled', 'true')
+      wait(EXTERNAL_PREFILL_ARM_MS)
+      submit()
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(run).toHaveBeenCalledWith(text)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts the delay again when the window comes back to the front', () => {
     vi.useFakeTimers()
     try {
