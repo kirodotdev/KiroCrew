@@ -359,6 +359,44 @@
         }
       }
     },
+    "/v1/crew/owner/artifacts": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts",
+        "summary": "The artifact library, as GET /api/artifacts lists it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "tag", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "kind", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "content", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "snippet", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "source", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "source_path", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "folder", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "session", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "touched_by", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "chat_folder", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "pinned", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The artifacts",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactList"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/artifacts/{artifact_id}/versions": {
       "get": {
         "operationId": "get_v1_crew_owner_artifacts_artifact_id_versions",
@@ -379,6 +417,37 @@
             },
             "content": {
               "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactVersions"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/artifacts/{artifact_id}/comments": {
+      "get": {
+        "operationId": "get_v1_crew_owner_artifacts_artifact_id_comments",
+        "summary": "An artifact's comments, as GET /api/artifacts/{slug}/comments lists them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/artifacts/{slug}/comments",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "artifact_id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "include_app_comments", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "exclude_resolved", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The comments",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerArtifactComments"}}
             }
           },
           "400": {"$ref": "#/components/responses/Error"},
@@ -778,6 +847,22 @@
           "last_message": {"type": "string"},
           "has_dm_message": {"type": "boolean"},
           "projections": {"type": "object"}
+        }
+      },
+      "OwnerArtifactList": {
+        "type": "object",
+        "required": ["artifacts", "output_cap"],
+        "properties": {
+          "artifacts": {"type": "array", "items": {"type": "object"}},
+          "output_cap": {"type": "integer"}
+        }
+      },
+      "OwnerArtifactComments": {
+        "type": "object",
+        "required": ["comments", "remote_sync_error"],
+        "properties": {
+          "comments": {"type": "array", "items": {"type": "object"}},
+          "remote_sync_error": {"type": ["string", "null"]}
         }
       },
       "OwnerArtifactVersions": {

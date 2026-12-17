@@ -108,15 +108,17 @@ async function nodeToBlob(node: HTMLElement): Promise<Blob> {
  *  sheet, opened from anywhere through `openWrapped()`. *initial* is the open
  *  that mounted it (`LazyWrappedHost` loads it on the first one). */
 export default function WrappedHost({ initial }: { initial?: WrappedOpen }) {
-  const totalsQuery = useQuery(wrappedQuery)
+  const [storyOn, setStoryOn] = useState(initial?.view === 'story')
+  const [sheet, setSheet] = useState<SheetState | null>(() => (initial?.view === 'share' ? sheetFor(initial) : null))
+  // The year's totals are read only while Wrapped is open: a closed overlay
+  // needs nothing.
+  const totalsQuery = useQuery({ ...wrappedQuery, enabled: storyOn || sheet != null })
   const data = totalsQuery.data
   // A failed refresh keeps the cached totals; the overlays say so instead of
   // showing and exporting them as current.
   const totals: ReadState = { error: totalsQuery.isError ? totalsQuery.error : null, retry: () => { void totalsQuery.refetch() } }
   const { state: shareState, error: shareError } = useSharePolicy()
   const shareEnabled = shareState === 'allowed'
-  const [storyOn, setStoryOn] = useState(initial?.view === 'story')
-  const [sheet, setSheet] = useState<SheetState | null>(() => (initial?.view === 'share' ? sheetFor(initial) : null))
   const billing = useCreditsFlag(storyOn || sheet != null)
   useEffect(() => {
     const onOpen = (e: Event) => {

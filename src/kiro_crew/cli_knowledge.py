@@ -173,7 +173,7 @@ def _knowledge(args) -> int:
         )
         return 1
     finally:
-        store.db.close()
+        store.close()
     sel().log_tool_invocation(
         session_key="cli",
         source="cli",
@@ -229,7 +229,7 @@ def _consolidate_cmd(args) -> None:
     # for a Kiro CLI pick) and reload, so the factory reads the pick as KAS. Only
     # on the consolidation path, so the list-only branch above spends no spawn.
     from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-    from kiro_crew.embeddings import make_sync_embed_fn, model_file_present
+    from kiro_crew.embeddings import make_sync_embed_fn, model_file_present, ollama_backend_selected
 
     # Local, like the import above: the one helper consolidate_now's own
     # sensitive-session skip uses, kept off the cli facade's served names.
@@ -247,7 +247,7 @@ def _consolidate_cmd(args) -> None:
     vector_memory = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
     vector_memory.init()
     vector_memory.embed_fn_factory = make_sync_embed_fn
-    if model_file_present():
+    if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()
     consolidator = HistoryConsolidator(
         log=conv_log,

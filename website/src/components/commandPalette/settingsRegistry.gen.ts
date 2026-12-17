@@ -2859,6 +2859,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.artifacts-via-crew-api",
+    "label": "Artifacts via Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",
@@ -3068,18 +3080,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
-  },
-  {
-    "id": "developer.pages-read-through-the-crew-api",
-    "label": "Pages read through the Crew API",
-    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",
@@ -3665,6 +3665,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "general.back-up-restore-configuration",
+    "labelKey": "pages.settings.importPanel.back_up_restore_configuration",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Back up & restore configuration"
+  },
+  {
     "id": "general.explore",
     "label": "Explore",
     "labelKey": "pages.settings.displayPanel.milestones",
@@ -3683,6 +3691,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "general.hide-pets-from-screen-capture"
+  },
+  {
+    "id": "general.import-from-another-agent",
+    "labelKey": "pages.settings.importPanel.import_from_another_agent",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Import from another agent"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",

@@ -27,8 +27,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew import platform_compat
-from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
+from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants
 from kiro_crew.mcp_cleanup import (
+    KIROCREW_BIN_MCP_SERVERS,
     include_mcp_json,
     mcp_entry_is_muted,
     mcp_entry_is_registry_governed,
@@ -148,6 +149,7 @@ def _build_stub_entry(
     identity_keys: Collection[str] = (),
     notes: _RewritePassNotes | None = None,
     read_buffer_limit: int = 0,
+    spec_tools: Any = None,
 ) -> dict[str, Any]:
     """Return the rewritten ``mcpServers[name]`` entry.
 
@@ -166,6 +168,17 @@ def _build_stub_entry(
     ``env`` is cleared on the wrapper: the stub passes
     env separately through its flags so the gateway can hash the
     post-substitution env into the PoolKey.
+
+    ``spec_tools`` is the agent spec's ``tools``. When it grants this server one
+    tool at a time (``@<server_name>/<tool>``, read by
+    :func:`~kiro_crew.agent_sdk.mcp_refs.per_tool_grants`), the stub is told
+    those names (``--granted-tools``) and lists only them, as kiro-cli does for
+    a server the spec declares itself. Read under the name kiro-cli sees, the
+    stub's own. Crew's own servers keep their whole list: they read per-tool
+    refs themselves, under the managed tool policy. A mirrored host and pi,
+    which mount such a server whole, and KAS, which narrows each agent of a chat
+    sharing the stub itself, are handed the stub without the flag
+    (:func:`~kiro_crew.mcp_gateway.session_servers.whole_server_stubs`).
     """
     target_args: list[str] = _spec_args(original)
     auto_approve: list[str] = list(original.get("autoApprove", []) or [])
@@ -335,6 +348,15 @@ def _build_stub_entry(
         # autoapprove_set_hash. Same bug class already fixed for env. The stub's
         # _parse_auto_approve reads JSON (with a CSV back-compat fallback).
         stub_args.extend(["--auto-approve", json.dumps(sorted(auto_approve))])
+    granted_tools = (
+        None
+        if server_name in KIROCREW_BIN_MCP_SERVERS
+        else per_tool_grants(spec_tools, server_name)
+    )
+    if granted_tools is not None:
+        # Stub-local, like the read ceiling: never sent to the daemon, so the
+        # shared backend and its PoolKey are the same for every grant.
+        stub_args.extend(["--granted-tools", json.dumps(sorted(granted_tools))])
 
     # Preserve operator-set passthrough fields (timeout, type,
     # initializationOptions, disabledTools, vendor keys, ...) that kiro-cli
@@ -876,6 +898,7 @@ def _rewrite_single_spec(
             identity_keys=identity_keys,
             read_buffer_limit=read_buffer_limit,
             notes=notes,
+            spec_tools=spec.get("tools"),
         )
         wrapped += 1
 
@@ -1012,6 +1035,7 @@ def _rewrite_single_spec(
             identity_keys=identity_keys,
             read_buffer_limit=read_buffer_limit,
             notes=notes,
+            spec_tools=spec.get("tools"),
         )
         wrapped += 1
         seen_targets.add(inject_sig)

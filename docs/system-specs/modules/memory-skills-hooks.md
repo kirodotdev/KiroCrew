@@ -586,7 +586,11 @@ V2 preference/project reads preserve the guarded manual-file reader. A refused
 source remains an error, not an empty document. V2 FTS rebuild is an explicit
 transaction over current database facts, rules, episodes and history; it reads no
 learning sidecars and creates no separate database. Every normal content mutation
-updates its FTS projection in the same transaction. Recall checks current record
+updates its FTS projection in the same transaction. The projection holds a fact's or
+rule's value as `memory_v2.visible_text` reads it, at a write and at a rebuild, so a
+word after a line break in the value is found; an episode's text is held as written.
+A search row an older build wrote keeps its escaped text until a write publishes
+that record's row again or the index is rebuilt; no open re-indexes it. Recall checks current record
 status and validity before returning matches. A write's metadata is a patch over
 the record's current metadata, except that a fact write through `set_semantic`
 that sets a different value (compared as `_json_value_equal` does) does not
@@ -669,8 +673,9 @@ from its verdict. Every condition must pass:
    meanwhile, or a chain member of another store or workspace, shows no turns;
 5. no row of the recorded span (the rows the 20-turn cut leaves out included) and
    no shown context row has a recorded sender who is a person other
-   than the owner. These rows are the ones `get_chat_session` reads: recall
-   roles, never a warm task brief (`warm_task_brief_contract.is_warm_task_brief_message`);
+   than the owner. These rows are the ones `get_chat_session` reads:
+   `REPLAY_ROLES`, never a steered wake or a warm task brief
+   (`warm_task_brief_contract.is_warm_task_brief_message`);
 6. the span's first and last rows are still in the transcript.
 
 `decide` tests them in the order 1, 2, 3, 4, 6, 5 (5 reads the rows 6 finds). A failed 3, 4 or
@@ -1068,7 +1073,12 @@ cursor, on the key index, the store lock released between pages; each row carrie
 only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector,
 except under `memory.consolidation_selection: "relevance"`, whose pages are whole rows
 because the relevance score below reads each row's stored vector), rendered as the
-JSON array the model updates against, and the block, its omission notice included, is held under
+JSON array the model updates against, with its text as written (`ensure_ascii=False`,
+as the per-turn facts block renders it: only a quote, a backslash and a C0 control are
+escaped, so a Han, Hangul or Cyrillic character costs the cap one character, not a
+six-character `\uXXXX` escape; a fact row whose stored `value_json` already holds escape
+text renders as stored, while a lesson row renders its rule prose, decoded first), and
+the block, its omission notice included, is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
 (`history_consolidation_selection._select_semantic_block`). A table that fits
 renders byte-identical to the uncapped form, with no notice, and costs no
@@ -1080,9 +1090,10 @@ rows the block shows:
   count with the real renderer, in key order, followed by
   `_SEMANTIC_OMISSION_NOTICE_NEWEST`, which says the least recently updated rows
   were left out. The rows fit the cap and the notice is added past it. No row is
-  scored, and the rotation cursor below is neither read nor moved. This is the
-  block word for word as it was before relevance selection, so the setting's
-  default changes no prompt.
+  scored, and the rotation cursor below is neither read nor moved. For a table
+  that shows no DEL and no non-ASCII character this is the block word for word
+  as it was before relevance selection, so the setting's default changes no prompt;
+  any other table is rendered and cut by its characters as written (above).
 - `relevance` (opt-in, RFC [memory hygiene](../../request-for-change/rfc-memory-hygiene.md)
   part 2) fills the block from the pools below (`_bounded_semantic_table`).
 
@@ -1274,9 +1285,9 @@ The prefs path does NOT advance the persisted `last_consolidated` marker — onl
 
 Idle detection: `_last_activity[key]` updated on every `maybe_consolidate()` call. `check_idle_sessions()` called every heartbeat tick (60s), fires history consolidation when `now - last_activity > history_idle_secs` and there are unconsolidated messages.
 
-A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken on the loop before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
+A key whose idle count found nothing left to consolidate is skipped while its transcript is unchanged: `_idle_clean[key]` holds the stamp `_read_messages` validates a cache hit with (the file's stat identity and the key's invalidation generation), taken in a worker thread before the off-loop count, and recorded only by a count that found nothing left (a failed count, or one inside the retry deadline, records nothing), so a finished session costs one `stat` per sweep and a row from any writer, including a turn that skips `maybe_consolidate` and another process, changes the stamp and is swept. A key whose transcript no longer exists (the session was deleted) is dropped by `_forget_key` from `_last_activity`, `_seeded_keys`, `_history_consolidated` and `_idle_clean`, once no pass and no off-loop count for it is running; a stat that fails for any other reason leaves the key tracked and counted.
 
-After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
+After a restart `_last_activity` starts empty, so the first `check_idle_sessions()` seeds it once, off the event loop, from the transcripts on disk: each persistent transcript with an unconsolidated tail is tracked under its LIVE session key (`dashboard:<slot>` for a dashboard stem, the session map's key for a channel stem; a stem with no exact key is skipped), so a member-memory receipt committed before the restart is found, with the file mtime as last activity. A transcript older than `_SEED_MAX_AGE_SECS` (7 days) is not seeded; older stranded work is left to `kirocrew consolidate`. A seeded pass that finds nothing left to consolidate drops the seed. A transcript is skipped when its header or the session map marks it incognito or temporary, and nothing is seeded when no session map is available. A seed that speaks again stops being a seed; a seed that consolidation refuses (private, or inside its retry backoff) waits one idle window before it is tried again; the sweep never reads a seed's transcript on the event loop, leaving that to `_consolidate`; at most `_SEEDED_PER_SWEEP` seeds are examined per sweep, re-queued in turn. One sweep examines at most `_IDLE_EXAMINED_PER_SWEEP` idle keys, each moved to the back of the queue so the next sweep starts with the ones this one did not reach, and starts nothing more once `_IDLE_MAX_IN_FLIGHT` passes and off-loop counts are in flight; so the loop-thread work of a sweep stays flat however many sessions are tracked. The sweep stats no file on the loop: it stats the keys it examines (their stamp, and their retry deadline when the stamp moved) in one worker thread (`_idle_sweep`), then starts their counts with the answers the loop would have given; while that thread runs, a later sweep examines only seeds. Every in-process entry point treats two keys that can name the same transcript file as one running consolidation (`_busy`), decided from the keys' possible file stems (`transcript_stems`) without touching the disk.
 
 **Both paths write to the session's captured store.** `_consolidate` captures the
 canonical execution context before its first await and refuses incognito or
@@ -5884,7 +5895,7 @@ By default embeddings run in-process via the vendored llama-cpp-python 0.3.34 ru
 - **Signing.** `memory.ollama_auth` is `"none"` (default) or `"aws_sigv4"` (`OLLAMA_AUTH_SCHEMES`); any other value is a config error, so a misspelt scheme never sends unsigned. With `"aws_sigv4"`, `_SigV4Signer` signs every request, the `/api/tags` probe included, with botocore's `SigV4Auth`, scoped to `memory.ollama_aws_region` (else `AWS_REGION`, then `AWS_DEFAULT_REGION`) and `memory.ollama_aws_service` (default `execute-api`). The `Host` header is set before signing to the form SigV4 canonicalizes (`_host_header`: lowercase, no userinfo, the scheme's default port dropped, an IPv6 address bracketed) so the wire carries the value that was signed; left to urllib it would be the netloc as written, and a URL spelling out `:443` would sign `h` but send `h:443`. A request with a body also sends and signs `X-Amz-Content-Sha256` (the hex SHA-256 of the body), which a Lambda function URL requires on a POST. Credentials come from one botocore `Session` for `memory.ollama_aws_profile` (else the default chain), built on first use and reused so refreshable credentials refresh themselves; a 401 or 403 drops it, so static keys rewritten on disk are read again on the next request. Config holds only names. botocore stays optional: it is imported on first use, and its absence, a missing region or a malformed name is a config error. A request that cannot be signed (no credentials, a resolver error) raises `_SigningError` before any byte is sent and counts as a failed request.
 - **Requests.** `POST /api/embed` with `{"model", "input": [...], "truncate": true}`, at most `_BATCH_SIZE` (8) texts per request, each clipped to `_MAX_EMBED_CHARS` like the in-process path; `truncate` makes the server cut an input past the model's context instead of failing the batch. Each request waits at most `_REQUEST_TIMEOUT_SECS` (30 s), cut to the caller's `embedding_work` deadline; a spent deadline sends nothing. A response is accepted only with exactly one finite vector of `dim` floats per input and at most `_MAX_RESPONSE_BYTES`. Any failure returns `None` for the whole call. A width mismatch stops the backend (`close()`) and is logged at ERROR naming the `embedding_dim` to set: `embedding_dim` needs a restart, so the backend could never refill what a reconcile cleared. An outage is logged at WARNING once and at DEBUG until a request succeeds again.
 - **Readiness never blocks.** `is_ready()` answers from the last `GET /api/tags` probe (ready only when the configured model or `<model>:latest` is listed) and, when that answer is older than 30 s (5 s after a failure), starts one background probe; callers poll it from the event loop. A successful embed marks the backend ready and a failed one marks it not ready at once; while the last answer is a failure, `embed()`/`embed_batch()` send nothing and return `None` until a probe sees the server again, so an outage costs one timeout, not one per call. `wait_ready(timeout)` probes synchronously (at most 5 s) for callers that may block: the CLI, the dashboard and the gateway's boot sweep. `close()` is terminal.
-- **Download.** `start_background_model_download()` returns `None` without consulting the download manager when this backend is selected, so a gateway on an Ollama server never fetches the bundled model. The dashboard's Enable/Retry and its model apply are refused with 409 `ollama_provider_active` while this backend is selected. `kirocrew memory search` and the onboarding import's backfill do not wait for a model file when this backend is selected.
+- **Download.** `start_background_model_download()` returns `None` without consulting the download manager when this backend is selected, so a gateway on an Ollama server never fetches the bundled model. The dashboard's Enable/Retry and its model apply are refused with 409 `ollama_provider_active` while this backend is selected. `kirocrew memory search`, the onboarding import's backfill, `kirocrew run`, `kirocrew consolidate`, the gateway's `_start_embeddings()` and a named store's open (`context._open_store_vectors`) do not wait for a model file when this backend is selected: the last four bind `embed_fn` at once, and neither `kirocrew run` nor the gateway prints or logs a download notice.
 
 **Shared embedding budget.** Native inference has one shared worker and model.
 The normal interactive default is four native threads, capped at one core below
@@ -6665,7 +6676,7 @@ Parses legacy markdown files into structured memory:
 2. **Re-embed sweep** (independent of the migrated flag): awaits the background model download if one is still in flight (safe — we are our own task), then `VectorMemoryStore.backfill_missing_embeddings()` embeds any episodic rows written with a NULL vector and rebuilds the FAISS index. Self-healing across boots and across a download that failed then later succeeded.
    - **The sweep probes before it loads.** `wait_ready()` kicks the GGUF load, so asking the model to be ready is not a free question — it costs ~1GB of RSS for the process's lifetime (measured: `VmRSS` +1069 MiB, of which `RssAnon` +455 MiB is private KV/compute buffers and `RssFile` +614 MiB is the mmap'd weights). A steady-state boot has nothing to embed, so the sweep asks two **non-loading** questions first and returns 0 when both say no: `store.has_pending_embeddings()` (three `SELECT 1 … LIMIT 1` reads over the same predicates the three sub-sweeps use) and `store_embedding_space_is_stale(store)` (a signature comparison over `model_id`/`dim`, which are set when the backend is *constructed*). Only when there IS work does it wait on readiness, reconcile, and sweep — so a stale vector space still reconciles and re-embeds, and rows deferred with `defer_embedding=True` are still picked up on a later boot. The non-mutating probe is used deliberately rather than `reconcile_store_embedding_space()`, which is destructive and refuses to clear against an unready backend. A store that does not implement the probe keeps the old always-load behaviour rather than silently losing its sweep.
    - **The model still loads lazily on the first real embedding need.** `_start_embeddings()` binds `embed_fn`/`embed_fn_factory` without loading anything: `make_sync_embed_fn()` returns a closure, and the load is kicked inside `embed_batch()` the first time it finds `_llm is None` (returning `None` so that caller degrades to keyword search).
-   - **A boot without the model file binds `embed_fn` when the download lands.** With the file present, `_start_embeddings()` binds at once. Without it, it wires only `embed_fn_factory` and, when `start_background_model_download()` returned a task, adds a done-callback to it; when the task reports the file in place, the callback binds `embed_fn` on the Global store and on every cached named store whose `embed_fn` is unset and whose factory is wired, and logs `In-process embeddings ready (model downloaded)` if it bound any. The binding is `bind_embed_fn_where_unset()` in `vector_memory_runtime/embedding.py`, which the dashboard's Enable action also calls: for the named stores when it wires the Global store, and for every open store when a download it started lands. It loads nothing. Without the callback nothing is sure to bind a fresh install. The session-start reads (`get_episodic_context`, `startup_lesson_query`) embed only through a bound `embed_fn` and never reach the lazy rebind in `try_embed`. The repair loop and the boot sweep bind a store only when it has a row with no vector or a stale vector space, and the migration step binds only when the file is already present. The lazy rebind runs only for a caller that reaches `try_embed` with `embed_fn` unset, such as a recall by meaning. Such a gateway therefore ranks session-start memory by keyword until a write leaves a row with no vector for the repair loop, a caller reaches the lazy rebind, or an operator enables embeddings from the dashboard. A download that failed, raised or was cancelled binds nothing, and a boot with no download task (an Ollama backend, a custom model, a disallowed or skipped download) adds no callback.
+   - **A boot without the model file binds `embed_fn` when the download lands.** With the file present, or with the Ollama server backend selected, `_start_embeddings()` binds at once. Without it, it wires only `embed_fn_factory` and, when `start_background_model_download()` returned a task, adds a done-callback to it; when the task reports the file in place, the callback binds `embed_fn` on the Global store and on every cached named store whose `embed_fn` is unset and whose factory is wired, and logs `In-process embeddings ready (model downloaded)` if it bound any. The binding is `bind_embed_fn_where_unset()` in `vector_memory_runtime/embedding.py`, which the dashboard's Enable action also calls: for the named stores when it wires the Global store, and for every open store when a download it started lands. It loads nothing. Without the callback nothing is sure to bind a fresh install. The session-start reads (`get_episodic_context`, `startup_lesson_query`) embed only through a bound `embed_fn` and never reach the lazy rebind in `try_embed`. The repair loop and the boot sweep bind a store only when it has a row with no vector or a stale vector space, and the migration step binds only when the file is already present. The lazy rebind runs only for a caller that reaches `try_embed` with `embed_fn` unset, such as a recall by meaning. Such a gateway therefore ranks session-start memory by keyword until a write leaves a row with no vector for the repair loop, a caller reaches the lazy rebind, or an operator enables embeddings from the dashboard. A download that failed, raised or was cancelled binds nothing, and a boot with no download task (an Ollama backend, a custom model, a disallowed or skipped download) adds no callback.
    - **Two producers of NULL-vector rows**, not just one: rows migrated before the model landed, and rows written by a bulk writer that passed `write_episodic(defer_embedding=True)` — the foreign-agent importer does this so its apply request is not held for minutes by per-chunk inference (see `docs/system-specs/modules/onboarding-import.md`). Import schedules its own sweep, so this boot sweep is the standing retry, not the only path.
    - The sweep needs **numpy only, not faiss**. Faiss is an optional accelerator and not a declared dependency, so requiring it made the sweep a silent no-op on a stock install. Only the index rebuild is faiss-gated; `search_episodic` falls back to `_sqlite_vector_search` (cosine over the stored blobs, numpy-accelerated when present and stdlib otherwise), so the vectors are useful either way.
 
@@ -10093,7 +10104,10 @@ The dashboard's structured skill editor owns five frontmatter fields (`name`,
 `description`, `always`, `triggers`, `tags`) and must leave every other byte of the
 block alone. It does that by parsing the block with a real YAML parser (the `yaml`
 package, `parseDocument`), replacing the **source range** of each field it owns, and
-copying every other byte through unchanged.
+copying every other byte through unchanged. The block is parsed with the line break
+before the closing fence, as the skill loader reads it: under keep chomping (`|+`) that
+break is part of the last value, so without it a keep-chomped last description read one
+break short of the loader and the reader rule below sent the skill to the raw editor.
 
 Two properties of that design are load-bearing:
 
@@ -10148,12 +10162,20 @@ A block is also refused when **clearing managed fields would change a field the 
 did not clear**. Clearing a field removes its line and copies the bytes around it, so
 the lines below it now follow the field above. Under keep chomping (`|+`) a block
 scalar's trailing blank lines are content, so a blank line below a removed
-`always: true` would join the description above it. The rule does not list such
+`tags: [a]` would join the description above it. The rule does not list such
 layouts: it runs the splice with every clearable field cleared except one, in turn,
 reads each result back with the newline that ends the block's last line (it sits before
 the closing fence, and under `|+` it is content too), and compares the parsed value of
 every top-level field it did not clear. Clearing more lines only brings more of them up
 against a value, so those passes cover every combination a user can clear.
+
+Turning Always off does not hit that rule. When removing `always: true` would change
+another field's value, the splice writes `always: false` in its place, which keeps every
+author byte, and every reader of the flag takes only `true` as on. It decides on the
+finished splice, after a value written `|+` has dropped the blank lines below it, so
+where that already makes the removal safe the line still goes. `triggers` and `tags`
+have no empty spelling both readers take as absent, so a `|+` value directly above one
+of them with a blank line below it still opens in the raw editor.
 
 One more refusal comes from the FORM's own representation rather than from YAML:
 `triggers` and `tags` are a single-line input holding a comma-separated list, and YAML
@@ -10241,7 +10263,9 @@ findings rather than foresight:
   dropping one deletes the following line. Appending a field likewise inserts
   before any trailing whitespace, so a blank line before the closing fence
   survives. Dropping the block's last field takes the line break before it, since
-  none follows it, so the closing fence gains no blank line either.
+  none follows it, so the closing fence gains no blank line either. A block value
+  that ends the block reports an end one past it, because the block is parsed with
+  the line break before the fence, so the end is clamped to the block first.
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.

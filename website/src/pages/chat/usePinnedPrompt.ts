@@ -528,19 +528,24 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       markCovered,
     }))
   }, [requiresMountedHandoff, scrollerRef, setPinned])
-  // How far the title row and the pinned card reach down over the scroller,
-  // written on it as `--mc-transcript-top-inset`: the line a code block's
-  // sticky header stops at (CodeBlock). The card's part is its displayed
-  // height (byline included, so an expanded or peeked card counts in full),
+  // How far the title row and the pinned card reach down over the scroller:
+  // the line a code block's sticky header stops at (CodeBlock). The card's
+  // part is its displayed height (byline included, so an expanded or peeked
+  // card counts in full),
   // floored by the collapsed `bannerH` before the card has laid out, plus the
   // band's padding: the opaque mask's bottom. A card the next prompt is pushing
   // up takes its push off, as PinnedPrompt takes it off the mask, so the line
   // rises with the card instead of leaving the block above showing under it.
   // Published after every recompute, including the card's ResizeObserver ones,
   // so a scroller that mounts, a fold that moves or a card that expands is
-  // picked up on the next one, and written only when the value changes: every
-  // row inherits the property, so a write restyles all of them. A card that is
-  // folding paints over a stuck header for those frames, as it does over any row.
+  // picked up on the next one, and written only when the value changes. A card
+  // that is folding paints over a stuck header for those frames, as it does
+  // over any row.
+  // It goes on the scroller as `data-transcript-top-inset`, which no selector
+  // reads, and as `--mc-transcript-top-inset` only on the code headers that
+  // stick in this scroller (`data-transcript-sticky-header`, marked by
+  // CodeBlock). The property used to sit on the scroller, where every row
+  // inherited it, so each write mid-scroll restyled all mounted rows.
   const publishTopInset = useCallback(() => {
     const el = scrollerRef.current
     const foldTop = pinFoldRef.current?.getBoundingClientRect().top
@@ -551,7 +556,9 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     const fold = foldTop - el.getBoundingClientRect().top
     const inset = cardH == null ? fold : fold + pinPushTravel(cardH) + ROW_PAD_Y - push
     const value = `${Math.max(0, Math.round(inset))}px`
-    if (el.style.getPropertyValue('--mc-transcript-top-inset') !== value) el.style.setProperty('--mc-transcript-top-inset', value)
+    if (el.dataset.transcriptTopInset === value) return
+    el.dataset.transcriptTopInset = value
+    for (const h of el.querySelectorAll<HTMLElement>('[data-transcript-sticky-header]')) h.style.setProperty('--mc-transcript-top-inset', value)
   }, [scrollerRef])
   const updatePinnedPrompt = useCallback(() => {
     recomputePinned()

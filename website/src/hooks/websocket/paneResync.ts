@@ -36,6 +36,8 @@ import {
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import type { ChatSlot } from '../../types'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { newestServerRowTs } from '../../lib/slotReadRelay'
+import { recordShown } from './attention'
 
 /** A hide shorter than this re-reads nothing on the return: the gateway's
  *  status frame comes every 5s, so a shorter hide cannot have outlived a frame
@@ -47,13 +49,20 @@ export const RETURN_RESYNC_MIN_HIDDEN_MS = 5_000
  *  declined (the slot switched, or a live frame raced a long walk). The
  *  active slot takes the plain refresh the reconnect catch-up takes: an
  *  `onlyIfUnchanged` read would also be dropped when older history pages in
- *  meanwhile, which says nothing about whether the socket delivers. */
+ *  meanwhile, which says nothing about whether the socket delivers. The rows
+ *  that refresh lands came with no live frame to relay them as read, so it
+ *  relays the newest itself through `recordShown`, as the catch-up does. */
 async function reRead(dispatch: AppDispatch, slot: string): Promise<boolean> {
   // Land chunks held while hidden before a finished page can replace them.
   drainPendingChunks()
   if (slot === store.getState().chat.activeSlot) {
     const result = await dispatch(refreshSlot(slot))
-    return refreshSlot.fulfilled.match(result) && result.payload !== null
+    const applied = refreshSlot.fulfilled.match(result) && result.payload !== null
+    if (applied && store.getState().chat.activeSlot === slot) {
+      const shownTs = newestServerRowTs(store.getState().chat.messages)
+      if (shownTs) recordShown(slot, shownTs)
+    }
+    return applied
   }
   const result = await dispatch(warmSlotCache(slot))
   return warmSlotCache.fulfilled.match(result) && result.payload !== null

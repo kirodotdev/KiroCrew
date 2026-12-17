@@ -2606,6 +2606,15 @@ an entry ends, so the next load is attempted at once, when:
   off, hookless or gone);
 - the reconciler stops (`stop_hook_reconciler`).
 
+**A module body that ends the process is a failed load.** `module_loader.load_app_module`
+runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
+`sys.exit()` or raises `SystemExit` has its app's modules rolled back and fails with an
+`ImportError` whose reason names the exception type
+(`Failed to execute module <path>: SystemExit: 3`), so it takes the failed-load path above
+and the gateway keeps running.
+`KeyboardInterrupt` and cancellation propagate. Pinned by `test/test_module_loader.py` and
+`test/test_app_hook_health.py`.
+
 **One traceback per distinct error.** A startup failure, or an enable that raised,
 logs its traceback only when its exception type and message differ from the app's
 previous failure since its last fresh start; a repeat is logged at DEBUG without
@@ -3630,6 +3639,13 @@ there, and a stat that raises from `Path.is_file()` raises from the grant check
 where it did before. `held_back_app_grants`, which words a refusal (and may
 make a legacy set's one-time freeze), hands its record read the same reader for
 the same reason.
+The app-loop disabled check and the disable request's loop stop (`stop_app_loops`)
+count a slot as the app's when it carries the app's stamp, or carries none and
+either a palette command opened it for the app's agent (`app_agent_owner`) or its
+agent resolves (`session_agent_spec_path`) to an `<app>--<agent>.json` that
+`deregister_app` removes for the app; otherwise a Bot binding, a project spec of
+the name its live session's backend, else a new one's, runs (`overlay_project_scope`:
+not on KAS), any other file and a name two specs claim with no pin are no app's.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
@@ -4441,7 +4457,12 @@ app with no repository remains grantable with no proof and records its grant kin
 in `agent.apps_trusted_local`; this prevents a pre-binding name-only grant from
 silently becoming local consent after a same-name takeover. The stored repository
 uses the same normalization as catalog supersession (scheme/host case-folded,
-trailing slash and `.git` removed, path case preserved). HTTP(S) userinfo is
+trailing slash and `.git` removed, path case preserved), then puts the `.git`
+back when the reviewed target ended in it (`_grant_repository`): a server may
+serve different repositories at `/repo` and `/repo.git`, so the spelling the
+operator reviewed is part of the consent. A clone target that differs from the
+grant only in that suffix is covered only when it is the installed app's own
+recorded `sourceUrl` (the same text apart from credentials). HTTP(S) userinfo is
 removed in full. Username-only SSH/git+ssh userinfo and scp-style
 `user@host:path` are retained because they select transport routing. Git passes
 colon-bearing SSH userinfo to OpenSSH as the complete username rather than

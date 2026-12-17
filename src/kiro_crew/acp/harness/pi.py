@@ -66,6 +66,7 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.env import describe_search_path
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+from kiro_crew.mcp_gateway.session_servers import whole_server_stubs
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
 
 # The client's logger name: these lines have always been filed under it.
@@ -1182,11 +1183,13 @@ class PiLaunch(ProcessAdapter):
         # Crew's MCP servers, handed to the extension through a file because the
         # adapter drops the session/new array. The SAME composition the wire
         # array is built from -- the member mounts, then the pooled broker stubs
-        # -- so what the extension registers is what the session report lists.
+        # -- so what the extension registers is what the session report lists. The
+        # stubs go without the per-tool grant (``whole_server_stubs``): pi mounts a
+        # server ``tools`` names whole, so a stub lists what a declared server lists.
         await session._prepare_session_mcp()
         elements = [
             *session._session_mcp_servers(),
-            *(await asyncio.to_thread(session._pooled_mcp_servers)),
+            *whole_server_stubs(await asyncio.to_thread(session._pooled_mcp_servers)),
         ]
         self._mcp_key = new_pi_mcp_handoff_key()
         refused: dict[str, str] = {}

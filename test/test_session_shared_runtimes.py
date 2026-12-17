@@ -1339,3 +1339,43 @@ class TestReloadDefersABusySession:
         assert mgr.has_session("busy")
         mgr.release("busy")
         await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_reset_after_turns_resets_only_the_named_sessions(self, cfg):
+        """An MCP target swap resets the chats that used the server and no other."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            busy, _, _ = await mgr.get_or_create("busy")  # holds the turn semaphore
+            idle, _, _ = await mgr.get_or_create("idle")
+            mgr.release("idle")
+            kept, _, _ = await mgr.get_or_create("kept")
+            mgr.release("kept")
+
+            assert await mgr.reset_after_turns(["busy", "idle", "gone"]) == 2
+
+            assert not mgr.has_session("idle")
+            idle.shutdown.assert_awaited_once()
+            busy.shutdown.assert_not_awaited()
+            assert mgr.has_session("kept")
+            mgr.release("busy")
+            await async_wait_until(lambda: not mgr.has_session("busy"))
+            assert mgr.has_session("kept")
+            kept.shutdown.assert_not_awaited()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_reset_after_turns_resets_a_lifetime_lease_holder_at_once(self, cfg):
+        """A channel member holds its lease for its whole listening life, so
+        waiting for its turn to end would never reset it."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            member, _, _ = await mgr.get_or_create("member")  # holds the semaphore
+            mgr._sessions["member"].lifecycle_lease = True
+
+            assert await mgr.reset_after_turns(["member"]) == 1
+
+            assert not mgr.has_session("member")
+            member.shutdown.assert_awaited_once()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)

@@ -134,6 +134,12 @@ its "Include agent templates" box is on. Keys and passwords in their tool settin
 you import; anything inside a command or web address is copied as is. After an
 export the dashboard names the templates your crews use that it left out (all of
 them with the box off), and on import it names the ones this machine is missing.
+On import, each template you can tick shows, in full, the MCP servers, hooks and
+tool approvals it sets, with invisible and text-direction characters shown as visible
+escapes: once ticked, its servers and hooks run on this machine when its agent
+starts, so read them before you tick one from an archive someone else made.
+If they are too large to show, or not plain JSON, the card says so and names the
+template's file in the archive to read first. For a template that sets none, it says so.
 A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data

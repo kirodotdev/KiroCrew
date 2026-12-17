@@ -63,7 +63,7 @@ FEATURES: Final = (
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset()
+SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
 
 
 def _agent() -> dict[str, Any]:

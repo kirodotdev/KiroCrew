@@ -1395,6 +1395,18 @@ egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort
 (exceptions swallowed, no fsync). Aggregated for the dashboard by
 `_parse_token_history` (30-day window, shard-fingerprint + 120s-TTL cache).
+The Wrapped year totals (`usage_wrapped.year_totals`) read each shard once:
+its rows are summed into fixed 15-minute UTC buckets, kept in memory under the
+shard's (size, mtime_ns), and past days' buckets are kept in
+`<data home>/usage/wrapped-YYYY.json` (`CACHE_VERSION` in the file; a
+different version is a miss), so a restarted gateway reads only the shards that
+changed. A bucket keeps only the rows' own fields (slot, agent, model, provider,
+a `bg:` surface), so nothing on disk depends on the local zone, the model
+aliases or the channel rules: each ask folds the buckets into local days and
+weeks and derives model names and channels then. Slot classes are also kept in
+`<data home>/usage/wrapped-classes.json` for the release that wrote them. The
+dashboard asks for the totals only while the
+Wrapped banner shows or Wrapped is open.
 
 Each row (`_build_token_record`) carries:
 
@@ -2180,7 +2192,11 @@ writer per shard and loses nothing a streaming turn records. Only `shutdown()` s
 it: the gateway's exit path (`slack/gateway_runtime/exit_path.py::_shutdown_and_exit`),
 its in-place restart and the owner's `/kirocrew restart` call `flush_for_exit()`, a
 bounded off-loop shutdown, through `pre_exec_stops.drain_queued_writes()`, because
-`os._exit` and the exec skip the SDK's atexit flush. A build that fails constructs no export
+`os._exit` and the exec skip the SDK's atexit flush. The second-signal force exit,
+which cannot await, calls `flush_for_exit_blocking()`: the same shutdown on a daemon
+thread, waited for up to `EXIT_FLUSH_SECS`. Both also wait, in that bound, for a
+shutdown already flushing: the graceful exit's, when the second signal lands during
+it. A build that fails constructs no export
 thread: the namespace and key are read before the processor exists. Off means no
 `opentelemetry.sdk.trace` import, no `TracerProvider` and no thread: each hook
 costs one call returning `None`, pinned by

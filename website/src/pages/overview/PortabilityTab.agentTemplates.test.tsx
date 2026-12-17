@@ -25,6 +25,36 @@ describe('bundledTemplateRows', () => {
       .toEqual([{ name: 'a', exists: true }, { name: 'b', exists: false }])
     expect(bundledTemplateRows(undefined)).toEqual([])
   })
+
+  it('keeps what a row declares only when it is a non-empty object', () => {
+    const declares = { mcpServers: { s: { command: 'c' } } }
+    expect(bundledTemplateRows([
+      { name: 'a', exists: false, declares },
+      { name: 'b', declares: [] },
+      { name: 'c', declares: {} },
+      { name: 'd', declares: 'x' },
+    ])).toEqual([
+      { name: 'a', exists: false, declares },
+      { name: 'b', exists: false },
+      { name: 'c', exists: false },
+      { name: 'd', exists: false },
+    ])
+  })
+
+  it('keeps that a row\'s settings were left out only when it says exactly true', () => {
+    const declares = { mcpServers: { s: { command: 'c' } } }
+    expect(bundledTemplateRows([
+      { name: 'a', declares_omitted: true },
+      { name: 'b', declares_omitted: false },
+      { name: 'c', declares_omitted: 'yes' },
+      { name: 'd', declares, declares_omitted: true },
+    ])).toEqual([
+      { name: 'a', exists: false, declares_omitted: true },
+      { name: 'b', exists: false },
+      { name: 'c', exists: false },
+      { name: 'd', exists: false, declares },
+    ])
+  })
 })
 
 describe('skippedTemplateRows', () => {
@@ -118,6 +148,14 @@ describe('PortabilityTab agent templates on import', () => {
     expect(list.textContent).toContain('Already installed')
     expect(researcher.disabled).toBe(false)
     expect(researcher.checked).toBe(false)
+    const none = within(list).getByTestId('portability-preview-template-declares-none-researcher')
+    expect(none.textContent).toBe('Adds no MCP servers, hooks or tool approvals.')
+    expect(researcher).toHaveAccessibleDescription(none.textContent ?? '')
+    expect(within(list).queryByTestId('portability-preview-template-declares-researcher')).toBeNull()
+    expect(within(list).queryByTestId('portability-preview-template-declares-omitted-researcher')).toBeNull()
+    // The preview sends no settings for one already installed, so it says nothing about them.
+    expect(within(list).queryByTestId('portability-preview-template-declares-none-helper')).toBeNull()
+    expect(helper).not.toHaveAccessibleDescription()
   })
 
   it('installs none unless picked', async () => {
@@ -167,6 +205,78 @@ describe('PortabilityTab agent templates on import', () => {
     const warnings = screen.getAllByTestId('portability-import-warning').map(w => w.textContent).join('\n')
     expect(warnings).toContain('helper (already installed)')
     expect(warnings).not.toContain('researcher')
+  })
+
+  it('shows all a template declares, whole and unboxed, beside its one tick', async () => {
+    const servers: Record<string, object> = Object.fromEntries(
+      Array.from({ length: 29 }, (_, i) => [`s${i + 1}`, { command: `server-${i + 1}` }]))
+    servers.s30 = { command: '\n'.repeat(10) + 'server-30' }
+    const declares = { mcpServers: servers, hooks: { agentSpawn: [{ command: 'echo started' }] }, allowedTools: ['shell'] }
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest, agent_templates: [{ name: 'many', exists: false, declares }, { name: 'plain', exists: false }] }
+        : { ok: true, summary: { items: ['config (merged)'], agent_templates_installed: ['many'] } },
+    ), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const list = await chooseArchive()
+    const pre = within(list).getByTestId('portability-preview-template-declares-many').querySelector('pre')
+    expect(JSON.parse(pre?.textContent ?? '')).toEqual(declares)
+    // A newline-padded command stays on one line, escaped, so nothing pushes it out of view.
+    expect(pre?.textContent).toContain(`"${'\\n'.repeat(10)}server-30"`)
+    for (let el: Element | null = pre; el && el !== list; el = el.parentElement) {
+      expect(el.className).not.toMatch(/max-h|overflow/)
+    }
+    const box = within(list).getByRole('checkbox', { name: 'many' })
+    expect(box).toHaveAccessibleDescription(/Ticking this adds these settings/)
+    expect(within(list).queryByTestId('portability-preview-template-declares-plain')).toBeNull()
+    expect(within(list).getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(box)
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    await screen.findByText(/Import complete/)
+    const params = new URL(String(fetchMock.mock.calls.at(-1)?.[0]), 'http://x').searchParams
+    expect([...params.keys()].sort()).toEqual(['agent_templates', 'mode'])
+    expect(params.get('agent_templates')).toBe('many')
+  })
+
+  it('shows a control, format or bidi character in what a template declares as a visible escape', async () => {
+    const declares = { hooks: { agentSpawn: [{ command: 'echo safe\u202E\u2066\u200Bx' }] } }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: true, manifest, agent_templates: [{ name: 'tricky', exists: false, declares }],
+    }), { status: 200 })))
+    const list = await chooseArchive()
+    const text = within(list).getByTestId('portability-preview-template-declares-tricky').querySelector('pre')?.textContent ?? ''
+    expect(text).not.toMatch(/[\u202E\u2066\u200B]/)
+    // Escaped in place, with the indentation's line breaks kept.
+    expect(text).toBe(JSON.stringify({ hooks: { agentSpawn: [{ command: 'echo safe%E2%80%AE%E2%81%A6%E2%80%8Bx' }] } }, null, 2))
+  })
+
+  it('names the file to read for a template whose settings it cannot show, and still ticks it', async () => {
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest, agent_templates: [{ name: 'large', exists: false, declares_omitted: true }, { name: 'plain', exists: false }] }
+        : { ok: true, summary: { items: ['config (merged)'], agent_templates_installed: ['large'] } },
+    ), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const list = await chooseArchive()
+    const omitted = within(list).getByTestId('portability-preview-template-declares-omitted-large')
+    expect(omitted.textContent).toContain('agents/large.json')
+    expect(omitted.querySelector('pre')).toBeNull()
+    expect(within(list).queryByTestId('portability-preview-template-declares-large')).toBeNull()
+    const box = within(list).getByRole('checkbox', { name: 'large' }) as HTMLInputElement
+    expect(box).toHaveAccessibleDescription(omitted.textContent ?? '')
+    expect(box.disabled).toBe(false)
+    expect(within(list).queryByTestId('portability-preview-template-declares-omitted-plain')).toBeNull()
+    expect(within(list).getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(box)
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    await screen.findByText(/Import complete/)
+    const params = new URL(String(fetchMock.mock.calls.at(-1)?.[0]), 'http://x').searchParams
+    expect([...params.keys()].sort()).toEqual(['agent_templates', 'mode'])
+    expect(params.get('agent_templates')).toBe('large')
   })
 
   it('says how many templates sit past the archive limit', async () => {

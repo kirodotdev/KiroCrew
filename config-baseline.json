@@ -5801,7 +5801,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Servers",
-      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session, allow_senders}: session is the session key new messages are delivered to, allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session or bot, allow_senders}: session is the session key new messages are delivered to; bot instead names a Bot, whose own chat then hears the messages and gets the server's tools (the Bots page writes these), allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -13948,7 +13948,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Sidebar Session Order",
-      "help": "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / 'name-desc' by title, 'manual' in the order the user drags them into, 'active-then-date' with running sessions first and then the rest, each part by last activity, newest first. A view preference only; pinned sessions keep their own order. Stored here (not only in the browser) so the choice follows the user across browsers and the desktop app.",
+      "help": "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / 'name-desc' by title, 'manual' in the order the user drags them into, 'active-then-date' with running sessions first and then the rest, 'unread-then-date' with unread sessions first and then the rest, each part by last activity, newest first. A view preference only; pinned sessions keep their own order. Stored here (not only in the browser) so the choice follows the user across browsers and the desktop app.",
       "hasChildren": false,
       "enumValues": [
         "date-desc",
@@ -13958,7 +13958,8 @@
         "name-asc",
         "name-desc",
         "manual",
-        "active-then-date"
+        "active-then-date",
+        "unread-then-date"
       ],
       "defaultValue": "date-desc"
     },

@@ -52,8 +52,9 @@ export function LazyWrappedHost() {
 /** The one-time banner. It shows until the person opens or closes it. */
 export function WrappedBanner() {
   const { t } = useTranslation()
-  const { data } = useQuery(wrappedQuery)
   const [hidden, setHidden] = useState(bannerSeen())
+  // A banner already seen asks for no totals.
+  const { data } = useQuery({ ...wrappedQuery, enabled: !hidden })
   useEffect(() => {
     const hide = () => setHidden(true)
     window.addEventListener(OPEN_EVENT, hide)

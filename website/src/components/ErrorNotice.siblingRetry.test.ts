@@ -74,16 +74,13 @@ const KNOWN: Record<string, number> = {
   'pages/members/MembersPageThread.tsx': 1,
   'pages/overview/EmbeddingSetupStatus.tsx': 1,
   'pages/overview/KiroPowersTab.tsx': 1,
-  'pages/overview/MemoryGraphTab.tsx': 1,
   'pages/overview/MemoryRecordsEditor.tsx': 1,
   'pages/overview/PromptsTab.tsx': 1,
   'pages/overview/TokenStackedAreaChart.tsx': 1,
   'pages/overview/WorkflowLibraryTab.tsx': 1,
   'pages/overview/memoryGraph/GraphNotices.tsx': 2,
-  'pages/overview/memoryPage/MemoryAudit.tsx': 2,
-  'pages/overview/memoryPage/MemoryList.tsx': 2,
-  'pages/overview/memoryRecordParts.tsx': 1,
-  'pages/settings/ChatPanel.tsx': 3,
+  'pages/overview/memoryPage/MemoryAudit.tsx': 1, // the counts notice's own Retry, in its actions
+  'pages/overview/memoryPage/MemoryList.tsx': 2, // the counts notice's own Retry, in its actions; "Search words instead"
   'pages/settings/ComputerUseSetupDialog.tsx': 1,
   'pages/settings/DecisionsProviderPicker.tsx': 1,
   'pages/settings/DisplayPanel.tsx': 1,
