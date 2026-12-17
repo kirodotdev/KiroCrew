@@ -534,7 +534,9 @@ async def _fetch_git_blob(
             # would freeze every concurrent chat turn and the liveness heartbeat —
             # offload it, exactly like the adjacent reads.
             clone_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
-            clone_env = minimal_env()
+            # Git LFS downloads nothing before an install: an LFS-tracked image
+            # stays its pointer file.
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             # Escalating this clone from anonymous+strict to owner credentials is
             # a security-relevant permission decision — leave an SEL audit record,
             # mirroring the merged carve-out's grants at the manifest/install sites.
