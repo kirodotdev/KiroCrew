@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from test import mcp_http_memory_wire as wire
 from types import SimpleNamespace
 from typing import Any
 
+import mcp_http_memory_wire as wire
 import pytest
 
 from kiro_crew.testing.wait import async_wait_until

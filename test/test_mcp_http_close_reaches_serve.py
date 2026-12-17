@@ -16,10 +16,10 @@ import contextlib
 import gc
 import json
 import random
-from test import mcp_http_memory_wire as wire
 from types import SimpleNamespace
 from typing import Any, Optional
 
+import mcp_http_memory_wire as wire
 import pytest
 
 from kiro_crew.mcp_gateway import http_front
