@@ -534,8 +534,12 @@ def _strip_md(text: str) -> str:
         return spans[int(m.group(1))][1 if source else 0]
 
     text = TELEGRAM_FALLBACK_FENCE.sub(_fence, text)
+
+    def _hold_source(p: re.Match[str]) -> str:
+        return f"\x00S{p.group(1)}\x00"
+
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
-        lambda m: re.sub(r"\x00(\d+)\x00", lambda p: f"\x00S{p.group(1)}\x00", m.group(1)), text
+        lambda m: re.sub(r"\x00(\d+)\x00", _hold_source, m.group(1)), text
     )
     text = re.sub(r"\x00(\d+)\x00", lambda m: _span(m, False), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
