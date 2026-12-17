@@ -4575,7 +4575,9 @@
       "switch_agent_later_in_settings": "Tu peux changer d’agent à tout moment dans Paramètres > Harness de l’agent.",
       "remote_only_question": "Tes Crews tournent sur un autre ordinateur ?",
       "remote_only_skip": "Se connecter à une Crew sur une autre machine",
-      "remote_only_failed": "Impossible d’ouvrir le formulaire de connexion. Réessaie."
+      "remote_only_failed": "Impossible d’ouvrir le formulaire de connexion. Réessaie.",
+      "ask_the_owner_to_finish_setup": "Demande au propriétaire de {{productName}} de terminer la configuration sur cette passerelle. Ce tableau de bord s'ouvrira dès que la passerelle sera prête.",
+      "set_up_kiro_agent": "Configurer {{name}}"
     },
     "linkPreview": {
       "copied": "Copié",

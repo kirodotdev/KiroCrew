@@ -4405,7 +4405,9 @@
       "switch_agent_later_in_settings": "你可以随时在“设置 > 代理运行框架”中切换代理。",
       "remote_only_question": "你的 Crew 在另一台电脑上运行？",
       "remote_only_skip": "连接到其他机器上的 Crew",
-      "remote_only_failed": "无法打开连接表单。请重试。"
+      "remote_only_failed": "无法打开连接表单。请重试。",
+      "ask_the_owner_to_finish_setup": "请让 {{productName}} 的所有者在此网关上完成设置。网关就绪后，此仪表板会立即为你打开。",
+      "set_up_kiro_agent": "设置 {{name}}"
     },
     "linkPreview": {
       "copied": "已复制",

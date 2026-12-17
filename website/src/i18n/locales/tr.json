@@ -5530,7 +5530,9 @@
       "we_could_not_check_kiro_cli": "Kiro CLI'yi denetleyemedik.",
       "workload_pod_no_sandbox": "Bu ana makine, Kubernetes Restricted pod'unda olduğu gibi korumalı alan oluşturamıyor. Kapsayıcıyı tek sınır yapmak için bunu ayarlayın ve {{productName}} uygulamasını yeniden başlatın.",
       "your_crew_is_almost_ready": "Ekibiniz neredeyse hazır.",
-      "your_kiro_cli_is_out_of_date": "Kiro CLI sürümünüz güncel değil"
+      "your_kiro_cli_is_out_of_date": "Kiro CLI sürümünüz güncel değil",
+      "ask_the_owner_to_finish_setup": "{{productName}} sahibinden bu ağ geçidinde kurulumu tamamlamasını isteyin. Ağ geçidi hazır olur olmaz bu pano sizin için açılır.",
+      "set_up_kiro_agent": "{{name}} kurulumu"
     },
     "kiroSignInNotice": {
       "config_unavailable": "Pano ayarları okunamadı",
