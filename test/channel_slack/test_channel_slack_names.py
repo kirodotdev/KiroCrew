@@ -266,3 +266,60 @@ def test_a_message_that_carries_its_author_profile_needs_no_lookup(tmp_path: Pat
     feed.web = web  # type: ignore[assignment]
     feed._with_names(got[1])
     assert web.calls == [("conversations.info", "C1")]  # no users.info for W1
+
+
+def test_a_failed_name_lookup_does_not_make_a_person_a_bot() -> None:
+    # A name lookup fails during an outage; the person's reaction a moment later is
+    # classified by asking Slack again, not by the cached failure.
+    web = _Web({"W1": _missing_scope()}, {})
+    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", None, 0)
+    feed.web = web  # type: ignore[assignment]
+    assert feed.names.names("W1", "") == ("", "")
+    web.users["W1"] = BOLIN
+    assert feed._is_bot_user("W1") is False
+    assert web.calls == [("users.info", "W1"), ("users.info", "W1")]
+
+
+def test_a_profile_with_only_a_display_name_names_the_sender() -> None:
+    ev = {
+        "type": "message",
+        "channel": "C1",
+        "user": "W1",
+        "ts": "5.0",
+        "user_profile": {"real_name": "", "display_name": "bolin"},
+    }
+    got = message_update(ev, "UBOT")
+    assert got is not None and got[1]["user_name"] == "bolin"
+
+
+def test_a_reaction_is_named_only_from_a_person_seen_before(tmp_path: Path) -> None:
+    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j", 0)
+    feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
+    # No users:read: every users.info fails, so only a learned name can show.
+    feed.web = _Web(  # type: ignore[assignment]
+        {"W1": _missing_scope(), "W2": _missing_scope()}, {"C1": {"id": "C1", "name": "general"}}
+    )
+    client = SimpleNamespace(send_socket_mode_response=lambda r: None)
+
+    def send(n: int, event: dict[str, Any]) -> None:
+        req = SimpleNamespace(
+            type="events_api", envelope_id=f"e{n}", retry_attempt=0, payload={"event": event}
+        )
+        feed._on_request(client, req)  # type: ignore[arg-type]
+
+    said = {"type": "message", "channel": "C1", "user": "W1", "ts": "1.0", "text": "hi"}
+    send(1, {**said, "user_profile": {"real_name": "Bolin\x1b Chen"}})
+    for n, who in ((2, "W1"), (3, "W2")):
+        item = {"type": "message", "channel": "C1", "ts": "1.0"}
+        send(
+            n,
+            {
+                "type": "reaction_added",
+                "user": who,
+                "reaction": "eyes",
+                "event_ts": f"{n}.0",
+                "item": item,
+            },
+        )
+    got = [(r["message"]["user"], r["message"].get("user_name", "")) for r in feed._rows]
+    assert got == [("W1", "Bolin\x1b Chen"), ("W1", "Bolin Chen"), ("W2", "")]

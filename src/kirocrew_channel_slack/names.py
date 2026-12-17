@@ -6,9 +6,12 @@ is text its owner can change at any time, so the line the model reads gets it on
 through :func:`kiro_crew.channel_host.deliver.display_name`.
 
 A person's message that carries its author's ``user_profile`` (a bot's, its
-``bot_profile``) is named from it in ``socket_feed.message_update`` with no lookup.
-Both lookups are cached with a TTL; the bot check reuses the same ``users.info``
-answer. A lookup never holds delivery up: it runs on its own thread, and a message
+``bot_profile``) is named from it in ``socket_feed.message_update`` with no lookup,
+and that name is learned for the id (:meth:`Names.learn`), so the same person's
+reactions, clicks and profile-less posts are named without ``users:read`` too.
+Both lookups are cached with a TTL; the bot check reuses a successful ``users.info``
+answer and asks Slack again past a cached failure (that backoff is for names only).
+A learned name never answers the bot check. A lookup never holds delivery up: it runs on its own thread, and a message
 whose name is not back within :data:`LOOKUP_WAIT_S` goes out with the id alone (the
 cache fills for the next one). Any error, a missing scope included, answers no name.
 """
@@ -38,6 +41,8 @@ def user_label(info: dict[str, Any]) -> str:
     profile = info.get("profile") or {}
     for value in (
         info.get("real_name"),
+        # A message's own ``user_profile`` holds ``display_name`` at its top level.
+        info.get("display_name"),
         profile.get("real_name"),
         profile.get("display_name"),
         info.get("name"),
@@ -86,11 +91,23 @@ class Names:
         self.wait_s = wait_s
         self._users = _Cache(clock)
         self._convs = _Cache(clock)
+        #: user id -> the name a message of theirs carried (already through
+        #: ``display_name``), for their later events that carry none.
+        self._learned = _Cache(clock)
+
+    def learn(self, user: str, name: str) -> None:
+        """Remember *name* (from a message's own profile) for *user*'s later events."""
+        if user and name:
+            self._learned.put(user, name, NAME_TTL_S)
 
     def user_info(self, user: str) -> dict[str, Any] | None:
-        """``users.info``'s user object (cached), or None when the lookup failed."""
+        """``users.info``'s user object, or None when the lookup failed.
+
+        A cached success is reused; a cached failure is not, so a person whose
+        earlier lookup failed is asked about again rather than taken for a bot.
+        """
         hit, info = self._users.get(user)
-        if hit:
+        if hit and info is not None:
             return info  # type: ignore[no-any-return]
         try:
             info = dict(self.web().users_info(user=user).get("user") or {})
@@ -123,6 +140,10 @@ class Names:
         return name
 
     def _user_name(self, user: str) -> str:
+        hit, info = self._users.get(user)
+        if hit:
+            # A cached failure waits out its backoff: no name until it ends.
+            return user_label(info) if info else ""
         info = self.user_info(user)
         return user_label(info) if info else ""
 
@@ -156,14 +177,26 @@ class Names:
     def names(self, user: str, conv: str) -> tuple[str, str]:
         """(the sender's name, the conversation's name), each "" when not known in time."""
         until = time.monotonic() + self.wait_s
+        known = self._known_user(user) if user else ""
+        if known:
+            user = ""  # named already: no lookup
         # Both lookups start before either is waited on, so they share one wait.
         if user:
             self._start(self._users, user, self._user_name)
         if conv:
             self._start(self._convs, conv, self._conversation_name)
-        who = self._bounded(self._users, user, self._user_name, until) if user else ""
+        who = known or (self._bounded(self._users, user, self._user_name, until) if user else "")
         where = self._bounded(self._convs, conv, self._conversation_name, until) if conv else ""
         return who, where
+
+    def _known_user(self, user: str) -> str:
+        """*user*'s name with no lookup: ``users.info``'s cached answer, else a learned one."""
+        hit, info = self._users.get(user)
+        looked = user_label(info) if hit and info else ""
+        if looked:
+            return looked
+        hit, learned = self._learned.get(user)
+        return str(learned) if hit else ""
 
     def _start(self, cache: _Cache, key: str, look: Callable[[str], str]) -> None:
         self._bounded(cache, key, look, until=0.0)

@@ -619,6 +619,12 @@ class SocketFeed:
 
         For memory and addressing only: every check reads the ids.
         """
+        if msg.get("user_name"):
+            # Learned for this id's later events that carry no profile (a reaction,
+            # a click, a post through the API).
+            from kiro_crew.channel_host.deliver import display_name
+
+            self.names.learn(str(msg.get("user") or ""), display_name(msg["user_name"]))
         user = "" if msg.get("user_name") else str(msg.get("user") or "")
         who, where = self.names.names(user, str(msg.get("conversation") or ""))
         if who:
