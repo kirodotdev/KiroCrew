@@ -38,10 +38,12 @@ Guards (each is pinned by `test/test_ci_main_red_skip.py`):
    come from the watcher's own `parse_state`. Each must also match
    ``_NODEID`` (a path under test/ or src/ ending .py, then ::name, with an
    optional `@group`). An id that does not match is not deselected; it runs.
-   A watcher issue closed as completed after the run's base was committed
-   adds its ids too when the base descends from its record's first red commit
-   and is in the history of its last one: an approved fork run, or a re-run,
-   tests the main of its push, which still carries that red.
+   A watcher issue closed as completed after the run's tested base was
+   committed adds its ids too when that base is its record's last red commit:
+   an approved fork run, or a re-run, tests the main of its push, which still
+   carries that red. The tested base is the first parent of the merge commit
+   the run checked out (`tested_base`), not the event's ``base.sha``. An
+   earlier commit of the streak is not covered.
 2. Only exact node ids are deselected, never a file, directory or shard. More
    than ``MAX_DESELECT`` ids deselects nothing.
 3. Only a `pull_request` run whose base is `main` reads the issue. A push,
@@ -214,6 +216,10 @@ def closed_rows(
     after the base was committed, and ``base_carries(last_sha, last_sha)`` of
     its record: the base is its last red commit. The record keeps only that
     commit's failures, so an earlier base of the streak may have had others.
+
+    shortcut: an issue a green re-run of its own red run closed counts too,
+    though that commit may pass the tests; telling the two apart needs the
+    watcher to record why it closed, which a follow-up to the watcher can add.
     """
     rows = []
     for item in issues:
@@ -489,13 +495,15 @@ def changed_paths(base_sha: str) -> set[str] | None:
 
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    """One git call for the closed read, built by ``git_names`` as ``changed_paths``'s is."""
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=60,
         check=False,
+        env=_git_names().git_env(),
     )
 
 
@@ -515,13 +523,33 @@ def is_ancestor(older: str, newer: str) -> bool:
     return _git("merge-base", "--is-ancestor", older, newer).returncode == 0
 
 
-def read_closed(repo: str, token: str, base_sha: str) -> list[dict[str, Any]]:
-    """`closed_rows` for the run's base, whether or not another issue is open now.
+def tested_base() -> str | None:
+    """The first parent of a two-parent ``HEAD``: the main commit this run tests.
 
-    A rate limit on this read is not waited for: the open read may already
-    have spent the wait budget. A failed read adds nothing, so those tests run.
+    A pull request run checks out GitHub's merge commit, built on main's tip when
+    the event fired. The event's ``base.sha`` can be older: GitHub does not always
+    move it on a later push (`.github/scripts/code-review-history.sh` reads the
+    same parent for that reason). Any other ``HEAD`` gives None.
     """
-    base_time = commit_time(base_sha)
+    done = _git("rev-list", "--parents", "-n", "1", "HEAD")
+    parents = done.stdout.split()[1:]
+    if done.returncode != 0 or len(parents) != 2 or _SHA.fullmatch(parents[0]) is None:
+        return None
+    return parents[0]
+
+
+def read_closed(repo: str, token: str) -> list[dict[str, Any]]:
+    """`closed_rows` for the main commit this run tests, whether or not another issue is open now.
+
+    That commit is `tested_base`, never the event's ``base.sha``. With no
+    merge commit checked out this adds nothing. A rate limit on this read is
+    not waited for: the open read may already have spent the wait budget. A
+    failed read adds nothing, so those tests run.
+    """
+    base = tested_base()
+    if base is None:
+        return []
+    base_time = commit_time(base)
     if base_time is None:
         return []
     since = datetime.fromtimestamp(base_time, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -532,7 +560,7 @@ def read_closed(repo: str, token: str, base_sha: str) -> list[dict[str, Any]]:
         return []
 
     def carries(first: str, last: str) -> bool:
-        return is_ancestor(first, base_sha) and is_ancestor(base_sha, last)
+        return is_ancestor(first, base) and is_ancestor(base, last)
 
     return closed_rows(closed, base_time, carries)
 
@@ -558,7 +586,7 @@ def cmd_decide(env: dict[str, str]) -> int:
             issues: list[Any] = []
         else:
             issues = fetch_open_issues(repo, env.get("GH_TOKEN", ""))
-            closed = read_closed(repo, env.get("GH_TOKEN", ""), env.get("BASE_SHA", ""))
+            closed = read_closed(repo, env.get("GH_TOKEN", ""))
         changed = changed_paths(env.get("BASE_SHA", "")) if issues or closed else set()
         plan, reason = decide(
             event=event,

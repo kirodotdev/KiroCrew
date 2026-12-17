@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import shlex
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Any
 
 import pytest
 import yaml
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "kirodotdev/KiroCrew"
@@ -345,13 +348,21 @@ def red_streak_issue(
     return closed_issue(nodeids, number=number, body=WATCH.render_body(state, [], number))
 
 
+# The merge commit the run checks out, the pull request's head, and a main commit
+# past LAST (the repair is in its history).
+MERGE, PR_HEAD, REPAIRED = "e" * 40, "f" * 40, "d" * 40
+
+
 def run_step(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     open_issues: list[Any],
     closed: list[Any] | BaseException,
     ancestors: set[tuple[str, str]],
+    first_parent: str = BASE_SHA,
 ) -> tuple[Any, list[dict[str, Any]]]:
+    """The step's plan and its issue reads. The event's base.sha is always BASE_SHA,
+    and the checked-out merge commit's first parent is ``first_parent``."""
     reads: list[dict[str, Any]] = []
 
     def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
@@ -362,7 +373,8 @@ def run_step(
             raise closed
         return closed
 
-    git = fake_git({"show": (0, "1800000000\n")}, ancestors)
+    parents = f"{MERGE} {first_parent} {PR_HEAD}\n"
+    git = fake_git({"show": (0, "1800000000\n"), "rev-list": (0, parents)}, ancestors)
     monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
     monkeypatch.setattr(SKIP, "_git", git)
     monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
@@ -401,6 +413,28 @@ def test_a_base_past_the_last_red_commit_deselects_nothing(
     assert plan is None
 
 
+def test_a_push_after_main_was_repaired_deselects_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pull request opened on the last red commit and its event's base.sha
+    # stayed there. Main was repaired, the issue closed, and a later push's merge
+    # commit is built on the repaired main, which is what the run tests.
+    stale = AT_LAST | {(LAST, REPAIRED)}
+    red = red_streak_issue(THREE)
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], stale, first_parent=REPAIRED)
+    assert plan is None
+
+
+def test_the_last_red_commit_is_matched_on_the_merge_commits_first_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The event's base.sha (BASE_SHA) is older than the main the merge commit is built on.
+    at_parent = {(LAST, "c" * 40), ("c" * 40, LAST)}
+    red = red_streak_issue(THREE)
+    plan, _ = run_step(tmp_path, monkeypatch, [], [red], at_parent, first_parent="c" * 40)
+    assert plan == {"issue": 900, "nodeids": THREE}
+
+
 def test_an_old_base_adds_its_closed_red_to_an_unrelated_open_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -424,15 +458,49 @@ def test_commit_time_and_ancestry_refuse_odd_input_and_failed_git(
     assert SKIP.commit_time("HEAD; id") is None
     assert not SKIP.is_ancestor("a" * 12, "HEAD")
     assert not SKIP.is_ancestor("-x", BASE_SHA)
-    monkeypatch.setattr(SKIP, "_git", fake_git({"show": (128, "")}, set()))
+    answers = {"show": (128, ""), "rev-list": (128, "")}
+    monkeypatch.setattr(SKIP, "_git", fake_git(answers, set()))
     assert SKIP.commit_time(BASE_SHA) is None
     assert not SKIP.is_ancestor("a" * 12, BASE_SHA)
+    assert SKIP.tested_base() is None
+    # A HEAD with one parent is no merge commit: the closed read adds nothing, unread.
+    one_parent = {"rev-list": (0, f"{MERGE} {BASE_SHA}\n")}
+    monkeypatch.setattr(SKIP, "_git", fake_git(one_parent, set()))
+    assert SKIP.tested_base() is None
+    monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a, **_k: pytest.fail("read"))
+    assert SKIP.read_closed(REPO, TOKEN) == []
 
 
 def test_commit_time_and_ancestry_read_this_checkout() -> None:
     head = SKIP._git("rev-parse", "HEAD").stdout.strip()
     assert (SKIP.commit_time(head) or 0) > 0
     assert SKIP.is_ancestor(head[:12], head)
+
+
+def test_the_tested_base_is_the_first_parent_of_a_real_merge_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        ).stdout.strip()
+
+    git("init", "-q")
+    tree = git("write-tree")
+    base = git("commit-tree", tree, "-m", "base")
+    moved = git("commit-tree", tree, "-p", base, "-m", "main moved on")
+    head = git("commit-tree", tree, "-p", base, "-m", "the pull request")
+    git("update-ref", "HEAD", git("commit-tree", tree, "-p", moved, "-p", head, "-m", "merge"))
+    monkeypatch.chdir(tmp_path)
+    assert SKIP.tested_base() == moved
+    git("update-ref", "HEAD", head)
+    assert SKIP.tested_base() is None
 
 
 def test_the_closed_read_asks_for_closed_issues_and_never_waits() -> None:
@@ -442,8 +510,23 @@ def test_the_closed_read_asks_for_closed_issues_and_never_waits() -> None:
         urls.append(url)
         return refused()
 
-    with pytest.raises(SKIP.RateLimited, match="0s wait budget"):
-        SKIP.fetch_open_issues(REPO, TOKEN, send=send, since="2027-01-15T07:00:00Z", budget=0)
+    def no_sleep(_seconds: float) -> None:
+        raise AssertionError("the closed read must never wait")
+
+    with pytest.raises(SKIP.RateLimited) as refusal:
+        SKIP.fetch_open_issues(
+            REPO,
+            TOKEN,
+            send=send,
+            clock=lambda: NOW,
+            sleep=no_sleep,
+            since="2027-01-15T07:00:00Z",
+            budget=0,
+        )
+    assert str(refusal.value) == (
+        "primary rate limit resets in 125s, past what is left of the 0s wait budget"
+        " (0s used); the read without a token got HTTP 403"
+    )
     assert "state=closed" in urls[0] and "since=2027-01-15T07%3A00%3A00Z" in urls[0]
 
 
