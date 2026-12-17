@@ -152,7 +152,7 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 MAINS_LIST_SHAS = {
     "mcp_core_tool_list": "d28bfa0ca5675fc335e18ccd4555dd6885a8b36eea3e785b581595257f558ab0",
     "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
-    "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
+    "mcp_work_tool_list": "1f1659bf0fb98386a535a731394a9493c013e4570ed1b56781051491a98564e2",
 }
 #: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,
 #: cmd.exe on Windows), so its sentences are put back to the POSIX ones the digest was
