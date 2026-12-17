@@ -254,6 +254,15 @@ class TestReapStaleTmpPacks:
         assert reap_stale_tmp_packs(clone) == []
         assert stale.stat().st_mode == mode
 
+    def test_an_empty_gitfile_pointer_names_no_gitdir(self, tmp_path: Path) -> None:
+        # A half-written `.git` file: git refuses it, so the checkout's own files (here a
+        # project folder that happens to be called objects/pack) are never reaped.
+        clone = tmp_path / "clone"
+        project = _plant(clone / "objects" / "pack", "tmp_pack_project", age_s=_OLD)
+        (clone / ".git").write_text("gitdir: \n", encoding="utf-8")
+        assert reap_stale_tmp_packs(clone) == []
+        assert project.exists()
+
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

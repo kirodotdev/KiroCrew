@@ -74,6 +74,11 @@ def _isolated_git_config(tmp_path, monkeypatch):
     _floor_monkeypatch = monkeypatch
     for name in _GIT_LOCATION_VARS:
         _floor_monkeypatch.delenv(name, raising=False)
+    # An empty template folder: `git init` (and a submodule clone) copies no hook of the
+    # developer's own templates into a fixture repository.
+    templates = tmp_path / "git-templates"
+    templates.mkdir()
+    _floor_monkeypatch.setenv("GIT_TEMPLATE_DIR", str(templates))
     _floor_monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     _floor_monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     _floor_monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
@@ -94,6 +99,11 @@ def test_no_inherited_git_location_variable_reaches_a_fixture(
     ).stdout.decode()
     assert set(listed.split()) <= set(_GIT_LOCATION_VARS)
     assert not any(name in os.environ for name in _GIT_LOCATION_VARS)
+
+
+def test_a_fixture_repository_gets_no_template_hook(repo: Path) -> None:
+    hooks = repo / ".git" / "hooks"
+    assert not hooks.exists() or not any(hooks.iterdir())
 
 
 def _git(cwd: Path, *args: str) -> None:

@@ -485,7 +485,10 @@ def _gitfile_target(dot_git: Path, clone: Path) -> Path | None:
     text = _git_pointer_text(dot_git)
     if text is None or not text.startswith(_GITFILE_PREFIX):
         return None
-    target = Path(text[len(_GITFILE_PREFIX) :])
+    named = text[len(_GITFILE_PREFIX) :]
+    if not named:
+        return None  # git refuses an empty pointer; Path("") would be the checkout itself
+    target = Path(named)
     if not target.is_absolute():
         target = clone / target
     return target

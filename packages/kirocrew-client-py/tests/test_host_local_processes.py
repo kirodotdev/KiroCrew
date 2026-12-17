@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import select
 import subprocess
 import sys
 import types
@@ -42,11 +43,23 @@ def _gone(pid: int) -> bool:
     except PermissionError:
         return False
     # A zombie still answers; read its state.
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as fh:
-            return fh.read().rsplit(b")", 1)[1].split()[0] in (b"Z", b"X")
-    except OSError:
-        return True
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                return fh.read().rsplit(b")", 1)[1].split()[0] in (b"Z", b"X")
+        except (FileNotFoundError, ProcessLookupError):
+            return True  # its /proc entry went with it (ENOENT, or ESRCH mid-read): reaped
+    # No /proc (macOS): ps reads the state. A state it cannot read is never proof of exit.
+    done = subprocess.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        timeout=default_timeout(),
+        check=False,
+    )
+    state = done.stdout.strip()
+    if done.returncode != 0 and not state:
+        return True  # ps lists no such pid
+    return state.startswith(b"Z")
 
 
 # ── the broadcast guard ──
@@ -389,6 +402,10 @@ def test_real_descendants_are_found_before_the_kill() -> None:
     )
     try:
         assert proc.stdout is not None
+        # A deadline on the pid line, so a child that never writes it fails the test
+        # instead of hanging the worker; the finally still ends and reaps the group.
+        ready, _, _ = select.select([proc.stdout], [], [], default_timeout())
+        assert ready, "the child never wrote its grandchild's pid"
         grandchild = int(proc.stdout.readline().strip())
         assert grandchild in process_descendants(proc.pid)
     finally:
