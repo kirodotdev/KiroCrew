@@ -18789,7 +18789,7 @@
         "ptt_key_desc_other": "请选择一个本身不会输入字符的键，这样就不会干扰正在输入的内容。右 Alt 未列出，因为多数键盘布局用它来输入组合字符。",
         "provider_local": "本地（在本机运行）",
         "provider_codex": "Codex（OpenAI，实验性）",
-        "unavailable_codex_missing": "请在终端中运行 npm i -g @agentclientprotocol/codex-acp，或设置 CODEX_PATH。然后运行 codex login，使用 ChatGPT 登录。",
+        "unavailable_codex_missing": "请在终端中运行 npm i -g @agentclientprotocol/codex-acp@2，或设置 CODEX_PATH。然后运行 codex login，使用 ChatGPT 登录。",
         "unavailable_codex_extra": "可选的 voice-codex 软件包未安装在 gateway 的 Python 环境中。如果设置中列出了 pip 命令，请在终端中运行它并重启 {{productName}}；否则，请选择其他提供方。",
         "unavailable_codex_login": "请在终端中运行 codex login，并使用 ChatGPT 登录。此处不支持 API 密钥登录。",
         "unavailable_codex_voice": "此 Codex 版本或账户无法启动语音。请更新 Codex 并检查语音功能是否可用。",

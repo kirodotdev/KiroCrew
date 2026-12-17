@@ -20181,7 +20181,7 @@
         "ptt_key_desc_other": "Выберите клавишу, которая сама ничего не вводит, чтобы она не мешала набору текста. Правый Alt не предлагается: в большинстве раскладок он служит для ввода составных символов.",
         "provider_local": "Локально (работает на этой машине)",
         "provider_codex": "Codex (OpenAI, экспериментальная функция)",
-        "unavailable_codex_missing": "В терминале выполни npm i -g @agentclientprotocol/codex-acp или задай CODEX_PATH. Затем выполни codex login, чтобы войти через ChatGPT.",
+        "unavailable_codex_missing": "В терминале выполни npm i -g @agentclientprotocol/codex-acp@2 или задай CODEX_PATH. Затем выполни codex login, чтобы войти через ChatGPT.",
         "unavailable_codex_extra": "Необязательный пакет voice-codex не установлен в окружении Python этого gateway. Если в настройках есть команда pip, выполни её в терминале и перезапусти {{productName}}. Иначе выбери другого провайдера.",
         "unavailable_codex_login": "Выполни codex login в терминале и войди через ChatGPT. Вход по ключу API здесь не поддерживается.",
         "unavailable_codex_voice": "Эта версия Codex или учётная запись не может запустить голосовой режим. Обнови Codex и проверь доступность функции.",
