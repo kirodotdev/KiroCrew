@@ -2,13 +2,11 @@
 
 A stateless job runs each fire as ``cron:<job>:<run>`` and a sequence step runs
 as ``cron:<job>:<agent>`` (persistent) or ``cron:<job>:<run>`` (stateless). The
-recognition gate strips the namespace, so these keys used to reach the
-transcript probe as ``<job>:<run>``, which it refuses for the colon: every
-memory_recall, learn_add, learn_remove and learn_update in such a run answered
-``unknown_session`` (issue #36392). The run's transcript is the full key's stem,
-``cron_<job>_<run>.jsonl``; the gate now probes that one name. Each key here is
-minted by the product's own functions, and each test is red on a main that
-lacks the probe.
+recognition gate strips the namespace, which leaves ``<job>:<run>``, a name the
+persisted-transcript probe refuses for its colon. The run's transcript is the
+full key's stem, ``cron_<job>_<run>.jsonl``, and the gate probes that one name
+for a ``cron:`` key, so memory_recall, learn_add, learn_remove and learn_update
+recognise the run. Each key here is minted by the product's own functions.
 """
 
 from __future__ import annotations
