@@ -779,8 +779,10 @@ async def _run_turn(
             stale = self._queue.get_nowait()
         except asyncio.QueueEmpty:
             break
+        # Only a watched queue marks a start (``AgentTurnQueue``: claude, and a KAS
+        # chat with background jobs on), so every other session takes nothing.
         _agent_frames = (
-            self._take_agent_turn_frames(stale) if host_checks_sessions(self._runtime) else []
+            self._take_agent_turn_frames(stale) if self._agent_turn_start is not None else []
         )
         if _agent_frames:
             break
@@ -1430,10 +1432,10 @@ async def _run_turn(
         self._first_event_due_since = None
         if not self._turn_done.is_set():
             self._turn_done.set()
-        # A cycle the agent began while this turn read is handed off now, on a host
-        # whose sessions read such turns (``host_checks_sessions``).
-        if host_checks_sessions(self._runtime):
-            self._rearm_agent_turn()
+        # A cycle the agent began while this turn read is handed off now: a second
+        # Claude cycle, or a second KAS job's wake queued behind the first. A no-op
+        # on a queue that reads no agent-started turn (``_rearm_agent_turn``).
+        self._rearm_agent_turn()
         if _exhausted_clean and not _yielded_terminal:
             # The dispatch loop synthesizes a terminal on every path it knows
             # about (timeout, stale, tool stall, cancel-unacked), so reaching

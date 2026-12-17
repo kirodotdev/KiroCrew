@@ -11426,6 +11426,9 @@
         "crew_api_data_desc": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
+        "kas_background_jobs": "KAS background jobs",
+        "kas_background_jobs_desc": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+        "kas_background_jobs_cost": "Each job that ends starts a turn, which uses credits.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} or the workspace's {{project}}. The conductor picks one per task by its description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
