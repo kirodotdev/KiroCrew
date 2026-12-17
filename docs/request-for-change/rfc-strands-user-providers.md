@@ -15,8 +15,10 @@ superseded-by: []
 # RFC: A user provider list on the Strands harness — own keys and base URLs, many providers, switch per chat
 
 **Status:** in progress: accepted 2026-12-14 (merged in #52937). PR1a (#52974, the 0.7.0 pins) and
-PR1 (#52984, the engine side driven by `agent.strands_env`) are on main; PR2 onward
-(`agent.strands_providers` and its settings card) is not. Measured
+PR1 (#52984, the engine side driven by `agent.strands_env`) are on main, and so is PR2
+(#53262: `agent.strands_providers`, its settings list, the chat picker and Test connection).
+Of PR4, the one-click Python environment is on main from #53701
+(`agent_sdk/strands_python_env.py`); PR3 and the rest of PR4 are not. Measured
 against `main` at `72ed34965c`; paths are under `src/kiro_crew/` unless they start with `docs/`,
 `test/`, `website/` or `.github/`. Upstream code was read in `@strands-agents/cli` 0.6.0 and 0.7.0,
 `strands-harness` 0.6.0 and 0.7.0, `strands-agents` 1.69.0 and `anthropic` 2.20.0. `gate` means
