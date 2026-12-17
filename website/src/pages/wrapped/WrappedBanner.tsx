@@ -31,9 +31,9 @@ export function LazyWrappedHost() {
   useEffect(() => {
     if (opened) return
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<WrappedOpen>).detail
-      if (detail.view === 'story') markBannerSeen()
-      setInitial(detail)
+      // Not marked seen here: the host marks it once it mounts with the story,
+      // so a story that fails to load keeps the one-time banner for next time.
+      setInitial((e as CustomEvent<WrappedOpen>).detail)
     }
     window.addEventListener(OPEN_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_EVENT, onOpen)

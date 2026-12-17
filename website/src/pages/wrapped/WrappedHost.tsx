@@ -120,6 +120,8 @@ export default function WrappedHost({ initial }: { initial?: WrappedOpen }) {
   const { state: shareState, error: shareError } = useSharePolicy()
   const shareEnabled = shareState === 'allowed'
   const billing = useCreditsFlag(storyOn || sheet != null)
+  // The open that mounted the host is marked seen only now that the story can show.
+  useEffect(() => { if (initial?.view === 'story') markBannerSeen() }, [initial])
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<WrappedOpen>).detail
