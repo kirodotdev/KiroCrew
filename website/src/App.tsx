@@ -23,7 +23,6 @@ import { MobileConnectDialog } from './components/mobileConnect'
 import { isMacElectron, isWinElectron, isLinuxFramelessElectron } from './lib/electron'
 import ChatPage from './pages/ChatPage'
 import PopoutFrame from './pages/PopoutFrame'
-import ArtifactPopoutFrame from './pages/ArtifactPopoutFrame'
 import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
 import CrewPopoutFrame from './pages/CrewPopoutFrame'
 import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
@@ -58,7 +57,6 @@ const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActi
 // session or the Crew page, never at startup.
 const CrewBoardPage = lazy(() => import('./pages/CrewBoardPage'))
 const SessionDashboardsPage = lazy(() => import('./pages/chat/command-center/SessionDashboardsPage'))
-import ArtifactDetailPage from './pages/ArtifactDetailPage'
 import KiroCrewNavBridge from './components/KiroCrewNavBridge'
 import InstancesViewport from './components/InstancesViewport'
 import { LocalOverlayRoot, OffScreenOverlayScope } from './components/overlayRoot'
@@ -70,7 +68,7 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 // bundle — it is a developer route, not a shipped surface.
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
-import ComputerUseLiveView from './components/ComputerUseLiveView'
+import LazyComputerUseLiveView from './components/LazyComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
@@ -90,7 +88,7 @@ const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
-import WrappedHost, { WrappedBanner } from './pages/wrapped/WrappedHost'
+import { LazyWrappedHost, WrappedBanner } from './pages/wrapped/WrappedBanner'
 import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
@@ -134,8 +132,11 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // Every page below is reached only through its own route, so each rides an
 // on-demand chunk instead of the app-core chunk the chat route has to parse on
 // first load. Pages another eager module imports statically stay eager above
-// (LogsPage via the chat ActivityViewer, ArtifactDetailPage via the artifact
-// popout frame): a lazy boundary there would not move their code.
+// (LogsPage via the chat ActivityViewer): a lazy boundary there would not move
+// their code.
+const ArtifactDetailPage = lazyPage(() => import('./pages/ArtifactDetailPage'))
+// An artifact popout window's frame; it holds ArtifactDetailPage.
+const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame'))
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
@@ -844,7 +845,7 @@ export default function App() {
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>
           <MainRoutes />
-          <WrappedHost />
+          <LazyWrappedHost />
           <WrappedBanner />
           </KeptAppPagesProvider>
           </GuideProvider>
@@ -870,7 +871,7 @@ export default function App() {
             not motion.* children, so they live outside AnimatePresence. The browse
             mirror docks bottom-right and the computer-use PiP bottom-left, so both
             can be open at once. */}
-        <ComputerUseLiveView />
+        <LazyComputerUseLiveView />
       </div>
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).

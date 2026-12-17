@@ -21785,7 +21785,8 @@
       "toast_failed": "Impossible de créer l’image : {{reason}}",
       "usage_title": "Ta rétrospective {{year}}",
       "share_text_plain": "Mon année {{year}} avec {{productName}}. Crée ta propre équipe : {{url}}",
-      "usage_open": "Ouvrir"
+      "usage_open": "Ouvrir",
+      "load_failed": "Impossible d’ouvrir la Rétrospective {{productName}}."
     }
   },
   "privacyDisclosure": {

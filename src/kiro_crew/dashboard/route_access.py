@@ -528,6 +528,23 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
         "crew_api.public_approvals.resolve", PREVIEW
     ),
+    # The embed credential's answer to an approval of its own conversation, and the
+    # embed page that holds the credential (crew_api_embed, crew_api_embed_decision).
+    # Direct local requests only; the two sign-in POSTs need the host owner's dashboard
+    # sign-in. Contract test: test_crew_api_embed.py.
+    ("POST", "/v1/crew/approvals/{approval_id}/decision"): RouteAccess(
+        "crew_api.approvals.embed_decide", PREVIEW
+    ),
+    ("GET", "/embed"): RouteAccess("crew_api.embed.page", PREVIEW),
+    ("GET", "/embed/embed.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/sign-in.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/confirm.js"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/confirm"): RouteAccess("crew_api.embed.confirm_page", PREVIEW),
+    ("GET", "/embed/embed.css"): RouteAccess("crew_api.embed.asset", PREVIEW),
+    ("GET", "/embed/sign-in"): RouteAccess("crew_api.embed.sign_in_page", PREVIEW),
+    ("POST", "/embed/sign-in"): RouteAccess("crew_api.embed.sign_in", PREVIEW),
+    ("POST", "/embed/session"): RouteAccess("crew_api.embed.session", PREVIEW),
+    ("GET", "/embed/approval"): RouteAccess("crew_api.embed.approval.resolve", PREVIEW),
     # A verified app credential that holds the route's artifacts scope, or the owner
     # gate and then the machine owner alone (crew_api_artifacts). An app sees only what
     # its own grant created. The read is ``.resolve``: ``ArtifactStore.get`` can write

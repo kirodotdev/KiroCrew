@@ -9623,7 +9623,8 @@
       "toast_site_saved_other": "Görseller kaydedildi. {{site}} açıldı. Görselleri gönderinize ekleyin.",
       "toast_failed": "Görsel oluşturulamadı: {{reason}}",
       "usage_title": "{{year}} yılı özetiniz",
-      "usage_open": "Aç"
+      "usage_open": "Aç",
+      "load_failed": "{{productName}} Yıl Özeti açılamadı."
     },
     "agentsPage": {
       "failed": "Başarısız"

@@ -2233,7 +2233,9 @@ left dock's `star_order` (below), and every other row follows in the chosen
 sort's held order. The client stamps a send on the row bound to the
 sending slot (`noteUserChat`: `has_dm_message` and `last_active_ts`), so a
 Bot the user just messaged lists and moves without waiting for the crew
-log's push or a refetch. There is no separate record of the user's own sends: a
+log's push or a refetch. A Side Chat question is not a send into that chat
+(`sideConversationWire` in `sendTurn.ts`), so it stamps nothing and leaves the
+slot's "steer not recorded" notice in place. There is no separate record of the user's own sends: a
 plain session is the default custom agent and is nobody's conversation, and a
 chat with a Bot is its DM thread. The star, origin and status filters
 narrow the rows the roster shows, so choosing an origin does not reach a hidden

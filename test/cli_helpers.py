@@ -331,6 +331,9 @@ class _TestChatPermissionRequestHarness:
 
         monkeypatch.setattr(sys.stdin, "isatty", lambda: tty, raising=False)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
+        # The terminal acts on escapes on every host, including a Windows runner
+        # whose real stdout handle is a pipe.
+        monkeypatch.setattr(cli_chat, "stdout_renders_escapes", lambda: tty)
         monkeypatch.setattr(
             cli_chat,
             "sel",

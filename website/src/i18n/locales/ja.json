@@ -20761,7 +20761,8 @@
       "toast_failed": "画像を作成できませんでした：{{reason}}",
       "usage_title": "{{year}} 年の年間まとめ",
       "share_text_plain": "{{productName}} と過ごした私の {{year}} 年。あなたもクルーをつくろう：{{url}}",
-      "usage_open": "開く"
+      "usage_open": "開く",
+      "load_failed": "{{productName}} 年間まとめを開けませんでした。"
     }
   },
   "privacyDisclosure": {

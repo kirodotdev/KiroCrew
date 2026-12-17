@@ -3700,6 +3700,11 @@ specified compatibility change.
   - `source_links` — the source-link list and the field-scoped unlink;
   - `slot_detail` — the slot list and the slot detail read: the bounded transcript
     page, its durable-prefix and live-window merge, and the context meter fields.
+    With `crew_chat_id=1`, and only for the machine owner's own dashboard (not a
+    Shared Crew teammate, an app or a pane-relayed request), the read also carries
+    `crew_chat_id`: the `chat_` id `GET /v1/crew/chats` lists for the slot, or `null`
+    when the list leaves it out (`crew_api_slot_chat_id`, `crew_api_chat_rows.listed`);
+    without the parameter the answer is unchanged.
     The page's attempts run through `transcript_snapshot.read_consistent_transcript`
     under its `PAGE` rules (see `history.md`, Consistent transcript snapshot);
   - `resume` — resume from History (the request-free core
@@ -3875,6 +3880,13 @@ specified compatibility change.
   App tokens remain denied. Two owner-only POST routes are the writes on this
   surface: `repair-specs` rewrites Kiro Crew's own agent specs and returns `200`,
   and `update-cli` runs the CLI's in-place self-update (`kiro-cli update`).
+  Where nothing runs kiro-cli (KAS on Crew's own engine,
+  `crewmate_harness.kiro_cli_outside_installation`; [acp-client.md](acp-client.md)
+  § KAS bundle route) an established install (first-run setup complete) treats
+  an installed kiro-cli as absent: the probe spawns nothing and answers what a
+  host without kiro-cli answers. First run keeps the probe, because the harness
+  chooser offers Kiro CLI. `update-cli` refuses with
+  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it.
   **Probing is boot-and-explicit-action only.** The readiness probe
   (`--version`, `whoami`, `acp --help`, plus one `agent validate` per spec when
   signed in or the local KAS spec-loading check when signed out) runs ONCE per gateway, in `warm_up()` shortly after start,
@@ -5171,7 +5183,10 @@ in `api_chat`. Resolution is id-first everywhere text used to be the key: the
 `steer_push` reconcile matches the bubble by id (an id-mismatched bubble is
 never consumed; a non-optimistic row already carrying the echo's id means the
 `chat_done` refresh installed it first and the echo is a redelivery that
-inserts nothing), and `mergePreservedThinking` resolves an optimistic STEER
+inserts nothing; an echo whose `meta.mid` a row already carries is a redelivery
+too, whatever its `sendId`: a frame the gateway held behind a new socket's connect
+snapshot while the reconnect's re-read already brought the row), and
+`mergePreservedThinking` resolves an optimistic STEER
 bubble's accepted-vs-new-turn ambiguity from the covered page's row with that
 id (steer flag = acceptance, scan continues; non-steer = new-turn boundary,
 recorded so the finished turn's chip drops with coverage). Text identity never

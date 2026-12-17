@@ -39,6 +39,7 @@ from pathlib import Path  # noqa: F401
 from typing import Any, cast  # noqa: F401  (cast: crew_records reads it)
 
 from aiohttp import BodyPartReader, web  # noqa: F401
+from aiohttp.http_exceptions import BadHttpMessage  # noqa: F401  (avatars reads it)
 
 from kiro_crew import agent_state  # noqa: F401
 from kiro_crew import crew_teams as teams_mod  # noqa: F401

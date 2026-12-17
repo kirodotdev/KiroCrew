@@ -20,7 +20,11 @@ from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
-from kiro_crew.dashboard.handlers._shared import open_multipart, require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared import (
+    next_part,
+    open_multipart,
+    require_owner_dashboard_request,
+)
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
     apply_import_zip,
@@ -174,7 +178,7 @@ async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Resp
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return None, not_multipart
-    part = await reader.next()
+    part = await next_part(reader)
     if part is None or not isinstance(part, BodyPartReader) or part.name != "file":
         return None, web.json_response(
             {"error": "file field required", "code": "file_field_required"}, status=400

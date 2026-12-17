@@ -337,6 +337,62 @@ def kiro_cli_runs_anywhere(config: Any) -> bool:
     return relay and kas_runs_here(config)
 
 
+#: Set once this process starts a session process on an installed kiro-cli (the
+#: Kiro CLI harness, the KAS relay, a direct ACP client spawn). Never cleared: a
+#: chat that inherited a Kiro CLI default keeps that process, and records no pick,
+#: after the default moves to KAS.
+_KIRO_CLI_SESSION_STARTED = threading.Event()
+
+
+def note_kiro_cli_session_started() -> None:
+    """Record that this process started a session process on kiro-cli."""
+    _KIRO_CLI_SESSION_STARTED.set()
+
+
+def kiro_cli_session_started() -> bool:
+    """Whether this process started a session process on kiro-cli. In memory only."""
+    return _KIRO_CLI_SESSION_STARTED.is_set()
+
+
+def kiro_cli_outside_installation(config: Any = None) -> bool:
+    """Whether nothing this installation runs spawns kiro-cli, so no probe may run it.
+
+    The default harness is KAS on Crew's own engine (``agent.kas_bundle`` on), no
+    configured choice runs kiro-cli (:func:`kiro_cli_runs_anywhere`), no chat in
+    this process was created on the Kiro CLI harness, and this process started no
+    session process on kiro-cli (:func:`kiro_cli_session_started`, which covers a
+    live chat that inherited a Kiro CLI default before it moved). The readers that would
+    otherwise spawn kiro-cli to describe this installation (the readiness probe,
+    ``kirocrew doctor``, the diagnostics bundle, the sign-in card, the registry
+    marker) answer from Crew's own vault and engine instead. The automatic bundle
+    route (the switch off) answers False: kiro-cli's relay can come back there.
+    *config* defaults to a fresh load; an unreadable one answers False, which
+    keeps every kiro-cli reader as it was. Blocking only when it loads config.
+    """
+    from kiro_crew.members import _SESSION_BACKEND_PICKS
+
+    if kiro_cli_session_started():
+        return False
+    try:
+        if config is None:
+            from kiro_crew.config import KiroCrewConfig
+
+            config = KiroCrewConfig.load()
+        agent = getattr(config, "agent", None)
+        if getattr(agent, "acp_backend", "") != _backends.ACP_BACKEND_KAS:
+            return False
+        if not getattr(agent, "kas_bundle", False) or kiro_cli_runs_anywhere(config):
+            return False
+        picks = list(_SESSION_BACKEND_PICKS.values())
+    except Exception:  # noqa: BLE001 - an unreadable answer keeps the kiro-cli readers
+        return False
+    return not any(
+        _backends.backend_from_stored(pick) == _backends.ACP_BACKEND_KIRO
+        for pick in picks
+        if isinstance(pick, str)
+    )
+
+
 def _note_pin_fallback(crew: str, pinned: str, landed: str) -> None:
     """Say once per process per Bot and harness where its pin runs instead (H3, H17)."""
     with _VERDICT_LOCK:

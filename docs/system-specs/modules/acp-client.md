@@ -7549,6 +7549,47 @@ because they describe KAS whatever the default backend is. The KAS harness reads
 selected it, and `resolve_spawn` decides the automatic half itself. Pinned by
 `test_kas_bundle_route_predicate.py`.
 
+**Where nothing runs kiro-cli, no reader spawns an installed one.**
+`crewmate_harness.kiro_cli_outside_installation(config=None)` is true when the
+default harness is KAS with `agent.kas_bundle` on, no configured choice runs
+kiro-cli (`kiro_cli_runs_anywhere`: the crewmate backend, a Bot pin, an enabled
+failover member), no chat in this process was created on the Kiro CLI harness
+(`members_parts.member_sessions._SESSION_BACKEND_PICKS`), and this process started
+no session process on kiro-cli (`crewmate_harness.kiro_cli_session_started`, set by
+the Kiro CLI harness's `resolve_spawn`, the KAS relay plan and `AcpClient`'s kiro-cli
+spawn, never cleared: a live chat that inherited a Kiro CLI default records no pick
+and keeps that process after the default moves to KAS); an unreadable config and
+the automatic switch (`agent.kas_bundle` off) answer false, because the relay can
+come back there. It is stricter than `kas_bundle_route()` on purpose: the readers
+it gates also answer the turn gate of a Bot or chat on Kiro CLI. While it holds, an
+installed kiro-cli is never run to describe this installation: the readiness probe
+(`kiro_prerequisite_probe._probe`) of an established install (first-run setup
+complete) treats it as absent, so `GET /api/kiro-prerequisite` answers what a host
+without kiro-cli answers and no `--version`, `whoami`, `acp --help` or
+`agent validate` runs at boot or on a poll; during first-run setup the probe still
+runs, because the harness chooser offers Kiro CLI and shows that choice's real
+install and sign-in state; the Update action
+(`POST /api/kiro-prerequisite/update-cli`) refuses with
+`KAS_BUNDLE_CLI_UPDATE_REFUSAL` and runs no `kiro-cli update` (the engine moves with
+the release pin); `kirocrew doctor`'s kiro-cli sign-in row prints `not checked (no
+selected harness runs kiro-cli)` instead of running `whoami`; `versions.txt`'s
+`kiro_cli_version:` reads `installed, not run` and `kas_engine:` names the engine,
+its Node and the pin; the sign-in card's `GET /api/kas-login/sources` reports
+kiro-cli's stored sign-in by presence and runs no `whoami` for its name (the card
+shows that name only on the Kiro CLI harness); and the registry marker's account
+type (`cloud/login_target.whoami_names_personal_account`) is read from Crew's vault
+(`local_vault_identity`), the sign-in the engine reading the specs runs on; the
+cached verdict's key (`kiro_cli._sign_in_fingerprint`) stamps the vault file, the
+config files and the set of harnesses this process's chats were created on, stat
+and in-memory reads only, so a vault sign-in or a move back to kiro-cli is asked
+again and the on-loop probe parses no config. The
+identity reads (`fetch_local_identity`, `GET /api/cloud/identity`), the credit
+reading, `GET /api/models` (the engine's own list, `models_kas_bundle`) and the
+self-update already answer from the vault, the engine and the pin on the bundle
+route. One read stays: the spec `permissions` gate still asks an installed
+kiro-cli's `--version` (below), because a hand-run kiro-cli reads the same
+`~/.kiro/agents` files. Pinned by `test_kas_bundle_runs_no_kiro_cli.py`.
+
 **Choosing KAS takes Crew's own engine when kiro-cli cannot run** (decision
 [2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).
 Choosing KAS means Kiro Crew's own engine and Kiro Crew's own sign-in. The

@@ -1474,7 +1474,10 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
-The manifest records `session_count` and `sessions_withheld`.
+The manifest records `session_count` and `sessions_withheld`. A bell note an
+`incognito` or `temporary` chat published, or one that names such a chat, is
+marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves
+it out, with or without chats (`bus.without_restricted_notes`).
 
 The finished archive must pass this build's own import inventory check, so the
 export budgets the chats against the very caps import enforces,

@@ -770,6 +770,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_runtime import (  # noqa: F401
         _BROWSER_CHILD_SOURCE,
+        _ENABLE_PROCESSED_OUTPUT,
+        _ENABLE_VIRTUAL_TERMINAL_PROCESSING,
         _EXIT_FLUSH_DEADLINE_SECS,
         _KEPT_FOR_REEXEC,
         _NO_CWD_LOOKUP,
@@ -778,13 +780,17 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _POST_DRAIN_EXEC_FAILURE_EXIT,
         _PYTHON_OPTIONS_WITH_VALUES,
         _STARTFILE_CHILD_SOURCE,
+        _STD_ERROR_HANDLE,
+        _STD_OUTPUT_HANDLE,
         _UTF8_PROCESS_ENV,
+        _VT_OUTPUT_MODE,
         _WHEEL_APPLY_MODULE,
         _WINDOWS_ARM_MACHINES,
         BUNDLED_BACKEND_DIST_DIRNAME,
         REEXEC_CHILDREN_ENV,
         _disarm_process_alarm_before_exec,
         _drain_event_log_for_exit,
+        _enable_console_vt,
         _ensure_utf8_process_environment,
         _is_windows_store_python_stub,
         _publish_children_for_successor,
@@ -817,6 +823,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         reexec_launcher,
         reexec_python_module,
         startfile_with_user_lookup,
+        stdout_renders_escapes,
         strftime,
     )
     from kiro_crew.platform_compat_trust import (  # noqa: F401

@@ -315,7 +315,13 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
             assert (resp.status, ran) == (200, True), (method, pattern)
             continue
         assert (resp.status, ran) == (403, False), (method, pattern)
-        assert _error(resp)["code"] == "owner_only", (method, pattern)
+        # The embed credential's route: an app may never answer an approval.
+        refused = (
+            "approval_requires_first_party"
+            if (method, pattern) in crew_api_auth.EMBED_ROUTES
+            else "owner_only"
+        )
+        assert _error(resp)["code"] == refused, (method, pattern)
 
 
 @pytest.mark.asyncio

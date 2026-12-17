@@ -1643,6 +1643,21 @@
         ],
         "type": "object"
       },
+      "ApprovalDecisionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "allow",
+              "deny"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
       "ApprovalList": {
         "description": "Paged list. Page by id cursor: the next page passes `after=last_id`.",
         "properties": {
@@ -6287,6 +6302,12 @@
         "scheme": "bearer",
         "type": "http"
       },
+      "embedCredentialHeader": {
+        "description": "The embed credential. The gateway reads it only from this header today, and accepts it only on the approval endpoint.",
+        "in": "header",
+        "name": "X-Crew-Embed-Credential",
+        "type": "apiKey"
+      },
       "firstPartySession": {
         "bearerFormat": "JWT",
         "description": "The user's own first-party sign-in (owner, official app, control panel, CLI). Holds every scope.",
@@ -6296,7 +6317,7 @@
     }
   },
   "info": {
-    "description": "The 60 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 61 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -7178,6 +7199,112 @@
         "x-crew-phase": "1a",
         "x-crew-scope": "conversations:read",
         "x-crew-spec-operation-id": "get_v1_crew_approvals_approval_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/approvals/{approval_id}/decision": {
+      "post": {
+        "description": "Public, embed credential only: accepts only the embed credential, and only for the connector conversation it is bound to. A delegated credential gets 403 approval_requires_first_party. Spends no quota and returns no quota headers. The first answer wins; later ones get 409 approval_already_resolved. The owner answers (including allow_always) through the Owner approval endpoint. Proposed amendment, 2026-12-16: the owner's or a teammate's session and an internal caller get 403 approval_requires_first_party too; an approval of another conversation is 404 not_found, as one nobody raised is; a grant that no longer works is 401 token_revoked; an allow on an approval whose arguments were cut (arguments.truncated in the Owner read) is 403 approval_requires_dashboard, and deny still works. The gateway takes the credential only in the X-Crew-Embed-Credential header, only from a page on its own origin, on the same machine, and records the answer as the owner's with via embed. It sets no cookie: a cookie of a loopback host is sent to every port of that host, so an app's own server on this machine would receive it.",
+        "operationId": "decideApproval",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "apr_ id",
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "decision": "allow"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "embedCredentialHeader": []
+          }
+        ],
+        "summary": "Answer an approval (embed credential only)",
+        "tags": [
+          "approvals"
+        ],
+        "x-crew-available-to": [
+          "embed"
+        ],
+        "x-crew-not-served-yet": {
+          "request-headers": [
+            "Idempotency-Key"
+          ]
+        },
+        "x-crew-phase": "1a",
+        "x-crew-scope": "embed",
+        "x-crew-spec-operation-id": "post_v1_crew_approvals_approval_id_decision",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

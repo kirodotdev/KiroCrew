@@ -22297,7 +22297,8 @@
       "toast_failed": "Не удалось создать изображение: {{reason}}",
       "usage_title": "Итоги года: {{year}}",
       "share_text_plain": "Мой {{year}} с {{productName}}. Собери свою команду: {{url}}",
-      "usage_open": "Открыть"
+      "usage_open": "Открыть",
+      "load_failed": "Не удалось открыть итоги года {{productName}}."
     }
   },
   "privacyDisclosure": {

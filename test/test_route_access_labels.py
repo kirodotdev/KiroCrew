@@ -130,6 +130,23 @@ async def test_every_registered_route_is_labelled_or_baselined(
     )
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "action", "tier"),
+    [
+        (
+            "POST",
+            "/v1/crew/approvals/{approval_id}/decision",
+            "crew_api.approvals.embed_decide",
+            route_access.PREVIEW,
+        ),
+        ("GET", "/embed/approval", "crew_api.embed.approval.resolve", route_access.PREVIEW),
+        ("GET", "/embed/sign-in", "crew_api.embed.sign_in_page", route_access.PREVIEW),
+    ],
+)
+def test_embed_labels_match_the_contract_and_record_writes(method, path, action, tier) -> None:
+    assert route_access.ROUTES[(method, path)] == RouteAccess(action, tier)
+
+
 @pytest.mark.asyncio
 async def test_with_the_fabric_off_the_only_unregistered_labels_are_the_fabrics(
     tmp_path: Path, monkeypatch: Any
