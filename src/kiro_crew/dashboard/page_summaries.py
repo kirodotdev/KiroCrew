@@ -60,6 +60,19 @@ def _read_book() -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _read_book_strict() -> dict[str, Any]:
+    """The book for a rewrite: a missing file reads as empty, any other failure raises,
+    so a transient read error never publishes an empty book over the real one."""
+    try:
+        text = _book_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{BOOK_NAME} does not hold an object")
+    return raw
+
+
 def _write_book(book: dict[str, Any]) -> None:
     from kiro_crew.atomic_write import atomic_write
 
@@ -166,8 +179,7 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
                 continue
             if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
                 continue
-            book.setdefault(slug, {})[summary["name"]] = {"hash": digest, "at": time.time()}
-            await asyncio.to_thread(_write_book, book)
+            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time())
             ran += 1
         return ran
     except Exception:
@@ -175,6 +187,13 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
         return 0
     finally:
         _RUNNING.discard(slug)
+
+
+def _mark(slug: str, name: str, digest: str, at: float) -> None:
+    """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read."""
+    book = _read_book_strict()
+    book.setdefault(slug, {})[name] = {"hash": digest, "at": at}
+    _write_book(book)
 
 
 async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any], slot: str) -> str:
