@@ -964,13 +964,14 @@ case "$(basename "${SHELL:-}")" in
 esac
 echo ""
 echo "    ${CYAN}2.${RESET} Set up the default Kiro agent (skip if you selected another ACP backend):"
-echo "       ${GREEN}Install Kiro CLI from https://kiro.dev/cli/${RESET}"
-echo "       ${GREEN}kiro-cli login${RESET}"
 if [ "$WITH_KAS" -eq 1 ] && [ "$KAS_HOST_UNSUPPORTED" -eq 0 ]; then
-echo "       Or use the built-in KAS engine (no Kiro CLI): sign in to Kiro from the dashboard."
 if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then
 echo "       ${GREEN}kirocrew kas install${RESET}  (the download failed during install; retry it first)"
 fi
+echo "       ${GREEN}kirocrew kas login${RESET}  (or sign in to Kiro from the dashboard)"
+else
+echo "       ${GREEN}Install Kiro CLI from https://kiro.dev/cli/${RESET}"
+echo "       ${GREEN}kiro-cli login${RESET}"
 fi
 echo ""
 echo "    ${CYAN}3.${RESET} Run the setup wizard:"

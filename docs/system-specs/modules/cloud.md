@@ -694,11 +694,13 @@ The image's two review-sensitive fetches are pinned to what was reviewed: the
 base image, `public.ecr.aws/amazonlinux/amazonlinux:2023` like the gateway's
 `docker/Dockerfile`, by manifest-list digest in every stage (a tag can move;
 the digest names the multi-arch index, from which the builder's platform
-selects the per-arch manifest) and the kiro-cli tarball by a per-arch sha256
-recorded in the Dockerfile. The host publishes checksums beside the tarballs,
-but a checksum served by the same host it protects verifies transport, not
-review, so the reviewed values live in the repo. A moved tag or a re-published
-tarball fails the build instead of silently changing the image. The remaining
+selects the per-arch manifest) and the AWS CLI and gh releases by a per-arch
+sha256 recorded in the Dockerfile. A host may publish checksums beside its
+artifacts, but a checksum served by the same host it protects verifies
+transport, not review, so the reviewed values live in the repo. A moved tag or
+a re-published artifact fails the build instead of silently changing the image.
+The image carries no kiro-cli: the backend runs Kiro Crew's own KAS engine,
+which it installs into the data home when it first needs it. The remaining
 fetches are bounded but not content-addressed:
 `container/requirements.txt` pins direct versions yet carries no `--hash`
 entries (pip's hash-checking mode is all-or-nothing per invocation and the same
@@ -1280,52 +1282,16 @@ reason: the harness strips the key from the relay's environment and the relay as
 host for a token over `_kiro/auth/getAccessToken`, answered by
 `acp/kas_host_auth.answer_get_access_token` inside the backend process.
 
-Seeding the vault is necessary and not sufficient. `kiro-cli acp` validates its OWN
-credential store before it offers an ACP handshake, so on a store it has never signed
-into it exits `rc=1` "You are not logged in" and that token request is never reached:
-the container answers `/health` 200 and every dashboard turn with
-`503 kiro_prerequisite_required`. So `kiro_login.seed_kiro_cli_login` runs after
-`require_model_identity` and after `write_backend_config` -- which program owns the
-sign-in is a property of the WRITTEN config (a crew bundle may ship one), so the seed
-reads that file first (`kiro_login.kas_bundle_route`). It empties that store's `auth_kv` table
-(`DELETE FROM auth_kv`; `$XDG_DATA_HOME/kiro-cli/data.sqlite3`, falling back to
-`$HOME/.local/share/...`, plain JSON), writes one row, and then requires
-`kiro-cli whoami` to accept it; a non-zero exit is a startup refusal. Emptying the
-table first means the check passes on this row and no other.
-
-**That row is a non-secret sentinel, not a copy of the credential.** It carries a
-labelled placeholder access token, no refresh token, and a fixed far-future expiry;
-nothing in it comes from the vault, and it takes no argument, so nothing in it is
-worth reading. That is sound because Crew is the auth owner: the engine raises its
-credential request on the wire and `answer_get_access_token` answers it from the
-vault, which the shipped binary confirms by logging `Auth: --auth=acp-callback
-(host-mediated refresh via _kiro/auth/getAccessToken)` with this exact row in the
-store. The row answers only "has this store been signed into".
-
-A real identity here would be strictly worse, and the reason is the same threat model
-as `build_backend_env`'s: this store is pinned OUT of the sandbox masking tiers on
-purpose, so a raw `open()` from a spawned shell reads it, and the model worker
-auto-approves every tool it calls on untrusted prompt content. A sentinel's expiry is also a fixed
-far-future constant rather than the vault's, so a long-lived task's later spawns pass
-the same check as its first, and an aged delivery the vault can still renew does not
-become a startup refusal.
-
-It is written in the container supervisor and nowhere else, which is what keeps it
-internal-only: a desktop host signs kiro-cli in by itself. Every failure inside it is
-a startup refusal, because the alternative is the 503 above with a healthy-looking
-task in front of it.
-
-**On the KAS bundle route none of this runs.** When the written config names the KAS
-harness with `agent.kas_bundle` on -- positive on both halves, the shape
-`kiro_prerequisite_service._kas_bundle_route` reads -- the backend spawns the installed
-engine directly: there is no kiro-cli in the task, no login check in front of the
-engine's credential request, and so no store to seed. The vault `seed_model_identity`
-fills is the engine's only credential there, exactly as on a bundle-route desktop
-([kas-auth.md](kas-auth.md)). Whether the engine is installed is not re-checked here:
-the gateway's own readiness gate (`kiro_prerequisite_service`) names a missing engine on
-every turn, and the image this spec describes pins kiro-cli and ships no engine, so the
-route is reachable today only by a crew bundle or data home that carries one. A config
-that cannot be read answers "relay route", the one the image was measured on.
+Seeding the vault is all the sign-in a task needs. The image carries no kiro-cli,
+so the backend spawns Kiro Crew's own KAS engine directly: there is no login check in
+front of the engine's credential request, and no second credential store to seed. The
+vault `seed_model_identity` fills is the engine's only credential, exactly as on a
+desktop ([kas-auth.md](kas-auth.md)). Whether the engine is installed is not checked
+here: the gateway installs the pinned engine into the data home at the first spawn, and
+its own readiness gate (`kiro_prerequisite_service`) names an engine it cannot install.
+The supervisor once wrote a sentinel row into kiro-cli's own store so `kiro-cli acp`
+would pass its login check; with no kiro-cli in the image that seed is gone
+(`test_supervisor_main.py`, `test_the_supervisor_ships_no_kiro_cli_login_seed`).
 
 **That is defence in depth, not a licence to drop the sandbox.** What decides whether
 an auto-approved worker is safe is whether it can REACH a credential, not whether one
@@ -1620,14 +1586,15 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   weekly `.github/workflows/kas-node-watch.yml` keeps one issue open while
   nodejs.org lists a newer 22.x release than `NODE_V`; a person moves the pin
   and both sums, after the release's `SHASUMS256.txt.asc` verifies against the
-  Node release keys. kiro-cli is the musl zip of the
-  `packaging/kiro-cli-version` release, fetched from `prod.download.cli.kiro.dev`
-  over `--proto '=https' --tlsv1.2` and checked against its
-  `packaging/kiro-cli-sha256` SHA-256 before it is unzipped; the binary presence
-  is asserted afterward (fail-closed WaitCondition on a broken install). That
-  host sits outside every `*.amazonaws.com` service namespace, so no AWS service
-  endpoint's private DNS zone (Amazon Q's owns `q.<region>.amazonaws.com`) can
-  answer NXDOMAIN for it.
+  Node release keys. The box installs no kiro-cli: `install.sh` downloads Kiro
+  Crew's own KAS engine, the release `acp/kas_pin.py` pins, from
+  `kas.crew.kiro.dev` and checks its manifest against the pin's SHA-256, and
+  the bootstrap then runs `kirocrew kas install` itself so a failed download
+  fails the WaitCondition instead of handing over a box whose chats all error.
+  That host sits outside every `*.amazonaws.com` service namespace, so no AWS
+  service endpoint's private DNS zone (Amazon Q's owns
+  `q.<region>.amazonaws.com`) can answer NXDOMAIN for it, and the launch's
+  private-zone preflight (`ec2._BOOTSTRAP_DOWNLOAD_HOSTS`) checks it.
 - **Least-privilege, tag-/prefix-scoped IAM.** The RCE-adjacent SSM verbs
   (`ssm:StartSession` / `ssm:SendCommand` on instances) and the EC2 destructive
   verbs (`DeleteSecurityGroup` / `RevokeSecurityGroup{Ingress,Egress}` / `DeleteTags`)

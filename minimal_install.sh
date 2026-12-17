@@ -153,11 +153,17 @@ umask "$_KC_PREV_UMASK"
 _kas_failed=0
 echo "→ Installing the built-in KAS engine (kirocrew kas install)…"
 "$_venv/bin/kirocrew" kas install --if-in-use || _kas_failed=1
+# A host the engine cannot run on (an old glibc, an OS or CPU with no published
+# build) still needs kiro-cli for the default agent, so the next steps say which.
+_kas_host_unsupported=0
+if [ -n "$("$_venv/bin/python" -c 'from kiro_crew.agent_sdk.kas_bundle import host_unsupported_reason; print(host_unsupported_reason())' 2>/dev/null)" ]; then
+    _kas_host_unsupported=1
+fi
 echo ""
 
 # ── 3. Optional alternate agent backend (claude-agent-acp) ──
-# A fresh configuration defaults to Kiro CLI. This adapter is available only
-# after the user selects it with agent.acp_backend.
+# A fresh configuration defaults to Kiro Crew's own KAS engine. This adapter is
+# available only after the user selects it with agent.acp_backend.
 echo "→ Checking optional agent backend (claude-agent-acp)…"
 if has claude-agent-acp; then
     echo "✓ claude-agent-acp already on PATH"
@@ -174,8 +180,12 @@ else
     echo "⚠ npm not found — install the agent backend later:"
     echo "    npm i -g $ACP_NPM_PKG"
 fi
-echo "⚠ The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
-echo "  Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
+if [ "$_kas_host_unsupported" -eq 1 ]; then
+    echo "⚠ This host cannot run the built-in KAS engine, so the default Kiro agent needs Kiro CLI here."
+    echo "  Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
+else
+    echo "  The default Kiro agent runs the built-in KAS engine; sign in once with: kirocrew kas login"
+fi
 echo ""
 
 # ── 4. Symlink CLI (no shell rc modification) ──
@@ -188,9 +198,13 @@ echo ""
 echo "👻 KiroCrew installed!"
 echo ""
 echo "  Next steps:"
+if [ "$_kas_host_unsupported" -eq 1 ]; then
 echo "    1. Default agent: install Kiro CLI from https://kiro.dev/cli/"
 echo "                      then run: kiro-cli login"
-echo "       (skip this if you selected another ACP backend)"
+else
+echo "    1. Default agent: $HOME/.local/bin/kirocrew kas login"
+fi
+echo "       (or sign in from the dashboard; skip this if you selected another ACP backend)"
 echo "    2. Run setup:    $HOME/.local/bin/kirocrew setup"
 echo "    3. Start it:     $HOME/.local/bin/kirocrew gateway"
 echo "       (or add ~/.local/bin to PATH and just run: kirocrew gateway)"

@@ -1754,18 +1754,6 @@ _userns_profile_notice() {
   echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
-# The Linux Kiro CLI installer refuses a host without unzip. Kiro Crew does not
-# need it, so this only warns, and only where kiro-cli is not installed yet. The
-# OS name is an argument so a test can pass its own.
-_unzip_notice() {
-  [ "$1" = Linux ] || return 0
-  command -v kiro-cli >/dev/null 2>&1 && return 0
-  command -v unzip >/dev/null 2>&1 && return 0
-  echo "" >&2
-  echo "NOTE: unzip is not installed, and the Kiro CLI installer (https://kiro.dev/cli/) needs it." >&2
-  echo "To use Kiro CLI, install the unzip package first (Debian/Ubuntu: 'sudo apt-get install -y unzip'; Fedora/RHEL/Amazon Linux: 'sudo dnf install -y unzip')." >&2
-}
-_unzip_notice "$(uname -s 2>/dev/null || true)"
 # KIROCREW_HOME may be set for this command only, and a shell without it uses
 # ~/.kiro/crew, so both endings name the data home (as an absolute path: a
 # relative one would depend on the directory a later command runs from) and
@@ -1781,6 +1769,7 @@ if [ "$_kas_rc" -eq 3 ]; then
   echo "" >&2
   echo "Kiro Crew is installed, but this host cannot run the built-in KAS engine (the reason is above)." >&2
   echo "Without a signed-in kiro-cli, the default agent runs on that engine, so a chat cannot start here." >&2
+  echo "To use the default agent here, install Kiro CLI from https://kiro.dev/cli/ and run: kiro-cli login" >&2
   echo "An agent that does not use the engine is not affected; pass --no-kas to skip this step next time." >&2
   _data_home_note >&2
   [ "$_KC_REPLACED_INSTALL" = 1 ] || _KC_EXIT=3

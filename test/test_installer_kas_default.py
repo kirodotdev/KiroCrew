@@ -388,6 +388,89 @@ def test_contributor_installers_fail_on_the_engine_only_after_every_other_step(
     assert text.rindex("ln -sf") < text.rindex(f'if [ "${flag}" -eq 1 ]; then')
 
 
+_HOST_PROBE_COMMENT = "# A host the engine cannot run on"
+
+
+def _host_probe_block(script: str) -> str:
+    """The contributor installer's unsupported-host probe, from its comment to its ``fi``."""
+    text = (ROOT / script).read_text(encoding="utf-8")
+    start = text.index(_HOST_PROBE_COMMENT)
+    end = text.index("\nfi\n", start) + len("\nfi\n")
+    return text[start:end]
+
+
+def _run_host_probe(tmp_path: Path, script: str, reason: str) -> str:
+    """Run the probe with a fake venv Python that answers ``reason`` for the host."""
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    python = venv_bin / "python"
+    python.write_text(f"#!/bin/sh\nprintf '%s' '{reason}'\n", encoding="utf-8")
+    python.chmod(0o755)
+    snippet = f'_venv="{tmp_path / "venv"}"\n' + _host_probe_block(script)
+    if script == "minimal_install.sh":
+        # This script only records the answer; its next steps read the flag.
+        snippet += 'echo "unsupported=$_kas_host_unsupported"\n'
+    result = run_bounded(["bash", "-c", snippet], dict(os.environ), cwd=str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the contributor installers are POSIX shell")
+@pytest.mark.parametrize(
+    ("reason", "unsupported"),
+    [("glibc 2.17 is older than the engine needs", True), ("", False)],
+    ids=["unsupported", "supported"],
+)
+def test_setup_sh_points_an_unsupported_host_at_kiro_cli(
+    tmp_path: Path, reason: str, unsupported: bool
+) -> None:
+    """`kas install --if-in-use` exits 0 on a host the engine cannot run on, so the
+    script asks the host itself and names the sign-in that works there."""
+    out = _run_host_probe(tmp_path, "setup.sh", reason)
+
+    assert ("https://kiro.dev/cli/" in out) is unsupported, out
+    assert ("kiro-cli login" in out) is unsupported, out
+    assert ("kirocrew kas login" in out) is not unsupported, out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the contributor installers are POSIX shell")
+@pytest.mark.parametrize(
+    ("reason", "flag"),
+    [("glibc 2.17 is older than the engine needs", "1"), ("", "0")],
+    ids=["unsupported", "supported"],
+)
+def test_minimal_install_sh_records_an_unsupported_host(
+    tmp_path: Path, reason: str, flag: str
+) -> None:
+    assert _run_host_probe(tmp_path, "minimal_install.sh", reason).strip() == f"unsupported={flag}"
+
+
+def test_minimal_install_sh_next_steps_point_an_unsupported_host_at_kiro_cli() -> None:
+    text = (ROOT / "minimal_install.sh").read_text(encoding="utf-8")
+    probe = text.index(_HOST_PROBE_COMMENT)
+    branches = text[probe:].split('if [ "$_kas_host_unsupported" -eq 1 ]; then')[1:]
+    # The agent-backend note and the numbered next steps both branch on the probe.
+    assert len(branches) == 2, branches
+    for branch in branches:
+        kiro_cli, kas = branch.split("\nelse\n", 1)
+        kas = kas.split("\nfi\n", 1)[0]
+        assert "https://kiro.dev/cli/" in kiro_cli and "kiro-cli login" in kiro_cli
+        assert "kirocrew kas login" not in kiro_cli
+        assert "kirocrew kas login" in kas
+
+
+def test_cli_sh_unsupported_host_ending_names_how_to_get_kiro_cli(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    result, _calls, _launcher = _run_cli_sh(
+        tmp_path / "case", signing_key, extra_env={"FAKE_KIROCREW_EXIT": "3"}
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert "install Kiro CLI from https://kiro.dev/cli/" in result.stderr
+    assert "kiro-cli login" in result.stderr
+
+
 def test_a_failed_cloud_install_is_retried_once_then_fails_the_launch() -> None:
     """install.sh exits 1 when the KAS engine download fails (the engine guarantee).
 

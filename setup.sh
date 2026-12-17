@@ -9,7 +9,7 @@
 # Sets up KiroCrew using only public tooling:
 #   1. Node.js (via ensure-node.sh)
 #   2. Optional tools (git-lfs, ffmpeg for voice)
-#   3. Optional ACP adapter + Kiro CLI prerequisite disclosure
+#   3. Optional ACP adapter + the default agent's sign-in hint
 #   4. Build frontend (npm/vite) + backend (pip)
 #   5. PATH config
 #   6. Agent config (kirocrew setup --agent-only)
@@ -157,7 +157,7 @@ if ! _check ffmpeg; then
 fi
 echo ""
 
-# ── 3. Optional ACP adapter and Kiro CLI prerequisite ──
+# ── 3. Optional ACP adapter and the default agent ──
 
 echo "── Step 3: Agent Backends ──"
 if _check claude-agent-acp; then
@@ -177,14 +177,6 @@ else
     echo "  ⚠️  npm not found — install the optional agent backend later:"
     echo "       npm i -g $ACP_NPM_PKG"
 fi
-if _check kiro-cli; then
-    echo "  ✅ kiro-cli ($(which kiro-cli))"
-else
-    echo "  ⚠️  Kiro CLI is required for the default agent."
-    echo "       Install it separately from https://kiro.dev/cli/"
-fi
-echo "  Sign in separately with: kiro-cli login"
-echo "  This script does not install Kiro CLI or handle sign-in."
 echo ""
 
 # ── 4. Build (npm/vite frontend + pip backend) ──
@@ -270,6 +262,15 @@ echo "→ Installing the built-in KAS engine (kirocrew kas install)..."
 if ! "$_venv/bin/kirocrew" kas install --if-in-use; then
     _kc_kas_failed=1
     echo "  ❌ Could not install the built-in KAS engine (setup continues, then fails at the end)"
+fi
+# A host the engine cannot run on (an old glibc, an OS or CPU with no published
+# build) still needs kiro-cli for the default agent, so say which sign-in applies.
+if [ -n "$("$_venv/bin/python" -c 'from kiro_crew.agent_sdk.kas_bundle import host_unsupported_reason; print(host_unsupported_reason())' 2>/dev/null)" ]; then
+    echo "  ⚠  This host cannot run the built-in KAS engine, so the default agent needs Kiro CLI here."
+    echo "       Install it separately from https://kiro.dev/cli/ and sign in with: kiro-cli login"
+else
+    echo "  The default agent runs Kiro Crew's built-in KAS engine."
+    echo "  Sign in separately with: kirocrew kas login (or from the dashboard)"
 fi
 # Symlink CLI so `kirocrew` works on PATH
 mkdir -p "$HOME/.local/bin"

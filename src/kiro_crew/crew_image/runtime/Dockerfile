@@ -11,13 +11,13 @@
 # a COPY --from below. The builder's installer (the unzip step, the ./aws/install
 # scaffolding, the downloaded zip) never reaches the final image this way.
 #
-# Same pinning discipline as kiro-cli, for the same reason: the version is pinned
+# Same pinning discipline as gh below, for the same reason: the version is pinned
 # and the per-arch sha256 is recorded HERE so the build fails if the published
 # artifact ever differs from what was reviewed. AWS publishes a detached GPG
 # signature but no .sha256, so these were hand-computed from the downloaded zips
 # and cross-checked across two fetches while adding this. Bumping AWSCLI_VERSION
 # means updating BOTH checksums in the same change. Architecture is resolved from
-# the builder (TARGETARCH) and NEVER pinned, exactly as for kiro-cli. ARG
+# the builder (TARGETARCH) and NEVER pinned, exactly as for gh. ARG
 # defaults are overridable, so never pass these as --build-arg: an override
 # silently defeats the pin.
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:5c38fd85b00ce8c094315d9b71f671f880052314a22bd25f1a027821bf61d9d7 AS awscli-builder
@@ -44,11 +44,10 @@ RUN set -eux; \
     /usr/local/bin/aws --version
 
 # Base image: Amazon Linux 2023 from its canonical registry, public.ecr.aws,
-# which anyone can pull anonymously. AL2023 ships glibc 2.34. The newest GLIBC_
-# version the pinned kiro-cli gnu binaries reference (`readelf -V`) is 2.34 on
-# x86_64 and 2.30 on aarch64, not the 2.39 the installer claims, so 2.34 is new
-# enough. The kiro-cli step below runs both binaries, so a bump that needs a
-# newer glibc fails the build there.
+# which anyone can pull anonymously. AL2023 ships glibc 2.34, above the 2.28
+# floor of the Node runtime Kiro Crew's KAS engine bundle carries. The image
+# carries no kiro-cli: the backend runs that engine, which it installs into the
+# data home at the first chat.
 # Python 3.12 comes from the AL2023 repos (python3.12 below).
 #
 # Pinned by manifest-list digest, not only by tag: a tag can move, and nothing
@@ -67,25 +66,10 @@ FROM public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:5c38fd85b00ce8c094315d9b
 # to not lie about it.
 ARG TARGETARCH
 
-# Pinned deliberately: this is the version whose ACP behaviour was verified, down
-# to agentCapabilities.loadSession and the shape of its tool events.
-ARG KIRO_VERSION=2.20.2
-
-# The expected sha256 of each arch's tarball for KIRO_VERSION. The host does
-# publish these (<url>.sha256 and stable/latest/manifest.json), but a checksum
-# served by the same host it protects verifies transport, not review: the values
-# are recorded HERE so the build fails if the published artifact ever differs
-# from what was reviewed. Bumping KIRO_VERSION means updating both in the same
-# change (cross-check the hand-computed sha against the published .sha256).
-# ARG defaults are overridable, so never pass these as --build-arg: an override
-# silently defeats the pin.
-ARG KIRO_SHA256_X86_64=232ca9498ba7640ec205b1e2ad02553448c897e63e0a89cb01f60056ae255a59
-ARG KIRO_SHA256_AARCH64=49395d0491e6d9e46ce9b900f5e819573bd313751a5b0b6906899a92b438ee3a
-
 # GitHub CLI. A crew can clone a repo with git, but cannot open a pull request
 # without gh, so it belongs in a base whose whole point is real crew work. It is
 # not in the AL2023 repos, and it ships per-arch tarballs with a PUBLISHED
-# checksums.txt, so it follows the identical pinning discipline as kiro-cli:
+# checksums.txt, so it follows the identical pinning discipline as the AWS CLI:
 # version pinned, per-arch sha256 recorded here, arch resolved from TARGETARCH
 # and never pinned. The checksums below are the linux_amd64 / linux_arm64
 # entries from gh_${GH_VERSION}_checksums.txt on the cli/cli release; bumping
@@ -101,7 +85,7 @@ ARG GH_SHA256_AARCH64=b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a69756
 # utilities, and an SSH client for git-over-ssh remotes.
 #
 # curl and xz are KEPT in the final image, which REVERSES the earlier
-# design where they were installed only to fetch kiro-cli and then purged (the
+# design where they were installed only to fetch a download and then purged (the
 # purge is removed below). That reversal is deliberate: an agent doing real work
 # routinely needs curl, and there is no separate download-only-then-drop tool to
 # protect any more. Everything installed here stays in the final image, so
@@ -109,7 +93,7 @@ ARG GH_SHA256_AARCH64=b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a69756
 # install_weak_deps=False holds the size delta down.
 #
 # The AL2023 base carries no tar, gzip, find, ps or useradd, so tar/gzip (the
-# kiro-cli and gh unpacks below, and crew work), findutils (crew work, and the
+# gh unpack below, the KAS engine install, and crew work), findutils (crew work, and the
 # MicroVM layer's skills-readable check), shadow-utils (the useradd below) and
 # Python 3.12 itself are named here. It carries no diff, cmp, which, hostname or
 # openssl either, general shell tools crew work reaches for, so diffutils,
@@ -161,32 +145,6 @@ RUN set -eux; \
     ln -s /usr/local/aws-cli/v2/current/bin/aws_completer /usr/local/bin/aws_completer; \
     aws --version
 
-# `kiro-cli acp` is a thin launcher that dispatches to a SIBLING `kiro-cli-chat`,
-# resolved relative to its own path and through PATH. Shipping only the launcher
-# builds fine and then fails on the first turn, so both go in and both are
-# asserted here. The install is unconditional on purpose: an earlier revision
-# made it opt-in via a build arg, the deploy path never passed the arg, and the
-# build "succeeded" by skipping the download.
-RUN set -eux; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) KIRO_ARCH=x86_64;  KIRO_SHA256="${KIRO_SHA256_X86_64}" ;; \
-      arm64) KIRO_ARCH=aarch64; KIRO_SHA256="${KIRO_SHA256_AARCH64}" ;; \
-      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    mkdir -p /tmp/kiro; \
-    curl -fsSL -o /tmp/kiro/kirocli.tar.xz \
-      "https://prod.download.cli.kiro.dev/stable/${KIRO_VERSION}/kirocli-${KIRO_ARCH}-linux.tar.xz"; \
-    echo "${KIRO_SHA256}  /tmp/kiro/kirocli.tar.xz" | sha256sum -c -; \
-    tar -xJf /tmp/kiro/kirocli.tar.xz -C /tmp/kiro; \
-    install -m 0755 /tmp/kiro/kirocli/bin/kiro-cli      /usr/local/bin/kiro-cli; \
-    install -m 0755 /tmp/kiro/kirocli/bin/kiro-cli-chat /usr/local/bin/kiro-cli-chat; \
-    rm -rf /tmp/kiro; \
-    test -x /usr/local/bin/kiro-cli; \
-    test -x /usr/local/bin/kiro-cli-chat; \
-    command -v kiro-cli-chat; \
-    kiro-cli --version; \
-    kiro-cli-chat --version
-
 # GitHub CLI, unpacked from its pinned per-arch tarball. Uses the curl and tar
 # already in the image (both installed by the package layer above). Only the gh
 # binary is installed; the rest of the tarball (man pages, completions) is
@@ -209,8 +167,7 @@ RUN set -eux; \
 
 # No download tool is purged here on purpose: curl and xz are now part of
 # the toolchain the running crew is expected to use (see the package layer above),
-# not build-time-only artifacts. The earlier revision purged them because they
-# existed solely to fetch kiro-cli.
+# not build-time-only artifacts.
 
 WORKDIR /app
 

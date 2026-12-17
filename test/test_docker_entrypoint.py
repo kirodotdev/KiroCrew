@@ -228,6 +228,64 @@ def test_existing_config_without_key_gets_note_but_no_write(tmp_path: Path) -> N
     assert "sandbox_allow_unsandboxed_exec is not set" in result.stdout
 
 
+def test_first_run_with_api_key_seeds_the_engine_key_sign_in(tmp_path: Path) -> None:
+    """The image has no kiro-cli, so KIRO_API_KEY reaches Kiro Crew's own engine
+    only with ``agent.kas_api_key_sign_in`` on; a first run seeds it beside the
+    sandbox posture, so a container started with the key signs in with it."""
+    result = _run_entrypoint(
+        tmp_path, probe_backend_available=True, extra_env={"KIRO_API_KEY": "test-key"}
+    )
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "agent": {"sandbox": "auto", "kas_api_key_sign_in": True}
+    }
+
+
+def test_first_run_without_backend_and_api_key_seeds_both(tmp_path: Path) -> None:
+    result = _run_entrypoint(
+        tmp_path,
+        probe_backend_available=False,
+        extra_env={"KIRO_API_KEY": "test-key", "KIROCREW_ALLOW_UNSANDBOXED": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "agent": {
+            "sandbox": "auto",
+            "sandbox_allow_unsandboxed_exec": True,
+            "kas_api_key_sign_in": True,
+        }
+    }
+
+
+def test_existing_config_with_stored_api_key_gets_a_note_but_no_write(tmp_path: Path) -> None:
+    """An upgraded volume holds the key in .env from an earlier start and its own
+    config.json: name the setting, never write the operator's file."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    config = home_dir / "config.json"
+    config.write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false}}\n',
+        encoding="utf-8",
+    )
+    before = config.read_bytes()
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert config.read_bytes() == before
+    assert "agent.kas_api_key_sign_in is not set" in result.stdout
+    assert "kirocrew config set agent.kas_api_key_sign_in true" in result.stdout
+
+
+def test_first_run_without_api_key_seeds_no_engine_key_sign_in(tmp_path: Path) -> None:
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert "kas_api_key_sign_in" not in result.stdout
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert "kas_api_key_sign_in" not in config.read_text(encoding="utf-8")
+
+
 def test_explicit_kirocrew_home_env_is_honored(tmp_path: Path) -> None:
     """KIROCREW_HOME overrides the default seed location (parity with the
     backend's env handling)."""

@@ -617,9 +617,7 @@ on Linux, and an assisted NSIS Setup.exe on Windows, under
 drag-to-Applications layout carrying the opening animation's artwork. The
 Windows wizard keeps native controls and its
 per-user default while carrying matching Kiro Crew artwork through its sidebar
-and header. Its Finish page links to the external Kiro CLI setup guide and names
-the login command required by the default agent before offering to launch Kiro
-Crew. On macOS the default is ONE universal DMG: the Electron shell is
+and header. Its Finish page offers to launch Kiro Crew. On macOS the default is ONE universal DMG: the Electron shell is
 lipo-merged, and the backend, which cannot be lipo-merged, ships as two complete
 PBS trees selected at launch by `process.arch`. The x86_64 backend is built
 under Rosetta 2, so a universal build needs an Apple-Silicon host;
@@ -746,40 +744,32 @@ app" interstitial.
 
 ## First run
 
-After any install, the desktop app included, install Kiro CLI from
-<https://kiro.dev/cli/> and sign in for the default agent:
+After any install, the desktop app included, sign Kiro Crew in to Kiro for the
+default agent, from the **Kiro sign-in** card on Settings → Kiro account or in a
+terminal:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On Linux the Kiro CLI installer needs `unzip`; the one-line install (`cli.sh`)
-says so before its next steps when the host has neither `unzip` nor `kiro-cli`.
+The default agent runs Kiro Crew's own built-in KAS engine. No install (the
+desktop app, the Docker image, a Run on AWS box, the one-line install or a source
+checkout) installs kiro-cli. The desktop app and the Docker image carry the
+engine (`BUNDLE_KAS=1` at build time), so there is nothing to download. The
+one-line install (`cli.sh`) and `bash install.sh` download the engine version this
+release pins by running `kirocrew kas install` once Kiro Crew is installed,
+unless the platform wheel already carries it, and the gateway installs it when it
+starts and finds none; a failed install is reported as an error by
+`kirocrew kas status` and `kirocrew doctor`. To retry, run `kirocrew kas install`
+yourself.
 
-The desktop app does not carry its own kiro-cli: it detects the one you
-installed, and the **Set up Kiro** page shows the install and sign-in commands
-until it finds one. (A build made with `BUNDLE_KIRO_CLI=1` stages a copy inside
-the app; that copy is not on your shell `PATH`, so the page then serves the
-login command with the bundled binary's absolute path.) If you updated from a
-version that included kiro-cli and never installed your own, install it from
-<https://kiro.dev/cli/>; your sign-in carries over, since both copies read the
-same account store.
-
-The built-in KAS engine is an alternative that needs no Kiro CLI. Every install
-(the desktop app, the one-line install or a source checkout) prefers it once you
-are signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
-Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
-the engine version this release pins by default, by running `kirocrew kas
-install` once Kiro Crew is installed, unless the platform wheel already carries
-it. `--no-kas` skips that download and saves the Kiro CLI choice
-(`agent.kas_bundle: false`), and the gateway then installs the engine when
-it starts; a failed install is reported as an error by `kirocrew kas status` and
-`kirocrew doctor`. To retry, run `kirocrew kas install` yourself. The desktop app ships that engine inside the app
-(`BUNDLE_KAS=1` at build time), so there is nothing to download. To pick the
-engine yourself, choose **Built-in engine** or **Kiro CLI** on the KAS row of
-Settings → Agent Harness (or `kirocrew config set agent.kas_bundle true|false`)
-and restart; on the built-in engine you sign in from the **Kiro sign-in** card on
-Settings → Kiro account, and `kiro-cli login` is not used.
+A kiro-cli you installed yourself still works while the Kiro CLI harness exists:
+a host signed in only to kiro-cli keeps kiro-cli until Kiro Crew is signed in,
+and Settings > Kiro account says that a sign-in there moves new chats to the
+engine. `--no-kas` skips the engine download and saves the Kiro CLI choice
+(`agent.kas_bundle: false`). To pick yourself, choose **Built-in engine** or
+**Kiro CLI** on the KAS row of Settings → Agent Harness (or
+`kirocrew config set agent.kas_bundle true|false`) and restart.
 
 Then start Kiro Crew:
 

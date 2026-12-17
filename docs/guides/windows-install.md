@@ -95,10 +95,9 @@ Current status:
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
   keyboard behavior, and localization remain the standard Windows experience.
-  On a fresh install, the Finish page also says that the default Kiro agent
-  needs Kiro CLI, names `kiro-cli login`, and links to the official external
-  setup guide before offering to launch Kiro Crew. The installer performs
-  neither prerequisite step. Auto-updates still skip this page.
+  On a fresh install, the Finish page offers to launch Kiro Crew; the default
+  Kiro agent runs the KAS engine the app carries, so it names no Kiro CLI
+  prerequisite. Auto-updates still skip this page.
   Native page boundaries use a short Win32 alpha-blended cross-fade and honor
   Windows' client-area animation setting. The fade contains no timer-driven
   bitmap swap or UI-thread sleep, so extraction keeps the native progress path;
