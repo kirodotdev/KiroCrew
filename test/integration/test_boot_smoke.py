@@ -526,6 +526,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The hold on background chat starts and its deadline: every boot takes a new
+    # one before its dashboard starts, so no earlier boot's hold carries over.
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY_DEADLINE"): "rebuilt by each boot",
     # The fingerprints of the channel server entries the boot's host started with:
     # each boot that starts a host replaces the whole map from its own config.
     ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
