@@ -4944,7 +4944,9 @@
         "events_count_other": "{{n}} events"
       },
       "unreadMark": {
-        "unread": "Unread"
+        "unread": "Unread",
+        "mark_unread_from_here": "Mark unread from here",
+        "only_in_this_tab": "Only in this tab"
       },
       "pins": {
         "pinned_messages": "Pinned messages",

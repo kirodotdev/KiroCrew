@@ -92,6 +92,7 @@ from kiro_crew.config import loosening_provenance
 from kiro_crew.config.loader import (
     PendingEditBlocksSave,
     computer_use_state_path,
+    overlay_pins,
     read_endorsed_config_text,
 )
 from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
@@ -781,9 +782,11 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     the ``capabilities.keep_screen_awake`` row keeps it off
     (``enable_state.keep_screen_awake_locked_by_policy``); nothing finer is governed — see
     ``docs/system-specs/modules/governance.md``. Other outcomes: ``400`` for a malformed body or an
-    out-of-range value, ``403`` for an app token (above), and ``500`` for a corrupt
-    keystone or ``config.json``, which is left byte-identical rather than clobbered
-    (``StateCorruptError``, the ``ConfigCorruptError`` precedent).
+    out-of-range value, ``403`` for an app token (above), ``409 config_overlay_owned``
+    for a limit config.local.json sets (nothing written, the keystone half of the same
+    body included), and ``500`` for a corrupt keystone or ``config.json``, which is left
+    byte-identical rather than clobbered (``StateCorruptError``, the
+    ``ConfigCorruptError`` precedent).
     """
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
 
@@ -890,6 +893,32 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
 
     # The only governance steps are the ``locked_by_policy`` 409s in the validation
     # above. The write boundary that also holds is the app-token gate at the top.
+
+    # 409, nothing written, when config.local.json sets a limit this save names: it
+    # merges over config.json, so the write would change nothing in force. The
+    # Settings save's answer (``core_config_patch``); ``live`` merges key by key.
+    def _overlay_owned() -> str | None:
+        paths = [[key] for key in limits_patch if key != _LIVE_KEY]
+        paths += [[_LIVE_KEY, sub] for sub in limits_patch.get(_LIVE_KEY, {})]
+        for path in paths:
+            if overlay_pins("computer_use", *path):
+                return ".".join(["computer_use", *path])
+        return None
+
+    owned = await _off_loop(_overlay_owned)
+    if owned is not None:
+        _audit(
+            request, operation=OP_CONFIG_SAVE, outcome="denied", resources=f"{owned}=overlay_owned"
+        )
+        return web.json_response(
+            {
+                "error": f"{owned} is set in config.local.json, which overrides this "
+                "setting. Change or remove it there.",
+                "code": "config_overlay_owned",
+                "overlay_override": True,
+            },
+            status=409,
+        )
 
     # ── Write ──
     # Read the CURRENT enable before mutating, so the session reset below fires only

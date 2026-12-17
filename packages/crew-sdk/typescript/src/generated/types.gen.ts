@@ -3041,7 +3041,15 @@ export type CreateBotWakeErrors = {
      */
     404: Error;
     /**
-     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429 of POST /v1/crew/bots/{bot_id}/wake: rate_limited (limit bot_wakes or grant_wakes, or no limit when the caller holds the most Idempotency-Key results kept) or concurrency_limit (limit turns). Carries X-Crew-RateLimit-* (amendment, 2026-12-16, proposed) and Retry-After.
      */
     429: Error;
     /**

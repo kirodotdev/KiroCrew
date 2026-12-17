@@ -23,7 +23,7 @@ import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
-import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient } from './backgroundTasksData'
+import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
 import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useBackgroundTasksPreview } from './preview'
@@ -77,7 +77,8 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages }: {
   const stoppable = allTasks.filter(t => t.can_cancel)
   // The active chat's turn state lives outside `slotRun`; this selector reads both.
   const slotRunning = useAppSelector(s => selectSlotTurnRunning(s, slot))
-  const wakeRunning = slotRunning && turnIsWake(messages)
+  const live = useLiveWakeTurn(slot)
+  const wakeRunning = slotRunning && turnIsWake(messages, live)
   // Stop all stops every task it can, and a turn the agent already started for
   // one that finished: what the person asked to stop is the background work.
   const client = useBgQueryClient()
@@ -223,7 +224,8 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
   const all = showTasks && list ? list.tasks : NO_TASKS
   const now = useMinuteTick(all.length > 0)
   const tasks = useMemo(() => dockTasks(all, subagentIds, now), [all, subagentIds, now])
-  const wakeApproval = useMemo(() => pendingWakeApproval(messages, all), [all, messages])
+  const live = useLiveWakeTurn(slot)
+  const wakeApproval = useMemo(() => pendingWakeApproval(messages, all, live), [all, messages, live])
   const paused = showTasks && !!list?.wake_paused_until
   // The side panel says it itself while it shows Background tasks.
   const failedNotice = showTasks && readFailed

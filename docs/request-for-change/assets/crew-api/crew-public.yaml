@@ -210,7 +210,6 @@ paths:
       x-crew-not-served-yet:
         request-body:
         - background
-        - input[].content[].type=input_file
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
@@ -274,7 +273,19 @@ paths:
         kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for
         a tool call on that grant''s list, the tools the owner approved for the App. Such a call runs without asking.
         Every other call waits for the owner as (2) says. The approval-mode policy and the owner''s security policy
-        still apply, and the app still never answers an approval.'
+        still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An
+        `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field;
+        any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file''s
+        UTF-8 text as context ahead of the conversation, headed by its file id and filename, with
+        `[file: <file_id>]` in the part''s place. Neither a file''s name nor its text attaches anything.
+        The text counts toward the input limit of one turn (413 payload_too_large past it). The stored
+        response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line
+        alone, never the file''s name or content; the owner''s History of the turn''s session shows the turn
+        as the agent read it, file text included. (3) A file the caller did not
+        upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
+        app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
+        an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
       requestBody:
         required: true
         content:
@@ -2281,6 +2292,12 @@ paths:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
             X-Crew-Quota-Reset:
               $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+            X-Crew-RateLimit-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Limit
+            X-Crew-RateLimit-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Remaining
+            X-Crew-RateLimit-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-RateLimit-Reset
           content:
             application/json:
               schema:
@@ -2306,8 +2323,12 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
-          $ref: ./components.yaml#/components/responses/TooManyRequests
+          $ref: ./components.yaml#/components/responses/WakeTooManyRequests
         '500':
           $ref: ./components.yaml#/components/responses/InternalError
         '503':
@@ -2320,8 +2341,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2354,7 +2373,7 @@ paths:
         queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5)
         The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The
         429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake
-        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.'
+        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it. Amendment, 2026-12-16, proposed: (8) Idempotency-Key is honoured after the caller, body and Bot checks above, which answer a retry as they answer any request. A retry with the same key, Bot and ref answers the first 202 again, with its id, status and usage; it is not counted against either limit and starts no turn. The same key with another Bot or ref is 422 idempotency_key_reused. A 429 is not kept, so the same key runs again once the limit allows. A caller that holds the most keys the gateway keeps gets 429 rate_limited with retry_after and no limit field, as on every route that reads the key. A restart drops a waiting ref and a running turn, as (5) says, while a kept key survives it: a retry after a restart answers the first 202 again and runs no turn, and the caller''s instance stream requires resync. Each 202 and each 429 of this route carries X-Crew-RateLimit-Limit, X-Crew-RateLimit-Remaining and X-Crew-RateLimit-Reset for the limit with fewer wakes left; a replayed 202 carries the current numbers.'
       x-crew-stability: preview
   /v1/crew/chats:
     get:

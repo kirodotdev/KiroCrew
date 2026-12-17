@@ -506,7 +506,10 @@ X_REGISTRATION_PENDING: dict[str, str] = {
     "ACP_BACKENDS_FORK_AT_MESSAGE": "claude _meta.jetbrains.air.fork.messageId fork",
     "ACP_BACKENDS_META_IDENTITY": "goose _meta tool identity channel",
     "ACP_BACKENDS_NATIVE_TODOS": "claude native /todos prompt command",
-    "ACP_BACKENDS_AGENT_STARTED_TURNS": 'claude _meta["_claude/origin"] end-of-turn marker',
+    "ACP_BACKENDS_AGENT_STARTED_TURNS": (
+        'claude _meta["_claude/origin"] end-of-turn marker; kas session_info_update '
+        "turn_start / turn_end of a background job's wake"
+    ),
 }
 
 # Sets that are not X features, each with why. A set joins here only when its
