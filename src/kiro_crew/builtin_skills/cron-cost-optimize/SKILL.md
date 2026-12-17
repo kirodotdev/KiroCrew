@@ -138,7 +138,9 @@ with side effects then does its work twice:
 1. Write the script to a file under the `crons/` directory of the data home
    (`~/.kiro/crew/crons/` by default, `$KIROCREW_HOME/crons/` when that is set).
    A script anywhere else is refused at registration.
-2. Dry-run it with `kirocrew cron preview` before it is registered anywhere.
+2. Ask the user to dry-run it with `kirocrew cron preview` from their own terminal.
+   Do not run the preview from your shell: on macOS its calls to local MCP servers
+   fail inside your sandbox. Step 5's `cron_trigger` is the real-run check.
 3. **Pause the original** with `cron_pause`. Do this BEFORE creating the
    replacement, not after. Pausing first means there is never a moment when both
    the old job and the new one are live, and it leaves the original recoverable

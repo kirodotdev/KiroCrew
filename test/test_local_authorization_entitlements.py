@@ -95,8 +95,7 @@ def _claims(token: str) -> dict:
     [
         # A scope that needs an entitlement, asked without it.
         {"scope": f"conversations:read {SCHEDULES}"},
-        # The two entitlements this store gives no app yet.
-        {"scope": "memory:read", "entitlements": "memory.read memory.global"},
+        # The entitlement this store gives no app yet.
         {"scope": "conversations:read", "entitlements": "quota.elevated"},
         # Not an entitlement at all, and one asked twice.
         {"scope": "conversations:read", "entitlements": "secrets.read"},

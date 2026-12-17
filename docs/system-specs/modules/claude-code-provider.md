@@ -590,7 +590,10 @@ calls are attributed to `claude_classifier`, and a ceiling that denies `trust` l
 still stops it through the deny hook. `auto`
 puts Claude's own classifier in charge of approving tool calls: an approved call asks
 nothing, so it reaches no `hooks.on_tool_call`, exactly as a project allow rule does.
-Crew still records it: when a call of a requested-`auto` session reaches a terminal
+Crew still records it: when a call of a requested-`auto` session, or of a session that did
+not request it but that Crew confirmed in `auto` at its start (such as one it started in
+from the user's own Claude settings or resumed in from its transcript) while the Auto mode
+switch has not moved it and its latest mode report still names `auto`, reaches a terminal
 status without a `session/request_permission`,
 `AcpClient._maybe_audit_unasked_tool_call` writes an SEL `tool_invocation` row for it
 (`outcome` `auto_approved` when it completed, else its status) that names what
@@ -620,7 +623,11 @@ The confirmed mode is the one the response or the pin names, or `auto`
 once `set_mode` `auto` is answered and no mode report for the session (a
 `current_mode_update`, or a `config_option_update` of its `mode` option) buffered during
 the wait names another, or `default` once an unanswered `set_mode` or the fallback is
-undone, and after that the mode the session's latest report names. A session
+undone, and after that the mode the session's latest report names. A session that did
+not request `auto` keeps the mode its start names until the Auto mode switch moves it
+to `default`; its later mode reports are not followed but recorded for the audit only
+(`_claude_reported_mode`, no stop or restore), so it gets rows while both that mode and
+its latest report name `auto`, and none after the switch. A requested-`auto` session
 confirmed in `default`, `plan` or `dontAsk`, or in no mode Crew could confirm (a
 refused or unoffered `set_mode`, an undone one, such a start, or a start that never
 reached the read-back), still gets a row for every unasked call, as on main, with
@@ -2524,8 +2531,9 @@ off sends nothing and answers the same. The move is
 `ClaudeAcpClient.leave_claude_auto_mode`, the model switch's move to `default`
 (`_set_claude_pinned_mode_or_stop`): a refused or unanswered move stops the session
 and the route answers 502 `auto_mode_refused`. It updates only the confirmed mode,
-never `_permission_mode` or the settings seed, so later unasked calls are recorded as
-`claude_unattributed`, not `claude_classifier`, and a restart or resume starts in the
+never `_permission_mode` or the settings seed, so a session that requested `auto` has
+its later unasked calls recorded as `claude_unattributed`, not `claude_classifier`,
+one that did not request it gets no further rows, and a restart or resume starts in the
 operator's mode again, which shows the switch on again. `{"enabled": true}` is refused
 with 400 `auto_mode_on_not_offered` before the session is read: the dashboard never moves
 a live session into `auto`, `acceptEdits`, `bypassPermissions`, `dontAsk` or `plan`

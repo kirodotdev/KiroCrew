@@ -6,7 +6,7 @@ created: 2026-12-14
 last-audited: 2026-12-14
 audited-at: 72ed34965c
 doc-pr: 52937
-implementation-prs: [52974, 52984, 53262]
+implementation-prs: [52974, 52984, 53262, 53701, 54526]
 tracking-issues: [1693]
 supersedes: []
 superseded-by: []
@@ -18,7 +18,9 @@ superseded-by: []
 PR1 (#52984, the engine side driven by `agent.strands_env`) are on main, and so is PR2
 (#53262: `agent.strands_providers`, its settings list, the chat picker and Test connection).
 Of PR4, the one-click Python environment is on main from #53701
-(`agent_sdk/strands_python_env.py`); PR3 and the rest of PR4 are not. Measured
+(`agent_sdk/strands_python_env.py`), and so are the secret headers for relays from #54526
+(`headers` in `config/strands_providers.py`, sent by the gate); PR3 and PR4's model discovery
+are not. Measured
 against `main` at `72ed34965c`; paths are under `src/kiro_crew/` unless they start with `docs/`,
 `test/`, `website/` or `.github/`. Upstream code was read in `@strands-agents/cli` 0.6.0 and 0.7.0,
 `strands-harness` 0.6.0 and 0.7.0, `strands-agents` 1.69.0 and `anthropic` 2.20.0. `gate` means
