@@ -199,10 +199,32 @@ def test_each_public_row_says_what_its_dashboard_row_says(
     assert talked["last_turn_at"] is not None
 
 
-def _tool_calls(gateway: Gateway, chat_id: str) -> None:
+def test_the_slot_detail_names_the_chat_id_the_public_list_lists(
+    seeded: tuple[Gateway, dict[str, str]],
+) -> None:
+    gateway, chats = seeded
+    dashboard, public = _both(gateway)
+    ids = _chat_ids(gateway, dashboard)
+    listed = {row["id"] for row in public}
+    for name, key in chats.items():
+        plain = gateway.owner_as_dashboard("GET", f"/api/chat/slots/{key}")
+        assert plain.status == 200, (name, plain.status)
+        assert "crew_chat_id" not in json.loads(plain.body), name
+        asked = gateway.owner_as_dashboard("GET", f"/api/chat/slots/{key}?crew_chat_id=1")
+        assert asked.status == 200, (name, asked.status)
+        expected = ids[key] if ids[key] in listed else None
+        assert json.loads(asked.body)["crew_chat_id"] == expected, name
+    assert {name for name, key in chats.items() if ids[key] in listed} == {"talked", "empty"}
+
+
+def test_the_items_list_the_tool_call_the_dashboard_draws(
+    seeded: tuple[Gateway, dict[str, str]],
+) -> None:
     # ``seeded``'s turn made a tool call, which the dashboard draws from its /api/* reads.
+    gateway, chats = seeded
+    chat_id = _chat_ids(gateway, _dashboard_rows(gateway))[chats["talked"]]
     items = _rows(gateway.owner_call("GET", f"{PUBLIC_LIST}/{chat_id}/items"))
-    assert any(item["type"] != "message" for item in items)
+    assert any(item["type"] == "mcp_call" for item in items), items
 
 
 def _writes(gateway: Gateway, _chat_id: str) -> None:
@@ -210,13 +232,8 @@ def _writes(gateway: Gateway, _chat_id: str) -> None:
 
 
 #: What the dashboard reads that the Crew API does not serve, with the reason. Strict
-#: xfail. The ids are final-A's D1 and D4.
+#: xfail. The id is final-A's D4.
 KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
-    "D1 a turn's tool calls stay on /api/*": (
-        "A chat's stream names a tool call by its id alone, and the chat's items list its "
-        "messages; a tool call's name, input and output are not listed yet.",
-        _tool_calls,
-    ),
     "D4 every write stays on /api/*": (
         "The chat list is a read; creating, sending and changing a chat stay on "
         "/api/chat/slots/*.",
