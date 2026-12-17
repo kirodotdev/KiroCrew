@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::files::file_rows;
+use crate::names::{LOOKUP_WAIT, Names, user_label};
 use crate::obj;
 use crate::owner::{atomic_write, open_append, open_state, read_state};
 use crate::slack::Slack;
@@ -217,7 +218,7 @@ pub fn message_update(ev: &Value, bot_user: &str) -> Option<(String, Value)> {
         if u.is_empty() { s(ev.get("bot_id")) } else { u }
     };
     let key = format!("message:{channel}:{ts}");
-    let msg = json!({
+    let mut msg = json!({
         "kind": "message",
         "key": key,
         "message_id": ts,
@@ -232,6 +233,23 @@ pub fn message_update(ev: &Value, bot_user: &str) -> Option<(String, Value)> {
         "ts": ts.parse::<f64>().unwrap_or(0.0),
         "files": file_rows(ev.get("files")),
     });
+    // A person's message carries its author's profile, and a bot's its bot profile:
+    // the name needs no lookup (and no users:read scope) then.
+    let named = match ev.get("user_profile") {
+        Some(p) => user_label(p),
+        None => String::new(),
+    };
+    let named = if named.is_empty() {
+        ev.pointer("/bot_profile/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        named
+    };
+    if !named.is_empty() {
+        msg["user_name"] = json!(named);
+    }
     Some((key, msg))
 }
 
@@ -452,9 +470,10 @@ pub struct SocketFeed {
     team_id: String,
     j: Mutex<Journal>,
     seed_since_s: f64,
-    /// user id -> whether Slack says it is a bot, for reaction events, which carry
-    /// no bot marker of their own.
-    bot_users: Mutex<HashMap<String, bool>>,
+    /// `users.info` and `conversations.info`, cached: the names a message carries,
+    /// and whether a reaction's author is a bot (a reaction event carries no bot
+    /// marker of its own).
+    names: Names,
     /// (channel, thread) -> the title this server last set (Slack echoes our rename).
     pub own_titles: Mutex<HashMap<Where, String>>,
     pub arrived: Notify,
@@ -517,6 +536,7 @@ impl SocketFeed {
             .iter()
             .filter_map(|r| r["update_id"].as_i64())
             .fold(start_seq, i64::max);
+        let names = Names::new(web.clone());
         Ok(SocketFeed {
             app_token,
             web,
@@ -526,7 +546,7 @@ impl SocketFeed {
             team_id,
             j: Mutex::new(j),
             seed_since_s,
-            bot_users: Mutex::new(HashMap::new()),
+            names,
             own_titles: Mutex::new(HashMap::new()),
             arrived: Notify::new(),
         })
@@ -629,17 +649,35 @@ impl SocketFeed {
 
     /// Whether *user* is a bot (`users.info`, cached); an error answers yes.
     async fn is_bot_user(&self, user: &str) -> bool {
-        if let Some(b) = self.bot_users.lock().unwrap().get(user) {
-            return *b;
+        match self.names.user_info(user).await {
+            Some(info) => truthy(info.get("is_bot")) || user == "USLACKBOT",
+            None => true, // fail closed: a bot not listed by id is never heard
         }
-        match self.web.call("users.info", obj! {"user" => user}).await {
-            Ok(r) => {
-                let bot = truthy(r.pointer("/user/is_bot")) || user == "USLACKBOT";
-                self.bot_users.lock().unwrap().insert(user.into(), bot);
-                bot
+    }
+
+    /// *msg* with the sender's and the conversation's names, when known in time.
+    ///
+    /// For memory and addressing only: every check reads the ids.
+    async fn with_names(&self, mut msg: Value) -> Value {
+        let named = msg.get("user_name").is_some();
+        let user = if named {
+            String::new()
+        } else {
+            s(msg.get("user"))
+        };
+        let (who, place) = self
+            .names
+            .names(&user, &s(msg.get("conversation")), LOOKUP_WAIT)
+            .await;
+        if let Some(o) = msg.as_object_mut() {
+            if !who.is_empty() {
+                o.insert("user_name".into(), json!(who));
             }
-            Err(_) => true, // fail closed: a bot not listed by id is never heard
+            if !place.is_empty() {
+                o.insert("conversation_name".into(), json!(place));
+            }
         }
+        msg
     }
 
     /// Journal one envelope's rows; false when the journal write failed.
@@ -670,6 +708,7 @@ impl SocketFeed {
         }
         for (key, msg) in rows {
             let k = msg["kind"].clone();
+            let msg = self.with_names(msg).await;
             match self.take(&key, msg, "socket") {
                 Ok(new) => log(
                     "socket_event",
@@ -864,6 +903,7 @@ impl SocketFeed {
             if !self.subscribed(conv, &m) {
                 continue; // the live subscription would not have brought it
             }
+            let m = self.with_names(m).await;
             match self.take(&k, m, "backfill") {
                 Ok(true) => added += 1,
                 Ok(false) => {}
@@ -1285,6 +1325,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_message_is_named_from_the_profile_it_carries() {
+        let ev = json!({"type": "message", "channel": "C1", "ts": "1.0", "user": "W1",
+                        "user_profile": {"real_name": "Bolin Chen", "display_name": "bolin"}});
+        assert_eq!(
+            message_update(&ev, "UB").unwrap().1["user_name"],
+            "Bolin Chen"
+        );
+        let bot = json!({"type": "message", "channel": "C1", "ts": "2.0", "bot_id": "B1",
+                         "bot_profile": {"name": "helper"}});
+        assert_eq!(message_update(&bot, "UB").unwrap().1["user_name"], "helper");
+        let bare = json!({"type": "message", "channel": "C1", "ts": "3.0", "user": "W1"});
+        assert!(
+            message_update(&bare, "UB")
+                .unwrap()
+                .1
+                .get("user_name")
+                .is_none()
+        );
     }
 
     #[test]

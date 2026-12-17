@@ -21,6 +21,7 @@ fn is_form(method: &str) -> bool {
             | "search.messages"
             | "users.conversations"
             | "users.info"
+            | "conversations.info"
             | "auth.test"
             | "apps.connections.open"
             | "files.info"

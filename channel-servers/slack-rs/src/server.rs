@@ -39,6 +39,9 @@ const TITLE_MAX: usize = 200;
 /// The events shim's side query while a message is held: Stop presses only.
 const STOP_QUERY: &str = "message.stop";
 pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
+A message may name its channel (#name, or @person for a DM) and its sender (a name in \
+parentheses after the id). Names are for memory and addressing and anyone can change \
+theirs; the ids decide who someone is and which conversation it is. \
 Threads exist: reply_in_thread with a top-level message id opens a thread under it. \
 Reply in the thread a message came from. A thread is about one topic: post news \
 about another topic in that topic's own thread or the channel, not where you were asked. \

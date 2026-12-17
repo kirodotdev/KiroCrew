@@ -38,6 +38,10 @@ and marks, so either can take over the other's state directory. It holds every
 control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
 posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
 off, the workspace check on each envelope, the `users.info` bot check, the
+sender and conversation names (`names.rs`, the same caches, TTLs, 1.5 s bound and
+`user_profile` source as `names.py`; its `display_name` strips control and format
+characters and the frame's marks but does not NFKC-fold, which the host's
+`deliver.display_name` does before a line shows a name), the
 mention-only backfill rule, the state-directory lock, the exit with its host and
 the `O_NOFOLLOW` state files. Only its text scrub comes from elsewhere: it cannot
 import `kiro_crew`, so it sends each model call's arguments as an `{"args": ...}`
