@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -15,6 +15,42 @@ def _make_app() -> web.Application:
     app = web.Application()
     app.router.add_post("/api/reveal", api_reveal_path)
     return app
+
+
+def _desktop_spawns():
+    """Stand in for every desktop spawn the route can reach, all in ``platform_compat``.
+
+    Patched at that seam rather than as ``subprocess.Popen``: the sensitive-path gate
+    the route runs first resolves paths in child processes that the resolver pool's
+    own thread spawns with ``subprocess.Popen``, and a process-wide stand-in would
+    hand that pool fake children which refuse the path.
+    """
+    return patch.multiple(
+        "kiro_crew.dashboard.handlers.files.platform_compat",
+        desktop_launcher_available=DEFAULT,
+        open_with_default_app=DEFAULT,
+        reveal_in_file_manager=DEFAULT,
+    )
+
+
+def _assert_nothing_spawned(spawns: dict) -> None:
+    for name, mock in spawns.items():
+        assert not mock.called, f"{name} was called for a remote request"
+
+
+@pytest.fixture(autouse=True)
+def _sensitive_gate_admits():
+    """Admit every path at the sensitive-path gate the route runs first.
+
+    These tests exercise the branches after that gate. Left real, the gate resolves
+    the path through the bounded resolver pool, and a loaded host's pool refuses
+    fail-closed, so the route answers 403 whatever branch the test is about. The
+    gate's own denial is tested below by patching it to True inside the test.
+    """
+    with patch(
+        "kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False
+    ):
+        yield
 
 
 @pytest.fixture
@@ -102,7 +138,7 @@ async def test_reveal_remote_request_returns_copy_fallback(mock_sel, tmp_path):
     f.write_text("hello")
     with patch(
         "kiro_crew.dashboard.handlers.files.is_direct_local_request", return_value=False
-    ), patch("subprocess.Popen") as mock_popen:
+    ), _desktop_spawns() as spawns:
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.post(
                 "/api/reveal",
@@ -113,7 +149,7 @@ async def test_reveal_remote_request_returns_copy_fallback(mock_sel, tmp_path):
             # The degrade response carries `copy` (the path to write); the
             # remote cause lives in the SEL audit record below, not the wire body.
             assert body == {"ok": True, "copy": str(f)}
-            mock_popen.assert_not_called()
+            _assert_nothing_spawned(spawns)
             mock_sel.log_tool_invocation.assert_called_with(
                 session_key="api",
                 source="api",
@@ -132,7 +168,7 @@ async def test_reveal_remote_request_open_action_returns_copy(mock_sel, tmp_path
     f.write_text("data")
     with patch(
         "kiro_crew.dashboard.handlers.files.is_direct_local_request", return_value=False
-    ), patch("subprocess.Popen") as mock_popen:
+    ), _desktop_spawns() as spawns:
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.post(
                 "/api/reveal",
@@ -141,7 +177,7 @@ async def test_reveal_remote_request_open_action_returns_copy(mock_sel, tmp_path
             assert resp.status == 200
             body = await resp.json()
             assert body == {"ok": True, "copy": str(f)}
-            mock_popen.assert_not_called()
+            _assert_nothing_spawned(spawns)
 
 
 @pytest.mark.asyncio
