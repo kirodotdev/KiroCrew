@@ -100,6 +100,35 @@ describe("the pinned card's jump says earlier messages are loading while it wait
     await waitFor(() => expect(result.current.pinStatus).toBe(i18nT('components.chatPane.earlier_messages_unavailable')))
   })
 
+  it('ends as not found, paging no further, when the prompt is loaded but no row draws it', () => {
+    const hidden = msg('user', 't1', 'm1')
+    const loaded = [hidden, ...LOADED]
+    const dispatch = pagingDispatch(async () => ({}))
+    const base = props({
+      dispatch: dispatch as never, messages: loaded, messagesRef: { current: loaded },
+      renderedDisplayItems: rows(LOADED), renderedTranscript: { messages: loaded, displayItems: rows(LOADED) },
+      rowOfMessage: vi.fn(() => -1),
+    })
+    const { result } = mount(base)
+    jumpFromCard(result)
+    expect(result.current.pinStatus).toBe(i18nT('components.chatPane.earlier_messages_unavailable'))
+    expect(dispatch.mock.calls.some(([a]) => typeof a === 'function')).toBe(false)
+    expect(base.scrollToPinnedPrompt).not.toHaveBeenCalled()
+  })
+
+  it('pages on after a page that adds no rows', async () => {
+    const dispatch = pagingDispatch(async () => ({}))
+    const base = props({ dispatch: dispatch as never })
+    const { result, rerender } = mount(base)
+    jumpFromCard(result)
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1))
+    // The page landed, but every row it held renders as nothing: a new list, the same rows.
+    const same = [...LOADED]
+    rerender({ messages: same, messagesRef: { current: same }, slotOldestIndex: 20, renderedTranscript: { messages: same, displayItems: rows(same) } })
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2))
+    expect(result.current.pinStatus).toBe(LOADING)
+  })
+
   it('drops the pending jump when the reader dismisses the status, so it lands nothing later', async () => {
     const base = props({ dispatch: pagingDispatch(async () => ({})) as never })
     const { result, rerender } = mount(base)
