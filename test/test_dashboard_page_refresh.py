@@ -231,7 +231,7 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
             _Schedule(every_secs=600),
         )
     )
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: {"ada-bot": "ada"})
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot"}))
     _applied(monkeypatch, tmp_path, 1, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync_all(store))
     assert store.removed == ["old"]
@@ -293,3 +293,42 @@ def test_an_unreadable_store_stops_the_sync_before_any_file_goes(monkeypatch, tm
         asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert sorted(p.name for p in folder.iterdir()) == before
     assert len(store.jobs) == 1
+
+
+def test_a_bot_whose_binding_does_not_resolve_now_keeps_its_jobs(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    store.jobs.append(
+        _StoredJob(
+            "kept",
+            page_refresh.managed_key("bea-bot", "ci"),
+            "x:refresh",
+            "id-bea",
+            _Schedule(every_secs=600),
+        )
+    )
+    # bea-bot's binding file exists but does not resolve (a degraded config).
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, {"bea-bot"}))
+    asyncio.run(page_refresh.sync_all(store))
+    assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
+
+
+def test_an_unreadable_pinned_page_changes_no_job(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+
+    def unreadable(_slug: str) -> Any:
+        raise page_refresh.PageUnreadable("pin does not hash to its digest")
+
+    monkeypatch.setattr(page_refresh, "applied_refresh", unreadable)
+    with pytest.raises(page_refresh.PageUnreadable):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert len(store.jobs) == 1 and store.removed == []
+
+
+def test_the_bots_apply_reply_says_when_scripts_wait_or_did_not_reconcile() -> None:
+    from kiro_crew import mcp_panel
+
+    assert "OFF until the person turns it on" in mcp_panel._refresh_tail({"refresh": {"added": 2}})
+    assert "NOT reconciled" in mcp_panel._refresh_tail({"refresh": {"error": "store busy"}})
+    assert mcp_panel._refresh_tail({"refresh": {"kept": 1, "added": 0, "removed": 0}}) == ""

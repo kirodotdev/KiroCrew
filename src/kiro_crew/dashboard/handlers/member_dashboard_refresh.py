@@ -75,7 +75,11 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
-    _version, package = page_refresh.applied_package(slug)
+    try:
+        _version, package = page_refresh.applied_package(slug)
+    except page_refresh.PageUnreadable:
+        logger.warning("dashboard refresh: %r's page in force cannot be read", slug)
+        return []
     entries = [e for e in (package or {}).get("refresh") or [] if isinstance(e, dict)]
     if not entries:
         return []

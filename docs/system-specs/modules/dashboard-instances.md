@@ -112,7 +112,8 @@ Syncs of one Bot run one at a time, each reading the version in force inside its
 so the later of two transitions installs the newer version. Types that differ only in
 case are refused, since their files would collide on a case-insensitive disk. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
-jobs of a Bot that is gone, and deleting a Bot removes its jobs with its goal
+jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
+right now keeps its jobs, and a pinned page that cannot be read changes no job), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`), and when the

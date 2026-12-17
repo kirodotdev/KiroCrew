@@ -131,20 +131,23 @@ def remove_scripts(slug: str) -> None:
 def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
     """``(instance version, package)`` of the page in force for Bot *slug*.
 
-    ``None`` for a template page and a pin that cannot be read. Blocking file IO.
+    ``None`` for a page that pins no package (a template page). A pin that cannot be
+    read or parsed raises :class:`PageUnreadable`: a sync must not read it as "no
+    refresh scripts" and remove the jobs. Blocking file IO.
     """
     from kiro_crew.artifact_store.dashboard_package import parse_package
     from kiro_crew.dashboard_templates import instance as instance_store
 
     record = instance_store.read(slug)
+    if not record.package_slug or not record.package_digest:
+        return record.instance_version, None
     pinned = instance_store.pinned_package(record)
     if pinned is None:
-        return record.instance_version, None
+        raise PageUnreadable(f"{slug}'s pinned page cannot be read")
     try:
         return record.instance_version, parse_package(pinned.content)
-    except Exception:
-        logger.warning("page refresh for %s: the pinned page does not parse", slug)
-        return record.instance_version, None
+    except Exception as exc:
+        raise PageUnreadable(f"{slug}'s pinned page does not parse: {exc}") from None
 
 
 def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
@@ -315,16 +318,27 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     return counts
 
 
-def _bot_slugs() -> dict[str, str]:
-    """``{slug: member}`` for every Bot with a DM binding. Blocking file IO."""
+class PageUnreadable(RuntimeError):
+    """The page in force pins a package that cannot be read: nothing is decided."""
+
+
+def _bot_slugs() -> tuple[dict[str, str], set[str]]:
+    """``({slug: member}, present)``: the Bots whose binding resolved, and every slug
+    with a binding file at all. Blocking file IO.
+
+    A slug in *present* but not in the map has a binding that did not resolve now (an
+    unreadable file, a config in a degraded state): it is neither synced nor pruned.
+    """
     from kiro_crew import member_records
     from kiro_crew import members as members_mod
 
     out: dict[str, str] = {}
+    present: set[str] = set()
     root = member_records.records_dir(members_mod.DM_BINDINGS_DIR_NAME)
     if not root.is_dir():
-        return out
+        return out, present
     for entry in sorted(root.glob("*.json")):
+        present.add(entry.stem)
         try:
             binding = members_mod.read_dm_binding(entry.stem)
         except Exception:
@@ -332,29 +346,39 @@ def _bot_slugs() -> dict[str, str]:
         member = binding.get("member") if isinstance(binding, dict) else None
         if isinstance(member, str) and member:
             out[entry.stem] = member
-    return out
+    return out, present
 
 
 async def sync_all(crons: Any) -> None:
     """:func:`sync` for every Bot, and removal of refresh jobs whose Bot is gone.
 
     Run once when the scheduler starts, so the store matches the pages in force
-    whatever happened while the gateway was down. Each Bot's failure is logged and
+    whatever happened while the gateway was down. A Bot is gone only when its binding
+    FILE is gone: one whose binding does not resolve right now keeps its jobs (with
+    the owner's yes and their history) untouched. Each Bot's failure is logged and
     the rest go on.
     """
     if crons is None:
         return
-    bots = await asyncio.to_thread(_bot_slugs)
+    bots, present = await asyncio.to_thread(_bot_slugs)
     jobs = await crons.list_jobs_async(include_disabled=True)
     # An unreadable store lists as empty; going on would decide from nothing.
     crons.raise_if_store_unreadable()
+    gone: dict[str, list[str]] = {}
     for job in jobs:
         managed = getattr(job, "managed_by", "")
         if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
             continue
         slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
-        if slug not in bots:
+        if slug not in present:
             await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+            gone.setdefault(slug, []).append(job.id)
+    if gone:
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, [i for ids in gone.values() for i in ids])
+        for slug in gone:
+            await asyncio.to_thread(remove_scripts, slug)
     for slug, member in bots.items():
         try:
             await sync(crons, slug, member, member)
