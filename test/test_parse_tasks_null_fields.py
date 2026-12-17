@@ -81,6 +81,22 @@ def test_a_null_title_with_no_description_is_named_by_its_position() -> None:
     ]
 
 
+def test_a_null_title_takes_one_line_of_a_multiline_description() -> None:
+    tasks = parse_tasks(
+        _reply(
+            {"title": None, "description": "Generate inputs\nCheck the output"},
+            {"title": None, "description": "\n  \n  Second step  \nmore"},
+            {"title": None, "description": " \n\t\n"},
+        )
+    )
+    assert [(t.title, t.description) for t in tasks] == [
+        ("Generate inputs", "Generate inputs\nCheck the output"),
+        ("Second step", "\n  \n  Second step  \nmore"),
+        ("Step 3", " \n\t\n"),
+    ]
+    assert all("\n" not in t.title for t in tasks)
+
+
 def test_a_given_description_and_a_number_are_kept_as_before() -> None:
     tasks = parse_tasks(
         _reply(
