@@ -88,7 +88,7 @@ def test_a_name_with_a_folder_in_it_is_never_found(
     caplog.set_level(logging.WARNING, logger="kirocrew_client.host_local")
     assert trusted_system_bin(name) is None
     assert tools.trusted_system_bin_quiet(name) is None
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name.startswith("kirocrew_client.host_local")]
 
 
 def test_git_comes_from_the_fixed_folders_too(

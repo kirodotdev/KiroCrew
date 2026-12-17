@@ -12,6 +12,7 @@ disable each such hook by name. Two kinds of test:
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import subprocess
@@ -23,18 +24,27 @@ from kirocrew_client.host_local import git as gch
 from .host_local_waits import TIMEOUT_SECS as FALLBACK_TIMEOUT_SECS
 
 
-def _git_version() -> tuple[int, int]:
-    out = subprocess.run(
-        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
-    ).stdout.decode()
+@functools.lru_cache(maxsize=None)
+def _git_version() -> tuple[int, int] | None:
+    """The git on this machine, asked when a test first needs it (never at import), or None."""
+    try:
+        out = subprocess.run(
+            ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
+        ).stdout.decode()
+    except (OSError, subprocess.SubprocessError):
+        return None
     m = re.search(r"(\d+)\.(\d+)", out)
-    assert m, out
-    return int(m.group(1)), int(m.group(2))
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-needs_config_hooks = pytest.mark.skipif(
-    _git_version() < (2, 54), reason="git < 2.54 has no config-defined hooks"
-)
+@pytest.fixture()
+def _config_hooks_git() -> None:
+    version = _git_version()
+    if version is None or version < (2, 54):
+        pytest.skip("git < 2.54 has no config-defined hooks")
+
+
+needs_config_hooks = pytest.mark.usefixtures("_config_hooks_git")
 
 _ENV = {
     "GIT_AUTHOR_NAME": "T",
@@ -71,6 +81,8 @@ _GIT_LOCATION_VARS = (
 def _isolated_git_config(tmp_path, monkeypatch):
     """No host global/system config and no inherited repository: only the hooks a test
     plants exist, and every git call reaches the test's own repository."""
+    if _git_version() is None:
+        pytest.skip("no git on this machine")
     _floor_monkeypatch = monkeypatch
     for name in _GIT_LOCATION_VARS:
         _floor_monkeypatch.delenv(name, raising=False)

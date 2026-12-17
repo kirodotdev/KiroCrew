@@ -286,6 +286,16 @@ class TestReapStaleTmpPacks:
         assert reap_stale_tmp_packs(clone) == []
         assert other.exists()
 
+    def test_a_nul_byte_in_a_gitfile_raises_today(self, tmp_path: Path) -> None:
+        # Pins today's behaviour, shared with core's reaper: the pointer is not skipped,
+        # the open of its commondir raises. Deferred to the core-sharing follow-up
+        # (kirodotdev/KiroCrew#54945), which flips this to "names no gitdir".
+        clone = tmp_path / "clone"
+        clone.mkdir()
+        (clone / ".git").write_bytes(b"gitdir: a\0b\n")
+        with pytest.raises(ValueError, match="null byte"):
+            reap_stale_tmp_packs(clone)
+
     def test_entry_whose_stat_raises_is_skipped_not_fatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
