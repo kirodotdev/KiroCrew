@@ -14,7 +14,6 @@ person reads).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 from portability_bot_helpers import (
@@ -26,10 +25,9 @@ from portability_bot_helpers import (
     dashboard_package,
     export_archive,
     get_dashboard,
-    install_fixture_catalog,
 )
+from test_portability_bot_stores_retained import _row, homes, store_notices  # noqa: F401 - fixtures
 
-from kiro_crew import portability_bot_stores as stores
 from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
@@ -39,36 +37,6 @@ from kiro_crew.portability import apply_import_zip
 
 FIRST_TEXT = "first-retained-page"
 SECOND_TEXT = "second-current-page"
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
-
-
-@pytest.fixture
-def store_notices(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    """Every notice the stores step raised, by Bot name, whatever the caller passed."""
-    seen: dict[str, list[str]] = {}
-    real = stores.install_bot_stores
-
-    def spy(*args: Any, notices: dict[str, list[str]] | None = None, **kwargs: Any) -> Any:
-        mine: dict[str, list[str]] = {}
-        rows = real(*args, notices=mine, **kwargs)
-        for name, raised in mine.items():
-            seen.setdefault(name, []).extend(raised)
-            if notices is not None:
-                notices.setdefault(name, []).extend(raised)
-        return rows
-
-    monkeypatch.setattr(stores, "install_bot_stores", spy)
-    return seen
-
-
-def _row(summary: dict[str, Any], name: str) -> dict[str, Any]:
-    [row] = [r for r in summary.get("bots", []) if r["bot"] == name]
-    return dict(row)
 
 
 def _next_package_version(bot: MadeBot, first: AppliedDashboard, text: str) -> int:
@@ -93,7 +61,7 @@ def _next_package_version(bot: MadeBot, first: AppliedDashboard, text: str) -> i
     return record.instance_version
 
 
-def _two_package_versions(homes: Homes) -> MadeBot:
+def _two_package_versions(homes: Homes) -> MadeBot:  # noqa: F811
     """E3's source: package v1, then v2, back to v1 and forward to v2 (five versions)."""
     homes.use("a")
     atlas = create_bot("Atlas")
@@ -121,7 +89,7 @@ def _drop_pages(slug: str) -> None:
 
 @pytest.mark.asyncio
 async def test_every_retained_dashboard_version_serves_its_page_after_a_replace(
-    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]
+    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]  # noqa: F811
 ) -> None:
     atlas = _two_package_versions(homes)
     archive = export_archive(tmp_path / "a.zip")
@@ -138,7 +106,7 @@ async def test_every_retained_dashboard_version_serves_its_page_after_a_replace(
 
 @pytest.mark.asyncio
 async def test_a_bot_rolled_back_to_its_template_gets_its_package_pages_back_after_a_replace(
-    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]
+    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]  # noqa: F811
 ) -> None:
     homes.use("a")
     atlas = create_bot("Atlas")
@@ -159,7 +127,7 @@ async def test_a_bot_rolled_back_to_its_template_gets_its_package_pages_back_aft
 
 @pytest.mark.asyncio
 async def test_a_self_restore_after_losing_every_page_brings_back_the_older_ones_too(
-    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]
+    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]  # noqa: F811
 ) -> None:
     atlas = _two_package_versions(homes)
     archive = export_archive(tmp_path / "a.zip")
@@ -195,7 +163,7 @@ def _apply_same_page_from_another_package(bot: MadeBot, html: str) -> str:
 
 @pytest.mark.asyncio
 async def test_another_packages_identical_page_does_not_mask_the_carried_packages_rebuild(
-    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]
+    homes: Homes, tmp_path: Path, store_notices: dict[str, list[str]]  # noqa: F811
 ) -> None:
     # The page digest covers the canonical page only, never the package slug, so a
     # newer version pinning another package with the same page shares the digest of
