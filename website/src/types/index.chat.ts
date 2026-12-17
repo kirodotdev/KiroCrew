@@ -1047,8 +1047,8 @@ export interface CrewWorker {
    *  `closed` once the tab is gone. */
   status: 'working' | 'idle' | 'needs_approval' | 'asking' | 'closed'
   /** The side panel's group: a tool approval only the person can give, moving,
-   *  waiting on its conductor, not started, finished. */
-  group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
+   *  waiting on its conductor, a last turn that got no reply, not started, finished. */
+  group: 'approval' | 'working' | 'with_conductor' | 'interrupted' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
   /** When the session was created, in epoch milliseconds from the session tree;
