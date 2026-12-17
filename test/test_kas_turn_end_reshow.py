@@ -159,3 +159,12 @@ async def test_a_watcher_that_stopped_gets_no_hand_off():
     handle._turn_done.set()
     await asyncio.sleep(0)
     assert calls == [] and not handle.agent_turn_pending()
+
+
+def test_a_set_with_no_running_loop_never_raises_where_main_s_does_not():
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    install_reshow(handle)
+    handle._turn_done.clear()
+    queue._queue.append(_parent_request(62))  # type: ignore[attr-defined]  # queued while a turn read
+    handle._turn_done.set()
+    assert handle._turn_done.is_set() and calls == []

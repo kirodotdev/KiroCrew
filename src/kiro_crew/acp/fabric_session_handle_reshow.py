@@ -12,6 +12,7 @@ turn. What a cancelled turn left (``note_left``) is skipped by ``oldest()`` as b
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.session_handle_agent_turns import _is_permission_request, _note_requested_turn
@@ -37,6 +38,7 @@ def install_reshow(handle: AcpSessionHandle) -> None:
             (f for f in frames[frames.index(start) :] if f and _is_permission_request(f)), None
         )
         if request:
-            _note_requested_turn(handle, queue, request)  # type: ignore[arg-type]
+            with contextlib.suppress(RuntimeError):  # no running loop: nothing could read it
+                _note_requested_turn(handle, queue, request)  # type: ignore[arg-type]
 
     event.set = set_and_reshow  # type: ignore[method-assign]
