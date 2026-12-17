@@ -61,3 +61,8 @@ def test_a_key_split_by_nul_is_redacted_before_the_fallback_joins_it() -> None:
     safe = renderer._seam_safe(f"key {secret[:12]}\x00{secret[12:]} end")
     assert secret not in _strip_md(safe)
     assert secret not in _md_to_telegram_html(safe)
+
+
+def test_nested_fence_source_keeps_its_markup_in_the_plain_fallback() -> None:
+    assert _strip_md("a ` ```**x**``` ` b") == "a  ```**x**```  b"
+    assert _strip_md("` ```[l](http://x.y)``` `") == " ```[l](http://x.y)``` "

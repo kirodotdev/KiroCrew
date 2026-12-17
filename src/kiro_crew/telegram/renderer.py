@@ -514,9 +514,12 @@ def _strip_md(text: str) -> str:
     The fence, inline-code, heading, ``**``, ``__`` and link passes are the
     display-safety screen's own objects and replacements, in the order its
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
-    between surrounding text and remains this renderer's own."""
+    between surrounding text and remains this renderer's own. One exception: a
+    one-line ```x``` span inside an inline code span is put back as its source
+    after the last pass, as the HTML path shows it, where the screen reads ``x``."""
     # A one-line ```x``` span inside an inline code span keeps its source, as the HTML
-    # path shows it: it waits behind a marker until the inline pass has read around it.
+    # path shows it: it waits behind a marker until every strip pass has run, so the
+    # source keeps its own ``**`` and ``[x](y)``.
     text = text.replace("\x00", "")
     spans: list[tuple[str, str]] = []
 
@@ -532,7 +535,7 @@ def _strip_md(text: str) -> str:
 
     text = TELEGRAM_FALLBACK_FENCE.sub(_fence, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
-        lambda m: re.sub(r"\x00(\d+)\x00", lambda p: _span(p, True), m.group(1)), text
+        lambda m: re.sub(r"\x00(\d+)\x00", lambda p: f"\x00S{p.group(1)}\x00", m.group(1)), text
     )
     text = re.sub(r"\x00(\d+)\x00", lambda m: _span(m, False), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
@@ -540,7 +543,7 @@ def _strip_md(text: str) -> str:
     text = TELEGRAM_FALLBACK_BOLD_USCORE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_LINK.sub(TELEGRAM_FALLBACK_LINK_TEXT, text)
     text = _BULLET_RE.sub(lambda m: f"{m.group(1)}\u2022 ", text)
-    return text
+    return re.sub(r"\x00S(\d+)\x00", lambda m: _span(m, True), text)
 
 
 class TelegramRenderer(Renderer):
