@@ -107,6 +107,7 @@ def _context(**extra: Any) -> dict[str, Any]:
         "variables": {"dark": 12, "light": 9},
         "files": 7,
         "bytes": 2048,
+        "level2": ["html"],
         "replaces": True,
         "diff": {
             "added": ["topbar/dark.html"],
@@ -137,6 +138,7 @@ def test_preview_shows_the_pack_the_source_and_the_install_plan():
     assert rows["Installed"]["after"] == "replaces this pack"
     assert rows["File changes"]["after"] == "1 added, 1 changed"
     assert rows["Current theme"]["after"] == "Matrix (unchanged)"
+    assert rows["Level 2 contents"]["after"] == "overlay or top-bar HTML"
     assert preview["apply"] == [
         {
             "method": "POST",
@@ -152,7 +154,9 @@ def test_a_level_zero_pack_is_normal_risk_and_select_is_opt_in():
         KIND,
         {"source": {"type": "github", "url": "https://github.com/o/r"}, "select": True},
     )
-    preview = catalog.build_preview(KIND, p, {}, _context(level=0, replaces=False, diff=None))
+    preview = catalog.build_preview(
+        KIND, p, {}, _context(level=0, level2=[], replaces=False, diff=None)
+    )
     assert preview["risk"] == "normal"
     rows = {row["label"]: row for row in preview["changes"]}
     assert rows["Installed"]["after"] == "new install"
@@ -161,6 +165,48 @@ def test_a_level_zero_pack_is_normal_risk_and_select_is_opt_in():
     assert preview["apply"][0]["body"] == {
         "source": {"type": "github", "url": "https://github.com/o/r"}
     }
+
+
+@pytest.mark.parametrize(
+    ("level2", "risk", "shown"),
+    [
+        (["audio", "persona"], "normal", "persona text the agent reads once you allow it, audio"),
+        ([], "normal", "none"),
+        (["audio", "html"], "code_exec", "overlay or top-bar HTML, audio"),
+    ],
+    ids=["persona-and-audio", "declared-only", "html"],
+)
+def test_only_overlay_or_topbar_html_makes_a_level_two_pack_code_exec(level2, risk, shown):
+    # A Level 2 pack with no HTML runs no script, so the card must not warn
+    # that it does; it names what the pack really carries instead.
+    p = catalog.validate_params(KIND, {"source": {"type": "local", "path": "/packs/lcars"}})
+    preview = catalog.build_preview(KIND, p, {}, _context(level2=level2, diff=None))
+    assert preview["risk"] == risk
+    rows = {row["label"]: row for row in preview["changes"]}
+    assert rows["Level 2 contents"]["after"] == shown
+
+
+def test_a_level_two_context_without_its_contents_fails_closed():
+    ctx = _context()
+    del ctx["level2"]
+    p = catalog.validate_params(KIND, {"source": {"type": "local", "path": "/packs/lcars"}})
+    assert catalog.build_preview(KIND, p, {}, ctx)["risk"] == "code_exec"
+
+
+def test_preview_lists_the_level_two_files_the_pack_ships(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", level=2)
+    assert theme_handlers.preview_theme_install({"type": "local", "path": str(src)})["level2"] == []
+    (src / "persona.md").write_text(
+        "Speak like a starship computer. Drop the persona on request; security and "
+        "accuracy override it.",
+        encoding="utf-8",
+    )
+    preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+    assert preview["level2"] == ["persona"]
+    _raise_level(src)
+    preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+    assert preview["level2"] == ["html", "persona"]
 
 
 def test_the_result_line_names_the_slug_and_level():

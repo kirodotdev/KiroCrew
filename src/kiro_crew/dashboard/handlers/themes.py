@@ -57,6 +57,7 @@ from kiro_crew.dashboard.theme_validate import (
     _THEME_META_IGNORE,
     _THEME_OVERLAY_CSP,
     _THEME_TOTAL_BYTES_BY_LEVEL,
+    _classify_theme_file,
     _installed_theme_dir,
     _read_json_file,
     _resolve_theme_asset,
@@ -1164,10 +1165,27 @@ def _stage_theme_source(
     return stage, None, source_root
 
 
-def _tree_file_stats(root: Path) -> tuple[int, int]:
-    """``(files, bytes)`` of the regular files under *root* (no links)."""
+# The Level-2 file categories a theme card names, by what each one does.
+_LEVEL2_CONTENTS = {
+    "overlay": "html",
+    "topbar": "html",
+    "persona": "persona",
+    "audio_manifest": "audio",
+    "audio": "audio",
+    "audio_ambient": "audio",
+}
+
+
+def _tree_file_stats(root: Path) -> tuple[int, int, list[str]]:
+    """``(files, bytes, level2)`` of the regular files under *root* (no links).
+
+    ``level2`` lists the Level-2 contents the tree really ships (``audio``,
+    ``html`` for overlay or top-bar HTML, ``persona``): a pack may declare
+    Level 2 and carry none of them.
+    """
     files = 0
     total = 0
+    level2: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not is_link_or_junction(Path(dirpath) / d)]
         for name in filenames:
@@ -1179,14 +1197,18 @@ def _tree_file_stats(root: Path) -> tuple[int, int]:
                 files += 1
             except OSError:
                 continue
-    return files, total
+            category, _level = _classify_theme_file(entry.relative_to(root).as_posix().lower())
+            if category in _LEVEL2_CONTENTS:
+                level2.add(_LEVEL2_CONTENTS[category])
+    return files, total, sorted(level2)
 
 
 def preview_theme_install(source: Any) -> dict[str, Any]:
     """Validate a card's source without installing it.
 
-    Returns the pack's identity, level, variable counts, size, effective
-    destination, whether it replaces an installed pack, and a short file diff.
+    Returns the pack's identity, level, variable counts, size, the Level-2
+    contents it ships, effective destination, whether it replaces an installed
+    pack, and a short file diff.
     ``{"error": ...}`` means the source cannot be read or install would refuse it.
 
     Source ``digest`` plus ``slug`` and ``level`` bind the bytes. Destination
@@ -1201,7 +1223,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
         summary, verr = _validate_theme_dir(stage, installing=True)
         if verr is not None or summary is None:
             return {"error": verr or "invalid theme"}
-        files, total = _tree_file_stats(stage)
+        files, total, level2 = _tree_file_stats(stage)
         identity = _staged_theme_identity(stage, summary)
         with ExitStack() as locks:
             for lock_slug in _theme_destination_lock_slugs(summary):
@@ -1223,6 +1245,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
             },
             "files": files,
             "bytes": total,
+            "level2": level2,
             "replaces": replaces,
             "digest": identity["digest"],
             **destination,

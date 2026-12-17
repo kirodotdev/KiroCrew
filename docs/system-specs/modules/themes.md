@@ -347,7 +347,13 @@ route `400`.
   malformed installed pack cannot make preview or apply allocate an unbounded file or
   record a partial identity. The card then shows the pack name and the slug it installs
   under, source, level, variable counts, size, whether it replaces that destination (with a
-  short file diff), and the chat slot's selected theme. That theme's name comes from its
+  short file diff), and the chat slot's selected theme. A Level 2 pack also gets a
+  **Level 2 contents** row naming what the staged files really carry (`level2` in the
+  preview, from `_classify_theme_file`): overlay or top-bar HTML, persona text (which the
+  agent reads only once the owner allows that exact text), audio, or `none`. The card is
+  `code_exec`, with its "overlay or top-bar HTML" warning, only when that HTML is present:
+  a pack that declares Level 2 and ships only persona text or audio runs no script, and a
+  context with no `level2` list reads as HTML (fail closed). That theme's name comes from its
   installed `theme.json`, else its editor `<slug>.json`, each read through the no-link
   reader (`theme_install_snapshot._selected_theme_json`) under the manifest cap and the
   generic JSON cap; a link, a non-regular file, a file over its cap or one that does not

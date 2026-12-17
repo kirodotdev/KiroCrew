@@ -311,6 +311,15 @@ def _human_bytes(value: Any) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
+# The Level-2 contents a theme card names, in the order it names them. Persona
+# text reaches the agent only once the owner allows that exact text.
+_THEME_LEVEL2_LABELS = (
+    ("html", "overlay or top-bar HTML"),
+    ("persona", "persona text the agent reads once you allow it"),
+    ("audio", "audio"),
+)
+
+
 def _theme_source_label(source: dict[str, Any]) -> str:
     """One line naming a ``theme.install`` source, as the card shows it."""
     stype = source.get("type")
@@ -1033,9 +1042,21 @@ def build_preview(
                     "after": _theme_diff_summary(diff),
                 }
             )
-        # An L2 pack can carry sandboxed overlay/topbar HTML, which runs script
-        # in the dashboard's sandbox; L0/L1 are palette/fonts/CSS only.
-        out["risk"] = RISK_CODE_EXEC if level >= 2 else RISK_NORMAL
+        # What the pack really ships at Level 2, not what it declares. Only
+        # overlay/top-bar HTML runs script (in the dashboard's sandbox), so only
+        # it makes the card code_exec. A context with no list fails closed.
+        raw_l2 = context.get("level2")
+        level2 = raw_l2 if isinstance(raw_l2, list) else (["html"] if level >= 2 else [])
+        if level >= 2:
+            names = [label for key, label in _THEME_LEVEL2_LABELS if key in level2]
+            out["changes"].append(
+                {
+                    "field": "level2",
+                    "label": "Level 2 contents",
+                    "after": ", ".join(names) or "none",
+                }
+            )
+        out["risk"] = RISK_CODE_EXEC if "html" in level2 else RISK_NORMAL
         # The card's press runs the dashboard's own Install Theme route, under
         # the owner's cookie and the hook's exact-plan check. No agent-callable
         # install route and no token exist for this.
