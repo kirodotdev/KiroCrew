@@ -164,8 +164,13 @@ def test_activation_uses_homebrew_binary_from_bare_path(monkeypatch, mise_host, 
 
 @pytest.fixture
 def shim_home(monkeypatch, tmp_path):
-    """A POSIX home whose default mise data dir holds a ``shims`` folder."""
+    """A POSIX home whose default mise data dir holds a ``shims`` folder.
+
+    ``Path.home()`` returns it on every OS: Windows reads USERPROFILE, not HOME.
+    """
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     (tmp_path / ".local" / "share" / "mise" / "shims").mkdir(parents=True)
     return tmp_path
 
@@ -180,7 +185,6 @@ def _defaults(home):
 
 def test_activation_pins_mise_dirs_a_changed_home_cannot_move(monkeypatch, shim_home):
     """A child that changes HOME keeps mise's real dirs, so its shims cannot loop."""
-    monkeypatch.setenv("HOME", str(shim_home))
     monkeypatch.setattr(env, "_mise_bin", lambda: "/m")
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="{}", stderr=""))
     monkeypatch.setattr(env.subprocess, "run", run)
@@ -192,7 +196,6 @@ def test_activation_pins_mise_dirs_a_changed_home_cannot_move(monkeypatch, shim_
 
 
 def test_pins_survive_a_failed_mise_env(monkeypatch, shim_home):
-    monkeypatch.setenv("HOME", str(shim_home))
     monkeypatch.setattr(env, "_mise_bin", lambda: "/m")
     monkeypatch.setattr(env.subprocess, "run", Mock(side_effect=OSError("exec failed")))
     target: dict[str, str] = {}
