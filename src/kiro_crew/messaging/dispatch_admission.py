@@ -270,6 +270,15 @@ def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
     return cpu_lane.person_turn()
 
 
+async def in_person_window(asker: Any, turn: "Awaitable[Any]") -> Any:
+    """Await *turn* inside :func:`person_window` for *asker* (a person's message starts in
+    the foreground), moved out of ``ChannelTurns._run_admitted`` (dispatch.py's line cap)."""
+    from kiro_crew.start_priority import StartPriority
+
+    with person_window(asker.start_priority is StartPriority.FOREGROUND):
+        return await turn
+
+
 def person_turn_kwargs(asker: Any, replaying: bool, text_injected: bool) -> "dict[str, Any]":
     """``build_message``'s extra keyword for a channel turn, moved verbatim out of
     ``ChannelTurns._run`` (dispatch.py's line cap). Off, nothing."""

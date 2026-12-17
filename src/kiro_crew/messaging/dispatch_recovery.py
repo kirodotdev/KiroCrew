@@ -86,10 +86,12 @@ def resent(driver: Any, message: str) -> Any:
     return resend_events(driver, message)
 
 
-def conv_gen_at_claim(sessions: Any, session_key: str) -> int | None:
+def conv_gen_at_claim(sessions: Any, session_key: str, read: int | None = None) -> int | None:
     """The conversation's generation read at the claim, for a re-send's due rule
     (:func:`turn_still_due`); ``None`` with the runtime fabric off, where main reads it
-    on a compaction replay only."""
+    on a compaction replay only. A generation *read* at an earlier claim is kept."""
+    if read is not None:
+        return read
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():

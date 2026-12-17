@@ -61,9 +61,9 @@ from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
     end_person_window,
+    in_person_window,
     inbound_permitted,
     person_turn_kwargs,
-    person_window,
 )
 from kiro_crew.messaging.dispatch_contract import (
     Approvals,
@@ -709,10 +709,8 @@ class ChannelTurns:
     ) -> TurnOutcome:
         """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off."""
         from kiro_crew.messaging.channel_fair_admission import run_admitted
-        from kiro_crew.start_priority import StartPriority  # noqa: F811
 
-        with person_window(asker.start_priority is StartPriority.FOREGROUND):
-            return await run_admitted(self, asker, text, source, **kwargs)
+        return await in_person_window(asker, run_admitted(self, asker, text, source, **kwargs))
 
     async def _run(
         self,
@@ -839,8 +837,6 @@ class ChannelTurns:
         turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
-        # The generation at the claim: a ``/new`` since (even in the reset gap) retires this
-        # key, so a replay or re-send would post a retired reply. Read with no await after it.
         conv_gen_at_entry: int | None = None
         # Whether a re-projection left this turn holding the replay gap.
         _reprojected = False
@@ -1044,8 +1040,7 @@ class ChannelTurns:
                         **extra,
                     )
                     _acquired = True
-                    if conv_gen_at_entry is None:
-                        conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
+                    conv_gen_at_entry = conv_gen_at_claim(sessions, session_key, conv_gen_at_entry)
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
                     bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
@@ -1315,8 +1310,7 @@ class ChannelTurns:
                     # for a generated turn is ``turn_ceiling.generated_turn``, set by
                     # the nudge dispatcher, and is not what this branch decides.
                     closing_gate: Callable[[], None] = _begin_monitor_turn
-                    # A wake is not re-sent: the re-send is for a person's message only.
-                    resend_due: Callable[[], bool] | None = None
+                    resend_due: Callable[[], bool] | None = None  # a wake is not re-sent
                     driver_extra: dict[str, Any] = {"monitor_completion": monitor.hook}
                 else:
 
@@ -1329,7 +1323,6 @@ class ChannelTurns:
                         sessions.begin_turn(session_key)
 
                     closing_gate = turn_ceiling.gate(session_key, _begin_turn)
-                    # The closing gate without the ceiling: a re-send is not a new turn.
                     resend_due = turn_still_due(
                         sessions, session_key, stop_gen_at_entry, conv_gen_at_entry, _begin_turn
                     )
