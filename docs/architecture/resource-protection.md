@@ -394,7 +394,9 @@ dashboard's memory gauge, which reads host `MemAvailable`, shows plenty free. On
 probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the slice is the tighter reading
 (below host `MemAvailable` and below any container headroom it measured, leaving out a level
 whose usage cannot be read, as the figure does) and, when it is, records the
-slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
+ceiling, the host figure and the `shmem` of the slice level that bound (this instance's
+child slice, the shared slice or `kirocrew.slice`, `subagent._agents_slice_binding`) on
+`ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
 keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
