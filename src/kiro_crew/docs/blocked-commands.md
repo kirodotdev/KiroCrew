@@ -449,7 +449,13 @@ project, terminating an instance, releasing an address, and similar commands for
   in a run that a monitor's wake-up turn started, it runs the command without
   asking. Kiro Crew remembers which runs a wake-up turn started only until it
   restarts, and only the latest 700 of them. A step of such a run that it no
-  longer remembers asks you, as a step of a run you started does. If a step of
+  longer remembers asks you, as a step of a run you started does. A run that
+  starts in a turn after a background job ends, in a chat where that turn had no
+  Trust or YOLO (a cron job, an app, another chat or a channel wrote in the chat,
+  or Shared Crew is on), gets neither for its steps: they ask you as in Normal
+  mode, also under YOLO, and turning YOLO on does not answer them. Kiro Crew
+  remembers these runs only until it restarts too; after a restart, a step of
+  such a run follows your chat's mode again. If a step of
   a Kiro Agent workflow run waits for you on such a command and you turn YOLO
   on, the step runs it only where YOLO covers its run and nothing else made the
   step wait for you when it asked.

@@ -19,10 +19,13 @@ with nobody to ask (a headless sub-agent, the task runner, a cron agent turn) ru
 the call as before and writes one audit row (:func:`audit_unattended`). A Kiro
 Workflows step asks the person of its chat only where that chat's own turn would
 ask (not under YOLO, not in an app's chat no person has opened, and not in a run
-a monitor's self-wake turn started), and writes the row too. That a self-wake turn
+a monitor's self-wake turn started), and writes the row too. Under YOLO it still
+asks in a run that a background job's wake turn with no YOLO started, as that
+turn's own call asks. That a self-wake turn, or such a wake turn,
 started a run is kept in memory until Kiro Crew restarts, for the latest
 ``MAX_ROUTED_RUNS`` such runs, so a step of a run reattached after a restart, or
-of one past that bound, asks its person as a step of a person's run does. Turning
+of one past that bound, asks its person as a step of a person's run does, and
+follows the chat's YOLO again. Turning
 YOLO on lets a Kiro Workflows step that waits on this question go ahead only
 where YOLO then reaches its run and nothing else held it.
 

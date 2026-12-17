@@ -123,6 +123,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     CardTurnReader,
     DashboardHooks,
     IdentityReader,
+    JobWakeReader,
     KasRuntime,
     KasWorkflowError,
     ModeReader,
@@ -284,25 +285,24 @@ class KasWorkflowRouter:
         self._slot_identity: dict[str, IdentityReader] = {}
         #: Each chat's reader of its running turn's channel content (note_chat_session).
         self._slot_turn_channel: dict[str, TurnChannelReader] = {}
-        #: Whether channel content started each run, kept from the run's first
-        #: sighting for its whole life (``router_gate._note_run_origin``); a run
-        #: with no entry counts as one it started.
-        self._run_from_channel: dict[str, bool] = {}
+        #: What the turn that started each run had, kept from the run's start for its
+        #: whole life (``router_gate._note_run_start``); a run with no entry reads as
+        #: ``router_gate.UNKNOWN_RUN_START``.
+        self._run_starts: dict[str, _r_gate.RunStart] = {}
         #: Each chat's reader of whether a Dashboard card's turn runs on it (note_chat_session).
         self._slot_card_turn: dict[str, CardTurnReader] = {}
         #: Each chat's reader of whether nobody drives its turns (note_chat_session).
         self._slot_unattended: dict[str, UnattendedReader] = {}
-        #: Each chat's reader of whether its running turn is a monitor's self-wake, and the
-        #: runs such a turn started (``router_gate._note_self_wake_run``).
+        #: Each chat's readers of whether its running turn is a monitor's self-wake, and
+        #: a background job's wake with no Trust or YOLO (note_chat_session).
         self._slot_self_wake: dict[str, SelfWakeReader] = {}
-        self._self_wake_runs: dict[str, None] = {}
+        self._slot_job_wake: dict[str, JobWakeReader] = {}
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
         #: ``run_workflow`` calls whose first frame was read with no card mark, by session and
-        #: call id, to that turn's channel origin and whether it was a monitor's self-wake
-        #: (``router_gate._note_card_run_call``).
-        self._person_calls: dict[tuple[str, str], tuple[bool, bool]] = {}
+        #: call id, to what that turn had (``router_gate._note_card_run_call``).
+        self._person_calls: dict[tuple[str, str], _r_gate.RunStart] = {}
         #: Each chat session's current turn, decided at its first frame
         #: (``router_gate._note_turn_boundary``); and the sessions a card run's end or
         #: note was read for since their last turn boundary.
@@ -420,7 +420,7 @@ class KasWorkflowRouter:
         fresh_step = _r_gate._fresh_step_session(self, method, params)
         if self.mirror.apply_notification(method, params) is not None:
             self.revision += 1
-        if workflow_id and first_sight and workflow_id not in self._run_from_channel:
+        if workflow_id and first_sight and workflow_id not in self._run_starts:
             _r_gate._note_first_sight(self, workflow_id)
         if len(self.mirror) < held_before:
             # The mirror evicted ended runs: their routes go with them.
@@ -925,14 +925,10 @@ class KasWorkflowRouter:
         """
         workflow_id, node_id = owner
         slot_key = self.slot_of(workflow_id)
-        reader = self._slot_mode.get(slot_key) if slot_key else None
-        if reader is None:
+        judged = _r_gate._run_mode(self, workflow_id)
+        if judged is None:
             return False
-        try:
-            mode, reason = reader(_r_gate._from_channel(self, workflow_id))
-        except Exception:  # noqa: BLE001 -- an unreadable mode asks
-            logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
-            return False
+        mode, reason = judged
         if mode == MODE_TRUST:
             pass
         elif mode == MODE_TRUST_READS:
@@ -1277,6 +1273,7 @@ class KasWorkflowRouter:
         card_turn: CardTurnReader | None = None,
         unattended: UnattendedReader | None = None,
         turn_self_wake: SelfWakeReader | None = None,
+        turn_job_wake: JobWakeReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1296,6 +1293,8 @@ class KasWorkflowRouter:
         ask before a cloud command that cannot be undone, as its turn does not
         (``router_gate._soft_confirm_asks``). *turn_self_wake* is read when a run is
         first seen, and a run a monitor's self-wake started does not ask either.
+        *turn_job_wake* is read then too, and a run a background job's wake with no
+        Trust or YOLO started has its steps judged as Normal (``router_gate.RunStart``).
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1317,11 +1316,15 @@ class KasWorkflowRouter:
             self._slot_unattended[slot_key] = unattended
             while len(self._slot_unattended) > MAX_PARENT_SESSIONS:
                 self._slot_unattended.pop(next(iter(self._slot_unattended)))
-        if turn_self_wake is not None:
-            self._slot_self_wake.pop(slot_key, None)
-            self._slot_self_wake[slot_key] = turn_self_wake
-            while len(self._slot_self_wake) > MAX_PARENT_SESSIONS:
-                self._slot_self_wake.pop(next(iter(self._slot_self_wake)))
+        for readers, reader in (
+            (self._slot_self_wake, turn_self_wake),
+            (self._slot_job_wake, turn_job_wake),
+        ):
+            if reader is not None:
+                readers.pop(slot_key, None)
+                readers[slot_key] = reader
+                while len(readers) > MAX_PARENT_SESSIONS:
+                    readers.pop(next(iter(readers)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode
@@ -1422,8 +1425,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError("Kiro Agent named the run by an id too long to keep.")
         self._route_run(workflow_id, weakref.ref(runtime))
         # A person's launch from the dashboard, whatever turn its chat runs.
-        _r_gate._note_run_origin(self, workflow_id, from_channel=False)
-        self._self_wake_runs.pop(workflow_id, None)
+        _r_gate._note_run_start(self, workflow_id, _r_gate.RunStart(from_channel=False))
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
             # The parent names the run's chat (slot_of): the session it started under.

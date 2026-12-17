@@ -1,0 +1,2 @@
++3
+security/soft_confirm.py: the module docstring says that under YOLO a Kiro Workflows step still asks in a run that a background job's wake turn with no YOLO started, as that turn's own call asks, and that this mark is kept in memory until Kiro Crew restarts, like the self-wake mark. Docstring only; no pattern, catalog row or check changes.

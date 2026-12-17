@@ -107,6 +107,28 @@ def _kas_turn_self_wake_reader(slot: Any, *, self_wake: bool) -> Callable[[], bo
     return read
 
 
+def _kas_turn_job_wake_reader(slot: Any) -> Callable[[], bool]:
+    """Whether the chat's running turn is a background job's wake with no Trust or YOLO.
+
+    The rule this chat's own tool calls follow in such a turn (``tool_approval``): a
+    turn Kiro Agent started for a job (``slot._turn_kas_wake_sid``) takes neither
+    unless ``background_tasks.wake_follows_chat_mode`` holds. Read from the slot when
+    a run is first seen, since the turn's stream marks the wake after this reader is
+    noted. The router keeps the answer with each run the turn's model starts, and
+    judges that run's steps as Normal. False once no turn runs.
+    """
+    from kiro_crew.dashboard import background_tasks
+
+    def read() -> bool:
+        if getattr(slot, "turn_running", False) is not True:
+            return False
+        if not getattr(slot, "_turn_kas_wake_sid", ""):
+            return False
+        return not background_tasks.wake_follows_chat_mode(slot)
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

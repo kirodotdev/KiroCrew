@@ -206,15 +206,16 @@ def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
 
     As the turn that started the run would ask (``tool_approval``'s soft confirm): yes
     unless nobody drives the chat (its unattended reader, an app's chat no person has
-    opened), a monitor's self-wake turn started the run (kept with its origin until
-    Kiro Crew restarts, :func:`_note_self_wake_run`), or a live YOLO reaches the chat for this run (its mode
-    reader). A chat with no mode reader, or a reader that raises, asks.
+    opened), a monitor's self-wake turn started the run (kept with the run until
+    Kiro Crew restarts, :class:`RunStart`), or a live YOLO reaches this run's steps
+    (:func:`_yolo_reaches_run`, never for a run a job's wake turn with no YOLO
+    started). A chat with no mode reader, or a reader that raises, asks.
     """
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
         return True
-    if workflow_id in self._self_wake_runs:
+    if _run_start(self, workflow_id).self_wake:
         return False
     unattended = self._slot_unattended.get(slot_key) if slot_key else None
     try:
@@ -227,21 +228,34 @@ def _soft_confirm_asks(self: KasWorkflowRouter, workflow_id: str) -> bool:
 
 
 def _yolo_reaches_run(self: KasWorkflowRouter, workflow_id: str) -> bool:
-    """Whether a live YOLO reaches *workflow_id*'s steps now, by the chat's mode reader.
+    """Whether a live YOLO reaches *workflow_id*'s steps now (:func:`_run_mode`).
 
-    The reader admission reads, with the run's kept origin, so a run channel content
-    started and a run whose origin was not kept get no CLI-only YOLO. False with no
-    reader, or one that raises.
+    False with no reader, or one that raises.
+    """
+    mode = _run_mode(self, workflow_id)
+    return mode is not None and mode[1] == "yolo"
+
+
+def _run_mode(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, str] | None:
+    """The ``(mode, reason)`` *workflow_id*'s steps are judged under now; None when unreadable.
+
+    The chat's mode reader, with the run's kept origin, so a run channel content
+    started and a run whose origin was not kept get no CLI-only YOLO. Normal for a run
+    a background job's wake turn with no Trust or YOLO started (:class:`RunStart`), so
+    its steps get neither. None with no reader, or one that raises.
     """
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
-        return False
+        return None
+    start = _run_start(self, workflow_id)
+    if start.job_wake:
+        return router_base.MODE_NORMAL, ""
     try:
-        return reader(_from_channel(self, workflow_id))[1] == "yolo"
-    except Exception:  # noqa: BLE001 -- an unreadable mode is not YOLO
+        return reader(start.from_channel)
+    except Exception:  # noqa: BLE001 -- an unreadable mode asks
         logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
-        return False
+        return None
 
 
 async def _recheck_refusal(
@@ -351,27 +365,45 @@ async def _audit_person_answer(
 
 
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
-    """The owning chat's approval mode now for *workflow_id*'s steps, or None when unreadable."""
-    slot_key = self.slot_of(workflow_id)
-    reader = self._slot_mode.get(slot_key) if slot_key else None
-    if reader is None:
-        return None
-    try:
-        return reader(_from_channel(self, workflow_id))[0]
-    except Exception:  # noqa: BLE001
-        return None
+    """The approval mode *workflow_id*'s steps are judged under now, or None when unreadable."""
+    mode = _run_mode(self, workflow_id)
+    return mode[0] if mode is not None else None
+
+
+class RunStart(NamedTuple):
+    """What the turn that started a run had, kept with the run (:func:`_note_run_start`).
+
+    A run gets one only when this router sees it start: the launch route's own start,
+    its ``run_workflow`` call, or its first notification (:func:`_note_first_sight`).
+    A run it first read from Kiro Agent (a reattach, boot recovery, a list), whose
+    start no record of this gateway names, reads as :data:`UNKNOWN_RUN_START`.
+    """
+
+    #: Channel content reached that turn: the ``--approval yolo`` grant does not reach
+    #: the run's steps.
+    from_channel: bool
+    #: That turn was a monitor's self-wake: the steps ask nobody before a cloud command
+    #: that cannot be undone, as that turn does not.
+    self_wake: bool = False
+    #: That turn was a background job's wake with no Trust or YOLO: the steps are
+    #: judged as Normal.
+    job_wake: bool = False
+
+
+#: The start of a run with no record: channel content's, the side that keeps the
+#: ``--approval yolo`` grant from its steps; its steps ask before a cloud command
+#: that cannot be undone, and follow the chat's mode.
+UNKNOWN_RUN_START = RunStart(from_channel=True)
+
+
+def _run_start(self: KasWorkflowRouter, workflow_id: str) -> RunStart:
+    """What the turn that started *workflow_id* had: its kept record, else :data:`UNKNOWN_RUN_START`."""
+    return self._run_starts.get(workflow_id, UNKNOWN_RUN_START)
 
 
 def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
-    """Whether channel content started *workflow_id*: its kept origin, True with none.
-
-    A run gets an origin only when this router sees it start: the launch route's
-    own start, or its first notification (:func:`_note_first_sight`). A run it
-    first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
-    record of this gateway names, counts as channel content's, the side that
-    keeps the ``--approval yolo`` grant from its steps.
-    """
-    return self._run_from_channel.get(workflow_id, True)
+    """Whether channel content started *workflow_id* (:func:`_run_start`); True with no record."""
+    return _run_start(self, workflow_id).from_channel
 
 
 def observe_from_channel(self: KasWorkflowRouter, message: str) -> bool:
@@ -412,65 +444,56 @@ def take_observe(self: KasWorkflowRouter, slot_key: str, token: str) -> str | No
     return held[2]
 
 
-def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
-    """Keep whether channel content started *workflow_id*, for the run's whole life.
+def _note_run_start(self: KasWorkflowRouter, workflow_id: str, start: RunStart) -> None:
+    """Keep what the turn that started *workflow_id* had, for the run's whole life.
 
-    Bounded like the run routes; the oldest goes first, and a run whose entry
-    went counts as channel content's again (:func:`_from_channel`). An id longer
-    than the mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of such a run
-    is routed, and no entry counts as channel content's.
+    Kept in memory until Kiro Crew restarts, bounded like the run routes with the
+    oldest dropped first; a run reattached after a restart, or one whose record was
+    dropped, reads as :data:`UNKNOWN_RUN_START`. So a step of such a run keeps the
+    ``--approval yolo`` grant away, asks once before a cloud command that cannot be
+    undone as a person's run does, and follows the chat's Trust and YOLO again. An
+    id longer than the mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of
+    such a run is routed.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
     if len(workflow_id) > MAX_RUN_ID_CHARS:
         return
-    self._run_from_channel.pop(workflow_id, None)
-    self._run_from_channel[workflow_id] = from_channel
-    while len(self._run_from_channel) > MAX_ROUTED_RUNS:
-        self._run_from_channel.pop(next(iter(self._run_from_channel)))
+    self._run_starts.pop(workflow_id, None)
+    self._run_starts[workflow_id] = start
+    while len(self._run_starts) > MAX_ROUTED_RUNS:
+        self._run_starts.pop(next(iter(self._run_starts)))
+
+
+def _turn_start(self: KasWorkflowRouter, slot_key: str | None) -> RunStart:
+    """What *slot_key*'s running turn has, by its readers, for a run it starts now."""
+    return RunStart(
+        _turn_from_channel(self, slot_key),
+        _turn_is_self_wake(self, slot_key),
+        _turn_is_job_wake(self, slot_key),
+    )
 
 
 def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
-    """Keep the origin of a run the mirror did not hold before its notification just read.
+    """Keep what the turn running when a run the mirror did not hold was first seen had.
 
     A run the chat's model starts shows first this way, while the turn that
     started it still runs: Kiro Agent sends its ``run_start`` once the model's
     ``run_workflow`` call has completed, before that turn's ``turn_end`` and its
-    prompt's answer. The chat's turn reader says whether channel content reached
-    that turn; a run the mirror would not hold, one whose chat is not known, a
-    chat with no reader, or a reader that raises, counts as channel content's. Its
-    self-wake reader says whether that turn is a monitor's self-wake
-    (:func:`_note_self_wake_run`). A run whose ``run_workflow`` call frames were
-    read first has both kept from the call (:func:`_note_card_run_call`), and is
-    not first seen here.
+    prompt's answer. The chat's turn readers say whether channel content reached
+    that turn, whether it is a monitor's self-wake, and whether it is a background
+    job's wake with no Trust or YOLO (:func:`_turn_start`); a run the mirror would
+    not hold, or one whose chat is not known, reads as channel content's. A run
+    whose ``run_workflow`` call frames were read first has its record kept from the
+    call (:func:`_note_card_run_call`), and is not first seen here.
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
-    _note_run_origin(self, workflow_id, from_channel=_turn_from_channel(self, slot_key))
-    if _turn_is_self_wake(self, slot_key):
-        _note_self_wake_run(self, workflow_id)
+    _note_run_start(self, workflow_id, _turn_start(self, slot_key))
     if slot_key and (
         _card_turn_runs(self, slot_key) or _turn_is_cards(self, self.mirror.parent_of(workflow_id))
     ):
         _stop_card_run(self, workflow_id)
-
-
-def _note_self_wake_run(self: KasWorkflowRouter, workflow_id: str) -> None:
-    """Keep that a monitor's self-wake turn started *workflow_id*, whose origin is kept.
-
-    Such a run's steps then ask nobody, as that turn does not
-    (:func:`_soft_confirm_asks`). Kept in memory until Kiro Crew restarts, bounded
-    like the run routes with the oldest dropped first: a run reattached after a
-    restart, or one whose mark was dropped, asks once before a cloud command that
-    cannot be undone, as a person's run does.
-    """
-    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
-
-    if workflow_id not in self._run_from_channel:
-        return
-    self._self_wake_runs[workflow_id] = None
-    while len(self._self_wake_runs) > MAX_ROUTED_RUNS:
-        self._self_wake_runs.pop(next(iter(self._self_wake_runs)))
 
 
 def _turn_is_self_wake(self: KasWorkflowRouter, slot_key: str | None) -> bool:
@@ -481,6 +504,20 @@ def _turn_is_self_wake(self: KasWorkflowRouter, slot_key: str | None) -> bool:
     except Exception:  # noqa: BLE001 -- an unreadable turn asks
         logger.debug("chat turn's self-wake mark unreadable for %s", slot_key, exc_info=True)
         return False
+
+
+def _turn_is_job_wake(self: KasWorkflowRouter, slot_key: str | None) -> bool:
+    """Whether *slot_key*'s running turn is a background job's wake with no Trust or YOLO.
+
+    False with no reader; True when the reader raises, so the run's steps are judged
+    as Normal.
+    """
+    reader = self._slot_job_wake.get(slot_key) if slot_key else None
+    try:
+        return reader is not None and reader() is True
+    except Exception:  # noqa: BLE001 -- an unreadable turn is judged as Normal
+        logger.debug("chat turn's job wake mark unreadable for %s", slot_key, exc_info=True)
+        return True
 
 
 def _turn_from_channel(self: KasWorkflowRouter, slot_key: str | None) -> bool:
@@ -568,10 +605,9 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     mirror holds under another session is another chat's, left alone. A call whose
     first frame (``tool_call``) was read with no card mark, and while no observe turn
     for a card run's end was pending on the session (:func:`_card_end_unread`), stays
-    that turn's when its completion is read during a card's turn: its run's origin is
-    kept from that turn, so the run's first sight does not stop it either. Whether
-    that turn was a monitor's self-wake is kept with the origin
-    (:func:`_note_self_wake_run`).
+    that turn's when its completion is read during a card's turn: what that turn had
+    is kept as its run's record (:class:`RunStart`, read at the call's first frame),
+    so the run's first sight does not stop it either.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
@@ -599,10 +635,7 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
             or _card_end_unread(self, session_id)
         )
         if key is not None and not card:
-            self._person_calls[key] = (
-                _turn_from_channel(self, slot_key),
-                _turn_is_self_wake(self, slot_key),
-            )
+            self._person_calls[key] = _turn_start(self, slot_key)
             while len(self._person_calls) > MAX_ROUTED_RUNS:
                 self._person_calls.pop(next(iter(self._person_calls)))
         return
@@ -614,9 +647,7 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     if self.mirror.parent_of(workflow_id) not in (None, session_id):
         return
     if turn is not None:
-        _note_run_origin(self, workflow_id, from_channel=turn[0])
-        if turn[1]:
-            _note_self_wake_run(self, workflow_id)
+        _note_run_start(self, workflow_id, turn)
     elif _turn_is_cards(self, session_id) or _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
         _send_card_stop(self, workflow_id)

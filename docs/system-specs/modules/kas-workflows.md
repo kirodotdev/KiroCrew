@@ -221,9 +221,10 @@ nobody watches.
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
 to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader,
-unattended reader, self-wake reader, session binding and session provider
+unattended reader, self-wake reader, job wake reader, session binding and session provider
 (all from `note_chat_session`, which every caller must
-give the `(agent, app, session key)` reader), whether channel content started each run (step 8
+give the `(agent, app, session key)` reader), what the turn that started each run had
+(`router_gate.RunStart`, steps 6 and 8
 of "A step's request"), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
@@ -432,7 +433,8 @@ no-answer reply (`router_gate._run_refusal`).
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
    person, and so does a call only a person may approve (`person_ask`, as the chat
    turn asks it: an organization's `ask` on a Kiro Agent web term, a cloud command
-   that cannot be undone unless a live YOLO reaches the chat for the run or
+   that cannot be undone unless a live YOLO reaches the chat for the run (never
+   for a run step 8 judges as Normal) or
    nobody drives the chat (an app's chat no person has opened, `slot.unattended`,
    read when the step asks) or a monitor's self-wake turn started the run
    (`_directive_self_wake`, read when the turn's `run_workflow` call is read, or
@@ -459,7 +461,16 @@ no-answer reply (`router_gate._run_refusal`).
    (`router_gate._note_first_sight`). A run the launch route started is the
    dashboard's; a run with no record (one read first from Kiro Agent: a reattach,
    boot recovery, a list) and one first seen while no turn runs count as channel
-   content's, so its steps keep asking under that grant. The turn that reads a
+   content's, so its steps keep asking under that grant. A run that a background
+   job's wake turn started while that turn had no Trust or YOLO
+   (`background_tasks.wake_follows_chat_mode` said no: other work than the
+   owner's wrote in the chat, `_others_wrote`, or the Shared Crew preview is on;
+   `_kas_turn_job_wake_reader`, read from the slot when the run is first seen) has
+   its steps judged as Normal whatever the chat's mode: Trust allows none of their
+   calls, a live YOLO does not waive the question before a cloud command that
+   cannot be undone, and turning YOLO on leaves such a held step waiting. That mark
+   is kept with the run in memory until Kiro Crew restarts: a step of such a run
+   reattached after a restart follows the chat's mode again. The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
    starts there is recorded as the ended run was. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
