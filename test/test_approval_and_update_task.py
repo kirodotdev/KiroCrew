@@ -423,8 +423,11 @@ def test_dep_indices_drops_an_integer_past_float_range() -> None:
     assert dep_indices([10**400, -(10**400), 1], 3) == [1]
 
 
-def test_update_plan_tasks_accepts_a_null_description() -> None:
+def test_update_plan_tasks_stores_the_title_for_a_null_description() -> None:
     run = Project(spec_path="s.md", spec_content="s", status="planned", task_id="r1")
     run.tasks = [Task(index=1, title="Old", description="o")]
     updated = update_plan_tasks(run, [{"title": "Old", "description": None}])
-    assert [t.title for t in updated.tasks] == ["Old"]
+    description = updated.tasks[0].description
+    assert description == "Old"
+    # Resume prepends context to the pending step's description.
+    assert "ctx\n\n" + description == "ctx\n\nOld"

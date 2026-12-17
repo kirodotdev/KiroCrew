@@ -615,7 +615,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
-        # A null description is read as empty everywhere, so it stays accepted.
+        # A null description is accepted and stored as the title, as when the key is absent.
         desc = item.get("description")
         if not isinstance(item["title"], str) or not (desc is None or isinstance(desc, str)):
             raise ValueError(f"Step {i}: title and description must be strings")
@@ -648,7 +648,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
             Task(
                 index=i,
                 title=item["title"],
-                description=item.get("description", item["title"]),
+                description=item["title"] if desc is None else desc,
                 requires_approval=bool(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
