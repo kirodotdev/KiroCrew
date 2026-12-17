@@ -1251,6 +1251,97 @@ describe("dictation's own writes after a final while the mic is live", () => {
   })
 })
 
+describe('a hands-free capture: one stream, many utterances, no polish', () => {
+  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  async function duplex(draft = '') {
+    const t = await mount({ draft, polish: true, autoStart: false })
+    ;(t.e as unknown as { cut: () => boolean }).cut = vi.fn(() => true)
+    await act(async () => { await t.voice().startVoice({ duplex: true }) })
+    t.e.sessionOwner = 'slot-a'
+    t.view.rerender()
+    return t
+  }
+
+  it('never sends its words to the AI cleanup, though the cleanup is on', async () => {
+    vi.mocked(api.sttPolish).mockClear()
+    const t = await duplex('Hi')
+    t.partial('foo')
+    t.final('foo bar')
+    await settle()
+    expect(t.inputRef.current).toBe('Hi foo bar')
+    expect(api.sttPolish).not.toHaveBeenCalled()
+  })
+
+  it('a cut starts the next utterance after the field the host put back', async () => {
+    const t = await duplex('Hi')
+    t.partial('Kiro open Notes')
+    expect(t.inputRef.current).toBe('Hi Kiro open Notes')
+    // The session puts the field back to what it held, then cuts the stream.
+    t.render('Hi')
+    let cut = false
+    act(() => { cut = t.voice().cutUtterance() })
+    expect(cut).toBe(true)
+    expect((t.e as unknown as { cut: () => boolean }).cut).toHaveBeenCalledTimes(1)
+    expect(t.e.recording).toBe(true)
+    t.partial('open Mail', { parts: ['open Mail'], finals: 0 })
+    expect(t.inputRef.current).toBe('Hi open Mail')
+    expect(t.voice().editedDuringCapture).toBe(false)
+  })
+
+  it('typing ends the capture, and its late final replaces the partial beside the typed text', async () => {
+    const t = await duplex()
+    t.partial('Here.')
+    // The field reports no caret move: the last one is still the words' end.
+    t.type('Here. please', { start: 5, end: 5 })
+    expect(t.voice().editedDuringCapture).toBe(true)
+    t.stop()
+    t.final('Kuro.')
+    expect(t.inputRef.current).toBe('Kuro. please')
+  })
+
+  it('later hypotheses rewrite the words in place while text typed before them stays', async () => {
+    const t = await duplex('note')
+    t.partial('call bob')
+    t.type('Re: note call bob', { start: 4, end: 4 })
+    t.partial('call Rob')
+    expect(t.inputRef.current).toBe('Re: note call Rob')
+    t.final('call Rob.')
+    expect(t.inputRef.current).toBe('Re: note call Rob.')
+  })
+
+  it('a final that comes during a composition beside the words replaces them once it commits', async () => {
+    const t = await duplex()
+    t.partial('Here.')
+    act(() => { t.voice().setVoiceComposing(true) })
+    t.type('Here. ぷ')
+    t.final('Kuro.')
+    expect(t.inputRef.current).toBe('Here. ぷ')
+    t.inputRef.current = 'Here. please'
+    act(() => { t.voice().setVoiceComposing(false) })
+    expect(t.inputRef.current).toBe('Kuro. please')
+  })
+
+  it('the utterance a cut starts keeps its words through typing beside them too', async () => {
+    const t = await duplex('Hi')
+    t.partial('Kiro open Notes')
+    t.render('Hi')
+    act(() => { t.voice().cutUtterance() })
+    t.partial('Here.', { parts: ['Here.'], finals: 0 })
+    expect(t.inputRef.current).toBe('Hi Here.')
+    t.type('Hi Here. please', { start: 8, end: 8 })
+    t.stop()
+    t.final('Kuro.')
+    expect(t.inputRef.current).toBe('Hi Kuro. please')
+  })
+
+  it('a cut with no stream recording does nothing', async () => {
+    const t = await mount({ autoStart: false })
+    let cut = true
+    act(() => { cut = t.voice().cutUtterance() })
+    expect(cut).toBe(false)
+  })
+})
+
 describe('an IME composition', () => {
   it('holds speech when composition was already open before streaming starts', async () => {
     const t = await mount({ autoStart: false })

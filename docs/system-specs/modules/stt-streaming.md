@@ -335,6 +335,27 @@ opens the selected input, or the system default, and shows its live level throug
 an `AnalyserNode` only -- no recorder, upload or transcription -- releasing
 capture on Stop, on a device change, and on unmount.
 
+Every capture, the test strip's included, asks `getUserMedia` for
+`echoCancellation`, `noiseSuppression` and `autoGainControl`
+(`CAPTURE_PROCESSING` in `hooks/mic.ts`), with `deviceId: { exact }` added for a
+chosen device. These are Chromium's defaults, made explicit so the desktop agent's
+full-duplex session can rely on them: a reply played in the same renderer is the
+echo canceller's reference. A start passed `duplex` (`useVoiceInput.start`,
+`useComposerVoice.startVoice`) does not dispatch `voice-stop`, so a reply being
+read aloud keeps playing while the microphone is open; every other start still
+stops it. A duplex start also opens its stream with `?endpoint=vad` and skips AI
+Cleanup ([The model-free endpoint](#the-model-free-endpoint)), and its capture can
+carry many utterances: `cut()` (`useStreamingStt`, `useVoiceInput`,
+`useComposerVoice.cutUtterance`) starts the next utterance's transcript at the
+field's end on the same stream. A duplex stream also follows its composer to a new
+chat (`useVoiceInput`'s `follows`, while it starts, records or drains): the chat
+change neither stops it nor resets its span, and the words heard from then on, and
+its capture, are the new chat's. The desktop agent's field is one field whichever
+chat it asks, and its first ask with no chat, or after New chat, makes one. Every
+other capture still ends when its chat changes (pinned by
+`useComposerVoice.duplexFollows.test.tsx`). Only the desktop agent's hands-free
+session starts that way (computer-use.md, "The hands-free voice session").
+
 The capture worklet keeps resampling phase across render blocks and applies a
 63-tap low-pass filter before downsampling, preventing high-frequency input from
 aliasing into speech. Precomputed fractional-phase kernels preserve non-integer
@@ -378,11 +399,17 @@ Audio start-up has two failure messages, one per step. A rejected
 not finish loading and points at the connection; a rejected
 `AudioContext.resume()`, which happens after the module loaded, reports that the
 browser could not start audio and offers dictating again or reloading the page.
-Either one releases the microphone and ends the start.
+Either one releases the microphone and ends the start. A stream the audio graph
+refuses (a microphone that opened with no audio track, which
+`createMediaStreamSource` rejects with `InvalidStateError`) ends the start the same
+way, with the microphone's own message (`humanizeMicError`), and the start still
+resolves to `false`, so no caller sees a rejection. A device switch makes the new
+device's source before it takes the old one off, so a refused stream fails the switch
+and the capture goes on with the old device.
 
 | Component | File | Role |
 |---|---|---|
-| WS endpoint | `src/kiro_crew/dashboard/stt_stream.py` | One provider session per connection, plus the caps and the SEL audit pair |
+| WS endpoint | `src/kiro_crew/dashboard/stt_stream.py` | One provider session per connection and the session cap; a facade over `stt_stream_wire.py` (the limits, error codes, redaction and the SEL audit pair every session shares), `stt_stream_endpointer.py` (the semantic endpointer and the model-free `_VadEndpointer`) and `stt_stream_local.py` (the `local` session and its model fetch) |
 | Local recogniser | `src/kiro_crew/stt/engine.py` | One resident whisper.cpp context, serialised decodes, idle eviction |
 | Native preflight | `src/kiro_crew/stt/preflight.py` | Decides before the first native call whether this build can run on this CPU, and the load fuse that stops a crash loop |
 | Local session | `src/kiro_crew/stt/session.py` | Turns a PCM stream into partials and a final |
@@ -474,6 +501,7 @@ or the next recording starts capturing. Tests: `CommentVoiceButton.test.tsx`,
 
 Client to server:
 
+- The start option `?endpoint=vad` on the socket's URL: end each utterance with no model (see [The model-free endpoint](#the-model-free-endpoint)). A duplex capture (`useStreamingStt.start({ endpoint: 'vad' })`, sent by the desktop agent's hands-free session) asks for it; no other client does.
 - Binary frames: raw 16 kHz mono, little-endian Int16 PCM; `test/test_stt_stream.py` and `test/test_stt_stream_local_session.py` pin the transport format and frame limits.
 - Text frame `{"type":"stop"}`: the user released the mic. The server finishes
   the utterance and closes, so trailing finals still arrive.
@@ -508,9 +536,74 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
-- `{"type":"endpoint","complete":true}`: the semantic endpointer judged the
-  utterance a finished request, so the composer may submit without a keypress.
-  Only when `stt.endpointing` is on.
+- `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
+  with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
+  on any other stream the semantic endpointer judged it a finished request, so the
+  composer may submit without a keypress, and only when `stt.endpointing` is on.
+
+### The model-free endpoint
+
+The semantic endpointer sends each finished phrase to a background session-LLM
+turn (`run_bg_oneliner`, `sel_source="stt_endpointing"`). That is fine for the
+person's own dictation, which they chose to send, and wrong for a capture that hears
+the room: the desktop agent's hands-free session must keep what it hears on this
+machine until its addressee check has judged it. So a stream opened with
+`?endpoint=vad` (`stt_stream_endpointer.ENDPOINT_QUERY`, `ENDPOINT_VAD`) gets
+`_VadEndpointer` from `_build_endpointer` before `stt.endpointing` is read, on every
+streaming path (`local`, `apple`, `transcribe`, a registered provider, and the
+adapted streams), and never the semantic `_Endpointer`. It calls no model:
+
+- On `local`, the recogniser finalises an utterance only after `stt.silence_ms` of
+  silence, so its final (`note_audio_final`) sends the frame at once, once
+  `can_submit` says the decoder has caught up with every confirmed speech frame (the
+  same acknowledgement the semantic path uses below). While the decoder lags the
+  frame is held, and the empty final that resolves the lag lets it go. A final the
+  recogniser's length ceiling forced (`DEFAULT_MAX_UTTERANCE_MS`; `SttEvent.cut`,
+  from `vad.Endpointer.capped`) is not silence: the person may still be talking, so
+  its words are kept and its frame also waits until the audio is quiet, as read by
+  the `note_audio` detector the next item describes, which `local` also feeds every
+  chunk it receives. A final silence ended does not wait on that read.
+- On every other path a recogniser's final can land at a short pause, so the frame
+  waits `stt.silence_ms` after it, and a partial in that time cancels it. That
+  timing alone can end an utterance mid-request: a final can land in a hesitation
+  and the partial for the words after it later than `stt.silence_ms`. So the helper
+  driver (`apple`, a registered provider, Codex) and `transcribe` hand each audio
+  chunk they receive to `note_audio`, whose own `stt.vad.Endpointer` (the one the
+  `local` path runs, built with no length ceiling, so the end it reads is always
+  silence) holds the frame while that audio holds speech. Once the audio
+  has been quiet for `stt.silence_ms`, the frame a final owes goes after
+  `stt.silence_ms` more with no new transcript, so recognition can catch up, and
+  speech with no words after the final (a cough) still ends the utterance. That
+  later wait supersedes the final's own, so the frame never goes before it. Audio
+  that never held speech leaves the recogniser timing as it was.
+- On every path a nonempty partial holds the frame until its final lands, because
+  that final can still correct or extend the words the frame would submit: the
+  audio going quiet while a continuation's final is late sends nothing. The final
+  starts the `stt.silence_ms` wait again, and so does an empty final that retracts
+  the partial. Every driver sends that empty final to the client, which clears the
+  retracted partial, before the frame it lets through.
+- Every utterance that showed words, in a partial or a final, ends with exactly one
+  frame once the audio is quiet, whether or not its final kept any. One place pays
+  it (`_emit`, through the `_owed` mark a nonempty partial or final sets), for the
+  local final, a provider's final and the quiet after either alike. The client
+  reads the frame as the utterance's end: one whose final took its only words back
+  sends nothing there, and the next utterance begins at its own sound rather than
+  at the retracted partial. An utterance with no words owes no frame.
+- One stream carries many utterances: each frame spends what was owed, so silence
+  after it sends nothing more.
+
+The client never runs AI Cleanup on a duplex capture either
+([Tidying a finished transcript](#tidying-a-finished-transcript)), so on such a
+stream the speech recognizer is the only thing the words reach before the
+addressee check. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
+one stream with `stt.endpointing` on and off and zero judgments, the decoder hold,
+the silence wait, a request spoken across the `local` length ceiling and the builder), `test_stt_vad_endpoint_audio.py` (the hold while
+the audio holds speech or a partial waits for its final, through the helper driver
+and `transcribe` too, each sending an empty final ahead of the frame, the one frame
+an utterance whose final took its words back still ends with, on each of the three
+ends and through the helper driver, the audio both hand over, speech past two
+minutes, and a local final its ceiling forced or silence ended) and `test_speech_provider_dispatch.py`
+(`test_a_vad_stream_ends_each_utterance_with_no_model`, the registered path).
 - `{"type":"error","message":"...","code":"..."}`: a setup failure, a refusal,
   the cap, or a `transcribe` result stream that Amazon Transcribe ended before the
   client stopped (`_CODE_SESSION_FAILED`; the read loop would otherwise keep
@@ -760,7 +853,7 @@ whisper.cpp is not a streaming recogniser: it decodes a buffer. Live text is
 therefore produced by decoding repeatedly as audio arrives, and the interesting
 question is *what* to re-decode.
 
-**Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
+**Endpointing.** `stt.vad.Endpointer` consumes the same PCM as the recogniser and tracks an adaptive noise floor rather than a fixed dBFS threshold. A frame must clear `SPEECH_MARGIN_DB`, speech must persist for `MIN_SPEECH_FRAMES`, and quiet for `stt.silence_ms` ends an utterance; `DEFAULT_MAX_UTTERANCE_MS` bounds a session that never becomes quiet, and `capped` says that ceiling, not silence, ended it. `max_utterance_ms=None` builds a detector with no ceiling, for a caller that only reads whether the audio holds speech and keeps no buffer to bound. `test/test_stt_vad.py` pins the frame, threshold, and endpointing behavior. The floor falls quickly and rises slowly so sustained speech does not raise it enough to terminate the speaker mid-sentence.
 
 **Partials.** The detector that decides when the utterance ended also decides
 where to cut it. On a pause too short to end the utterance, the audio so far is
@@ -787,7 +880,8 @@ the final never honors that predicate. Overflow reports a coded error;
 audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
-When semantic endpointing is enabled, a second cheap VAD runs synchronously at
+When an endpointer runs (semantic endpointing enabled, or a stream opened with
+`?endpoint=vad`), a second cheap VAD runs synchronously at
 receipt, before queued inference can wait. Newly confirmed speech invalidates
 pending judgments even when backpressure suppresses partial decodes. Each local
 final carries an internal cumulative PCM sample position (never sent on the wire);
@@ -1330,7 +1424,12 @@ The switch is the consent, so `POST /api/stt/polish` refuses with 403
 `stt_polish_disabled` when it is off rather than quietly passing the transcript
 through -- a setting that is honoured only sometimes is a decoration.
 Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
-comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)).
+comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)),
+and so does a duplex capture (`startVoice({ duplex: true })`, the desktop agent's
+hands-free session), at both of its sites: its words may be other people talking
+until the addressee check takes them, and the `stt.polish` consent covers the
+person's own dictation only. The skip is per capture, so the next ordinary capture
+polishes again.
 
 Why it is an endpoint and not a frame on the speech websocket, which is the design
 decision worth recording: that socket closes shortly after the final (the server has
@@ -1726,12 +1825,12 @@ restated here, because a copied constant goes stale silently.
 | Constant | Module | Bounds |
 |---|---|---|
 | `_MAX_CONCURRENT_SESSIONS` | `dashboard/stt_stream.py` | Sessions per gateway process |
-| `_MAX_STREAM_DURATION_SECS` | `dashboard/stt_stream.py` | Wall-clock life of one connection |
-| `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream.py` | One inbound audio frame |
-| `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream.py` | One inbound control frame |
-| `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream.py` | PCM awaiting local inference, by bytes and frame count |
-| `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream.py` | The one-time model fetch a first-ever `local` session waits on |
-| `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
+| `_MAX_STREAM_DURATION_SECS` | `dashboard/stt_stream_wire.py` | Wall-clock life of one connection |
+| `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
+| `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
+| `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
+| `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
@@ -1832,6 +1931,13 @@ release, the live value is compared with the value dictation last wrote:
   the mic is labelled "Stop recording". Batch capture remains editable as on main: a
   release still sends text typed before the stop, while a composer change between the
   stop and transcript settlement keeps the result as a draft.
+- A duplex capture (`startVoice({ duplex: true })`, the desktop agent's hands-free
+  session) keeps its span through an edit that lies wholly before or wholly after the
+  dictated words (`keepsSpanOnEdit` on the span's `start`): the span moves with the
+  edit, and later partials and the final still replace the words in place, including
+  a final that comes after the stop or during a composition beside them. An edit that
+  reaches the words takes them over as above. Typing ends that session, so its late
+  final would otherwise land next to the partial it revises.
 - A host that renders a frame behind its state can show the value from before dictation's
   own last write; that is not read as an edit.
 - While an IME composition is active in the composer, partials and finished remainders

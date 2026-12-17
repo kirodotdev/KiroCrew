@@ -698,6 +698,40 @@ class TestStreaming:
         assert session.fed == [b"\x00\x01" * 8]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("endpointing", [False, True])
+    async def test_a_vad_stream_ends_each_utterance_with_no_model(
+        self, monkeypatch, endpointing
+    ) -> None:
+        from kiro_crew.dashboard import stt_stream
+
+        acme = _AcmeStt(streaming=True)
+        _install(stt=(acme,))
+        cfg = _cfg(provider="acme", endpointing=endpointing, silence_ms=0)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load", classmethod(lambda cls: cfg)
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True)
+        asked: list[str] = []
+
+        async def judge(_sessions, prompt, **_kwargs):
+            asked.append(prompt)
+            return "COMPLETE"
+
+        monkeypatch.setattr(stt_stream, "run_bg_oneliner", judge)
+        app = _make_app()
+        app["state"] = SimpleNamespace(sessions=object())
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/api/ws/stt?endpoint=vad")
+            assert (await _recv_json(ws))["type"] == "ready"
+            for pairs in (8, 4):
+                await ws.send_bytes(b"\x00\x01" * pairs)
+                assert await _recv_json(ws) == {"type": "final", "text": f"heard {2 * pairs} bytes"}
+                assert await _recv_json(ws) == {"type": "endpoint", "complete": True}
+            await ws.send_json({"type": "stop"})
+            await ws.close()
+        assert asked == []
+
+    @pytest.mark.asyncio
     async def test_a_non_streaming_provider_is_refused(self, monkeypatch) -> None:
         acme = _AcmeStt(streaming=False)
         _install(stt=(acme,))

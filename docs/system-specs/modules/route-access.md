@@ -54,10 +54,10 @@ on the gateway boot path, where a label must add no work.
 - Shape: `<area>.<verb>`, lower case, parts joined by dots: `widgets.read`,
   `widgets.reset`. `ACTION_NAME_RE` is the exact form.
 - `<area>` is the feature a user knows, not the file the handler lives in. The
-  desktop agent's eight routes live under `/api/computer-use/desktop-agent` and
+  desktop agent's nine routes live under `/api/computer-use/desktop-agent` and
   are `desktop_agent.read`, `.summon`, `.ask`, `.stop`, `.pause`, `.resume`,
-  `.panel_input` and `.settings_window`: the person knows the panel, not the URL
-  prefix.
+  `.panel_input`, `.settings_window` and `.addressed`: the person knows the panel,
+  not the URL prefix.
 - The verb says what the handler does. A handler that writes a file, starts a job
   or changes state is not a `.read`, whatever its HTTP method.
 - When the handler already passes an operation name to the audit log, reuse its

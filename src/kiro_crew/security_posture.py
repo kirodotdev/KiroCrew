@@ -105,6 +105,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # SEL audit STORE (`_log_auth`'s `resources=`), which the log_redaction record
         # factory does not cover. It emits nothing to agent-output egress.
         "dashboard/token_auth_paths.py",
+        # Owners of the `dashboard/stt_stream.py` sink: its calls, moved verbatim, under its row.
+        "dashboard/stt_stream_local.py",
+        "dashboard/stt_stream_wire.py",
         # Log-only: `_audit_denied` masks the pane-relay capability out of the SEL
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.

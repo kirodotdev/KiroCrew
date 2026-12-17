@@ -30,6 +30,8 @@ from kiro_crew.config.loader import KiroCrewConfig, config_path
 from kiro_crew.dashboard import stt_stream
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models
+from kiro_crew.stt import session as session_mod
+from kiro_crew.stt import vad as vad_mod
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 
@@ -421,11 +423,13 @@ class _LocalEndpointStream:
     async def wait_received(self, count):
         await async_wait_until(lambda: self.received >= count)
 
-    def start(self):
+    def start(self, *, endpointing=True, query=None):
         cfg = KiroCrewConfig.load()
-        cfg.stt.endpointing = True
+        cfg.stt.endpointing = endpointing
         cfg.stt.silence_ms = 700
-        request = SimpleNamespace(app={"state": SimpleNamespace(sessions=object())})
+        request = SimpleNamespace(
+            app={"state": SimpleNamespace(sessions=object())}, query=query or {}
+        )
         return asyncio.create_task(stt_stream._run_local_session(self, cfg, request, "test"))
 
     async def cleanup(self, task):
@@ -541,3 +545,167 @@ async def test_local_coalesced_empty_final_rechecks_once(monkeypatch):
         ]
     finally:
         await stream.cleanup(task)
+
+
+# ── endpoint=vad: a hands-free capture ends each utterance with no model ─────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpointing", [False, True])
+async def test_a_vad_stream_ends_each_local_utterance_with_no_model(monkeypatch, endpointing):
+    """One stream, two utterances, two endpoint frames, and the judge never asked."""
+    stream = _LocalEndpointStream(monkeypatch)
+    stream.release_second_decode.set()
+    task = stream.start(endpointing=endpointing, query={"endpoint": "vad"})
+    try:
+        await stream.next_frame("ready")
+        stream.send_audio(_endpoint_utterance())
+        assert (await stream.next_frame("final"))["text"] == "check the files"
+        await stream.next_frame("endpoint")
+        stream.send_audio(_endpoint_utterance())
+        assert (await stream.next_frame("final"))["text"] == "with the latest changes"
+        await stream.next_frame("endpoint")
+        assert stream.judgments == []
+        kinds = [frame["type"] for frame in stream.frames if frame["type"] in ("final", "endpoint")]
+        assert kinds == ["final", "endpoint", "final", "endpoint"]
+    finally:
+        await stream.cleanup(task)
+
+
+@pytest.mark.asyncio
+async def test_a_vad_endpoint_waits_for_the_decoder_to_reach_the_speech(monkeypatch):
+    """A final that lands after the next onset was already heard ends nothing yet."""
+    stream = _LocalEndpointStream(monkeypatch)
+    task = stream.start(endpointing=False, query={"endpoint": "vad"})
+    try:
+        await stream.next_frame("ready")
+        utterance = _endpoint_utterance()
+        next_prefix = 32000
+        coalesced = utterance + utterance[:next_prefix]
+        stream.send_audio(coalesced, chunk_bytes=len(coalesced))
+        await stream.next_frame("final")
+        stream.send_audio(utterance[next_prefix:])
+        await await_until(stream.second_decode_started)
+        assert not any(frame["type"] == "endpoint" for frame in stream.frames)
+        stream.release_second_decode.set()
+        await stream.next_frame("final")
+        await stream.next_frame("endpoint")
+        assert [frame["type"] for frame in stream.frames].count("endpoint") == 1
+        assert stream.judgments == []
+    finally:
+        await stream.cleanup(task)
+
+
+@pytest.mark.asyncio
+async def test_a_vad_stream_ends_a_request_spoken_across_the_length_ceiling_once_quiet(
+    monkeypatch,
+):
+    """The recogniser's length ceiling (two seconds here, two minutes in use) cuts
+    a request the person is still speaking: the cut's final keeps its words, and
+    the endpoint waits for the words after it and the quiet that ends them."""
+    real = vad_mod.Endpointer
+
+    def _two_second_ceiling(silence_ms=vad_mod.DEFAULT_SILENCE_MS, max_utterance_ms=2000):
+        return real(silence_ms=silence_ms, max_utterance_ms=max_utterance_ms)
+
+    monkeypatch.setattr(vad_mod, "Endpointer", _two_second_ceiling)
+    monkeypatch.setattr(session_mod, "Endpointer", _two_second_ceiling)
+    judges: list[stt_stream._VadEndpointer] = []
+    vad_judge = stt_stream._VadEndpointer
+
+    def _recorded_judge(*args, **kwargs):
+        judges.append(vad_judge(*args, **kwargs))
+        return judges[-1]
+
+    monkeypatch.setattr(stt_stream, "_VadEndpointer", _recorded_judge)
+    stream = _LocalEndpointStream(monkeypatch)
+    stream.release_second_decode.set()
+    task = stream.start(endpointing=False, query={"endpoint": "vad"})
+    try:
+        await stream.next_frame("ready")
+        request = _endpoint_utterance(speech_seconds=2.8)
+        # The room tone and the voice up to three frames past the ceiling: fewer
+        # than an onset needs, so the capture VAD has not confirmed them yet.
+        across = (2 * stt_stream.STREAM_SAMPLE_RATE_HZ + 3 * vad_mod.FRAME_SAMPLES) * 2
+        stream.send_audio(request[:across], chunk_bytes=across)
+        assert (await stream.next_frame("final"))["text"] == "check the files"
+        await finished(_drain_until_idle(judges[0]), "endpoint idle")
+        assert not any(frame["type"] == "endpoint" for frame in stream.frames)
+        stream.send_audio(request[across:])
+        assert (await stream.next_frame("final"))["text"] == "with the latest changes"
+        await stream.next_frame("endpoint")
+        kinds = [frame["type"] for frame in stream.frames if frame["type"] in ("final", "endpoint")]
+        assert kinds == ["final", "final", "endpoint"]
+    finally:
+        await stream.cleanup(task)
+
+
+def test_only_the_vad_start_option_builds_the_model_free_judge() -> None:
+    cfg = KiroCrewConfig()
+    cfg.stt.endpointing = True
+    sessions = SimpleNamespace(app={"state": SimpleNamespace(sessions=object())})
+    vad = SimpleNamespace(app={}, query={"endpoint": "vad"})
+    other = SimpleNamespace(
+        app={"state": SimpleNamespace(sessions=object())}, query={"endpoint": "x"}
+    )
+    ws = _fake_ws()
+    assert isinstance(stt_stream._build_endpointer(ws, cfg, vad), stt_stream._VadEndpointer)
+    assert isinstance(stt_stream._build_endpointer(ws, cfg, other), stt_stream._Endpointer)
+    assert isinstance(stt_stream._build_endpointer(ws, cfg, sessions), stt_stream._Endpointer)
+    cfg.stt.endpointing = False
+    assert isinstance(stt_stream._build_endpointer(ws, cfg, vad), stt_stream._VadEndpointer)
+    assert stt_stream._build_endpointer(ws, cfg, other) is None
+
+
+@pytest.mark.asyncio
+async def test_a_vad_judge_waits_out_the_silence_and_speech_cancels_it() -> None:
+    ws = _fake_ws()
+    ep = stt_stream._VadEndpointer(ws, silence_ms=0)
+    ep.note_final("open the")
+    ep.note_partial("open the door")
+    await _drain(ep)
+    ws.send_json.assert_not_awaited()
+    ep.note_final("open the door")
+    await _drain(ep)
+    ws.send_json.assert_awaited_once_with({"type": "endpoint", "complete": True})
+    # What was heard is spent: an empty local final after it ends nothing.
+    ep.note_audio_final("")
+    await _drain(ep)
+    assert ws.send_json.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_vad_judge_holds_while_the_decoder_lags() -> None:
+    ws = _fake_ws()
+    caught_up = False
+    ep = stt_stream._VadEndpointer(ws, silence_ms=0, can_submit=lambda: caught_up)
+    ep.note_audio_final("first part")
+    await _drain(ep)
+    ws.send_json.assert_not_awaited()
+    caught_up = True
+    ep.note_audio_final("")
+    await _drain(ep)
+    ws.send_json.assert_awaited_once_with({"type": "endpoint", "complete": True})
+
+
+@pytest.mark.asyncio
+async def test_a_vad_judge_waits_silence_ms_after_a_final_and_none_after_a_local_one(
+    monkeypatch,
+) -> None:
+    """A recogniser final can land at a short pause, so its frame waits
+    ``stt.silence_ms``; a local final already waited it out, so its frame waits
+    nothing more."""
+    waited: list[float] = []
+
+    async def _recorded_wait(delay: float) -> None:
+        waited.append(delay)
+
+    ws = _fake_ws()
+    ep = stt_stream._VadEndpointer(ws, silence_ms=700)
+    monkeypatch.setattr(ep, "_wait", _recorded_wait)
+    ep.note_final("open the door")
+    await _drain(ep)
+    ep.note_audio_final("and the window")
+    await _drain(ep)
+    assert waited == [0.7, 0.0]
+    assert ws.send_json.await_count == 2

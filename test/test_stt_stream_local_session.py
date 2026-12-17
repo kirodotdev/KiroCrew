@@ -598,6 +598,7 @@ class TestLocalStreamingSession:
             ),
         )
         endpoint = SimpleNamespace(
+            note_audio=MagicMock(),
             note_partial=MagicMock(),
             note_final=MagicMock(),
             note_audio_final=MagicMock(),
@@ -617,7 +618,7 @@ class TestLocalStreamingSession:
             await ws.send_json({"type": "stop"})
             await ws.close()
         endpoint.note_final.assert_not_called()
-        endpoint.note_audio_final.assert_called_once_with("")
+        endpoint.note_audio_final.assert_called_once_with("", cut=False)
 
     @pytest.mark.asyncio
     async def test_local_relays_a_partial_then_a_final(self, monkeypatch):

@@ -1,0 +1,141 @@
+/**
+ * What this window read aloud lately (`useVoicePlayback`). The desktop agent's
+ * hands-free session reads it to tell the reply's own sound from the person's
+ * words, to know what the agent said last, and whether a reply that played to
+ * its end asked a question. Kept in memory only.
+ *
+ * What played (`noteAudible`, `playedSince`) is what the voice read aloud, with
+ * when each stretch started and stopped: the echo comparison reads that alone,
+ * since only a line that played can come back through the microphone, and a
+ * long reply hands many lines to synthesis ahead of the one that plays. Every
+ * playback path notes it: the PCM player's oldest chunk not yet ended, the
+ * audio element's, and the webview's speech once it starts. A line handed to
+ * synthesis (`noteSpoken`) only joins the current reply's record below; what
+ * the agent said last (`lastHeard`) is the last of its lines that played.
+ * Whether a reply was HEARD to its end
+ * is a separate record, per reply rather than per stretch of audio, because a
+ * reply plays as several stretches with gaps between them:
+ *
+ * - `noteReplyStart` starts a new reply: a new turn, a replay, a message read
+ *   aloud;
+ * - `noteSpoken` adds a line to the current reply, or starts a new reply once
+ *   the current one is complete;
+ * - `noteReplyComplete` says every line of the current reply has been handed to
+ *   synthesis (the turn's tail, or a whole message read aloud);
+ * - `noteVoiceCut` says playback was stopped (Stop, barge-in, a new turn, a
+ *   failed synthesis), so the current reply did not play to its end, however
+ *   much of it plays after: the cut holds until the next reply starts;
+ * - `noteVoiceIdle` says nothing is playing, queued or still being synthesized.
+ *   A complete reply that was not cut has then played to its end, once, and
+ *   the listeners of `onReplyPlayed` hear the last of its lines the voice read
+ *   aloud (its last line, when none played) and when it ended.
+ */
+
+/** What the voice read aloud, oldest first, with when it started and stopped
+ *  (`until` null: it plays now). */
+interface Audible {
+  text: string
+  from: number
+  until: number | null
+}
+
+/** How many stretches of what played are kept. */
+const KEEP_AUDIBLE = 8
+
+let audible: readonly Audible[] = []
+
+interface Reply {
+  last: string
+  /** The last of its lines the voice read aloud: a line that never played
+   *  (an emoji the gateway synthesized to nothing) is not the one heard. */
+  heard: string | null
+  complete: boolean
+  cut: boolean
+  played: boolean
+}
+
+let current: Reply | null = null
+
+/** A reply that played to its end: the last of its lines read aloud, and when
+ *  it ended. */
+export interface ReplyPlayed {
+  last: string
+  at: number
+}
+
+const listeners = new Set<(played: ReplyPlayed) => void>()
+
+/** A new reply starts: the next line is its first. */
+export function noteReplyStart(): void {
+  current = null
+}
+
+/** Note *text* as handed to speech now. */
+export function noteSpoken(text: string): void {
+  const line = text.trim()
+  if (!line) return
+  if (!current || current.complete) current = { last: line, heard: null, complete: false, cut: false, played: false }
+  else current.last = line
+}
+
+/** *text* is what the voice reads aloud from *at* on (one synthesis request: a
+ *  sentence, or several sent together), or nothing reads aloud (null). */
+export function noteAudible(text: string | null, at: number = Date.now()): void {
+  const line = text?.trim() ?? ''
+  const last = audible.at(-1)
+  if (last && last.until === null) {
+    if (last.text === line) return
+    audible = [...audible.slice(0, -1), { ...last, until: at }]
+  }
+  if (!line) return
+  audible = [...audible.slice(1 - KEEP_AUDIBLE), { text: line, from: at, until: null }]
+  if (current) current.heard = line
+}
+
+/** Every line of the current reply has been handed to speech. */
+export function noteReplyComplete(): void {
+  if (current) current.complete = true
+}
+
+/** Playback stopped before the current reply played to its end. */
+export function noteVoiceCut(): void {
+  if (current) current.cut = true
+}
+
+/** Nothing plays, waits in a queue or is being synthesized, at *at*. */
+export function noteVoiceIdle(at: number = Date.now()): void {
+  const reply = current
+  if (!reply || !reply.complete || reply.cut || reply.played) return
+  reply.played = true
+  const played = { last: heardLine(reply), at }
+  for (const listener of [...listeners]) listener(played)
+}
+
+/** Hear each reply that plays to its end; returns the unsubscribe. */
+export function onReplyPlayed(listener: (played: ReplyPlayed) => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+/** What the agent said last in the current reply: the last of its lines the
+ *  voice read aloud, or, when none has played yet, the last handed to speech;
+ *  null before a reply's first line. */
+export function lastHeard(): string | null {
+  return current ? heardLine(current) : null
+}
+
+function heardLine(reply: Reply): string {
+  return reply.heard ?? reply.last
+}
+
+/** What the voice read aloud at any moment from *since* on (by default, what
+ *  plays now), oldest first. A line only queued is not in it. */
+export function playedSince(since: number = Date.now()): readonly string[] {
+  return audible.filter(a => a.until === null || a.until >= since).map(a => a.text)
+}
+
+/** Forget every line, reply and stretch that played: for tests. */
+export function _resetSpoken(): void {
+  audible = []
+  current = null
+}

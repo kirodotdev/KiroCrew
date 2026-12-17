@@ -193,6 +193,24 @@ A crewmate reply's More menu offers the same Read aloud as a Sessions reply
 (`website/src/pages/chat/speakReply.ts`, wired by `ChatPaneTranscript` for a
 crewmate pane only).
 
+A view can have one chat's replies read aloud on its own switch, whatever the
+Auto-speak setting says: `speakRepliesOf(slot)` (`website/src/lib/autoSpeakSlots.ts`)
+registers the chat until the call it returns ends it, counted so a remount keeps it,
+and `autoSpeaks` in `hooks/websocket/voicePlayback.ts` speaks a registered slot's
+streamed sentences, segment tails and turn tail exactly as auto-speak does, the
+after-dictation rule below not applied. A registration made with `clientFallback`
+(`speaksRepliesWithFallback`) has a sentence the gateway cannot synthesize
+(`voice_unavailable`) spoken by the webview's own engine, as a manual Read aloud is;
+such a sentence queues after the client speech before it (`speakOnClient`'s
+`queue`) instead of cutting it off, and a pending request only merges with one of the
+same fallback. A registration made with `bySentence` (`speaksRepliesBySentence`) never
+merges, and `enqueueVoiceSynthesis` cuts what it is handed where each sentence and
+code fence ends (`voiceSentences`: never at a line break, a clause or a `?` inside a
+word, so a table or a link stays whole), so several sentences from one stream flush or one tail still go
+one per request: each sentence is its own request, so what plays (`noteAudible`) is the sentence
+that plays, for a view that compares it with what its microphone hears. The desktop agent panel registers its chat
+while its Speak replies is on (computer-use.md, desktop agent "Config").
+
 With `voice_reply.auto_speak_after_dictation` on (Settings > Voice, "Auto-speak
 only replies to dictated messages", under Auto-speak), auto-speak reads a reply
 aloud only when the turn it ends holds a message this tab sent from dictation:
@@ -222,16 +240,28 @@ or resetting the active response.
 `voiceBoundary()` recognizes Chinese sentence punctuation without requiring a
 following space, Latin sentence endings, newlines, and clause boundaries in
 long text. It avoids splitting inside code fences or inline code and does not
-split the decimal point in a number. `flushVoiceTail()` submits every nonempty
+split the decimal point in a number. For a chat registered `bySentence` the live
+flush asks it for sentence ends only (`voiceBoundary(text, consumed, true)`): a
+stop, `!` or `?` before a space the text already holds, a CJK stop, a closed fence,
+or the first line after a table's rows; never a line break, a clause, a stop inside
+a table row or the end of text still arriving, so a link, a table and a sentence
+split across two flushes still go as one request. `flushVoiceTail()` submits every nonempty
 remaining tail at `chat_segment` and `chat_done`, including a short reply. It
 marks the whole message consumed so a later completion event cannot retry it.
 
 `enqueueVoiceSynthesis()` appends each request to `synthChainRef`. The first
 eligible text starts immediately; while a request is synthesizing, subsequent
 completed sentences merge into the next pending request up to a bounded text
-size. This reduces model launches while retaining source order. An interruption
+size, except for a chat registered `bySentence` (above). This reduces model launches while retaining source order. An interruption
 invalidates the chain's epoch, so an old promise cannot start its queued text
 after a newer response starts.
+
+Each `voice_chunk` carries `sentence`, the text that chunk voices with its markup
+taken out: Polly's split sentence, an edition provider's own, and on the default
+`system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
+never the source text. The client records `sentence` as what plays (falling back to
+the request's text when it is empty), so an echo check compares the microphone's
+words with what was said aloud, a fenced snippet's "code block" included.
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
@@ -393,8 +423,11 @@ recognizer does not capture ongoing synthesized speech. That covers every
 surface built on the hook: the chat composer and the document comment boxes'
 `CommentVoiceButton` (selection comment, image-box comment and thread reply;
 `stt-streaming.md` § "Comment-box dictation"), so pressing a comment box's mic
-stops a reply being read aloud. Hover prewarming does
-not interrupt playback. Clicking Read aloud while audio plays stops it, on
+stops a reply being read aloud. A start passed `duplex` skips that dispatch: the
+desktop agent's hands-free session keeps the microphone open while a reply plays,
+and stops the reply itself when the person talks over it (barge-in, through the
+same `voice-stop`; computer-use.md, "The hands-free voice session"). Hover
+prewarming does not interrupt playback. Clicking Read aloud while audio plays stops it, on
 whichever reply it is clicked, so while `voicePlaying` is set the More menu
 item reads "Stop reading" with a stop glyph (`SpeakMenuItem`). While audio
 is still being prepared a click starts that reply instead, so the item keeps
@@ -405,6 +438,39 @@ The playback owner (`website/src/hooks/websocket/voicePlayback.ts`) maps the
 event to `stopVoice()`, which stops scheduled PCM sources,
 pauses an active media element, revokes queued blob URLs, invalidates pending
 decodes and synthesis requests, and sets `voiceMutedRef`.
+
+The playback owner also notes the text of each line it reads aloud
+(`lib/spokenLines.ts` `noteSpoken`: every request `enqueueVoiceSynthesis` sends, and
+on `voice_start` a request made elsewhere) as a line of the current reply, in the
+renderer's memory only. The desktop agent's addressee check reads what the agent said
+last as the last of the reply's lines that played (`lastHeard`; the last handed to
+speech while none has played yet). Its self-echo guard reads only what
+played (`noteAudible`, which every playback path notes, read through `playedSince`):
+an utterance whose words are mostly lines that played is the reply's own sound, and a
+line still queued is not.
+
+Beside the lines, `spokenLines.ts` keeps the reply ledger: whether the current
+reply was heard to its end, per reply rather than per stretch of audio, because a
+reply plays as several stretches with gaps between them. `noteSpoken` adds a line to
+the current reply, or starts a new one once the current one is complete; a cut one
+goes on taking lines, so it stays cut to its end. `noteReplyStart` starts a new reply
+where one does: a new turn (`resetForNewTurn`), a replay (`restartVoice`) and a
+message read aloud by hand.
+`noteReplyComplete` marks it complete when the turn's tail has gone to synthesis
+(`chat_done`) or a whole message is read aloud (`voice_start` for a request made
+elsewhere). `noteVoiceCut` marks it cut: every `silenceVoice` (Stop, a barge-in's
+`stopSpeaking`, a new turn) calls it first, before stopping the PCM player reports
+the end of playback, and so does a sentence that failed to synthesize when the client
+fallback does not read it instead. A sentence the fallback reads is cut only when the
+webview stops short of its end or loses a queued sentence before it (`speakOnClient`'s
+`onCut`, heard just before its `onPlaying(false)`); one it reads to its end leaves the
+reply to play to its end.
+`noteVoiceIdle` runs whenever nothing is queued, playing on the media element or the
+PCM player, being spoken by client speech, or awaiting synthesis or audio
+(`replyEndedIfDone`); a reply that is complete and not cut has then played to its
+end, once, and `onReplyPlayed` tells its listeners the last of its lines the voice
+read aloud (`noteAudible`; its last line when none played) and when it ended. The desktop agent's follow-up rule reads that (computer-use.md, "The
+hands-free voice session").
 
 While muted, `voice_chunk` frames are discarded and the `chat_segment`/
 `chat_done` tail paths do not synthesize more text. A new assistant message

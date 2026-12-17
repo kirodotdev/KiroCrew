@@ -189,7 +189,10 @@ test("an ask during a run only shows the panel: no summon, no stop, the keys sta
   assert.equal(h.agent.ask(), true);
   assert.equal(win.visible, true);
   assert.equal(focused(win), before);
-  assert.deepEqual(sentChannels(win.webContents), ["desktop-agent:summon"]);
+  assert.deepEqual(
+    sentChannels(win.webContents), ["desktop-agent:summon", "desktop-agent:panel-hidden"],
+    "the first ask's summon and the hide, and no summon for this ask",
+  );
   assert.deepEqual(h.gateway.seen(), []);
 });
 

@@ -40,6 +40,9 @@
 //   token-retry.js, on the default session every dashboard window shares).
 // - It is created on first use and reused; a renderer that dies is replaced on
 //   the next show.
+// - Every way its window hides reaches the owner through the window's own
+//   `hide` event (`onHidden`): this file's hide() and macOS alike. `notify`
+//   tells the document the panel shows now, and never one that loads later.
 // - A display added, removed or changed while it is shown (a dock undocked, a
 //   resolution changed) places it again as a show does, at the top center of
 //   the display under the pointer, so it never stays where a display was.
@@ -134,6 +137,7 @@ function originOf(url) {
  * @param {(url: string) => void} [deps.openExternal] for a link the page opens
  * @param {() => void} [deps.onGone] the panel's document went away (closed,
  *   reloading, its renderer died)
+ * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -148,6 +152,7 @@ function createPanelWindow({
   admitLocalSurface,
   openExternal = () => {},
   onGone = () => {},
+  onHidden = () => {},
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -235,6 +240,9 @@ function createPanelWindow({
     // Never in the person's screenshots, recordings or screen shares.
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());
+    panel.on("hide", () => {
+      if (panel === win) onHidden();
+    });
 
     const wc = panel.webContents;
     unadmit = admitLocalSurface(wc, panel);
@@ -407,6 +415,25 @@ function createPanelWindow({
       if (!alive()) return false;
       pending.add(channel);
       flush();
+      return true;
+    },
+    /** Forget a `send` of `channel` still waiting for the document to load. */
+    drop(channel) {
+      pending.delete(channel);
+    },
+    /**
+     * Deliver `channel` (no payload) to the document the panel shows now, at
+     * once. Never kept for a document that loads later: it says what the
+     * window is doing now.
+     */
+    notify(channel) {
+      if (!alive()) return false;
+      try {
+        win.webContents.send(channel);
+      } catch (err) {
+        log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
+        return false;
+      }
       return true;
     },
     isPanelContents,

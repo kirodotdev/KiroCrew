@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { acquireMicStream, humanizeMicError, createLevelMeter, setPreferredMicId, activeDeviceId } from './mic'
+import { closeContext } from '../lib/audioContext'
 import type { AudioSample } from './mic'
 import { streamErrorMessage } from '../lib/sttProviders'
 import type { SttModelProgress } from '../lib/sttProviders'
@@ -130,6 +131,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
   const flushCaptureRef = useRef<(() => void) | null>(null)
   const captureStoppedRef = useRef(false)
   const wsRef = useRef<WebSocket | null>(null)
+  // The current session's cut: it owns `lastPartial`, which lives in start().
+  const cutRef = useRef<(() => void) | null>(null)
   const ctxRef = useRef<AudioContext | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   // Held so the capture device can be swapped mid-session: the worklet (and the
@@ -230,7 +233,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     wsRef.current = null
     try { streamRef.current?.getTracks().forEach(t => t.stop()) } catch { /* ignore */ }
     streamRef.current = null
-    try { ctxRef.current?.close() } catch { /* ignore */ }
+    closeContext(ctxRef.current)
     ctxRef.current = null
     onLevelRef.current?.(0)
     onDeviceRef.current?.('', '')
@@ -311,7 +314,17 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     }
   }, [cleanup, endCaptureOnce, armPreReadyWait, setDraining])
 
-  const start = useCallback(async () => {
+  /**
+   * Open a capture. `endpoint: 'vad'` asks the server to end each utterance on
+   * silence alone, with no model (the desktop agent's hands-free session, whose
+   * words must not reach a model before its addressee check); every other
+   * capture keeps the server's default. `wanted` is asked after each wait of
+   * the start (the microphone, the audio module, the context's resume), before
+   * the next step is built: false stops the tracks, closes what the start built
+   * as a cancel does and starts nothing, for a start whose asker gave it up
+   * while it waited.
+   */
+  const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => {
     if (!streamingSupported || wsRef.current) return false
     finalsRef.current = []
     finalTimeoutRef.current = DEFAULT_FINAL_TIMEOUT_MS
@@ -327,6 +340,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // its .cancelled flag.
     const session = { cancelled: false }
     sessionRef.current = session
+    const unwanted = () => opts?.wanted?.() === false
     let stream: MediaStream
     try {
       stream = await acquireMicStream()
@@ -336,8 +350,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       return false
     }
     // Superseded or cancelled DURING the acquire — don't build a live socket for a
-    // session the user already restarted or cancelled. Release the mic and bail.
-    if (sessionRef.current !== session || session.cancelled) {
+    // session the user already restarted or cancelled, or one its asker no longer
+    // wants. Release the mic and bail.
+    if (sessionRef.current !== session || session.cancelled || unwanted()) {
       stream.getTracks().forEach(t => t.stop())
       return false
     }
@@ -346,9 +361,19 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     levelStopRef.current = createLevelMeter(stream, v => onLevelRef.current?.(v), sampleRef)
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt`)
+    const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt${query}`)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
+    /** The asker gave the start up during a later wait: what it built goes as
+     *  a cancel takes it (the socket, the microphone, the context), and the
+     *  socket's close delivers nothing. */
+    const giveUp = () => {
+      session.cancelled = true
+      ws.onmessage = null
+      cleanup(false)
+      return false
+    }
 
     // Server sends `{"type":"ready"}` after Transcribe stream has started.
     // Client must wait for this before sending PCM — frames sent earlier
@@ -364,6 +389,11 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     let lastPartial = ''
     let reportedError = false
+    cutRef.current = () => {
+      if (sessionRef.current !== session || session.cancelled) return
+      finalsRef.current = []
+      lastPartial = ''
+    }
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string' || session.cancelled || sessionRef.current !== session || wsRef.current !== ws) return
       try {
@@ -526,9 +556,11 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       return false
     }
     if (session.cancelled || sessionRef.current !== session || wsRef.current !== ws) {
-      void ctx.close()
+      // A cancel's cleanup may have closed it already.
+      closeContext(ctx)
       return false
     }
+    if (unwanted()) return giveUp()
     // The module is loaded by now, so a refusal here is the browser declining to
     // start audio processing, which an autoplay rule does to a context resumed
     // outside a user gesture. A fresh press is a fresh gesture, so the message
@@ -543,8 +575,20 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       return false
     }
     if (session.cancelled || sessionRef.current !== session || wsRef.current !== ws) return false
-    const source = ctx.createMediaStreamSource(stream)
-    const node = new AudioWorkletNode(ctx, 'pcm-worklet')
+    if (unwanted()) return giveUp()
+    // The graph refuses a stream it cannot read, as a microphone that opened
+    // with no audio track: the start fails as a microphone that would not
+    // start does, said and torn down, and the promise still resolves.
+    let source: MediaStreamAudioSourceNode
+    let node: AudioWorkletNode
+    try {
+      source = ctx.createMediaStreamSource(stream)
+      node = new AudioWorkletNode(ctx, 'pcm-worklet')
+    } catch (e) {
+      onErrorRef.current?.(humanizeMicError(e))
+      cleanup()
+      return false
+    }
     sourceRef.current = source
     workletRef.current = node
     // Preserve the complete opening while the recognizer prepares. At the
@@ -691,11 +735,21 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     const prevStream = streamRef.current
     // The new device starts in the state the user chose for the old one.
     next.getAudioTracks().forEach(t => { t.enabled = !mutedRef.current })
+    // Wired before the old source comes off: a stream the graph refuses (one
+    // with no audio track) fails the switch as an acquire failure does, and
+    // the old source keeps running.
+    let source: MediaStreamAudioSourceNode
+    try {
+      source = ctx.createMediaStreamSource(next)
+    } catch (e) {
+      next.getTracks().forEach(t => t.stop())
+      onErrorRef.current?.(humanizeMicError(e))
+      return
+    }
     try { sourceRef.current?.disconnect() } catch { /* already detached */ }
     try { levelStopRef.current?.() } catch { /* ignore */ }
     levelStopRef.current = null
 
-    const source = ctx.createMediaStreamSource(next)
     source.connect(worklet)
     sourceRef.current = source
     streamRef.current = next
@@ -754,5 +808,13 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     return true
   }, [stop])
 
-  return { recording, draining, muted, setMuted, start, stop, switchDevice, cancel }
+  /**
+   * End the current utterance and begin the next on the same socket: what was
+   * heard so far is the caller's now, and later frames start a fresh transcript.
+   * The microphone and the socket stay open, so nothing said after the cut is
+   * lost and the capture indicator does not blink.
+   */
+  const cut = useCallback(() => { cutRef.current?.() }, [])
+
+  return { recording, draining, muted, setMuted, start, stop, switchDevice, cancel, cut }
 }
