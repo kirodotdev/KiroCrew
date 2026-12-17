@@ -338,7 +338,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "resumable_hint": ("function", False, "1eda252b53bd", "claims"),
     "resumable_sid": ("function", False, "4b576121a346", "claims"),
     "resume_turn_admission_after_update": ("function", True, "a6632a57e602", "claims"),
-    "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "teardown"),
+    "retire_kiro_identity_sessions": ("function", True, "e80045c17ffe", "teardown"),
     "retire_turn_permit": ("function", False, "6dd7729a0f08", "teardown"),
     "retract_cwd": ("function", False, "958babeb61c8", "session"),
     "run_identity_check": ("function", True, "b60c5fea256e", "claims"),

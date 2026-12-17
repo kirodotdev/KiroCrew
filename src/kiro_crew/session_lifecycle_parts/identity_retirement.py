@@ -176,7 +176,11 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionLifecycleService, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionLifecycleService,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle Kiro-backed processes after an identity-store change.
 
@@ -195,6 +199,10 @@ async def retire_kiro_identity_sessions(
     nor counted against completeness -- because retiring it buys nothing
     and costs its in-flight children (see the loop). Empty means the store
     could not be read: nothing is spared (and see the comment at the fence).
+
+    *defer_sessions* marks every Kiro session for its next turn, including live-stamped
+    holders, without cancelling children. A LOGIN/API_KEY priority switch uses it:
+    both credentials remain valid and their combined fingerprint can stay unchanged.
 
     *spare_children* is the per-turn identity-change path opting an idle
     parent with live ``spawn_run`` children OUT of retirement: the sweep
@@ -299,9 +307,9 @@ async def retire_kiro_identity_sessions(
                         sess = owner._sessions[key]
                         if not self._deps.provider_uses_kiro_identity_store(sess.provider):
                             continue
-                        if spawned_under(sess.provider, fingerprint):
+                        if not defer_sessions and spawned_under(sess.provider, fingerprint):
                             continue
-                        if sess.semaphore.locked():
+                        if defer_sessions or sess.semaphore.locked():
                             sess.retire_on_identity_change = True
                             invalidated_keys.append(key)
                             skipped = True

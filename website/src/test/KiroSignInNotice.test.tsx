@@ -139,6 +139,47 @@ describe('KiroSignInNotice', () => {
     expect(refused()).not.toBeInTheDocument()
   })
 
+  it.each([EXPIRED, REFUSED, REFUSED_EXPIRED])('keeps account renewal while the engine uses a key: %j', async status => {
+    backend('kas')
+    kasLoginStatus.mockResolvedValue(status)
+    const { queryClient } = renderWithProviders(<KiroSignInNotice />)
+    const el = await (status.refresh_rejected ? findRefused() : findNotice())
+    act(() => { queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true }) })
+    await waitFor(() => expect(el).toHaveTextContent('Chats still use your API key.'))
+    expect(el).not.toHaveTextContent(EXPIRED_BODY)
+    expect(el).not.toHaveTextContent('Your agents will stop')
+    expect(within(el).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
+    fireEvent.click(within(el).getByTestId('kiro-sign-in-notice-open'))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    act(() => { queryClient.setQueryData(['kas-login'], HEALTHY) })
+    await waitFor(() => {
+      expect(notice()).not.toBeInTheDocument()
+      expect(refused()).not.toBeInTheDocument()
+    })
+  })
+
+  it.each([EXPIRED, REFUSED_EXPIRED])('shows a dismissed expiry notice again when chats stop using the key: %j', async status => {
+    backend('kas')
+    kasLoginStatus.mockResolvedValue(status)
+    const { queryClient } = renderWithProviders(<KiroSignInNotice />)
+    const find = status.refresh_rejected ? findRefused : findNotice
+    const query = status.refresh_rejected ? refused : notice
+    const el = await find()
+    act(() => { queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true }) })
+    await waitFor(() => expect(el).toHaveTextContent('Chats still use your API key.'))
+    fireEvent.click(within(el).getByRole('button', { name: 'Dismiss' }))
+    expect(query()).not.toBeInTheDocument()
+
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['kas-login'] }) })
+    expect(query()).not.toBeInTheDocument()
+    act(() => { queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false }) })
+    const outage = await find()
+    expect(outage).toHaveTextContent(EXPIRED_BODY)
+    expect(outage).not.toHaveTextContent('Chats still use your API key.')
+    expect(within(outage).getByTestId('kiro-sign-in-notice-open')).toBeInTheDocument()
+    expect(within(outage).queryByRole('button', { name: /Ask the agent/i })).not.toBeInTheDocument()
+  })
+
   it('shows a refused renewal as an error under its own title, with the hand-off and the way to fix it', async () => {
     backend('kas')
     kasLoginStatus.mockResolvedValue(REFUSED)
