@@ -516,10 +516,10 @@ def _strip_md(text: str) -> str:
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
     between surrounding text and remains this renderer's own. One exception: a
     one-line ```x``` span inside an inline code span is put back as its source
-    after the last pass, as the HTML path shows it, where the screen reads ``x``."""
+    before the heading, bold and link passes, as the HTML path shows it."""
     # A one-line ```x``` span inside an inline code span keeps its source, as the HTML
-    # path shows it: it waits behind a marker until every strip pass has run, so the
-    # source keeps its own ``**`` and ``[x](y)``.
+    # path shows it. The source reads like the screen's reading of it (the same ``**``
+    # pairs), so it is put back before the heading, bold and link passes run.
     text = text.replace("\x00", "")
     spans: list[tuple[str, str]] = []
 
@@ -530,24 +530,20 @@ def _strip_md(text: str) -> str:
         spans.append((inner, m.group(0)))
         return f"\x00{len(spans) - 1}\x00"
 
-    def _span(m: re.Match[str], source: bool) -> str:
-        return spans[int(m.group(1))][1 if source else 0]
+    def _source(m: re.Match[str]) -> str:
+        return spans[int(m.group(1))][1]
+
+    def _inline(m: re.Match[str]) -> str:
+        return re.sub(r"\x00(\d+)\x00", _source, m.group(1))
 
     text = TELEGRAM_FALLBACK_FENCE.sub(_fence, text)
-
-    def _hold_source(p: re.Match[str]) -> str:
-        return f"\x00S{p.group(1)}\x00"
-
-    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
-        lambda m: re.sub(r"\x00(\d+)\x00", _hold_source, m.group(1)), text
-    )
-    text = re.sub(r"\x00(\d+)\x00", lambda m: _span(m, False), text)
+    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(_inline, text)
+    text = re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))][0], text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
     text = TELEGRAM_FALLBACK_BOLD_STAR.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_BOLD_USCORE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_LINK.sub(TELEGRAM_FALLBACK_LINK_TEXT, text)
-    text = _BULLET_RE.sub(lambda m: f"{m.group(1)}\u2022 ", text)
-    return re.sub(r"\x00S(\d+)\x00", lambda m: _span(m, True), text)
+    return _BULLET_RE.sub(lambda m: f"{m.group(1)}\u2022 ", text)
 
 
 class TelegramRenderer(Renderer):

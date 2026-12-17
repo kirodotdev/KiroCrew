@@ -63,6 +63,17 @@ def test_a_key_split_by_nul_is_redacted_before_the_fallback_joins_it() -> None:
     assert secret not in _md_to_telegram_html(safe)
 
 
-def test_nested_fence_source_keeps_its_markup_in_the_plain_fallback() -> None:
-    assert _strip_md("a ` ```**x**``` ` b") == "a  ```**x**```  b"
-    assert _strip_md("` ```[l](http://x.y)``` `") == " ```[l](http://x.y)``` "
+def test_nested_fence_source_is_shown_in_the_plain_fallback() -> None:
+    # The source's markup pairs like the screen's reading, so ``**`` inside it is stripped.
+    assert _strip_md("a ` ```**x**``` ` b") == "a  ```x```  b"
+
+
+def test_plain_fallback_pairs_markup_like_the_screen_around_a_nested_span() -> None:
+    from kiro_crew.telegram.renderer import TelegramRenderer
+
+    secret = github_classic()
+    renderer = object.__new__(TelegramRenderer)
+    renderer._sent_tail = ""
+    text = f"** ` ```**``` ` {secret[:10]}**{secret[10:]}"
+    safe = renderer._seam_safe(text)
+    assert secret not in _strip_md(safe)
