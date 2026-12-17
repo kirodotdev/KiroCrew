@@ -594,6 +594,12 @@ Out-of-band lanes that never gate a PR:
   `deferred-finding` issue; it is advisory because a comment event cannot gate a
   PR. `deferred-findings-audit.yml` runs weekly and bumps every open
   `deferred-finding` issue past its due date.
+- **Fixed-finding pin:** the same workflow's `validate-fixed-pin` job runs on a
+  disposition that marks a BLOCKING finding `fixed in <sha>`. It runs
+  `fixed_pin_check.py` (kirocrew-prepare-pr scripts) and replies "fixed but not
+  pinned" when no test changed between the judged head and the fix names the
+  flagged file's module or imports it. Whether that test drives the finding's
+  exact case is left to rule 6 of `gpt-round-convergence.md`.
 
 ### Scheduled workflows: failure surfacing
 

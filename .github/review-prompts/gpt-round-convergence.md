@@ -29,6 +29,12 @@ rulings a repository writer has already made on findings of THIS PR
      showing it fixed, the ruling does NOT cover it: re-raise it
      every round until it is fixed, rebutted, or human-overridden.
      A deferral covers a defect with Anchor: defect only.
+  6. A ruling that marks a BLOCKING finding fixed covers it only when
+     a test changed with the fix drives the finding's exact case (its
+     input, caller and branch). A test that only touches the same
+     module does not; re-raise it as "fixed but not pinned" and name
+     the test you would expect. (Whether any test changed at all is
+     checked by fixed_pin_check.py, not by you.)
 Your review must CONVERGE: each round's blocking set must be a
 consequence of what changed since the adjudications, not a fresh
 re-litigation of the whole diff at a lower confidence bar.
