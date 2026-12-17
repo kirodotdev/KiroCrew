@@ -4787,13 +4787,17 @@ and that the gateway owns it, under `private_desktop` in `--json`), and the macO
 probe (`AXIsProcessTrusted()` + `CGPreflightScreenCaptureAccess()`). The probe is
 **advisory and never a gate**: macOS attributes a grant to the process it holds
 *responsible* for the tree, so both rows can read `missing` while a
-full-fidelity capture succeeds — observed live. `doctor` therefore prints a
+full-fidelity capture succeeds; that was observed live. Both rows are read in the
+command's own process, so from a terminal they answer for that terminal's app, not for
+the app that started the gateway, and the gateway's send gate never reads them (see
+[computer-use.md](computer-use.md), "Permission probes are ADVISORY, never a gate").
+`doctor` therefore prints a
 `Grant to:` line naming the app a user should actually grant, rendered in English
 from `responsible.kind` (the desktop app, the terminal that started a dev gateway,
 another app, a program, or, for a `self` answer, the remedy of starting Kiro Crew
 from the desktop app or a terminal kept open), and says outright that "not detected" does
-not always mean unavailable. The reading is the running gateway's when one holds
-`gateway.lock`, else the command's own; `--json` says which in
+not always mean unavailable. The `Grant to:` reading is the running gateway's when one
+holds `gateway.lock`, else the command's own; `--json` says which in
 `permissions.responsible.subject` (`gateway` or `command`), beside `kind` and
 `name`. `permissions.responsible_hint` stays in `--json`, always empty, for one
 release. It never calls
