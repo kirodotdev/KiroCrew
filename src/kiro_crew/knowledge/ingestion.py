@@ -508,23 +508,25 @@ class IngestionPipeline:
         # its only surviving items are deleted, and the content is unrecoverable.
         self.store.db.execute("BEGIN IMMEDIATE")
         try:
-            holder = self.store.find_doc_by_content_hash(
-                content_hash, exclude_source_id=source_id)
-            if not holder:
-                # Vanished between the probe and the lock: fall through to a
-                # normal ingest instead of deduping against something gone.
-                self.store.db.execute("COMMIT")
-                return None
-            if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
-                self.store.db.execute("COMMIT")
-                return None
-            holder_items = [row["id"] for row in self.store.db.execute(
-                "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
-                (content_hash, holder.get("source_id"))).fetchall()]
-            # Never across audiences: a copy for another reader keeps its own
-            # holder row (``knowledge/audience.py``), so no reader of this source
-            # reads what the holder's owner wrote.
-            if not may_share_holder(self.store.db, holder_items, source_id):
+            # Every holder in turn, first-written first: an earlier copy for
+            # another audience must not hide a later one this source may join.
+            # None left (vanished between the probe and the lock, or none for
+            # this audience): fall through to a normal ingest.
+            holder_items = None
+            for holder in self.store.find_doc_holders_by_content_hash(
+                    content_hash, exclude_source_id=source_id):
+                if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
+                    continue
+                items = [row["id"] for row in self.store.db.execute(
+                    "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
+                    (content_hash, holder.get("source_id"))).fetchall()]
+                # Never across audiences: a copy for another reader keeps its own
+                # holder row (``knowledge/audience.py``), so no reader of this
+                # source reads what the holder's owner wrote.
+                if may_share_holder(self.store.db, items, source_id):
+                    holder_items = items
+                    break
+            if holder_items is None:
                 self.store.db.execute("COMMIT")
                 return None
             if old_item_ids:

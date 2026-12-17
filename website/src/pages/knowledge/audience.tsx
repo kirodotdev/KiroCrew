@@ -79,9 +79,12 @@ export function AudienceLabel({ source, bots }: { source: Pick<Source, 'audience
   const bot = source.audience
     ? bots.find(b => b.name === source.audience_bot)?.label ?? source.audience_bot ?? i18nT('pages.knowledge.audience.removed_bot')
     : null
+  const text = bot ? i18nT('pages.knowledge.audience.for_bot', { name: bot }) : i18nT('pages.knowledge.audience.global')
+  // Shrinks and ends in an ellipsis, like the uri beside it, so a long bot
+  // name never pushes the card's other details out of view.
   return (
-    <span className="inline-flex items-center shrink-0 text-muted" data-testid="knowledge-source-audience">
-      {bot ? i18nT('pages.knowledge.audience.for_bot', { name: bot }) : i18nT('pages.knowledge.audience.global')}
+    <span className="truncate min-w-0 max-w-[50%] shrink text-muted" title={text} data-testid="knowledge-source-audience">
+      {text}
     </span>
   )
 }

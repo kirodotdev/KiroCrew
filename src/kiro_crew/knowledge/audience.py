@@ -127,7 +127,14 @@ class Scope:
         if not self:
             return frozenset()
         sql, params = self.sources_sql()
-        return frozenset(row[0] for row in db.execute(sql, params).fetchall())
+        try:
+            return frozenset(row[0] for row in db.execute(sql, params).fetchall())
+        except sqlite3.OperationalError as exc:
+            # A library before the audience column (opened read-only, so not
+            # migrated) has no source for one bot: nothing is hidden.
+            if "no such column" in str(exc):
+                return frozenset()
+            raise
 
     def hides_source(self, db: sqlite3.Connection, source_id: str | None) -> bool:
         """Whether *source_id* names a source this scope leaves out."""

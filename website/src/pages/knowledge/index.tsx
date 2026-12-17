@@ -734,7 +734,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 md:px-6 pb-2 min-w-0">
         <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
         <AudiencePicker value={audience} bots={audienceBots}
-          onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()) }} />
+          onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
       </div>
       {audienceBotsError ? (
         <div className="px-4 md:px-6 pb-2">

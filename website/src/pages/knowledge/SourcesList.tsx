@@ -909,7 +909,7 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
         <div className="border border-border rounded-lg p-4 bg-bg-elevated space-y-3">
           <div className="text-sm font-medium" id="knowledge-add-source-label">{i18nT('pages.knowledge.sourcesList.add_source_2')}</div>
           {/* Whom it is for follows the page's picker; a remote KB is always Global. */}
-          <div className="text-[12px] text-muted" data-testid="knowledge-add-audience">
+          <div className="text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="knowledge-add-audience">
             {addAudienceBot(audience) && addType !== 'bedrock_kb'
               ? i18nT('pages.knowledge.audience.adds_for_bot', { name: audienceBots.find(b => b.name === audience)?.label ?? audience })
               : i18nT('pages.knowledge.audience.adds_for_global')}

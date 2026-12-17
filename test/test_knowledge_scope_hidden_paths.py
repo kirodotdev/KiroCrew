@@ -138,3 +138,57 @@ def test_list_totals_count_an_item_a_global_source_also_holds(library):
     text, _ = _tool(library, "knowledge_list_sources", {}, "member-b")
     # Global's own note, B's note, and A's note that Global also holds.
     assert "3 item(s)." in text.splitlines()[0]
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_bot_copy_does_not_hide_a_global_copy_to_join(tmp_path):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.knowledge.chunker import HeadingAwareChunker
+    from kiro_crew.knowledge.ingestion import IngestionPipeline
+    from kiro_crew.knowledge.readers import FileReader
+
+    store = KnowledgeStore(str(tmp_path / "k.db"))
+    try:
+        extractor = MagicMock()
+        extractor._pool = None
+        extractor.extract_batch = AsyncMock(
+            side_effect=lambda contents: [
+                {"category": "document", "summary": "s", "entities": []} for _ in contents
+            ]
+        )
+        pipeline = IngestionPipeline(
+            store=store,
+            extractor=extractor,
+            chunker=HeadingAwareChunker(),
+            reader=FileReader(),
+            embedder=None,
+        )
+        bot = store.add_source("B notes", "local_file", "upload://b", audience="member-b")
+        first = store.add_source("Global one", "local_file", "upload://g1")
+        second = store.add_source("Global two", "local_file", "upload://g2")
+        text = "the same words, for a bot first and then twice for everyone"
+        await pipeline.ingest_text(text, title="B copy", source_id=bot)
+        await pipeline.ingest_text(text, title="Global copy", source_id=first)
+        calls = extractor.extract_batch.await_count
+        await pipeline.ingest_text(text, title="Global again", source_id=second)
+        # The third upload joins the Global copy: no new extraction, no own items.
+        assert extractor.extract_batch.await_count == calls
+        assert not store.db.execute("SELECT 1 FROM items WHERE source_id = ?", (second,)).fetchone()
+        assert store.db.execute(
+            "SELECT 1 FROM source_locations sl JOIN items i ON i.id = sl.item_id "
+            "WHERE sl.source_id = ? AND i.source_id = ?",
+            (second, first),
+        ).fetchone()
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_library_before_the_audience_column_hides_no_source():
+    from kiro_crew._sqlite_compat import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sources (id TEXT)")
+    db.execute("INSERT INTO sources VALUES ('s1')")
+    scope = audience.scope_for(audience.GLOBAL_ONLY)
+    assert scope.source_ids(db) == frozenset()

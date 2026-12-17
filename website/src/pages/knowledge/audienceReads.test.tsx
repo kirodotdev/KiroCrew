@@ -13,7 +13,7 @@ vi.mock('./api', () => ({
   knowledgeApi: vi.fn(async () => { throw new Error('gateway said no') }),
 }))
 
-import { AudiencePicker, useAudienceBots } from './audience'
+import { AudienceLabel, AudiencePicker, useAudienceBots } from './audience'
 import { KnowledgeDocsLine } from '../overview/memoryPage/KnowledgeDocsLine'
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -34,6 +34,16 @@ describe('Knowledge audience reads', () => {
     const { result } = renderHook(() => useAudienceBots(), { wrapper })
     await waitFor(() => expect(result.current.error).toBeTruthy())
     expect(result.current.bots).toEqual([])
+  })
+
+  it('lets a long bot name on a card shrink to an ellipsis, with the whole name on hover', () => {
+    const long = 'Ada_the_very_long_unbroken_bot_display_name'
+    render(<AudienceLabel source={{ audience: 'member-ada', audience_bot: 'ada' }} bots={[{ name: 'ada', label: long }]} />)
+    const label = screen.getByTestId('knowledge-source-audience')
+    expect(label.className).toContain('truncate')
+    expect(label.className).toContain('min-w-0')
+    expect(label.className).not.toContain('shrink-0')
+    expect(label.getAttribute('title')).toContain(long)
   })
 
   it('lets the picker shrink below its desktop width on a narrow row', () => {
