@@ -994,7 +994,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if at_ts is not None and at_ts < time.time():
             # Rendered in the zone the job keeps its wall clocks in, so a refused
             # at_time echoes the clock the caller typed rather than the process's.
-            shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+            try:
+                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+            except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                shown_tz = get_local_tz()[1]
             local = datetime.fromtimestamp(at_ts, shown_tz)
             return f"Error: resolved time {local.strftime('%I:%M %p %Z')} is in the past"
         channel = (args.get("channel") or "").strip() or None

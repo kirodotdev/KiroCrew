@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from kiro_crew import irq, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
@@ -624,7 +624,7 @@ def _rate_lock(conductor_key: str) -> Iterator[None]:
         yield
 
 
-def _read_rate(conductor_key: str) -> dict[str, Any]:
+def _read_rate(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
     """The rate map, or empty when there is nothing to trust.
 
     Best-effort by contract: a missing map means nothing has been rate-limited
@@ -632,6 +632,12 @@ def _read_rate(conductor_key: str) -> dict[str, Any]:
     one extra wake. Never creates the directory -- a read that answers "nothing
     recorded" needs none, and a reader that made one would leave residue for every
     conductor anything ever asked about.
+
+    *strict* is for :func:`note_wake` and :func:`forget_items`, which rewrite the
+    whole file from this read: a file that is there but cannot be read (on Windows,
+    another program holding it open without read sharing past the retry) raises
+    ``OSError`` instead of reading as empty, which would drop every other item's
+    wakes and seen tokens.
     """
     try:
         path = _rate_path(conductor_key)
@@ -640,8 +646,12 @@ def _read_rate(conductor_key: str) -> dict[str, Any]:
         if path.stat().st_size > _max_rate_bytes():
             logger.warning("wake gate: the rate file is past its own bound; ignoring it")
             return {}
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        value = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        if strict and isinstance(exc, OSError):
+            raise
         logger.debug("wake gate: reading the rate file failed", exc_info=True)
         return {}
     return value if isinstance(value, dict) else {}
@@ -757,14 +767,15 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     keeping its tokens only grows the file. Writes only when one of the items is
     present, so a quiet tick with closed items costs a read and no write or lock.
     The write re-reads under :func:`_rate_lock`, so a charge another watch made
-    since the first read is kept; a lock that cannot be taken answers False.
+    since the first read is kept; a lock that cannot be taken, or a file that is
+    there but cannot be read, answers False.
     """
-    current = _read_rate(conductor_key)
-    if not any(item_id in current for item_id in item_ids):
-        return True
     try:
+        current = _read_rate(conductor_key, strict=True)
+        if not any(item_id in current for item_id in item_ids):
+            return True
         with _rate_lock(conductor_key):
-            current = _read_rate(conductor_key)
+            current = _read_rate(conductor_key, strict=True)
             present = [item_id for item_id in item_ids if item_id in current]
             if not present:
                 return True
@@ -772,7 +783,7 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
                 current.pop(item_id, None)
             return _write_rate(conductor_key, current)
     except OSError:
-        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
 
 
@@ -807,8 +818,8 @@ def note_wake(
     probe refuses the wake it could not charge and folds it forward instead.
 
     The read, the change and the write run under :func:`_rate_lock`, so two watches
-    charging at once both land. A lock that cannot be taken answers False, the same
-    as a write that did not land.
+    charging at once both land. A lock that cannot be taken, or a file that is there
+    but cannot be read, answers False, the same as a write that did not land.
     """
     moment = time.time() if now is None else now
     try:
@@ -816,7 +827,7 @@ def note_wake(
             if runtime_fabric_on():
                 current = _read_for_write(conductor_key)
             else:
-                current = _read_rate(conductor_key)
+                current = _read_rate(conductor_key, strict=True)
             entry = current.get(item_id)
             remembered = _seen_tokens(entry, watcher)
             charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
@@ -858,7 +869,7 @@ def note_wake(
                 current = dict(ordered[:tracked])
             return _write_rate(conductor_key, current)
     except OSError:
-        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
 
 

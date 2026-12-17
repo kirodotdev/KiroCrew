@@ -789,6 +789,22 @@ def test_recall_has_no_database_writes_and_fts_tracks_revision_mutations(member_
     assert all(row["path"] != "key:project.codename" for row in member_db.search_memory("aurora"))
 
 
+def test_fts_finds_a_word_after_a_control_character_in_a_value_at_write_and_rebuild(member_db):
+    member_db.set_semantic("project.codename", "alpha\nbravo\tcharlie\x1bdelta", 1, "user_explicit")
+    assert member_db.write_episodic("Saved under C:\\new for review.", defer_embedding=True)
+
+    def paths(query):
+        return [row["path"] for row in member_db.search_memory(query)]
+
+    for indexed_by in ("write", "rebuild"):
+        for word in ("bravo", "charlie", "delta"):
+            assert paths(word) == ["key:project.codename"], (indexed_by, word)
+        for escaped in ("nbravo", "tcharlie", "u001bdelta"):
+            assert paths(escaped) == [], (indexed_by, escaped)
+        assert len(paths("new")) == 1, indexed_by  # an episode's backslash is its own text
+        member_db.rebuild_memory_index()
+
+
 @pytest.mark.parametrize(
     "write",
     [

@@ -2473,6 +2473,13 @@
       "guidable": true
     },
     {
+      "id": "general.back-up-restore-configuration",
+      "label": "Back up & restore configuration",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.back-up-restore-configuration",
+      "guidable": true
+    },
+    {
       "id": "general.explore",
       "label": "Explore",
       "tab": "general",
@@ -2487,6 +2494,13 @@
       "tab": "general",
       "route": "/settings/general?highlight=general.hide-pets-from-screen-capture",
       "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+      "guidable": true
+    },
+    {
+      "id": "general.import-from-another-agent",
+      "label": "Import from another agent",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.import-from-another-agent",
       "guidable": true
     },
     {

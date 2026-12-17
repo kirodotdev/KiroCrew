@@ -3678,6 +3678,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "general.back-up-restore-configuration",
+    "labelKey": "pages.settings.importPanel.back_up_restore_configuration",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Back up & restore configuration"
+  },
+  {
     "id": "general.explore",
     "label": "Explore",
     "labelKey": "pages.settings.displayPanel.milestones",
@@ -3696,6 +3704,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "general.hide-pets-from-screen-capture"
+  },
+  {
+    "id": "general.import-from-another-agent",
+    "labelKey": "pages.settings.importPanel.import_from_another_agent",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Import from another agent"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",

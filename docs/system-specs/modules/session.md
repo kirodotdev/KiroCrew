@@ -119,13 +119,8 @@ run has no stamp. While a turn task runs in the slot, the row also carries
 `turn_started_ts`, the epoch second that turn started
 (`_ChatSlot.turn_started_wall`): the start of the task holding the slot, or,
 when that task is the previous turn's own retry (`_turn_lineage`), that turn's
-start. The chat's running-turn clock (`TurnClock.tsx`) counts up from
-`turn_started_ts` once the turn has run past `chatCompleteOfferSeconds()` (a
-shorter turn shows no clock), and from `run_started_ts` only on an older
-gateway's row, which has no `turn_started_ts`. So a loop's wake turn, a
-sub-agent synthesis turn and a person's message each count from their own
-start, whether their run continues or restarts, while the run's final
-`chat_done` still reports `run_seconds` for the whole run. `turn_started_ts` is
+start; the run's final `chat_done` still reports `run_seconds` for the whole
+run. `turn_started_ts` is
 null while no turn task runs in the slot: during a send's admission-only
 reservation, and while the slot still holds a finished task. A slot-detail
 history reply carries the `turn`/`turn_gen` pair when its `running` value

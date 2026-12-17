@@ -331,6 +331,10 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
   'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
+  // General: the agent import and the Back up & restore configuration card.
+  'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
+  'general.import-from-another-agent': ['import sessions', 'import memories', 'import from claude code', 'import from gemini', 'import from codex', 'migrate from another agent', 'bring in my sessions'],
+
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
