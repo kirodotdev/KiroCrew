@@ -104,6 +104,21 @@ def requirements_for_extra(extra: str) -> tuple[str, ...]:
     return REQUIREMENTS.get(extra.strip().lower(), ())
 
 
+#: The hash locks of the accelerators the gateway installs on demand, beside this module.
+ACCELERATOR_LOCKS_DIR = Path(__file__).with_name("accelerator_locks")
+
+
+def accelerator_pip_args(name: str) -> tuple[str, ...]:
+    """The ``pip install`` arguments that install accelerator *name* from its hash lock.
+
+    ``accelerator_locks/<name>.txt`` pins every wheel by sha256, so pip installs only a
+    listed wheel and refuses any other (``--require-hashes``). ``--no-deps`` keeps the
+    install to the locked distributions: their dependencies are core requirements.
+    """
+    lock = ACCELERATOR_LOCKS_DIR / f"{name}.txt"
+    return ("--no-deps", "--require-hashes", "--only-binary=:all:", "-r", str(lock))
+
+
 def install_hint(extra: str) -> str:
     """Short ``pip install ...`` string for a log line or CLI message.
 
