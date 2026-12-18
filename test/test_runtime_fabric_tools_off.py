@@ -151,7 +151,7 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 # <module>._list_tools(), sort_keys=True)) with
 # KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "d28bfa0ca5675fc335e18ccd4555dd6885a8b36eea3e785b581595257f558ab0",
+    "mcp_core_tool_list": "49dbd6d4926803f07d763f93c274c89e01f92a9bd25e5a83d5a534c57c2c886d",
     "mcp_dashboard_tool_list": "1b953785fbfc8568605f28713866f4e229aa384b7a832fa38767817446245f0f",
     "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
 }

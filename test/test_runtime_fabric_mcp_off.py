@@ -1247,6 +1247,11 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
         ("dashboard/chat_fork.py", "_bind_fork_execution", "keyword"): "behind selection_of",
         ("dashboard/handlers/work_grant_mcp.py", "_clear", "keyword"): "behind selection_of",
         (
+            "dashboard/handlers/work_grant_mcp.py",
+            "_restore_record",
+            "keyword",
+        ): "reached only from the grant route, which is not registered with the switch off",
+        (
             "fabric_worker_mcp_servers.py",
             "mcp_selection_for_child",
             "keyword",
