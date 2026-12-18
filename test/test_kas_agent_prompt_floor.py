@@ -196,17 +196,17 @@ async def test_a_new_spawned_kiro_cli_applies_the_prompt_whatever_the_pin_reads(
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_spawned_version_sends_the_prompt_in_the_first_message(
-    monkeypatch, tmp_path
-):
-    """No version read for the running kiro-cli: no notice, and no native record."""
+@pytest.mark.parametrize(("pin", "applied"), [(NEW, True), (OLD, False), (None, False)])
+async def test_an_unknown_spawned_version_is_judged_by_the_pin(monkeypatch, tmp_path, pin, applied):
+    """No version read yet for the running kiro-cli (a cold PATH probe): no notice,
+    and the pin decides, so a prompt the engine applies is not sent twice."""
     harness = kas_harness.KasHarness()
     _relay(monkeypatch, tmp_path, None)
-    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: NEW)
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: pin)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert harness.agent_prompt_notice == ""
-    assert not harness.agent_prompt_applied
-    assert not harness.session_head_sent
+    assert harness.agent_prompt_applied is applied
+    assert harness.session_head_sent is applied
 
 
 def _bundle(monkeypatch, tmp_path, version="0.66.33"):
