@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { kasControls, kasLoopRow, kasRow } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasFailedRow, kasLoopRow, kasRow } from '../../../test/kasFixtures'
 import {
+  approvalButtonOptions,
   canDelete,
   canStop,
   defaultStep,
@@ -26,6 +27,8 @@ import {
   planStepLines,
   planSummary,
   primaryControl,
+  ROW_BUTTONS,
+  runControlIds,
   runElapsedMs,
   runRecency,
   runSection,
@@ -108,6 +111,83 @@ describe('kasModel — controls follow row.controls', () => {
   it('hides Stop when the server says it cannot stop', () => {
     expect(canStop(kasRow({ controls: kasControls({ canStop: false }) }))).toBe(false)
     expect(canStop(kasRow())).toBe(true)
+  })
+})
+
+describe('kasModel — a row of run controls', () => {
+  const card = { chatLinks: true, recovery: true, remove: true, stopOnly: false }
+  const iconRow = { chatLinks: false, recovery: true, remove: false, stopOnly: false }
+
+  it('orders the primary, Reconnect, Stop, recovery, Open chat and Delete', () => {
+    // Given: a running run, a failed run and a run no process drives
+    const running = kasRow()
+    const failed = kasFailedRow()
+    const undriven = kasRow({ driven: false })
+    // When: a card outside the chat lists their controls
+    // Then: each list follows the fixed order, and only what the row allows
+    expect(runControlIds(running, card)).toEqual(['pause', 'stop', 'open-chat'])
+    expect(runControlIds(failed, card)).toEqual(['retry', 'restart', 'open-chat', 'delete'])
+    expect(runControlIds(undriven, card)).toEqual(['reconnect', 'open-chat'])
+  })
+
+  it('a list row drops the chat links and Delete; stop-only keeps only Stop', () => {
+    // Given: a running run and a failed one
+    // When: an icon row, then a read-only card, lists their controls
+    // Then: the row has no chat links or Delete, and read-only has only Stop
+    expect(runControlIds(kasRow(), iconRow)).toEqual(['pause', 'stop'])
+    expect(runControlIds(kasFailedRow(), iconRow)).toEqual(['retry', 'restart'])
+    expect(runControlIds(kasRow(), { ...card, stopOnly: true })).toEqual(['stop'])
+    expect(runControlIds(kasFailedRow(), { ...card, stopOnly: true })).toEqual([])
+  })
+
+  it('a run waiting on a person leads with Respond in chat and drops Open chat', () => {
+    // Given: a run whose primary control is Open (it waits on a person)
+    const waiting = kasRow({ controls: kasControls({ primary: 'open', needsAttention: true }) })
+    // When / Then: outside the chat it offers Respond in chat first, inside it nothing in its place
+    expect(runControlIds(waiting, card)).toEqual(['respond', 'stop'])
+    expect(runControlIds(waiting, { ...card, chatLinks: false })).toEqual(['stop'])
+  })
+
+  it('an approval with three options keeps its first allow as the one button and puts the rest under the menu', () => {
+    // Given: three options, two allows and a reject
+    const options = kasApproval().options
+    // When: they are split for the row
+    const { shown, more } = approvalButtonOptions(options)
+    // Then: Allow once is the button, and Always allow and Reject are in the menu, in offered order
+    expect(shown.map(o => o.name)).toEqual(['Allow once'])
+    expect(more.map(o => o.name)).toEqual(['Always allow', 'Reject'])
+  })
+
+  it('an approval with two options shows both and no menu', () => {
+    // Given: an allow and a reject
+    const options = kasApproval().options.filter(o => o.kind !== 'allow_always')
+    // When: they are split for the row
+    const { shown, more } = approvalButtonOptions(options)
+    // Then: both are buttons, in offered order
+    expect(shown.map(o => o.name)).toEqual(['Allow once', 'Reject'])
+    expect(more).toEqual([])
+  })
+
+  it('splitting an approval keeps every option once, in order, with the menu counted as one of the two places', () => {
+    // Given: every order of four options of mixed kinds, and each of their first one to four options
+    const kinds = ['allow_once', 'allow_always', 'reject_once', 'reject_always'] as const
+    const base = kinds.map((kind, i) => ({ optionId: `o${i}`, kind, name: kind }))
+    const orders = [base, [...base].reverse(), [base[2], base[0], base[3], base[1]], [base[3], base[2], base[1], base[0]]]
+    for (const order of orders) {
+      for (let n = 1; n <= order.length; n++) {
+        const options = order.slice(0, n)
+        // When: they are split
+        const { shown, more } = approvalButtonOptions(options)
+        // Then: shown and more together are the options, each list in the offered order
+        expect([...shown, ...more].map(o => o.optionId).sort()).toEqual(options.map(o => o.optionId).sort())
+        expect(shown).toEqual(options.filter(o => shown.includes(o)))
+        expect(more).toEqual(options.filter(o => more.includes(o)))
+        // And: the buttons and the menu's trigger fit the row, and the first allow is a button
+        expect(shown.length + (more.length > 0 ? 1 : 0)).toBeLessThanOrEqual(ROW_BUTTONS)
+        const firstAllow = options.find(o => !isRejectOption(o))
+        if (firstAllow) expect(shown).toContain(firstAllow)
+      }
+    }
   })
 })
 
