@@ -495,3 +495,22 @@ def test_a_waiter_takes_a_place_given_back_without_sleeping_out_the_window():
 
     assert asyncio.run(run())
     assert len(naps) == 1 and naps[0] <= rlf._RECHECK_SECS < rl.WINDOW_SECS, naps
+
+
+def test_a_refused_create_whose_caller_closed_still_gives_its_place_back(tmp_path, monkeypatch):
+    """The place goes back under the key it was taken under: once the caller's tab is
+    closed its session key resolves to no slot, and the place must come back all the same."""
+    _set_rate(tmp_path, 1)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    caller = _key(lead)
+
+    async def run() -> None:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=caller, mcp_servers="bad")
+        assert _bucket(lead.key) == 1
+        del state._slots[lead.key]
+        session_create_fabric.release_ledger_exempt(state, caller, "")
+
+    asyncio.run(run())
+    assert _bucket(lead.key) == 0

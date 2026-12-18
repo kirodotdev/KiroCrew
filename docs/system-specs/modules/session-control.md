@@ -849,7 +849,8 @@ fabric on, a create past the window waits for room instead (it looks again at le
 every second, so it takes a place given back within that) and an own-ledger dispatch
 is not counted, once per item. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
-route's and a batch start's refusal path (`release_ledger_exempt`); a workflow's
+route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
+key it was taken under, so a caller whose tab closed meanwhile gets it back; a workflow's
 `open_session` refused that early does not. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
 same parent, tested under the folder-store lock (`folder_name_exists`, 409). `PATCH /api/chat/folders/{id}` applies the same test, under the same lock, to an agent rename and to an agent reparent (`chat_folder_move` sends a `parent_id`-only PATCH), comparing the folder's resulting name with the destination's children; a write that changes neither the name nor the parent is not tested.

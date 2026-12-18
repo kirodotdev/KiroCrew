@@ -175,13 +175,13 @@ def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> 
     if rate_key and taken and taken[0] == rate_key and item_id in ("", taken[1]):
         _EXEMPT_TAKEN.set(None)
         _LEDGER_EXEMPT_USED.pop(taken, None)
-    spent = _SPENT_AT.get()  # a place spent by a create refused before main spends one
-    if rate_key and spent and spent[0] == rate_key:
+    spent = _SPENT_AT.get()  # under the key it was taken under: a closed tab resolves none
+    if spent:
         from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, _buckets, _lock
 
         _SPENT_AT.set(None)
         with _lock:
-            bucket = _buckets.get((SESSION_CREATE, rate_key))
+            bucket = _buckets.get((SESSION_CREATE, spent[0]))
             if bucket and spent[1] in bucket:
                 bucket.remove(spent[1])
 
