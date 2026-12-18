@@ -20,9 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
+from pathlib import Path
 
 from kiro_crew.config import loader_locations
-from kiro_crew.config.workspace_root_lock import lock_relocated_workspace_root
+from kiro_crew.config.workspace_root_lock import (
+    first_lock_is_long,
+    lock_relocated_workspace_root,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,28 +39,63 @@ _RECHECK_SECS = 1.0
 async def wait_for_saved_workspace() -> None:
     """Return once the saved workspace root is there, or is not worth waiting for.
 
-    Then lock the root owner-only on Windows, before the task runner uses it.
+    Then lock the root owner-only on Windows (:func:`lock_workspace_root_off_loop`).
     """
     await _wait_for_pending_root()
     await lock_workspace_root_off_loop()
 
 
-def _resolve_and_lock() -> None:
-    lock_relocated_workspace_root(loader_locations.workspace_root())
+#: Long first locks running in the background; held so the loop does not drop them.
+_LONG_LOCKS: set[asyncio.Task[None]] = set()
+
+
+def _resolve_and_lock_unless_long() -> Path | None:
+    """Lock the root now when that is cheap; return it when the lock is long."""
+    root = loader_locations.workspace_root()
+    if first_lock_is_long(root):
+        return root
+    lock_relocated_workspace_root(root)
+    return None
 
 
 async def lock_workspace_root_off_loop() -> None:
     """Resolve the workspace root and lock it (:mod:`.config.workspace_root_lock`).
 
-    In a worker thread: the owner check can block on a domain SID lookup, and the
-    first lock of a populated root propagates over every file under it. A root
-    that cannot be resolved is left to the task runner's resolve after this,
-    which reports it.
+    In a worker thread: the owner check can block on a domain SID lookup. A new,
+    empty or already locked root is locked before this returns, so the boot still
+    locks it before the task runner uses it. The first lock of a root that already
+    holds files propagates over every one of them (0.238 ms each, about 60 s for
+    250,000), so it runs in the background and this returns at once: the root's
+    own DACL is written first, so the session folders and ``outbox`` created under
+    it while it runs inherit the lock. A root that cannot be resolved is left to the
+    task runner's resolve after this, which reports it. POSIX returns at once.
     """
+    if sys.platform != "win32":
+        return
     try:
-        await asyncio.to_thread(_resolve_and_lock)
+        long_root = await asyncio.to_thread(_resolve_and_lock_unless_long)
     except (OSError, RuntimeError):
         logger.debug("workspace root lock skipped", exc_info=True)
+        return
+    if long_root is not None:
+        task = asyncio.create_task(_lock_long_root(long_root))
+        _LONG_LOCKS.add(task)
+        task.add_done_callback(_LONG_LOCKS.discard)
+
+
+async def _lock_long_root(root: Path) -> None:
+    logger.info(
+        "making the workspace root %s owner-only; this covers every file already in it "
+        "and runs in the background",
+        root,
+    )
+    try:
+        locked = await asyncio.to_thread(lock_relocated_workspace_root, root)
+    except (OSError, RuntimeError):
+        logger.debug("workspace root lock skipped", exc_info=True)
+        return
+    if locked:
+        logger.info("the workspace root %s is now owner-only", root)
 
 
 async def _wait_for_pending_root() -> None:
