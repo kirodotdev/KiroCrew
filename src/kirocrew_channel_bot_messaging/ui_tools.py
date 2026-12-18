@@ -25,6 +25,11 @@ from kirocrew_channel_bot_messaging.guard import AUDIENCE, AUDIENCE_UI
 from kirocrew_channel_bot_messaging.store import StoreError
 
 
+class _AlreadyIn(Exception):
+    """Raised inside ``add_member``'s write when the member is in already, as asked:
+    the write rolls back and the call succeeds."""
+
+
 def register(mcp: MCPServer[Any], w: Writer) -> None:
     store = w.store
     ui = {AUDIENCE: AUDIENCE_UI}
@@ -99,10 +104,18 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         def check() -> None:
             if store.channel(conversation) is None:
                 raise StoreError(f"no channel {conversation}")
-            if store.member_kind(conversation, member) is not None:
+            have = store.member_kind(conversation, member)
+            if have == kind:
+                raise _AlreadyIn
+            if have is not None:
                 raise StoreError(f"{member} is already a member of {conversation}")
 
-        w.append(conversation, "member.added", label, {"member": member, "kind": kind}, check)
+        # Decided inside the write, so two tabs adding the same Bot both succeed:
+        # the second finds it in and writes nothing.
+        try:
+            w.append(conversation, "member.added", label, {"member": member, "kind": kind}, check)
+        except _AlreadyIn:
+            pass
         return {"ok": True}
 
     @mcp.tool(meta=ui, description="Crew API only: remove a member from a channel.")

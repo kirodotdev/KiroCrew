@@ -466,6 +466,18 @@ def test_the_ui_tools_list_channels_unread_listen_modes_and_a_timeline(
     assert rows[-1]["text"] == "from momo" and rows[-1]["system"] is False
 
 
+def test_adding_a_member_twice_succeeds_and_writes_once(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "add-twice"
+    ui = _channel(url, C)
+    # A second tab adding the same Bot finds it in: no error, no second row.
+    assert ui.invoke("add_member", conversation=C, member="momo", kind="bot") == {"ok": True}
+    with pytest.raises(ToolFailed, match="already a member"):
+        ui.invoke("add_member", conversation=C, member="zezhen", kind="bot")
+    rows = ui.invoke("list_messages", conversation=C)["messages"]
+    assert [r["event"] for r in rows if r["system"]] == ["channel.created"] + ["member.added"] * 3
+
+
 def test_the_posture_gate_keeps_a_bot_out_of_a_conversation_it_refuses(
     server: tuple[str, Path],
 ) -> None:
