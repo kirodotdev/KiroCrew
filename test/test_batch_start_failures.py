@@ -365,8 +365,10 @@ def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> No
         await real(state, key, body, **kw)
         raise OSError("the answer was lost")
 
-    def unreadable(key: str, item_id: str) -> bool:
-        raise OSError("the board cannot be read")
+    def unreadable(key: str, item_id: str, *, strict: bool = False) -> bool:
+        if strict:  # as the store answers it: a non-strict read reads it as not there
+            raise OSError("the board cannot be read")
+        return False
 
     monkeypatch.setattr(fabric, "batch_item_unstarted", unreadable)
     reply, _spawned = _dispatch(monkeypatch, _create_of_w2(landed_then_raised))
@@ -387,11 +389,13 @@ def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch
         after_bind["on"] = True
         raise OSError("the answer was lost")
 
-    def read(*a: Any, **k: Any):
-        if after_bind["on"]:  # the read-back alone fails, once
+    def read(*a: Any, strict: bool = False, **k: Any):
+        if after_bind["on"]:  # the read-back alone fails, once, as the store answers it
             after_bind["on"] = False
-            raise OSError("the board cannot be read")
-        return real_read(*a, **k)
+            if strict:
+                raise OSError("the board cannot be read")
+            return None
+        return real_read(*a, strict=strict, **k)
 
     board.bind = landed_then_raised
     monkeypatch.setattr(fabric.work_ledger, "read_work_item", read)
