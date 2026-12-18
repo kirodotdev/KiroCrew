@@ -1,6 +1,6 @@
 """Each stdin frame's wire bytes, for the fabric's held-bytes bound: loaded only with the
-switch on, by ``mcp_shared_wire`` at import (so the early pump's frames are sized too)
-and by ``LoopFabric``; counting twice reads the same bytes."""
+switch on, by ``mcp_shared_wire``'s two reads, which size each frame as they read it
+(the Windows pump and the early answers read before the dispatch loop exists)."""
 
 from __future__ import annotations
 
@@ -30,8 +30,7 @@ class _Counted:
 
 
 def read_sized(read: Callable[[Any], Any], stdin: Any) -> Any:
-    """One frame from *read*, carrying its wire bytes under ``WIRE_BYTES``: on the
-    request, and on a ``tools/call``'s ``arguments``."""
+    """One frame from *read*, its wire bytes on it and on a ``tools/call``'s arguments."""
     counted = _Counted(stdin)
     msg = read(counted)
     if isinstance(msg, dict):
@@ -43,3 +42,10 @@ def read_sized(read: Callable[[Any], Any], stdin: Any) -> Any:
             if isinstance(params["arguments"], dict):
                 params["arguments"][WIRE_BYTES] = counted.n
     return msg
+
+
+def read_frame(stdin: Any) -> Any:
+    """The next frame from *stdin*, sized: the wire's reader looked up per frame."""
+    from kiro_crew import mcp_shared_wire  # the facade's patch of the reader lands there
+
+    return read_sized(mcp_shared_wire._read_message, stdin)

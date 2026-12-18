@@ -1,8 +1,8 @@
 """With the runtime fabric on, a frame the stdin pump read before the dispatch loop
 existed (the Windows early pump, started while the server answered its first list) is
 charged its wire bytes like any later frame: past the 128 MiB held-bytes bound such a
-call gets the busy answer. Each case runs in a fresh process, started with the switch
-on, because the reader that sizes those frames is the one the process starts with.
+call gets the busy answer. Each case runs in a fresh process started with the switch on,
+as a shared backend starts.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,6 +29,7 @@ from mcp_shared_helpers import _LoopHarness
 from kiro_crew import mcp_shared, mcp_shared_wire, mcp_shared_listing as listing
 from kiro_crew.testing.wait import wait_until
 
+WAIT_SECS = float(sys.argv[2])
 offload = sys.argv[1] == "parked"
 rfd, wfd = os.pipe()
 pump = mcp_shared_wire._start_stdin_pump(io.TextIOWrapper(io.open(rfd, "rb")))
@@ -47,7 +50,7 @@ def write():
 
 writer = threading.Thread(target=write, daemon=True)
 writer.start()
-wait_until(lambda: pump.qsize() == 5, timeout=60.0, describe=lambda: f"queued {pump.qsize()}")
+wait_until(lambda: pump.qsize() == 5, timeout=WAIT_SECS, describe=lambda: f"queued {pump.qsize()}")
 del data
 early = listing.EarlyFrames()
 early.pump = pump
@@ -60,17 +63,17 @@ started, release = threading.Event(), threading.Event()
 
 def call_tool(name, args):
     started.set()
-    assert release.wait(timeout=60.0)
+    assert release.wait(timeout=WAIT_SECS)
     return "done"
 
 
 harness = _LoopHarness(mp, call_tool, loop_kwargs={"offload_calls": True} if offload else {})
 try:
-    harness.wait_for(lambda: any(r[0] == "b" for r in harness.responses), timeout=60.0)
+    harness.wait_for(lambda: any(r[0] == "b" for r in harness.responses), timeout=WAIT_SECS)
     refused_first = [r[0] for r in harness.responses if r[0] != "b"]
 finally:
     release.set()
-harness.wait_for(lambda: {1, 2, 3, 4} <= {r[0] for r in harness.responses}, timeout=60.0)
+harness.wait_for(lambda: {1, 2, 3, 4} <= {r[0] for r in harness.responses}, timeout=WAIT_SECS)
 os.close(wfd)
 harness.close()
 answers = {str(r[0]): (r[2] or {}).get("message", "done") for r in harness.responses}
@@ -93,13 +96,13 @@ def _run(switch: str, script: str, *args: str) -> subprocess.CompletedProcess:
         cwd=_ROOT,
         capture_output=True,
         encoding="utf-8",
-        timeout=180,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
 @pytest.mark.parametrize("where", ["pending", "parked"])
 def test_frames_the_early_pump_read_count_toward_the_bytes_bound(where):
-    done = _run("1", _SCRIPT, where)
+    done = _run("1", _SCRIPT, where, str(FALLBACK_TIMEOUT_SECS / 4))
     lines = [x for x in done.stdout.splitlines() if x.startswith("ANSWERS ")]
     assert done.returncode == 0 and lines, done.stdout + done.stderr
     answers = json.loads(lines[-1][len("ANSWERS ") :])
@@ -116,17 +119,120 @@ def test_frames_the_early_pump_read_count_toward_the_bytes_bound(where):
 _IMPORT = (
     "import sys; from kiro_crew import mcp_shared_wire as w; "
     "f = w._read_message; print(getattr(getattr(f, 'func', f), '__module__', None), "
-    "'kiro_crew.mcp_shared_wire_sized' in sys.modules)"
+    "'kiro_crew.mcp_frame_bytes' in sys.modules)"
 )
 
 
 @pytest.mark.parametrize(
     ("switch", "reader"),
-    [("0", "kiro_crew.mcp_shared_wire False"), ("1", "kiro_crew.mcp_shared_wire_sized True")],
+    [("0", "kiro_crew.mcp_shared_wire False"), ("1", "kiro_crew.mcp_shared_wire False")],
     ids=["off", "on"],
 )
-def test_the_wire_reader_is_sized_from_import_only_with_the_switch_on(switch, reader):
-    """Off, the reader is main's and the sizing module is never loaded."""
+def test_importing_the_wire_reads_no_switch_and_wraps_no_reader(switch, reader):
+    """Either way the import leaves main's reader in place and loads no sizing module:
+    the switch is read at each read."""
     done = _run(switch, _IMPORT)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == reader
+
+
+#: One start-up path per mode, in a process started with the switch on; stdin holds
+#: ``initialize`` and a ``tools/call`` that spells the size key itself, which the early
+#: reader leaves for the loop.
+_EDGES = r"""
+import json, sys
+import pytest
+from kiro_crew import mcp_shared, mcp_shared_wire, mcp_frame_bytes as ws
+
+mode = sys.argv[1]
+mp = pytest.MonkeyPatch()
+made = []
+real = ws._Counted
+mp.setattr(ws, "_Counted", lambda s: made.append(1) or real(s))
+before = mcp_shared_wire._read_message
+if mode == "once":
+    from kiro_crew import mcp_shared_dispatch_fabric as fab
+    loop = fab.LoopFabric("t", step_workers=None, pending_wait_max_secs=None,
+                          offload_calls=False, deferred={})
+    same = mcp_shared_wire._read_message is before
+    frame = mcp_shared_wire._frame_within(sys.stdin, None, None)
+    loop.shutdown()
+    print("RESULT " + json.dumps([same, len(made), frame[ws.WIRE_BYTES],
+                                  mcp_shared_wire._read_message is before]))
+elif mode == "early":
+    from kiro_crew import mcp_shared_listing as listing
+    server = listing.StdioServer("t", "0", lambda: [{"name": "t", "inputSchema": {}}])
+    listing.serve_before_handlers(server, wait_secs=5.0)
+    call = [f for f in listing.take_early_frames().pending if f is not None][-1]
+    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"][ws.WIRE_BYTES]]))
+elif mode == "relay":
+    from kiro_crew import mcp_listing_relay as relay
+    answers = relay.Listing({"protocolVersion": "2024-11-05", "capabilities": {}}, [])
+    mp.setattr(relay, "fetch_listing", lambda _c: (answers, ""))
+    frames = relay.relay_before_boot("mcp-work", wait_secs=5.0)
+    call = [f for f in frames.pending if f is not None][-1]
+    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"][ws.WIRE_BYTES]]))
+elif mode == "facade":
+    mp.setattr(mcp_shared, "_read_message", lambda _s: {"patched": True})
+    print("RESULT " + json.dumps([mcp_shared_wire._frame_within(sys.stdin, None, None)]))
+"""
+
+_KEY = json.loads('"\\u0000kirocrew-wire-bytes"')
+_FRAMES = [
+    {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05"},
+    },
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        _KEY: 0,
+        "params": {"name": "t", "arguments": {"x": 1, _KEY: 0}},
+    },
+]
+
+
+def _edge(mode: str, switch: str = "1") -> tuple[list, str]:
+    lines = [json.dumps(f) + "\n" for f in _FRAMES]
+    env = dict(os.environ, KIROCREW_RUNTIME_FABRIC=switch)
+    env["PYTHONPATH"] = os.pathsep.join([str(_ROOT / "src"), str(_ROOT / "test")])
+    done = subprocess.run(
+        [sys.executable, "-c", _EDGES, mode],
+        env=env,
+        cwd=_ROOT,
+        input="".join(lines[3:] if mode == "once" else lines[:2] + lines[3:]),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    out = [x for x in done.stdout.splitlines() if x.startswith("RESULT ")]
+    assert done.returncode == 0 and out, done.stdout + done.stderr
+    answers = "\n".join(x for x in done.stdout.splitlines() if not x.startswith("RESULT "))
+    return json.loads(out[-1][len("RESULT ") :]), answers + done.stderr
+
+
+_CALL_BYTES = len(json.dumps(_FRAMES[3])) + 1
+
+
+def test_on_at_import_the_loop_keeps_the_sized_reader_and_counts_once():
+    assert _edge("once")[0] == [True, 1, _CALL_BYTES, True]
+
+
+@pytest.mark.parametrize("mode", ["early", "relay"])
+def test_the_early_answers_send_no_size_and_overwrite_the_clients(mode):
+    """Both early readers size the call they leave for the loop, the client's own 0
+    overwritten; nothing they answered or logged carries the key."""
+    result, answers = _edge(mode)
+    assert result == [_CALL_BYTES, _CALL_BYTES]
+    assert '"id": 1' in answers.replace('"id":1', '"id": 1') and "wire-bytes" not in answers
+
+
+@pytest.mark.parametrize("switch", ["0", "1"], ids=["off", "on"])
+def test_a_patch_of_the_facade_reader_still_takes_effect(switch):
+    sized = {_KEY: 0} if switch == "1" else {}
+    assert _edge("facade", switch)[0] == [{"patched": True, **sized}]

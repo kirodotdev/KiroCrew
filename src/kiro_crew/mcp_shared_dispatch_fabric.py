@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
 from kiro_crew import mcp_shared_calls
+from kiro_crew.mcp_frame_bytes import WIRE_BYTES
 from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
@@ -28,7 +29,6 @@ from kiro_crew.mcp_shared_calls_fabric import (
     RankedStepPool,
 )
 from kiro_crew.mcp_shared_dispatch_queue import _answer_waited_too_long, _take_next_call
-from kiro_crew.mcp_shared_wire_sized import WIRE_BYTES, read_sized
 from kiro_crew.validation_parts.wire_envelopes import JSONRPC_INTERNAL_ERROR
 
 logger = logging.getLogger("kiro_crew.mcp_shared")
@@ -116,16 +116,10 @@ class LoopFabric:
         self.pending_since: dict[int, tuple[float, int]] = {}
         self.pending_total = 0
         self.deferred = deferred  # parked table. shortcut: _cap sums it; keep a total if slow
-        self._read = mcp_shared_wire._read_message
-        mcp_shared_wire._read_message = self._sized_read  # every frame, pump included
         self.step_pool: RankedStepPool | None = None
         self._list_pool: RankedStepPool | None = None
         #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
         self._ask_watch: Any = None
-
-    def _sized_read(self, stdin: Any) -> Any:
-        """One frame with its wire bytes (``mcp_shared_wire_sized.read_sized``)."""
-        return read_sized(self._read, stdin)
 
     def _cap(self, cap: int, size: int) -> int:
         """*cap*, or 0 (refused as full) past ``FABRIC_HELD_ARGS_BYTES_MAX`` held bytes."""
@@ -304,8 +298,6 @@ class LoopFabric:
             self._ask_watch.service(deferred, self.step_pool)
 
     def shutdown(self) -> None:
-        if mcp_shared_wire._read_message == self._sized_read:
-            mcp_shared_wire._read_message = self._read
         for pool in (self.step_pool, self._list_pool):
             if pool is not None:
                 pool.shutdown()
