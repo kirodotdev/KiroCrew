@@ -301,10 +301,15 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
-sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
-counts as the U+FFFD written in its place, so measuring it never stops a start before the
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+The 11,071 bytes left under Linux's limit with 4 KiB pages
+(`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
+itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
+after a measure; macOS caps only the whole command line, at 1 MiB. The budget counts
+the bytes the frame sends: a lone surrogate, such as a held project server name Kiro
+Crew cannot pass on, counts as the U+FFFD written in its place, so measuring it never
+stops a start before the
 bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there, in the flag, only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
