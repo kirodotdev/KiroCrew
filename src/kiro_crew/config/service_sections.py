@@ -241,10 +241,13 @@ class MonitoringConfig:
             "review decision, review threads -- and not generic comments or "
             "advisory review findings, so an objective that depends on reading "
             "those still needs the prompt loop. And this key is reversible but "
-            "an already-armed structured monitor is not: stopping one records a "
-            "retained USER_STOP outcome that refuses a re-arm, so moving such a "
-            "session to the prompt loop needs its owner to clear that record in "
-            "the dashboard's monitor popover first.",
+            "a person's stop of an armed structured monitor is not: a Stop from "
+            "the dashboard records a retained USER_STOP outcome that refuses a "
+            "re-arm, so moving such a session to the prompt loop needs its owner "
+            "to clear that record in the dashboard's monitor popover first. A "
+            "stop the agent makes through monitor_stop does not hold the "
+            "session: that session's own monitor_watch or monitor_start can arm "
+            "again.",
         ),
     )
 

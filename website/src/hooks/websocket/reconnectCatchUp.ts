@@ -203,7 +203,7 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   buffers.dropForReconnect()
   // A read sent before the drop may hang on a connection that is gone, and holds its
   // place in the read gate, so the catch-up reads below would wait behind it. Each one
-  // is sent again (an older page's deadline starts over in `markGatewayConnected`).
+  // is sent again (an older page keeps the deadline it was asked with).
   resendReadsAfterReconnect()
   // After a host-silent or Remote Control off close the open alone proves nothing: the first frame
   // marks it connected (`SocketConnection.noteFrame`).

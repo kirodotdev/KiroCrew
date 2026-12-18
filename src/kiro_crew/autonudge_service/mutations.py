@@ -74,7 +74,13 @@ from kiro_crew.autonudge_service.subject import (
 )
 from kiro_crew.autonudge_service.timers import _run_admitted_transaction
 from kiro_crew.monitoring.limits import validate_runtime_secs
-from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorCreationSurface
+from kiro_crew.monitoring.models import (
+    MONITOR_REARM_RECORD_UNSAVED,
+    MONITOR_REPLACE_IN_FLIGHT,
+    MONITOR_STATE_VERSION,
+    MonitorCreationSurface,
+    agent_stop_admits_rearm,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
@@ -401,6 +407,15 @@ async def _add_unserialized(
                 and replace_stopped
                 and not displaces_default
                 and not _stopped_row_is_replaceable(existing)
+                # A stop the session's own agent made does not hold the session.
+                # The gateway's default patrol is not the session's own re-arm.
+                and not (
+                    not default_patrol
+                    and existing_monitor is not None
+                    and agent_stop_admits_rearm(
+                        existing_monitor.outcome, existing_monitor.stopped_reason
+                    )
+                )
             ):
                 if existing.stopped_reason == UNVERIFIED_ROW_REASON:
                     hold_detail = (
@@ -431,9 +446,21 @@ async def _add_unserialized(
                 and existing_monitor.wake_in_flight
                 and not displaces_default
             ):
-                raise MonitorUpdateConflict(
-                    "existing monitor cannot be replaced while a wake is in flight"
+                raise MonitorUpdateConflict(MONITOR_REPLACE_IN_FLIGHT)
+            if (
+                not replace_existing
+                and replace_stopped
+                and not displaces_default
+                and not _stopped_row_is_replaceable(existing)
+                and not await asyncio.to_thread(
+                    autonudge_stop_log.keep_replaced_stop,
+                    self._store.path.parent,
+                    self._serialize_loop(existing),
                 )
+            ):
+                # The agent_stop row reaches here only: every other kept stop was
+                # refused above. Its record is in the stop file first.
+                raise MonitorUpdateConflict(MONITOR_REARM_RECORD_UNSAVED)
             restore_existing_provider_credentials = await self._provider_credentials_authorized(
                 existing
             )
