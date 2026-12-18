@@ -19,6 +19,7 @@ import { ghostMood, markMood, markWordKey, runRowText, type GhostMood } from './
 import { Mark, StopButton, useCapsulePress } from './DesktopAgentMark'
 import { IslandGhost, PillGhost, SurfaceGhost } from './DesktopAgentGhost'
 import DesktopAgentSurface from './DesktopAgentSurface'
+import PermissionsCard from './PermissionsCard'
 import { Reply, StepList } from './DesktopAgentStepList'
 import { useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
 import { islandEnding, MARK_FADE_MS, useIslandView, type IslandViewState } from './useIslandView'
@@ -327,6 +328,11 @@ export default function DesktopAgentPage() {
                   </div>
                 )}
                 {cards && <ApprovalRow approval={approval} panel={panel} />}
+
+                {/* A grant the agent still needs, from the summon on. No hand-off:
+                    the request field's unsent words (`panel.text`), as for the
+                    notices below. */}
+                <PermissionsCard onlyWhenNeeded summons={panel.summons} handoff={false} className="mx-3 mb-2 shrink-0" />
 
                 {/* No hand-off on any of these: the request field's unsent words
                     (`panel.text`), and the hand-off would load the chat page over

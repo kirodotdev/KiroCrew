@@ -5663,6 +5663,13 @@ read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
 
+The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
+job, which native Windows refuses at create
+(`mcp_cron_vet._command_cron_platform_refusal`). On native Windows
+`agent_spec._render_contract` swaps that rule for
+`sections.WINDOWS_RUNTIME_PROCESS_RULE`, which names a `script` job; every other
+platform keeps it word for word.
+
 ### Foreign-agent import onboarding state
 
 `DashboardConfig.import_onboarded` is a separate workspace-persistent gate from
@@ -6025,9 +6032,14 @@ off value rather than clamp it (a 35-day `monitoring.max_runtime_secs` runs as t
 shipped 7 days, a `monitoring.budget_notice_pct` of 100 and a
 `messaging.daily_reset_hour` of 24 as off, an `instances.tunnel_base_port` of 0 as
 7778), so a save past it would answer 200 and then run as another value. A number
-whose loader replaces only `0` (`work_ledger.remote_dispatch_memory_gb`, for one)
-declares nothing, since a declared side is inclusive, so a save of `0` there still
-runs as the default. Another number the loader clamps to a narrower range than
+whose loader runs `0` or less as the default but keeps a small value above it
+(`work_ledger.remote_dispatch_memory_gb`, `work_ledger.remote_dispatch_disk_gb`,
+`work_ledger.remote_dispatch_retire_minutes`, `instances.recover_backoff_max_secs`)
+declares `exclusive_min=0` instead, since a declared side is inclusive
+(`_declared_exclusive_mins`): its rule and `allSettings` record carry
+`exclusive_min` in place of `min`, and a save at or
+below it, or above the rule's `max`, is refused as `must be more than 0.0 and at
+most ...`. Another number the loader clamps to a narrower range than
 `10**12` (`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
 save outside the loader's range reads back clamped.
 `_SENTINEL_FLOORS` lowers the floor for an integer whose loader takes a negative

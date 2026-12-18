@@ -313,6 +313,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _fake_computer_use_backend,
     _forget_app_declared_row_listings,
     _forget_app_turn_approver,
+    _forget_crew_api_grant_request_counts,
     _forget_declared_mcp_not_ready_notes,
     _forget_enterprise_profile_pin,
     _forget_gatewayd_telemetry_override,
@@ -640,6 +641,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _reset_bedrock_kb_client_setups,
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
+    _reset_sel_clean_text_memo,
 )
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,

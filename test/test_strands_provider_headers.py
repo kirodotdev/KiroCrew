@@ -244,3 +244,29 @@ def test_test_connection_tells_a_header_problem_from_a_missing_key(monkeypatch) 
     _resolving(monkeypatch, {"secret://STRANDS_P_relay_KEY": "sk"})
     with pytest.raises(strands_mod.StrandsHeaderUnusable, match="entry 'relay' header"):
         strands_provider_request_shape(_entry())
+
+
+def test_fetch_models_sends_the_headers_beside_the_key() -> None:
+    from kiro_crew.dashboard.handlers.strands_provider_check import _models_request_for
+
+    shape = {"bearer": False, "chat_thinking": None, "responses_drop": [], "headers": {"X-A": "v"}}
+    for wire in ("openai-chat", "openai-responses", "anthropic"):
+        _url, headers = _models_request_for(_entry(wire=wire), "sk", shape)
+        assert headers["X-A"] == "v"
+        assert ("x-api-key" in headers) or headers.get("Authorization") == "Bearer sk"
+
+
+def test_fetch_models_drops_an_id_that_holds_a_header_value() -> None:
+    from kiro_crew.dashboard.handlers.strands_provider_check import strands_models_verdict
+
+    reply = {"data": [{"id": "good"}, {"id": f"leak-{_PLAIN}"}]}
+    verdict = strands_models_verdict(200, json.dumps(reply), "sk", (_PLAIN,))
+    assert verdict["models"] == ["good"]
+
+
+def test_fetch_models_checks_a_short_header_value_too() -> None:
+    from kiro_crew.dashboard.handlers.strands_provider_check import strands_models_verdict
+
+    reply = json.dumps({"data": [{"id": "good"}, {"id": "model-ab12"}]})
+    assert strands_models_verdict(200, reply, "sk", ("ab12",))["models"] == ["good"]
+    assert strands_models_verdict(200, reply, "sk", ("",))["models"] == ["good", "model-ab12"]

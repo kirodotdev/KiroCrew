@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_persistence import (
         TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         DashboardState,
+        HistoryLockBusy,
         SlotRegistry,
         TakeoverBasis,
         _ChatSlot,
@@ -900,6 +901,9 @@ def _save_slot_to_history(
             state.conversation_log._invalidate_cache(history_key)
             state.conversation_log.note_tab_id(history_key, tab_id)
             return True
+    except HistoryLockBusy:
+        # A save that asked not to wait found the chat busy; its caller retries.
+        raise
     except Exception:
         logger.error("Failed to save slot %s to history", slot.key, exc_info=True)
         raise

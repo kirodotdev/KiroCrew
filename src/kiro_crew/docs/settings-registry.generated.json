@@ -2334,7 +2334,7 @@
       "label": "Font Family",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.font-family",
-      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
       "guidable": true
     },
     {

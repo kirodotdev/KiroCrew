@@ -4405,7 +4405,9 @@
       "switch_agent_later_in_settings": "エージェントは「設定 > エージェントハーネス」でいつでも切り替えられます。",
       "remote_only_question": "クルーは別のコンピューターで動いていますか？",
       "remote_only_skip": "別のマシンのクルーに接続",
-      "remote_only_failed": "接続フォームを開けませんでした。もう一度お試しください。"
+      "remote_only_failed": "接続フォームを開けませんでした。もう一度お試しください。",
+      "ask_the_owner_to_finish_setup": "{{productName}} の所有者に、このゲートウェイでセットアップを完了するよう依頼してください。ゲートウェイの準備ができたら、ダッシュボードが開きます。",
+      "set_up_kiro_agent": "{{name}} をセットアップ"
     },
     "linkPreview": {
       "copied": "コピー済み",
@@ -11561,6 +11563,7 @@
       "no_tools": "ツールなし",
       "open_activity_panel": "アクティビティパネルを開く",
       "open_file": "ファイル {{path}} を開く",
+      "play_attachment": "{{name}} を再生",
       "attached_file_inert": "添付ファイル（ここでは開けません）: {{path}}",
       "open_folder": "フォルダー {{path}} を開く",
       "pop_out_session_to_its_own_window": "セッションを別ウィンドウに切り離す",
@@ -13095,6 +13098,17 @@
         "code_vendor_error": "ベンダーが HTTP ステータス {{status}} を返しました。",
         "edit": "編集",
         "empty": "まだプロバイダーがありません。",
+        "fetch_code_bad_reply": "ベンダーの応答はモデル一覧ではありませんでした。モデル ID を手で入力してください。",
+        "fetch_code_no_key": "このプロバイダーには保存済みのキーがありません。保存してから、もう一度取得してください。",
+        "fetch_code_no_models": "ベンダーの一覧にモデル ID がありませんでした。手で入力してください。",
+        "fetch_code_not_listed": "このベンダーはモデル一覧を公開していません。モデル ID を手で入力してください。",
+        "fetch_models": "モデルを取得",
+        "fetch_models_added": "ベンダーのモデルを下に追加しました。保存すると反映されます。",
+        "fetch_models_failed": "モデルを取得できませんでした",
+        "fetch_models_full": "1 つのプロバイダーに保存できるモデルは最大 {{max}} 個なので、ベンダーの一覧の残りは追加していません。",
+        "fetch_models_none_new": "ベンダーが一覧に載せるモデルはすべてリストにあります。",
+        "fetch_models_save_first": "モデルの取得には保存済みのベース URL とキーを使います。先に保存してください。",
+        "fetching_models": "取得中…",
         "id_builtin": "{{id}} は組み込みプロバイダーの名前です。別の名前を選んでください。",
         "id_desc": "小文字、数字、ハイフン。",
         "id_format": "小文字、数字、ハイフンで 32 文字以内にしてください。",
@@ -16892,7 +16906,8 @@
         "grant_asked": "macOS が今たずねています。",
         "grant_already_granted": "すでに許可されています。",
         "grant_already_asked": "すでにたずねました。システム設定でオンにしてください。",
-        "grant_not_owner": "{{productName}} はデスクトップアプリの外で起動されました。「システム設定を開く」をクリックしてください。",
+        "grant_not_owner": "「システム設定を開く」をクリックし、{{productName}} を起動したアプリをオンにしてください。",
+        "grant_not_owner_named": "「システム設定を開く」をクリックし、{{app}} をオンにしてください。",
         "grant_no_click": "もう一度「{{button}}」をクリックしてください。",
         "grant_unsupported": "デスクトップアプリは macOS にたずねられません。「システム設定を開く」をクリックしてください。",
         "set_up_action": "コンピューター使用を設定",
@@ -17096,7 +17111,7 @@
         "theme_styles_ignored_body": "テーマが変更できないCSSを使用しているため、{{productName}} はそれらをスキップしました。このテーマの作者である場合は、theme.jsonのfontsリストでフォントを宣言し、その他のルールは許可されたサーフェスに限定してから再インストールしてください。",
         "theme_styles_ignored_link": "テーマ作成ガイド",
         "theme_styles_ignored_title": "このテーマの一部のスタイルは無視されました",
-        "ui_font_family_for_the_dashboard_code_font_follo": "ダッシュボードの UI フォントファミリー。コードのフォントは現在のテーマに従います。",
+        "ui_font_family_for_the_dashboard_code_font_follo": "ダッシュボードの UI フォントファミリー。コードのフォントは現在のテーマに従います。OpenDyslexic と Atkinson Hyperlegible は独自のフォントを提供するため、対象外です。",
         "use_your_browser_s_zoom_your_browser_remembers_i": "ブラウザーのズームを使用してください。ブラウザーはこのサイトのズームを記憶します。",
         "view": "表示",
         "general_language": "言語",
@@ -17107,6 +17122,7 @@
         "zoom_font": "ズーム＆フォント",
         "zoom_level": "ズームレベル",
         "font_family_option_opendyslexic": "OpenDyslexic",
+        "font_family_option_atkinson": "Atkinson Hyperlegible",
         "config_load_failed": "保存された表示設定を読み込めませんでした。読み込まれるまで、シェル、最近のセッション、コマンド補完の設定は使用できません。",
         "installed_themes_load_failed": "テーマ一覧を読み込めませんでした。自動的に再試行しています。読み込まれるまで、インストール済みテーマは選択も適用もできません。",
         "installed_themes_refresh_failed": "テーマ一覧を更新できませんでした。一覧が最新ではありません。",
@@ -18803,7 +18819,7 @@
         "ptt_key_desc_other": "単独では文字を入力しないキーを選んでください。入力中の内容を妨げません。右 Alt は、多くのキーボードレイアウトで文字の合成に使われるため除外しています。",
         "provider_local": "ローカル（このマシンで実行）",
         "provider_codex": "Codex（OpenAI、実験的）",
-        "unavailable_codex_missing": "ターミナルで npm i -g @agentclientprotocol/codex-acp を実行するか、CODEX_PATH を設定してください。その後 codex login を実行して ChatGPT でログインしてください。",
+        "unavailable_codex_missing": "ターミナルで npm i -g @agentclientprotocol/codex-acp@2 を実行するか、CODEX_PATH を設定してください。その後 codex login を実行して ChatGPT でログインしてください。",
         "unavailable_codex_extra": "オプションの voice-codex パッケージがゲートウェイの Python 環境にインストールされていません。設定に pip コマンドが表示されている場合は、ターミナルで実行して {{productName}} を再起動してください。表示されていない場合は、別のプロバイダーを選んでください。",
         "unavailable_codex_login": "ターミナルで codex login を実行し、ChatGPT でログインしてください。ここでは API キーによるログインは使えません。",
         "unavailable_codex_voice": "この Codex バージョンまたはアカウントでは音声を開始できません。Codex を更新し、音声機能の利用可否を確認してください。",
@@ -22530,6 +22546,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} に質問",
+    "open_ask_app": "開く",
+    "open_ask_app_failed": "「{{productName}} に質問」を開けませんでした",
     "turn_on": "オンにする",
     "panel": {
       "steps": "手順",
@@ -22585,8 +22603,6 @@
       "mic_click_again": "もう一度「許可」をクリック",
       "mic_unavailable": "この Mac では利用できません",
       "mic_denied": "システム設定でマイクをオンにしてください",
-      "step_accessibility": "macOS で {{productName}} にアプリの操作を許可",
-      "check_failed": "確認を実行できませんでした",
       "step_computer_use": "{{productName}} にアプリでのクリックと入力を許可",
       "step_computer_use_hint": "いつでも停止できます。使用中のアプリでクリックか入力をすると一時停止します",
       "step_shortcut": "ショートカット",
@@ -22596,6 +22612,23 @@
       "speak_replies": "返信を読み上げる",
       "save_failed": "保存できませんでした。もう一度お試しください。",
       "state_failed": "下のスイッチを読み込めませんでした"
+    },
+    "permissions": {
+      "title": "権限",
+      "accessibility": "アクセシビリティ",
+      "screen_recording": "画面収録",
+      "restart_app": "{{productName}} を再起動",
+      "restart_failed": "{{productName}} を再起動できませんでした。終了してから開き直してください。",
+      "read_failed": "権限を確認できませんでした",
+      "accessibility_hint": "{{productName}} があなたの代わりにクリックや入力をできるようにします。",
+      "screen_recording_hint": "{{productName}} が画面を見られるようにします。"
+    },
+    "guide": {
+      "heading_accessibility": "アクセシビリティをオンにする",
+      "heading_screen_recording": "画面収録をオンにする",
+      "turn_on_or_drag_accessibility": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
+      "turn_on_or_drag_screen_recording": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
+      "tile_failed": "ドラッグするアイコンを読み込めませんでした"
     }
   }
 }

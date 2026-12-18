@@ -246,7 +246,7 @@ class TestDisabledPerformsNoAwait:
             reads.append(fn)
             return fn(*args)
 
-        monkeypatch.setattr(gate_mod.asyncio, "to_thread", _read)
+        monkeypatch.setattr(gate_mod, "off_loop", _read)
         assert asyncio.run(decide(POINT, "hello", QUESTIONS, config=_config())) is None
         assert reads == [gate_mod._consented_for]
 
@@ -499,7 +499,7 @@ class TestGovernanceWithdrawsTheSeam:
             reads.append(fn)
             return fn(*args)
 
-        monkeypatch.setattr(gate_mod.asyncio, "to_thread", _read)
+        monkeypatch.setattr(gate_mod, "off_loop", _read)
         assert asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config())) is None
         assert reads == [gate_mod._consented_for]
 

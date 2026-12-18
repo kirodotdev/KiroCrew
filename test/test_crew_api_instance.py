@@ -344,7 +344,11 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
         "features": {name: name == "file_uploads" for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},
-        "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},
+        # Only an app's requests are counted, so only its limits name the rate.
+        "limits": {
+            "max_input_bytes": responses._MAX_PROMPT_BYTES,
+            "rate_limit_per_minute": crew_api_auth.REQUESTS_PER_MINUTE,
+        },
     }
     assert "quota" not in body
     assert reads == []
