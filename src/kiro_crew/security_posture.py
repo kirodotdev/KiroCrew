@@ -78,6 +78,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # pass it is handed (`sel._redact_text_full`) and emits nothing; the SEL
         # writer is the egress.
         "sel_clean_text.py",
+        # A check's governance-row batch: it runs the SEL helper's own redaction
+        # on a coalesced line only to see whether it would be rewritten, and emits
+        # nothing; the SEL writer is the egress.
+        "decisions/audit_batch.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.

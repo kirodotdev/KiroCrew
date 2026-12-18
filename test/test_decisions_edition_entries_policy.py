@@ -564,7 +564,8 @@ class TestTheModelIsTheEntrys:
         assert await t._decide(config) is not None
         assert oracle.built[0][1] == ACME_MODEL
         assert gate_mod.lane_model(config, lane=gate_mod.LANE_ENDPOINT) == ACME_MODEL
-        items = [r.get("item") for r in sel_rows()]
+        # On the send path an all-permitted check writes one row naming its items.
+        items = [i for r in sel_rows() for i in str(r.get("item") or "").split("; ")]
         assert f"models:{ACME_MODEL}" in items
         assert "models:some-other-model" not in items
 
