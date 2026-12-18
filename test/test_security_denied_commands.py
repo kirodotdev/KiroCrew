@@ -805,7 +805,7 @@ class TestBuiltinDenyPatterns:
 
         captured: list[tuple[str, str, str]] = []
 
-        def fake_emit(tool_name: str, deny_pattern: str, segment: str) -> None:
+        def fake_emit(tool_name: str, deny_pattern: str, segment: str, **_named: str) -> None:
             captured.append((tool_name, deny_pattern, segment))
 
         monkeypatch.setattr(security_module, "_emit_deny_event", fake_emit)

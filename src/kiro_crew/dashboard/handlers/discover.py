@@ -773,8 +773,11 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                     if ".." in rel_path or rel_path.startswith("/") or rel_path.startswith("./.."):
                         continue
                     file_path = stage / rel_path
-                    # Path traversal defense: resolve and verify containment
+                    # Path traversal defense: contained as text first, so resolve()
+                    # never touches a path outside the stage (a Windows network
+                    # path), then contained once resolved.
                     try:
+                        file_path.relative_to(stage)
                         file_path.resolve().relative_to(resolved_root)
                     except ValueError:
                         logger.warning("Skipping traversal path in bundle: %s", rel_path)

@@ -99,6 +99,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -1499,6 +1500,7 @@ let callerGeneration = 0
 function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
+  resetCrewChatIdCache()
 }
 
 /**

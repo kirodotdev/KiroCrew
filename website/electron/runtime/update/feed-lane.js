@@ -1413,6 +1413,23 @@ function createFeedLane({
       emit("not-available");
       return;
     }
+    // The direction gate, applied to the bytes themselves. electron-updater
+    // downloads the LAST offer it reported available, which is not always the
+    // one this lane accepted: a check abandoned by a Download click's freshness
+    // wait can answer late with a same-channel older build, which the
+    // update-available handler ignores while the library keeps it, and the next
+    // fail-open download then fetches that build under the newer one's name.
+    // Staging it would arm a downgrade that discovery itself refuses.
+    if (offerVerdict((info && info.version) || null) === "not-newer") {
+      log.info(
+        `[update] downloaded ${info.version} but running ${app.getVersion()} is not older `
+          + "on the same channel — not staging it",
+      );
+      downloading = false;
+      foundVersion = null;
+      emit("not-available");
+      return;
+    }
     updateReady = true;
     downloading = false;
     stagedVersion = (info && info.version) || null;

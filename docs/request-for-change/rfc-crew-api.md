@@ -145,6 +145,13 @@ sign-off; until then none of it is accepted text.
    operations it marks `x-crew-status: available`. A CI check fails when the checked-in client
    differs from what the OpenAPI gives.
 
+**UI package (proposed amendment, 2026-12-18).** Waiting for a maintainer's sign-off; until
+then none of it is accepted text. The UI components are a package of their own,
+`@aws/kiro-crew-ui` in `packages/crew-ui/`, not a `ui` entry point of `@aws/kiro-crew`, so an app
+that uses the client without React does not install React. It is for apps outside the
+dashboard, reaches the gateway only through `@aws/kiro-crew`, and shows approvals read only:
+an app's credential cannot answer one.
+
 ### 3. Public API
 
 Two parts with one version, one error shape and one permission check:

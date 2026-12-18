@@ -339,6 +339,7 @@ class TestModeBinding:
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: version)
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: version)
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsp", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -369,6 +370,7 @@ class TestModeBinding:
         (crew_agent / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 33, 1))
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: (2, 33, 1))
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsh", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
