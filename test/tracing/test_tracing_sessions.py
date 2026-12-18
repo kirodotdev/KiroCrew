@@ -370,6 +370,7 @@ def test_the_eager_prefetch_notes_the_workers_parent_before_it_registers(spans, 
         agent="",
         project="",
         reasoning_effort="",
+        _effort_overlay_clear=False,
         latch_crew_log_previous=lambda *a, **k: None,
     )
     state = _State(conductor, worker)
