@@ -168,6 +168,20 @@ def _packages_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     return [p for p in pkgs if isinstance(p, dict)]
 
 
+def _serves_over_http(pkg: dict[str, Any]) -> bool:
+    """True when the package's process serves MCP on a local URL instead of stdio.
+
+    ``transport.type`` ``streamable-http`` or ``sse`` means the process listens
+    on a port, and every launch this provider writes (``npx``/``uvx``/``docker``)
+    talks to it over stdio, so such a package has no launch to offer. An
+    unstated transport is stdio.
+    """
+    transport = pkg.get("transport")
+    if not isinstance(transport, dict):
+        return False
+    return _s(transport.get("type")).lower() in ("streamable-http", "sse")
+
+
 def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     remotes = server.get("remotes")
     if not isinstance(remotes, list):
@@ -177,7 +191,7 @@ def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _methods_of(server: dict[str, Any]) -> list[str]:
     """Derive the install-method badges for an entry (priority order)."""
-    types = {_registry_type(p) for p in _packages_of(server)}
+    types = {_registry_type(p) for p in _packages_of(server) if not _serves_over_http(p)}
     methods = [_METHOD_BY_REGISTRY_TYPE[t] for t in _REGISTRY_TYPE_PRIORITY if t in types]
     if any(_s(r.get("url")) for r in _remotes_of(server)):
         methods.append("url")
@@ -268,6 +282,8 @@ def translate_install_plan(
     """Translate a server.json doc into an mcp.json spec preview.
 
     Priority when multiple install options exist: npm > pypi > oci > remotes.
+    A package that serves MCP over HTTP (:func:`_serves_over_http`) is passed
+    over, so the next package or a remote is offered instead.
     Returns ``(plan, required_env)``; ``(None, [])`` when nothing installable.
     """
     packages = _packages_of(server)
@@ -275,6 +291,8 @@ def translate_install_plan(
     for pkg in packages:
         rtype = _registry_type(pkg)
         identifier = _s(_first(pkg, "identifier", "name"))
+        if _serves_over_http(pkg):
+            continue
         if rtype in _METHOD_BY_REGISTRY_TYPE and identifier and rtype not in by_type:
             by_type[rtype] = pkg
 
