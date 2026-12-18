@@ -218,7 +218,7 @@ async def retry_unbound_as(
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
     write, bind = _batch_writers(state, key, attested_caller)
-    board = work_ledger.conductor_dir(key)
+    board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # resolves paths: a stat
     items = await asyncio.to_thread(work_ledger.list_work_items, key)
     # Read after the items: a batch whose items are all closed is removed by this read.
     closed = frozenset(item.item_id for item in items if item.is_terminal)
