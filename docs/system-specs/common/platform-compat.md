@@ -1105,7 +1105,17 @@ so:
   written.
 
 Rule: start a program the user chose with an environment built from `os.environ`.
-When it goes through an OS opener that takes no environment, call
+
+A bare name that resolves to a `.cmd` or `.bat` (the user's editor `code`, the task
+runner's test command) is started by its absolute `shutil.which` hit
+(`windows_programs.windows_batch_argv`), because `CreateProcess` appends only `.exe`.
+`cmd.exe` runs a batch file and parses its command line again, so
+`windows_programs.editor_launch` hands that argv, or an editor named with a folder, to
+`deploy.engine.aws_spawn_command`, which starts a batch head through the system `cmd.exe` on
+the line `shell_quoting.windows_batch_command_line` writes and hands the staged path on as
+given. Any other bare editor name keeps its argv.
+
+When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
 `browser_open_with_user_lookup(webbrowser.open, url, new=...)`. On Windows, when
 `os.environ` holds no value, they run the opener in a short-lived child Python started

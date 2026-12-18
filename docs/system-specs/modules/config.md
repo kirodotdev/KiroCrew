@@ -3831,6 +3831,9 @@ sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
 Settings → About and the sidebar read each from the shared config query, which never goes
 stale on its own),
+`workspaces` and `default_workspace` (→ a `config` refresh frame, since every Bot's Workspace
+list and Settings' Workspaces card read queries that never go stale on their own, so a workspace
+made in another dashboard or window, or by the CLI, is offered there only after one),
 `agent.sandbox` and `agent.sandbox_allow_unsandboxed_exec` (→ a `config` refresh frame, since
 Settings → Security's Process Sandbox row reads the posture answer they decide from a query
 no config save invalidates),

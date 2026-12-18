@@ -187,6 +187,90 @@ class TestCoalescer:
         assert c.handle("subagent_tool", {"id": "a2", "slot": "s", "tool": "X"}) is False
 
 
+def _ordered_coalescer(active: list[int], tick: float = 0.02):
+    """A coalescer whose two broadcasts write ONE log, so their order is visible."""
+    sent: list[tuple[str, str, dict]] = []
+    c = SubagentEventCoalescer(
+        lambda t, d: sent.append(("all", t, d)),
+        lambda t, d: sent.append(("subs", t, d)),
+        lambda: active[0],
+        threshold=8,
+        tick_secs=tick,
+    )
+    return c, sent
+
+
+def _tool_result(aid: str, call_id: str, output: str = "ok") -> dict:
+    return {"id": aid, "slot": "s", "tool_call_id": call_id, "output": output}
+
+
+class TestCoalescerHoldsACallResultBehindItsRow:
+    """A ``subagent_tool_result`` decorates the row its id names, and the card drops one
+    naming no row: above the threshold, it waits for the batch update that lists it."""
+
+    @pytest.mark.asyncio
+    async def test_a_result_behind_a_buffered_call_frame_follows_the_batch_update(self):
+        c, sent = _ordered_coalescer([50])
+        call = {"id": "a1", "slot": "s", "tool": "Read", "tool_call_id": "tc-1"}
+        assert c.handle("subagent_tool", call) is True
+        first, second = _tool_result("a1", "tc-1"), _tool_result("a1", "tc-0", "older")
+        assert c.handle("subagent_tool_result", first) is True
+        assert c.handle("subagent_tool_result", second) is True
+        # A run with nothing buffered has no row to wait for: its result passes through.
+        assert c.handle("subagent_tool_result", _tool_result("a2", "tc-9")) is False
+        assert sent == []
+        await _wait_for_tick_flush(c)
+        assert [(to, t) for to, t, _ in sent] == [
+            ("all", "subagent_batch_update"),
+            ("subs", "subagent_tool_result"),
+            ("subs", "subagent_tool_result"),
+        ]
+        assert sent[0][2]["updates"][0]["tool_call_id"] == "tc-1"
+        # Arrival order, each result whole: never merged.
+        assert [d for _, _, d in sent[1:]] == [first, second]
+        c.close()
+        assert len(sent) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_held_result_goes_out_on_close(self):
+        c, sent = _ordered_coalescer([50], tick=5.0)
+        c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read", "tool_call_id": "c"})
+        c.handle("subagent_tool_result", _tool_result("a1", "c"))
+        c.close()
+        assert [t for _, t, _ in sent] == ["subagent_batch_update", "subagent_tool_result"]
+
+    @pytest.mark.asyncio
+    async def test_dropping_below_the_threshold_sends_held_results_first(self):
+        active = [50]
+        c, sent = _ordered_coalescer(active, tick=5.0)
+        c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read", "tool_call_id": "c"})
+        held = _tool_result("a1", "c")
+        c.handle("subagent_tool_result", held)
+        active[0] = 8
+        # At or below the threshold a result passes through, after what was held.
+        assert c.handle("subagent_tool_result", _tool_result("a1", "d")) is False
+        # Flushed before the caller forwards the newer result itself.
+        assert [t for _, t, _ in sent] == ["subagent_batch_update", "subagent_tool_result"]
+        assert sent[1][2] == held
+        assert c.handle("subagent_tool_result", _tool_result("a1", "e")) is False
+        assert len(sent) == 2
+        c.close()
+
+    @pytest.mark.asyncio
+    async def test_the_hold_is_bounded_and_drops_the_oldest(self):
+        import kiro_crew.subagent_scale as scale
+
+        _HELD_RESULTS_CAP = getattr(scale, "_HELD_RESULTS_CAP", None)
+        assert isinstance(_HELD_RESULTS_CAP, int), "the coalescer bounds the results it holds"
+        c, sent = _ordered_coalescer([50], tick=5.0)
+        c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read", "tool_call_id": "c"})
+        for n in range(_HELD_RESULTS_CAP + 2):
+            assert c.handle("subagent_tool_result", _tool_result("a1", f"tc-{n}")) is True
+        c.close()
+        results = [d["tool_call_id"] for _, t, d in sent if t == "subagent_tool_result"]
+        assert results == [f"tc-{n}" for n in range(2, _HELD_RESULTS_CAP + 2)]
+
+
 # ── 2. Batch identity ────────────────────────────────────────────────
 
 

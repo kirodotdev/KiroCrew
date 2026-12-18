@@ -16517,6 +16517,7 @@
         "update_check_error_version_unparseable": "संस्करण संख्याओं की तुलना नहीं कर सके।",
         "update_check_managed_by_app": "यह बिल्ड ऐप के ज़रिए अपडेट होता है, गेटवे के ज़रिए नहीं।",
         "update_check_managed_by_image": "यह कंटेनर नई इमेज खींचकर अपडेट होता है।",
+        "update_check_commands_unsupported": "इस इंस्टॉल के अपडेट कमांड Windows पर नहीं चलते। इसे उसी टूल से अपडेट करो जिससे इसे इंस्टॉल किया गया था।",
         "update_check_image_available": "संस्करण {{version}} कंटेनर इमेज के रूप में उपलब्ध है।",
         "update_check_image_release_notes": "रिलीज़ नोट्स",
         "update_error_install_unknown": "अपडेट इंस्टॉल करते समय कुछ गड़बड़ हो गई।",

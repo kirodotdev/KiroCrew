@@ -16517,6 +16517,7 @@
         "update_check_error_version_unparseable": "Die Versionsnummern konnten nicht verglichen werden.",
         "update_check_managed_by_app": "Dieser Build wird über die App aktualisiert, nicht über das Gateway.",
         "update_check_managed_by_image": "Dieser Container wird durch ein neueres Image aktualisiert.",
+        "update_check_commands_unsupported": "Die Update-Befehle dieser Installation laufen unter Windows nicht. Aktualisiere sie mit dem Tool, das sie installiert hat.",
         "update_check_image_available": "Version {{version}} ist als Container-Image verfügbar.",
         "update_check_image_release_notes": "Versionshinweise",
         "update_error_install_unknown": "Beim Installieren des Updates ist ein Fehler aufgetreten.",

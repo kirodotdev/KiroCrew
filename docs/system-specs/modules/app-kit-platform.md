@@ -14279,7 +14279,9 @@ route, and no backend SDK name, since a spawned backend holds no dashboard reque
 spawns the CLI (`python -m kiro_crew pod ...`) and parses one JSON document per read, built
 in `pod/read_json.py`, instead of importing `pod.runtime`, `pod.provision` or `pod.config`.
 Level 31 added `pod url --json`, `pod logs --json` and the service unit and isolated home on
-`pod status --json`. Level 49 adds the rest of what such an app read privately: each
+`pod status --json`. On Windows `pod logs --json` reads the appended log files as
+UTF-8 with replacement, independent of the process locale, matching the encoding used
+by the pod's Python output. Level 49 adds the rest of what such an app read privately: each
 `pod ls --json` row names its `unit` and `home` too, so one listing locates every running
 pod's resources; and `pod status --json` names the pod's checkout pin as `pin` with
 `checkout` (`read_json.pin`) and the build state of the checkout `pod up` would boot as

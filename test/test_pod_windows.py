@@ -9,6 +9,7 @@ this user can supervise a pod at all.
 from __future__ import annotations
 
 import html
+import locale
 import logging
 import re
 import subprocess
@@ -404,6 +405,31 @@ def test_recent_journal_tails_the_pod_log_files(cfg):
     err.write_text("FATAL: nope\n")
     text = win.recent_journal(cfg, "smoke")
     assert "FATAL: nope" in text and "boot line" in text
+
+
+@pytest.mark.parametrize("with_mark", [False, True])
+def test_recent_journal_reads_utf8_with_a_legacy_host_locale(cfg, monkeypatch, with_mark):
+    out, err = win.log_paths(cfg, "smoke")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes("José — stdout\n".encode("utf-8") + b"invalid: \xff\n")
+    err.write_bytes("李 — stderr\n".encode("utf-8"))
+
+    original_read_text = Path.read_text
+
+    def read_text_with_legacy_default(
+        path: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        return original_read_text(path, encoding=encoding or "cp1252", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_legacy_default)
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda _setlocale=False: "cp1252")
+    mark = {out.name: 0, err.name: 0} if with_mark else None
+
+    text = win.recent_journal(cfg, "smoke", since=mark)
+
+    assert "José — stdout" in text
+    assert "李 — stderr" in text
+    assert "invalid: �" in text
 
 
 def test_recent_journal_says_why_it_is_empty(cfg):
