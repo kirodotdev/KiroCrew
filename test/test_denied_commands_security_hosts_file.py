@@ -244,6 +244,8 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", False)
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", 0.0)
+        # A fixed seed, so a runner whose hostname is a name below cannot match it.
+        monkeypatch.setattr(_argv_floor, "_own_host_seed", lambda: frozenset({"127.0.0.1"}))
         _argv_floor.warm_own_host_names()
         assert self.started == [], "the startup warm started a thread"
         assert path in _argv_floor._HOSTS_FILE_CACHE
