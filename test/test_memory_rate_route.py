@@ -430,6 +430,8 @@ def test_an_opened_memory_shows_the_version_memory_rate_checks(store):
     text = render_open({"memory": {k: v for k, v in record.items() if k != "position"}})
     shown = re.search(r"\[memory:(key:project\.db@[0-9a-f]{4})\]", text)
     assert shown, text
+    # Unchanged, the opened version is the one memory_rate computes: it is rated.
+    assert mv.rate(store, shown.group(1), "helped") == {"outcome": mv.RATED}
     assert store.set_semantic("project.db", "postgres 16", 0.9, "user_explicit") is None
     assert mv.rate(store, shown.group(1), "wrong") == {"outcome": mv.STALE}
 
