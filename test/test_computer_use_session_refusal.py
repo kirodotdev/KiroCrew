@@ -49,6 +49,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -68,6 +69,7 @@ _REFUSAL = "computer use is not supported on this platform (fake): no desktop in
 #: call gets as far as the session step and would reach the driver after it.
 _DESKTOP_CALLS: dict[str, dict[str, Any]] = {
     TOOL_LIST_APPS: {},
+    TOOL_LIST_WINDOWS: {"app": FAKE_FILES_APP.name},
     TOOL_LAUNCH_APP: {"app": FAKE_DRAW_APP.name},
     TOOL_GET_STATE: {"app": FAKE_FILES_APP.name},
     TOOL_CLICK: {"app": FAKE_FILES_APP.name, "element_index": 1},

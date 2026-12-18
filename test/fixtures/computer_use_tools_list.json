@@ -1,11 +1,25 @@
 {
-  "about": "The eleven computer-use tools as tools/list advertises them. 'tools' is the shape, compared strictly; 'text' is the wording, per group of platforms that share it. Read by test/test_computer_use_advertised_tools.py.",
+  "about": "The twelve computer-use tools as tools/list advertises them. 'tools' is the shape, compared strictly; 'text' is the wording, per group of platforms that share it. Read by test/test_computer_use_advertised_tools.py.",
   "tools": [
     {
       "name": "computer_list_apps",
       "inputSchema": {
         "type": "object",
         "properties": {}
+      }
+    },
+    {
+      "name": "computer_list_windows",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ]
       }
     },
     {
@@ -330,6 +344,13 @@
           "description": "List desktop applications that currently have an on-screen window, with their bundle id and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
         },
+        "computer_list_windows": {
+          "why": "computer_list_windows is added by this change",
+          "description": "List one application's on-screen windows, with each window's window_id, title and screen rect. The list runs front to back on macOS, on Windows and on an X11 desktop; on a Wayland desktop its order is not the stacking order and no rect is given. Windows the target policy blocks are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
+          "arguments": {
+            "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen."
+          }
+        },
         "computer_launch_app": {
           "why": "an app that already has a window is not opened again, and the refusal now carries that window's tree, so the description says to act on it instead of reading it",
           "description": "Open an installed application that is not running yet, so the other tools have a window to drive. Give the app's NAME as the operating system knows it ('Paint', 'Notepad', 'Preview') \u2014 a filesystem path, a command line and a document are all refused, because this opens an application and nothing else. Returns the new window's element tree, so you can act on it without a separate computer_get_state call. If the app already has a window, no second copy is opened: the refusal names that window and carries its element tree to act on. A cold start can take ten seconds; the result says how long it took, so do NOT call this twice for one app. The app can still come forward as it opens, so it may cover the user's own window.",
@@ -438,6 +459,13 @@
           "why": "the text main advertised when this pin was added",
           "description": "List desktop applications that currently have an on-screen window, with their image name and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
+        },
+        "computer_list_windows": {
+          "why": "computer_list_windows is added by this change",
+          "description": "List one application's on-screen windows, with each window's window_id, title and screen rect. The list runs front to back on macOS, on Windows and on an X11 desktop; on a Wayland desktop its order is not the stacking order and no rect is given. Windows the target policy blocks are left out. Use it when the window computer_get_state walked is not the one you want, to see what else the app has open and where. The window_id only identifies a window in this listing: no tool accepts it as an argument.",
+          "arguments": {
+            "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen."
+          }
         },
         "computer_launch_app": {
           "why": "an app that already has a window is not opened again, and the refusal now carries that window's tree, so the description says to act on it instead of reading it",

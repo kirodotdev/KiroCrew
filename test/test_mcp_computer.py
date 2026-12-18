@@ -150,14 +150,18 @@ def test_tools_list_is_empty_for_a_truthy_non_true_enabled(keystone: Path):
     assert mcp_computer._list_tools() == []
 
 
-def test_tools_list_advertises_every_tool_when_enabled(keystone: Path):
+def test_tools_list_advertises_every_tool_when_enabled(
+    keystone: Path, monkeypatch: pytest.MonkeyPatch
+):
     """Enabled: exactly the shipped tools, each with a name and an input schema.
 
     Counted from ``ALL_TOOLS`` rather than against a literal, so adding a tool means
     editing the ONE registration tuple — the parity tests below then force the schema
-    and the class-table rows to follow.
+    and the class-table rows to follow. On a driver that lists windows, so
+    ``computer_list_windows`` is among them.
     """
     _enable(keystone)
+    monkeypatch.setattr(mcp_computer, "driver_lists_windows", lambda: True)
     listed = mcp_computer._list_tools()
     assert [t["name"] for t in listed] == list(ALL_TOOLS)
     assert len(listed) == len(ALL_TOOLS)
