@@ -571,9 +571,7 @@ def _discard_ahead(grant: _Grant) -> None:
 
 
 def _close_unclaimed(future: asyncio.Future[Optional[_VirtualSession]]) -> None:
-    if future.cancelled() or future.exception() is not None:
-        return
-    session = future.result()
+    session = None if future.cancelled() or future.exception() else future.result()
     if session is not None:
         session.close()
 
@@ -917,6 +915,11 @@ class _VirtualSession:
         error = {"code": -32603, "message": f"not delivered: {why}"}
         return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
 
+    def _refuse_dropped(self, frame: dict[str, Any], why: str) -> None:
+        """Refuse *frame* to its server if it is a request, as ``PerChatSession``'s does."""
+        if (refusal := self._refusal(frame, why)) is not None and self.writer is not None:
+            _write_line(self.writer, refusal)
+
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
         if key in self.waiters:  # an id still in flight here: each call keeps its own answer
@@ -937,6 +940,13 @@ class _VirtualSession:
 
     async def send(self, msg: dict[str, Any]) -> None:
         await self._write(msg)
+        params = msg.get("params")
+        if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
+            # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
+            waiter = self.waiters.pop(_id_key(params.get("requestId")), None)
+            if waiter is not None and not waiter.done():  # a close may have failed it
+                error = {"code": -32603, "message": "request cancelled"}
+                waiter.set_result({"jsonrpc": "2.0", "id": params.get("requestId"), "error": error})
 
     def close(self) -> None:
         if self.closed:
@@ -985,9 +995,7 @@ class _VirtualSession:
         takes its event first (:func:`_next_event`), and no stream reads the rest.
         """
         while not self.events.empty():
-            refusal = self._refusal(self.events.get_nowait(), "the MCP session closed")
-            if refusal is not None:
-                _write_line(writer, refusal)
+            self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
         with contextlib.suppress(Exception):
             writer.write_eof() if half else writer.close()
 
@@ -1191,13 +1199,8 @@ async def _handle_post(request: Any) -> Any:
     session_id = request.headers.get("Mcp-Session-Id", "")
     if not session_id and msg.get("method") == "server/discover":
         # Kiro Crew's servers speak the session protocol; KAS then initializes.
-        return web.json_response(
-            {
-                "jsonrpc": "2.0",
-                "id": msg.get("id"),
-                "error": {"code": -32601, "message": "server/discover is not supported"},
-            }
-        )
+        error = {"code": -32601, "message": "server/discover is not supported"}
+        return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
     session = grant.sessions.get(session_id) if session_id else None
     if session_id and (session is None or session_id in grant.rebuilding):
         session = await _rejoin(request, grant, server, session_id)
@@ -1368,9 +1371,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     # request that sends no response headers within its own timeout (300 s in KAS's
     # fetch), so the answer goes as an SSE stream, headers now, a keepalive comment
     # every _SSE_KEEPALIVE_SECS, then the one message, as streamable HTTP allows.
-    response = web.StreamResponse(
-        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache", **headers}
-    )
+    sse = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+    response = web.StreamResponse(headers={**sse, **headers})
     try:
         await response.prepare(request)
         while True:
@@ -1394,11 +1396,8 @@ async def _answer(session: "_VirtualSession", msg: dict[str, Any]) -> dict[str, 
     try:
         return await session.request(msg)
     except ConnectionError:
-        return {
-            "jsonrpc": "2.0",
-            "id": msg.get("id"),
-            "error": {"code": -32603, "message": "the MCP session ended"},
-        }
+        error = {"code": -32603, "message": "the MCP session ended"}
+        return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
 
 
 async def _next_event(session: Any) -> Optional[dict[str, Any]]:
@@ -1446,7 +1445,11 @@ async def _handle_get(request: Any) -> Any:
                 break
             await response.write(b": keepalive\n\n")
             continue
-        await response.write(b"event: message\ndata: " + json.dumps(msg).encode("utf-8") + b"\n\n")
+        try:
+            await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+        except (ConnectionError, asyncio.CancelledError):
+            session._refuse_dropped(msg, "its GET stream ended")  # taken, never written
+            raise
     return response
 
 
