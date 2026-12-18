@@ -1429,6 +1429,29 @@ class TestRoutes:
         assert (await r.json())["bots"] == {"momo": ["launch"]}
 
     @pytest.mark.asyncio
+    async def test_a_bot_deleted_mid_request_is_a_404_and_nothing_is_written(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The roster read still names the Bot; the config read after it no longer does.
+        from kiro_crew.dashboard import crew_api_bot_messaging
+
+        users = {
+            "owner": {"name": "Zezhen", "kind": "person"},
+            "momo": {"name": "Momo", "kind": "bot"},
+            "newbie": {"name": "Newbie", "kind": "bot"},
+        }
+        monkeypatch.setattr(crew_api_bot_messaging, "_users_now", lambda: ("owner", users))
+        monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {})
+        r = await client.put("/v1/crew/bot-messaging/conversations/launch/members/newbie")
+        assert (r.status, (await r.json())["error"]["code"]) == (404, "not_found")
+        r = await client.post(
+            "/v1/crew/bot-messaging/channels", json={"name": "late", "members": ["momo"]}
+        )
+        assert (r.status, (await r.json())["error"]["code"]) == (404, "not_found")
+        writes = [t for t, _a in client.chat.calls if t in ("add_member", "create_channel")]
+        assert writes == []
+
+    @pytest.mark.asyncio
     async def test_a_listen_mode_that_is_not_a_string_is_a_400(self, client: Any) -> None:
         for mode in ([], {}, 3, "loud"):
             r = await client.put(

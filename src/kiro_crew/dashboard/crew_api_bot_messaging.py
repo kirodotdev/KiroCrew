@@ -289,6 +289,9 @@ async def _resolve(who: list[str]) -> dict[str, str]:
 
         names = await asyncio.to_thread(lambda: bot_messaging.bots_of(KiroCrewConfig.load()))
         for bot in bots:
+            if bot not in names:
+                # Deleted between the two config reads: gone, as for an unknown id.
+                raise _Refused(404, "not_found", f"no person or Bot {bot!r}")
             try:
                 await chat.ensure_bot(bot, names[bot])  # a Bot made since the chat started
             except OSError as exc:
