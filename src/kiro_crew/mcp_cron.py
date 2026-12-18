@@ -1151,6 +1151,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     model=model_arg,
                     silent=bool(silent),
                     strict_schedule=strict_schedule if isinstance(strict_schedule, bool) else False,
+                    # Only False changes anything: omitted waits, as every job did.
+                    wait_for_host_sign_in=args.get("wait_for_host_sign_in") is not False,
                     hide_in_chat=hide_in_chat if isinstance(hide_in_chat, bool) else False,
                     new_chat_per_run=new_chat_per_run,
                     notify_only=args.get("notify_only") is True,
@@ -1273,6 +1275,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             kwargs["timezone"] = tz_val
         if "strict_schedule" in args:
             kwargs["strict_schedule"] = args["strict_schedule"]
+        if isinstance(args.get("wait_for_host_sign_in"), bool):
+            kwargs["wait_for_host_sign_in"] = args["wait_for_host_sign_in"]
         if "folder" in args:
             # "" resolves to "" (ungrouped) with no error, so an explicit empty
             # string moves the job out of its folder.
@@ -1787,6 +1791,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_cron_tool_list import (  # noqa: F401
         _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
+        _HOST_SIGN_IN_WAIT_PROPERTY,
+        _list_tool_names,
+        _offer_host_sign_in_wait,
+        _tool_catalog,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,

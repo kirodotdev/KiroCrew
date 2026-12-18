@@ -95,6 +95,10 @@ class FetchError(Exception):
         self.reset_at = reset_at
 
 
+def _is_epoch_digits(raw: str) -> bool:
+    return raw.isascii() and raw.isdigit() and len(raw) <= 18
+
+
 def _http_failure(exc: urllib.error.HTTPError) -> FetchError:
     """Classify a non-2xx answer, reading only its status and rate-limit headers.
 
@@ -115,9 +119,11 @@ def _http_failure(exc: urllib.error.HTTPError) -> FetchError:
         # window's ``X-RateLimit-Reset``, which can be most of an hour away.
         reset_raw = (get("X-RateLimit-Reset") or "").strip()
         now = int(time.time())
-        if retry_after.isdigit():
+        # ASCII digits only, short enough for int(): str.isdigit() also accepts
+        # '\u00b2', and int() refuses a 4300-digit string.
+        if _is_epoch_digits(retry_after):
             reset_at = now + int(retry_after)
-        elif reset_raw.isdigit():
+        elif _is_epoch_digits(reset_raw):
             reset_at = int(reset_raw)
         # A reset outside the next day is not a time worth naming (and a huge
         # value would overflow ``time.gmtime``), so drop it.

@@ -1834,11 +1834,11 @@ class OrphanStallMonitor(ManagerComponent):
         """
         if not (info.turns > 0 or info._pid is not None):
             return
-        # A subagent blocked on a human tool-approval prompt is healthy, not
-        # stalled — the permission request bumps `turns` before the approval
-        # wait, so without this a slow approval would be mislabelled idle.
-        # Its prompt-start hooks run, or it waits out a usage limit: Crew's wait.
-        if info._awaiting_approval or info._prompt_hooks_running or info._usage_limit_wait:
+        # Healthy waits, not stalls: a human tool approval (it bumps `turns` first), its
+        # prompt-start hooks, a usage limit's reset, or its own background jobs' ends.
+        if (
+            info._awaiting_approval or info._prompt_hooks_running or info._usage_limit_wait
+        ) or info._jobs_wait:
             return
         # Blocked in its own wave: its children stream on their own sessions, so
         # its silence is their work. Once none moves, idle time decides afresh.

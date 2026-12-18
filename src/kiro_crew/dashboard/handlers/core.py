@@ -615,7 +615,7 @@ async def api_theme_config(request: web.Request) -> web.Response:
         # stored choice.
         if not isinstance(language, str):
             raise web.HTTPBadRequest(text="language must be a string")
-        if language and not _LANGUAGE_TAG_RE.match(language):
+        if language and not _LANGUAGE_TAG_RE.fullmatch(language):
             raise web.HTTPBadRequest(
                 text="language must be '' or a BCP-47 tag (e.g. 'en', 'zh-CN')"
             )

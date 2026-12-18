@@ -178,34 +178,13 @@ async def _run_inner_impl(
 
         await restore_memory_mode(info)
 
-    from kiro_crew.execution_context import bind_session_execution
-
     if info.execution_context is None:
         raise ValueError("memory_unavailable: no captured execution context")
     info.execution_context = info.execution_context.with_mode(info.memory_mode)
-    captured_execution = info.execution_context
-    is_continuation = bool(info.conversation_key)
-
-    def publish_execution():
-        execution = captured_execution
-        if is_continuation:
-            from kiro_crew.execution_context import read_session_execution
-
-            original_execution = read_session_execution(session_key, required=True)
-            if original_execution.store != captured_execution.store:
-                raise ValueError("memory_unavailable: continuation changed memory owner")
-            execution = original_execution.with_mode(captured_execution.memory_mode)
-        bind_session_execution(session_key, execution)
-        # A crewmate's own worker (``spawn_run(crew=...)`` of a crewmate that owns
-        # its file) takes its crewmate's backend route and kit, as a hand-off's
-        # worker does; any other run drops the key from that route.
-        from kiro_crew.mate_worker import note_worker_session
-
-        note_worker_session(session_key, execution)
-
+    from kiro_crew.subagent_manager import turn_support as _rts
     from kiro_crew.workflows.registry import _await_owned
 
-    publication = asyncio.create_task(asyncio.to_thread(publish_execution))
+    publication = asyncio.create_task(asyncio.to_thread(_rts.publish_execution, session_key, info))
     info._state_drain_active = True
     try:
         await _await_owned(publication)
@@ -713,7 +692,14 @@ async def _run_inner_impl(
         if _next is None:
             return None
         _stop_continuations[0] += 1
-        # The next Stop judges the continuation's own answer.
+        await _separate_next_answer()
+        return _next
+
+    async def _separate_next_answer() -> None:
+        """Start the answer of the next prompt of this run (a Stop-hook continuation,
+        the turn a background job's end started) on its own."""
+        nonlocal _final_segment, result_text, _result_file_started
+        # The next Stop judges the next prompt's own answer.
         _final_segment = ""
         # The parent gets both prompts' answers, a blank line apart, in the
         # result, the live partial and result.txt alike.
@@ -724,7 +710,30 @@ async def _run_inner_impl(
                 info.streaming_text += "\n\n"
             if _result_file_started:
                 _result_file_started = await self._manager._append_result_chunk(info, "\n\n")
-        return _next
+
+    # KAS background jobs this run started: it reads the turns their ends start before
+    # it ends (``agent_sdk.background_settle``); a session with jobs off waits for none.
+    from kiro_crew.agent_sdk import background_settle
+
+    background_settle.track(session_key, client)
+
+    async def _next_job_wake(ended: LLMEvent | None) -> bool:
+        """After a prompt that ended well, whether a job's end started this run's next
+        prompt, one turn each (``background_settle.run_next_wake``); a stop joins the answer."""
+        nonlocal turns, result_text, _result_file_started
+        if not classify_stop_reason(str(getattr(ended, "stop_reason", ""))).is_success:
+            return False
+        wake, note = await _rts.jobs_wait(info, session_key, client, turns, turn_limit, ended)
+        if wake or note:
+            await _separate_next_answer()
+        if wake:
+            turns += 1
+            info.turns = turns
+        elif note:
+            result_text += note
+            if _result_file_started:
+                _result_file_started = await self._manager._append_result_chunk(info, note)
+        return wake
 
     async def _stream_with_transient_retry():
         """Yield stream events, retrying transient backend errors.
@@ -806,16 +815,10 @@ async def _run_inner_impl(
 
         _active_line = ActiveModelLine(full_message, client)
         msg = full_message
+        # Set when the next prompt is a turn a background job's end started: read, not sent.
+        _read_wake = False
         # Whether a native sub-agent of this session reported in: it may have acted.
         _child_activity = False
-
-        async def _counted(events: Any, seen: list[int]) -> Any:
-            # Counted ahead of ``drop_echo``, which holds a chunk that may be the
-            # placeholder and drops it when the stream raises.
-            async for _ev in events:
-                if not _ev.runtime_global:
-                    seen[0] += 1
-                yield _ev
 
         while True:
             usage.begin(client)
@@ -872,17 +875,15 @@ async def _run_inner_impl(
                     else SegmentedPrompt([(SOURCE_INJECTED, msg)])
                 )
                 _prompt_text_start = len(result_text)
+                _wake_now, _read_wake = _read_wake, False
+                if _wake_now:
+                    _source = client.stream_unsolicited(prompt_timeout)
+                elif prompt_timeout is None:
+                    _source = client.stream(_prompt)
+                else:
+                    _source = client.stream(_prompt, timeout=prompt_timeout)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
-                stream = drop_echo(
-                    _counted(
-                        (
-                            client.stream(_prompt)
-                            if prompt_timeout is None
-                            else client.stream(_prompt, timeout=prompt_timeout)
-                        ),
-                        _prompt_events,
-                    )
-                )
+                stream = drop_echo(_rts.counted(_source, _prompt_events))
                 async for _ev in stream:
                     if not _ev.runtime_global:
                         # A frame addressed to THIS session: the run's own
@@ -1003,6 +1004,9 @@ async def _run_inner_impl(
                     # A stream that ends with no completion event ended
                     # normally too, and its Stop hooks fire the same way.
                     _next = await _fire_stop_hooks(_ended)
+                    # A job's end starts the next prompt; the parent hears once, at the last.
+                    _read_wake = _next is None and await _next_job_wake(_ended)
+                    _next = "" if _read_wake else _next
                     if _next is None:
                         if _ended is not None:
                             yield _ended
@@ -1014,7 +1018,7 @@ async def _run_inner_impl(
                     _persist_usage_row(_ended)
                     _report_if_landed(_ended)
                     logger.info(
-                        "Subagent %s: a Stop hook asked to continue (%d)",
+                        "Subagent %s: a Stop hook or a background job continues it (%d)",
                         info.id,
                         _stop_continuations[0],
                     )
@@ -1265,8 +1269,9 @@ async def _run_inner_impl(
     # result, its file or the parent's report. Redacted as a stream, so a
     # credential split across two thinking chunks never reaches the wire.
     _thinking = StreamRedactor()
-    # Its text the same way (a value cut in two is read whole); typed for the closures above.
-    _text: StreamRedactor = StreamRedactor()
+    _text: StreamRedactor = (
+        StreamRedactor()
+    )  # its text the same way: a value cut in two is read whole
 
     async def _send_thinking(text: str) -> None:
         if not text:

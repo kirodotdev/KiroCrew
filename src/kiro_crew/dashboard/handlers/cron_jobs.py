@@ -289,7 +289,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     if (
         set(body) != {"name", "arguments"}
         or not isinstance(name, str)
-        or name not in {tool["name"] for tool in mcp_cron._list_tools()}
+        or name not in mcp_cron._list_tool_names()
         or not isinstance(arguments, dict)
     ):
         return web.json_response(
@@ -948,6 +948,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    if not isinstance(body.get("wait_for_host_sign_in", True), bool):
+        return web.json_response(
+            {
+                "error": "wait_for_host_sign_in must be a JSON boolean",
+                "code": "invalid_wait_for_host_sign_in",
+            },
+            status=400,
+        )
     hide_in_chat = body.get("hide_in_chat", False)
     # A job created on a full context pays for memory, lessons, steering, skills
     # and prior history on every wake, whether or not the wake had anything to
@@ -1113,6 +1121,8 @@ async def api_crons_create(request: web.Request) -> web.Response:
         "silent": bool(silent),
         "timezone": (timezone_val or ""),
         "strict_schedule": bool(strict_schedule),
+        # Only False changes anything: omitted waits, as every job did.
+        "wait_for_host_sign_in": body.get("wait_for_host_sign_in") is not False,
         "hide_in_chat": bool(hide_in_chat),
         "minimal_context": bool(minimal_context),
         "persistent_session": bool(persistent_session),
@@ -1417,6 +1427,16 @@ async def api_cron_update(request: web.Request) -> web.Response:
     ):
         if key in body:
             kwargs[key] = body[key]
+    if "wait_for_host_sign_in" in body:
+        if not isinstance(body["wait_for_host_sign_in"], bool):
+            return web.json_response(
+                {
+                    "error": "wait_for_host_sign_in must be a JSON boolean",
+                    "code": "invalid_wait_for_host_sign_in",
+                },
+                status=400,
+            )
+        kwargs["wait_for_host_sign_in"] = body["wait_for_host_sign_in"]
     refused = _refuse_app_auto_approval(request, kwargs.get("approval_mode"), "crons.update")
     if refused is not None:
         return refused

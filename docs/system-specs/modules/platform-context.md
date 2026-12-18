@@ -1084,7 +1084,9 @@ Wired sites:
   for a credential it READ as expired, never for one it could not read. An
   expired answer leaves the run unstarted and tells its owner `remedy`, once
   per wait ([learn-cron-dashboard](learn-cron-dashboard.md)). A manual Run, command and
-  script jobs are not asked. The public build answers `None`, so every run
+  script jobs are not asked, nor is a job set not to wait
+  (`CronJob.wait_for_host_sign_in` false). Any reading at all, expired or not,
+  is also what `preflight.has_host_sign_in()` reads to offer that field. The public build answers `None`, so every run
   starts as before.
 - `mcp_gateway/gatewayd.py::_compose_and_apply`: **the one exception to "the
   daemon never composes": telemetry only.** On a consenting non-standalone host

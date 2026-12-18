@@ -1466,6 +1466,28 @@ duration, which callers must size for. An ungated loop naming one pull request
 can run sooner: a head that newly needs a re-sync ends its sleep early (see
 *A monitor is a field, not a system*).
 
+The countdown is slept on the event loop's clock, `time.monotonic()`, which
+stands still while the host is suspended on Linux and macOS, while the deadline
+it counts toward is a wall-clock time. There the sleep is taken in stretches of
+at most `_WALL_CHECK_SECS` (`subject_reads._nap`), each ending on a look at the
+wall clock, and it ends once that clock has passed both the armed delay and the
+loop's deadline: a loop or monitor whose time passed while the host was
+suspended ends its sleep within one stretch of the resume instead of waiting
+out the rest of its interval. A sleep armed short of the deadline, such as a
+runtime budget's wake, keeps counting awake time until the deadline, so a
+suspend does not end it while the budget is unspent and the cycle is not due.
+A monitor waiting on its dispatched turn's completion evidence also counts that
+wait awake: the turn does no work while the host is suspended.
+The stretches add up to the armed delay, so a host that stays awake sleeps
+exactly that and a wall clock stepped back never lengthens a sleep; one stepped
+forward past the delay and the deadline ends it. Windows keeps the one sleep: on
+its coarser loop clock each sleep can end a little early, which many stretches
+would add up.
+`test_autonudge_subject_reads.py::test_a_loop_due_while_the_host_slept_fires_soon_after_it_wakes`
+and
+`test_autonudge_subject_reads.py::test_a_sleep_armed_short_of_the_deadline_is_not_ended_ahead_of_it`
+pin both.
+
 When the gateway starts, every loop whose deadline passed while the gateway was
 down, and every work-ledger loop's boot replay (a tick at delay zero), is queued
 in boot order on one `BootPacer` (`autonudge_service/boot_pacer.py`), so the

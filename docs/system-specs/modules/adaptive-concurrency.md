@@ -587,7 +587,10 @@ since evicted that session, in which case the restore takes a live reading and
 the two renders can differ -- and `schemas()`
 runs on the gateway's own discovery cycle as well as in a tool server. In the
 gateway that read is the live cap (a disabled controller reports the user's max,
-which is then the cap in force; a cap of 0, which the controller no longer
+which is then the cap in force; its `state()` reads that max from
+`SubagentManager.user_max_concurrent` on every call, because no tick refreshes
+the policy's ceiling while the switch is off, so a live `agent.max_subagents`
+edit shows at once; a cap of 0, which the controller no longer
 produces, reads as unknown). Where it is empty the configured ceiling is printed
 and labelled as one -- "N (configured ceiling)" in the prompt, "Your configured
 sub-agent ceiling is N; the cap actually in force may be lower" in the tool

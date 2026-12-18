@@ -807,6 +807,8 @@ class SubagentInfo:
     _exec_timeout: Any = None
     # True while the run waits for a spent usage limit's reset: the stall flag skips it.
     _usage_limit_wait: bool = False
+    # True while the run waits for its own background jobs to end: the stall flag skips it.
+    _jobs_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).

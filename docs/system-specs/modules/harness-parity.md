@@ -612,7 +612,7 @@ from what the gate decided, and the positive set a start-time warning would key 
 four built-ins (`todo_list`, `knowledge`, `subagent`, `goal`) whose `tool_call` carries
 no `kind` and no MCP server, and that set's refusal would deny the two that ask
 (`knowledge`, `subagent`) -- so a start-time warning keyed on it would fire on the
-default harness. This is the
+Kiro CLI harness. This is the
 same line as pi's Side Chat above: a name proves nothing on a harness whose channels
 cannot carry one, and heartbeat is the one session with nobody to catch a forged
 name. Heartbeat tool use on such a harness returns when its adapter's channel joins

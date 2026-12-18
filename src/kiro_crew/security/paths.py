@@ -282,6 +282,8 @@ def _matches_gate_rows(
     """
     if not path_str:
         return False
+    if _is_device_namespace(path_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
@@ -514,6 +516,8 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision, a stall
     still refuses, worded as the stall :func:`sensitive_path_refusal` words it."""
+    if _is_device_namespace(path_str):
+        return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
         # One candidate and one anchor-root resolution for every list below.
         candidates = _candidate_forms(path_str, base_dir) if path_str else set()
@@ -681,6 +685,8 @@ def path_contains_sensitive(
     """
     if not dir_str:
         return False
+    if _is_device_namespace(dir_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         roots = _decision_roots(inline=pre_resolved)
         target_sets = [_home_dir_targets(_SENSITIVE_HOME_DIRS, inline=pre_resolved, roots=roots)]
@@ -1017,6 +1023,7 @@ from .paths_lists import (  # noqa: E402
 from .paths_resolver import (  # noqa: E402
     PathResolutionStalled,
     _fold_windows_alias,
+    _is_device_namespace,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
@@ -1086,6 +1093,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
+        _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
         StallCause,
         StallStage,
@@ -1096,6 +1104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _climbs_past_drive,
         _expanded_spellings,
         _extend_cooldown,
         _fold_same_file_alias,

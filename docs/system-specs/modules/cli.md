@@ -88,19 +88,23 @@ to the facade's `_OWNERS`, to `OWNERS` in that test and to `_BANNED_AFTER_CLI_IM
 `test/test_cli_lazy_imports.py`.
 
 `kiro_crew/cli_server.py` holds the server-lifecycle commands `main()` dispatches to. It
-keeps `status`, `gateway`, `run`, `service`, `sandbox` and `logs`;
-the gateway peer proof, the owner requests (`token`, `logout`, `update approve`), `stop`,
-`restart` and `update` live in its owners, and new work for each goes to its module:
+keeps `gateway` and `run`; the gateway peer proof, the owner requests (`token`, `logout`,
+`update approve`), `status`, `stop`, `restart`, `update`, `service`, `sandbox` and `logs`
+live in its owners, and new work for each goes to its module:
 
 | Module | Owns |
 |---|---|
 | `cli_server_peer.py` | the proven route to the gateway every local-secret send takes: `_owner_verified_secret_urlopen` and its connected-peer proofs, and `_CLI_LOOPBACK` |
 | `cli_server_requests.py` | the commands that make one owner request of the running dashboard with the local secret: `token` (with the session URLs it prints), `logout`, `update approve` |
+| `cli_server_status.py` | `status`: one `/api/status` read of the running gateway, printed |
 | `cli_server_stop.py` | finding and stopping this home's gateway (`stop`, `gateway-pid`): the authenticated shutdown, the pid verification, and the service-alias and lock-holder refusals `restart` shares |
 | `cli_server_restart.py` | `restart`: the line naming the cron runs a restart interrupts, printed before either path signals or refuses anything and so worded as what a restart does (`_print_running_cron_runs`: each in-flight marker under `cron-running/` whose writer is alive and whose run is past its jitter wait, with the UTC time the run started; the stop files such a run `cancelled` and does not retry it, and each job then gets the line its stored schedule earns, read best-effort from `crons.json` by `cron_service.readers.job_schedules_from_disk`: a `delete_after_run` job (the one-shot an `--at` schedule makes) does not run again, and the line says to schedule it again if it is still needed; a one-shot that keeps its row runs again at its set time, at once when the gateway is back if that time has passed; a recurring job runs again at its next scheduled time, and on a cron expression at once when the gateway is back within the minute that run was due; a paused job, or one with no readable row, is named with no next-run promise, see [learn-cron-dashboard](learn-cron-dashboard.md)), the wait for the incumbent to exit, the detached spawn, the readiness probe and its deadline, the `gateway.log` relay, the printed sign-in URL |
 | `cli_server_update.py` | `update`: the git, wheel and managed-venv paths, the memory snapshot taken first, the agent-config refresh after |
+| `cli_server_service.py` | the installed service unit: `service` and `sandbox` (install, remove, status through `service.controller`, each change audited) and `logs` (the journal, the launchd log or `gateway.log`) |
 
-`kiro_crew.cli_server` is a mirror facade over those five owners, lowest layer first.
+`kiro_crew.cli_server` is a mirror facade over those seven owners, lowest layer first. The
+`token`, `status`, `service`, `sandbox` and `logs` branches of `main()` import their owner,
+not the facade, so they run without the facade's session, context and vector-memory imports.
 `restart --when-idle` lives outside it, in `cli_restart_idle.py`: the gateway's idle
 check, the wait while it is busy, and the exits that restart nothing. It reaches the
 facade's `_restart` through `kiro_crew.cli_server` and imports the peer proof from

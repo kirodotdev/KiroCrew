@@ -177,7 +177,7 @@ function themeConsentSha(colorTheme?: string): string | null {
 
 /** `closed_omitted`: the root's closed workers the answer left out, older than every
  *  closed one it lists (it lists the newest `closed_limit`, 200 unless asked). */
-type CrewWorkersAnswer = { root: string; workers: CrewWorker[]; root_closed?: boolean; root_title?: string; root_kind?: 'mate'; paused?: CrewPause; closed_omitted?: number }
+type CrewWorkersAnswer = { root: string; workers: CrewWorker[]; root_closed?: boolean; root_title?: string; root_kind?: 'mate'; paused?: CrewPause; closed_omitted?: number; wakes_omitted?: number }
 /** The last answer and ETag of each root's worker list, for If-None-Match. */
 const crewWorkersEtags = new Map<string, { etag: string; data: CrewWorkersAnswer }>()
 
