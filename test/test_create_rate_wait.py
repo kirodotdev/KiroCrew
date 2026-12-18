@@ -470,3 +470,47 @@ def test_two_callers_in_one_window_give_back_only_their_own_place(tmp_path, monk
     assert asyncio.run(sc.create_session(state, caller_session_key=_key(other)))["target"]
     _refused_then_released(state, lead)
     assert (_bucket(lead.key), _bucket(other.key)) == (0, 1)
+
+
+def test_a_waiter_takes_a_place_given_back_without_sleeping_out_the_window():
+    """A create queued behind a full window takes a place a refused create gives back
+    within one re-check, never the whole window: the fake sleep frees one place on the
+    first nap, as ``release_ledger_exempt`` does."""
+    fake = _FakeTime()
+    naps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 1:
+            with rl._lock:
+                rl._buckets[(rl.SESSION_CREATE, "chat-lead")].pop()
+        await fake.sleep(seconds)
+
+    async def run() -> bool:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        return await rl.wait_for_create(
+            rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=sleep
+        )
+
+    assert asyncio.run(run())
+    assert len(naps) == 1 and naps[0] <= rlf._RECHECK_SECS < rl.WINDOW_SECS, naps
+
+
+def test_a_refused_create_whose_caller_closed_still_gives_its_place_back(tmp_path, monkeypatch):
+    """The place goes back under the key it was taken under: once the caller's tab is
+    closed its session key resolves to no slot, and the place must come back all the same."""
+    _set_rate(tmp_path, 1)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    caller = _key(lead)
+
+    async def run() -> None:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=caller, mcp_servers="bad")
+        assert _bucket(lead.key) == 1
+        del state._slots[lead.key]
+        session_create_fabric.release_ledger_exempt(state, caller, "")
+
+    asyncio.run(run())
+    assert _bucket(lead.key) == 0

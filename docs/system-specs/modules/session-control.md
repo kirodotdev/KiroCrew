@@ -845,10 +845,12 @@ it is main's, 20 creates per caller per 300 s (`dashboard.session_create_rate` i
 read): a create past it, and a dry run that finds it full, is refused
 `create_rate_limited` at the rate guard, and a create for the caller's own ledger item
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
-fabric on, a create past the window waits for room instead and an own-ledger dispatch
+fabric on, a create past the window waits for room instead (it looks again at least
+every second, so it takes a place given back within that) and an own-ledger dispatch
 is not counted, once per item. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
-route's and a batch start's refusal path (`release_ledger_exempt`); a workflow's
+route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
+key it was taken under, so a caller whose tab closed meanwhile gets it back; a workflow's
 `open_session` refused that early does not. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
 same parent, tested under the folder-store lock (`folder_name_exists`, 409). `PATCH /api/chat/folders/{id}` applies the same test, under the same lock, to an agent rename and to an agent reparent (`chat_folder_move` sends a `parent_id`-only PATCH), comparing the folder's resulting name with the destination's children; a write that changes neither the name nor the parent is not tested.
@@ -1288,7 +1290,9 @@ record's `mcp_granted` (`selection_of` reads selection plus grants), then writes
 decision, decision time or ask changed, or it is gone, since the grant read it: only this
 grant's names are taken off the record, other grants' stay, no notice is sent, and the
 conductor retries; grants on one item run one at a time, from the item read to the
-notice or the rollback, under a per-item lock), through the record route's
+notice or the rollback, under a per-item lock, and grants on one worker from its record
+write on under a per-worker lock taken after it, so a grant on the worker's earlier item
+never rolls back a name a grant on its next item reported), through the record route's
 one commit-and-record path (`_record_conductor_write`: the board lock and the
 crew-log entry the ledger is rebuilt from, so a rebuild keeps it; refused
 `crew_log_off` with the crew log off, as every ledger write); a failed ledger write,
