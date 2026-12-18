@@ -14824,8 +14824,7 @@
         "bots_failed": "Не удалось загрузить список Bot.",
         "for_bot": "Для {{name}}",
         "removed_bot": "удалённого Bot",
-        "adds_for_bot": "Новые источники здесь только для {{name}}.",
-        "adds_for_global": "Новые источники здесь глобальные: их читает каждый Bot."
+        "add_for": "Для"
       }
     },
     "localStorageDebug": {

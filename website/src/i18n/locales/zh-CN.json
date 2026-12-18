@@ -13780,8 +13780,7 @@
         "bots_failed": "无法加载 Bot 列表。",
         "for_bot": "给 {{name}}",
         "removed_bot": "已删除的 Bot",
-        "adds_for_bot": "在这里新加的来源只给 {{name}}。",
-        "adds_for_global": "在这里新加的来源是全局的，每个 Bot 都能读。"
+        "add_for": "给谁"
       }
     },
     "localStorageDebug": {

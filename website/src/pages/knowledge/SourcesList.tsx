@@ -5,6 +5,7 @@ import { Upload, Circle, FolderSync, FolderOpen, X, RefreshCw, AlertCircle, Chec
 import { api, type AwsConsentStatus } from '../../api/client'
 import AwsConsentGate from '../../components/AwsConsentGate'
 import BedrockKbLiveChip from './BedrockKbLiveChip'
+import SimpleSelect from '../../components/SimpleSelect'
 import { AudienceLabel, addAudienceBot, sourceInAudience, type AudienceBot } from './audience'
 import IgnorePatternsEditor from './IgnorePatternsEditor'
 import { Badge, Btn, EmptyState, ContentSkeleton, Input } from '../../components/ui'
@@ -385,7 +386,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
 export default function SourcesList({ audience = '', audienceBots = [], onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
   /** The page's audience picker: which sources show, and whom an added one is for. */
   audience?: string; audienceBots?: AudienceBot[]
-  onIngest: (files: File[]) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
+  onIngest: (files: File[], bot: string | undefined) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
   // accept filter and the advertised copy cannot desync).
@@ -405,6 +406,10 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
   // The MB figure is rounded for display, so the pre-check uses the exact bytes.
   const maxUploadBytes = maxUploadMb === null ? null : servedUploadMb(dashCfg?.knowledge_upload_max_bytes)
   const [showAdd, setShowAdd] = useState(false)
+  // Whom a new source is for: its own choice in the form, starting from the
+  // page's picker each time the form opens ('' is Global).
+  const [addFor, setAddFor] = useState('')
+  useEffect(() => { if (showAdd) setAddFor(addAudienceBot(audience) ?? '') }, [showAdd, audience])
   // A file over the ceiling is refused here, before any request; the rest of
   // the drop still uploads (each file is its own request). The panel stays open
   // when anything was refused: the refusal and the upload rows live in it.
@@ -415,7 +420,7 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
     const big = maxUploadBytes === null ? [] : files.filter(f => f.size > maxUploadBytes)
     const ok = files.filter(f => !big.includes(f))
     setUploadRefusal(big.length ? i18nT('pages.knowledge.sourcesList.file_too_large', { name: fmtList(big.map(f => f.name)), max: maxUploadMb }) : '')
-    if (ok.length) onIngest(ok)
+    if (ok.length) onIngest(ok, addFor || undefined)
     if (!big.length) setShowAdd(false)
   }
   // A file the server refused (an unsupported format, say) is known only once
@@ -785,8 +790,7 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
     const uri = addType === 'url' ? addUri.trim() : addUri
     const sourceType = addType === 'url' ? 'url' : 'local_folder'
     const body: Record<string, unknown> = { name: addName || uri, source_type: sourceType, uri }
-    const bot = addAudienceBot(audience)
-    if (bot) body.audience_bot = bot
+    if (addFor) body.audience_bot = addFor
     if (sourceType === 'local_folder') {
       const props: Record<string, unknown> = { recursive: addRecursive }
       if (addIgnorePatterns.trim()) props.ignore_patterns = addIgnorePatterns.split('\n').map(s => s.trim()).filter(Boolean)
@@ -909,11 +913,6 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
         <div className="border border-border rounded-lg p-4 bg-bg-elevated space-y-3">
           <div className="text-sm font-medium" id="knowledge-add-source-label">{i18nT('pages.knowledge.sourcesList.add_source_2')}</div>
           {/* Whom it is for follows the page's picker; a remote KB is always Global. */}
-          <div className="text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="knowledge-add-audience">
-            {addAudienceBot(audience) && addType !== 'bedrock_kb'
-              ? i18nT('pages.knowledge.audience.adds_for_bot', { name: audienceBots.find(b => b.name === audience)?.label ?? audience })
-              : i18nT('pages.knowledge.audience.adds_for_global')}
-          </div>
           <RadioChipGroup className="flex gap-2 flex-wrap" ariaLabelledBy="knowledge-add-source-label">
             {(['local', 'url', 'bedrock_kb'] as const).map(t => (
               <button key={t} type="button" onClick={() => setAddType(t)} {...radioChip(addType === t)}
@@ -928,6 +927,21 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
           </RadioChipGroup>
           {/* A fetched page is stored in the default namespace, and a remote KB
               holds no items at all, so neither offers a namespace picker. */}
+          {/* A remote knowledge base is always Global, so it has no choice here. */}
+          {addType !== 'bedrock_kb' && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[12px] text-muted shrink-0" id="knowledge-add-for-label">{i18nT('pages.knowledge.audience.add_for')}</span>
+              <SimpleSelect
+                style={{ minWidth: 'min(180px, 100%)' }}
+                options={['', ...audienceBots.map(b => b.name)]}
+                optionLabels={[i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label)]}
+                truncateLabels
+                value={addFor}
+                onChange={setAddFor}
+                aria-label={i18nT('pages.knowledge.audience.add_for')}
+              />
+            </div>
+          )}
           {addType === 'local' && <NamespacePicker value={uploadNamespace} onChange={setUploadNamespace} namespaces={namespaces} />}
           {addType === 'bedrock_kb' ? (
             <>

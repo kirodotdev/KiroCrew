@@ -14921,8 +14921,7 @@
         "bots_failed": "Bot'lar yüklenemedi.",
         "for_bot": "{{name}} için",
         "removed_bot": "kaldırılmış bir bot",
-        "adds_for_bot": "Buraya eklenen kaynaklar yalnızca {{name}} için.",
-        "adds_for_global": "Buraya eklenen kaynaklar genel: her bot okuyabilir."
+        "add_for": "Kimin için"
       }
     },
     "layoutEditorHarness": {

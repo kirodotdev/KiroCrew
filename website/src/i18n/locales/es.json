@@ -14476,8 +14476,7 @@
         "bots_failed": "No se pudieron cargar los Bots.",
         "for_bot": "Para {{name}}",
         "removed_bot": "un Bot eliminado",
-        "adds_for_bot": "Las fuentes nuevas de aquí son solo para {{name}}.",
-        "adds_for_global": "Las fuentes nuevas de aquí son globales: cualquier Bot puede leerlas."
+        "add_for": "Para"
       }
     },
     "localStorageDebug": {

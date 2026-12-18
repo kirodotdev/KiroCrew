@@ -7751,8 +7751,7 @@
         "bots_failed": "Couldn't load the bots.",
         "for_bot": "For {{name}}",
         "removed_bot": "a removed bot",
-        "adds_for_bot": "New sources here are for {{name}} only.",
-        "adds_for_global": "New sources here are Global: every bot can read them."
+        "add_for": "For"
       }
     },
     "libraryPage": {

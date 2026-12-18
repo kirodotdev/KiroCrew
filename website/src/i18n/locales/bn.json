@@ -14128,8 +14128,7 @@
         "bots_failed": "Bot তালিকা লোড করা যায়নি।",
         "for_bot": "{{name}}-এর জন্য",
         "removed_bot": "সরানো একটি Bot",
-        "adds_for_bot": "এখানে নতুন উৎস শুধু {{name}}-এর জন্য।",
-        "adds_for_global": "এখানে নতুন উৎস গ্লোবাল: সব Bot এগুলো পড়তে পারে।"
+        "add_for": "কার জন্য"
       }
     },
     "localStorageDebug": {

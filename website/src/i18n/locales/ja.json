@@ -13780,8 +13780,7 @@
         "bots_failed": "Bot の一覧を読み込めませんでした。",
         "for_bot": "{{name}} 用",
         "removed_bot": "削除された Bot",
-        "adds_for_bot": "ここで追加するソースは {{name}} だけのものです。",
-        "adds_for_global": "ここで追加するソースはグローバルです。どの Bot も読めます。"
+        "add_for": "対象"
       }
     },
     "localStorageDebug": {

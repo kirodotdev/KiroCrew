@@ -211,13 +211,15 @@ API contract says so.
   **Global**, or one bot. It narrows the Sources list, the source rows of the List
   tab and the flat list (`?audience=` on `/items` and `/source-counts`).
 - Each source card says whom it is for: "Global" or "For <bot>".
-- A source added while a bot is picked (folder, web page, uploaded file) is for
-  that bot; the add panel says so in one line. Only the owner's dashboard may name
+- The add panel has its own **For** choice (Global or one bot) that decides whom
+  a new source (folder, web page, uploaded file) is for. It starts from the
+  picker each time the panel opens, so the picker only filters and never decides
+  alone. Changing a source's audience after it is added is not offered. Only the owner's dashboard may name
   an audience (`audience_bot`); an app or a tool is refused, so nobody else can put
   a document in front of one bot alone. A bundle whose source uri is held here by
   other readers is refused. A remote knowledge base is always
   Global, because it is searched live for every reader.
-- A bot's Memory page has one line, "Sources for this bot: n", which opens the
+- A bot's Memory page has one line, "Knowledge for this bot: n", which opens the
   Knowledge page with that bot picked.
 
 The picker shares the Memory page's select and type sizes; the cards keep the

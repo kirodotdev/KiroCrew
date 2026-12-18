@@ -13780,8 +13780,7 @@
         "bots_failed": "Bot 목록을 불러오지 못했습니다.",
         "for_bot": "{{name}} 전용",
         "removed_bot": "삭제된 Bot",
-        "adds_for_bot": "여기서 추가하는 소스는 {{name}} 전용이에요.",
-        "adds_for_global": "여기서 추가하는 소스는 전체용이에요. 모든 Bot이 읽을 수 있어요."
+        "add_for": "대상"
       }
     },
     "localStorageDebug": {

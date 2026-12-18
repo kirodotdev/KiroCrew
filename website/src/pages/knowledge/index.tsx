@@ -21,7 +21,7 @@ import type { KnowledgeItem, Entity, Source, NamespaceInfo, IngestionJob } from 
 import { displaySyncStatus } from './knowledgeUtils'
 import { fmtNumber } from '../../i18n/format'
 import { itemTypeLabel } from './helpers'
-import { AUDIENCE_PARAM, AudiencePicker, addAudienceBot, sourceInAudience, useAudienceBots } from './audience'
+import { AUDIENCE_PARAM, AudiencePicker, sourceInAudience, useAudienceBots } from './audience'
 
 /**
  * Visible label per knowledge status. FULL literal keys, resolved at render —
@@ -455,7 +455,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   )
 
   const ingestMutation = useMutation({
-    mutationFn: async ({ files, namespace }: { files: File[]; namespace: string }) => {
+    mutationFn: async ({ files, namespace, bot }: { files: File[]; namespace: string; bot: string | undefined }) => {
       const jobs: IngestionJob[] = files.map(f => ({ name: f.name, status: 'uploading' }))
       const batch = ingestion.start([...jobs])
       try {
@@ -463,7 +463,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
           const fd = new FormData()
           fd.append('file', files[i])
           try {
-            const bot = addAudienceBot(audience)
             await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}${bot ? `&audience_bot=${encodeURIComponent(bot)}` : ''}`, { method: 'POST', body: fd })
             jobs[i] = { name: jobs[i].name, status: 'done' }
           } catch (e: unknown) {
@@ -487,8 +486,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     },
   })
 
-  const handleFiles = (files: File[]) => {
-    ingestMutation.mutate({ files, namespace: uploadNamespace || 'default' })
+  // Files come only from the Add Source form and carry its For choice as is:
+  // undefined is Global, never "fall back to the picker".
+  const handleFiles = (files: File[], bot: string | undefined) => {
+    ingestMutation.mutate({ files, namespace: uploadNamespace || 'default', bot })
   }
 
   // In flat search mode the page owns the items; in source-first mode the
