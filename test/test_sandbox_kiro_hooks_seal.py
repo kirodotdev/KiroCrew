@@ -170,7 +170,11 @@ def test_a_rejected_setting_is_reported_once_per_gateway_start(
     with caplog.at_level(logging.WARNING):
         for _turn in range(3):
             assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"
-    warnings = [r.getMessage() for r in caplog.records if "agent.kiro_hooks_dir" in r.getMessage()]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == agent.logger.name and "agent.kiro_hooks_dir" in r.getMessage()
+    ]
     assert len(warnings) == 1, warnings
     assert reason in warnings[0]
     assert str(hooks_home / ".kiro" / "hooks") in warnings[0]  # the folder read instead
