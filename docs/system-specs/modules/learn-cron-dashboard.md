@@ -9466,7 +9466,16 @@ is acknowledged and says what comes next ("“Older Sessions” is highlighted.
 Press it when you're ready, or Done to close the guide."). Pressing that
 highlighted control on a `ui.show` guide's last step ends the guide exactly as
 Done does (the same `observed` report, after the control's own handler), so the
-panel does not stay over whatever the press opened. A destructive control's last
+panel does not stay over whatever the press opened. A tour (`isGuideTour`, in
+`GuideContext.tsx`: more than one action, every one a `ui.show` or `ui.find`,
+like the first Bot's walk through its tabs) differs in three ways: a press of the
+highlighted control ends EVERY stop as Next does, not only the last; a finished
+stop leads straight into the next one with no Continue card between them (the
+Next or the press was the go-ahead); and a `ui.show` stop's acknowledged step is
+titled by the place alone ("Schedules", not "Show “Schedules”") and shows the
+agent's note as its only line in place of "…is highlighted. Press it…, or Done…",
+which read wrong beside Next. A stop with no note keeps that line. A one-off
+guide keeps all of the above as it is. A destructive control's last
 step (`caution: true` in its plan) is different: the panel adds a warning line in
 the warning tone ("This is a destructive action: anything it deletes or removes
 is gone for good. The guide only points at it; nothing happens unless you press

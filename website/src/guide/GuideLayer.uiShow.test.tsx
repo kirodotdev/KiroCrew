@@ -976,6 +976,97 @@ function switchableViewport() {
   return { spy, toPhone: () => { mobile = true; listeners.forEach(l => l()) } }
 }
 
+describe('ui.show tour: several stops, each the place and the agent\'s own line', () => {
+  const show = (location_id: string, note?: string): GuideAction => ({ id: 'ui.show', params: { location_id }, build_digest: GUIDE_BUILD_DIGEST, ...(note ? { note } : {}) })
+  const FOCUS = 'This is where you hide everything but the chat.'
+  const BELL = 'This is where I tell you what I finished.'
+  const tour = (over: Partial<Guide> = {}) => guide({ actions: [show('shell.focus-mode', FOCUS), show('shell.notifications', BELL)], ...over })
+  /** Progress walks the two stops: the first moves to the second, the second completes. */
+  const walk = () => {
+    let current = claimed(tour())
+    onWrite = (name) => {
+      if (name === 'progress') {
+        const done = current.action_index >= 1
+        current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0, status: done ? 'completed' : 'active' }
+      }
+      return current
+    }
+  }
+  const stops = (
+    <>
+      <LocTarget id="shell.focus-mode" testId="focus" rect={{ top: 20, left: 300, width: 28, height: 28 }} />
+      <LocTarget id="shell.notifications" testId="bell" rect={{ top: 20, left: 340, width: 28, height: 28 }} />
+    </>
+  )
+
+  it('titles a stop by the place alone and says only the note, with Next until the last stop', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(FOCUS)
+    expect(screen.getByText(i18nT('app.focus_mode'))).toBeTruthy()
+    expect(screen.queryByText(L('title_ui_show', { label: i18nT('app.focus_mode') }))).toBeNull()
+    expect(screen.queryByText(L('step_ui_show_here', { label: i18nT('app.focus_mode') }))).toBeNull()
+    // The note is the line itself, not a second "From" block under it.
+    expect(screen.queryByTestId('guide-step-note')).toBeNull()
+    expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
+    fireEvent.click(screen.getByTestId('guide-next'))
+    // The next stop follows at once, with no Continue card between them.
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
+    expect(screen.queryByTestId('guide-continue')).toBeNull()
+    expect(screen.getByText(i18nT('app.notifications'))).toBeTruthy()
+    expect(screen.getByTestId('guide-next').textContent).toBe(i18nT('components.meetCrewmatesFlow.done'))
+  })
+
+  it('pressing the highlighted place moves the tour on at every stop, not only the last', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    await screen.findByTestId('guide-step-text')
+    await untilPressWatched()
+    expect(writes('/api/guide/progress')).toHaveLength(0)
+    fireEvent.click(screen.getByTestId('focus'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1), { timeout: 4000 })
+    expect(writes('/api/guide/progress')[0].body).toMatchObject({ action_index: 0, step_index: 0, outcome: 'observed' })
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
+    await untilPressWatched()
+    fireEvent.click(screen.getByTestId('bell'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(2), { timeout: 4000 })
+    expect((await screen.findByTestId('guide-result')).textContent).toContain(L('finished_completed'))
+  })
+
+  it('a destructive tour stop still waits for its confirm: the press alone never moves on', async () => {
+    const plan = GUIDE_PLANS['shell.focus-mode'] as { placements: { steps: { caution?: true }[] }[] }
+    const lasts = plan.placements.map(p => p.steps[p.steps.length - 1])
+    for (const st of lasts) st.caution = true
+    try {
+      pending = [tour()]
+      walk()
+      renderGuide('/chat/slot-A', stops)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      expect(await screen.findByTestId('guide-step-caution')).toBeTruthy()
+      await untilPressWatched()
+      fireEvent.click(screen.getByTestId('focus'))
+      await act(async () => { await Promise.resolve() })
+      expect(writes('/api/guide/progress')).toHaveLength(0)
+    } finally {
+      for (const st of lasts) delete st.caution
+    }
+  })
+
+  it('a one-stop guide keeps the one-off title and line, with the note under it', async () => {
+    pending = [guide({ actions: [show('shell.focus-mode', FOCUS)] })]
+    onWrite = () => claimed(guide({ actions: [show('shell.focus-mode', FOCUS)] }))
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(L('step_ui_show_here', { label: i18nT('app.focus_mode') }))
+    expect(screen.getByText(L('title_ui_show', { label: i18nT('app.focus_mode') }))).toBeTruthy()
+    expect(screen.getByTestId('guide-step-note').textContent).toContain(FOCUS)
+  })
+})
+
 describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', () => {
   const show = (location_id: string): GuideAction => ({ id: 'ui.show', params: { location_id }, build_digest: GUIDE_BUILD_DIGEST })
   const planned = (location_id: string, placement: string): Guide => {

@@ -299,6 +299,18 @@ export function reconcilePending(prev: readonly Guide[] | undefined, fresh: read
 }
 const stepKey = (g: Guide) => `${g.guide_id}:${g.action_index}:${g.step_index}`
 
+/**
+ * Whether the guide is a tour: several stops, each pointing at one place
+ * (`ui.show` or `ui.find`), like the first Bot's walk through its tabs. A
+ * tour goes straight on to its next stop when one ends (no Continue between
+ * them), a stop also ends when the person presses the place, as Next does,
+ * and a `ui.show` stop's card is the place's name over the agent's note.
+ */
+export function isGuideTour(view: Pick<GuideView, 'resolved'>): boolean {
+  return view.resolved.ok && view.resolved.actions.length > 1
+    && view.resolved.actions.every(a => a.id === 'ui.show' || a.id === 'ui.find')
+}
+
 export function GuideProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -658,6 +670,12 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       setReportFailures(null)
       // The human is back on the step's page: its action counts as entered.
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
+      // A tour stop the person just finished (Next, or the place pressed)
+      // leads straight into the next stop: that press was the go-ahead.
+      if (outcome === 'observed' && next && next.status === 'active' && next.owner_tab === TAB_ID
+        && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)) {
+        guardedLeave(() => enter(next))
+      }
     }, (err) => {
       reportedRef.current.delete(key)
       const failedKey = stepKey(g)
@@ -665,7 +683,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       refused(err)
     })
     return true
-  }, [store, refused])
+  }, [store, refused, guardedLeave, enter])
 
   // A save waits for the condition it needs, not merely for the network to go
   // quiet: this tab owns the guide, and its current step IS *actionId*'s commit
