@@ -10613,7 +10613,7 @@ OpenClaw scans only documented workspace provenance: explicit
 `OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`,
 `agents.defaults.workspace/<agentId>`, the profile workspace under
 `~/.openclaw/workspace-<profile>`, and documented state/agent defaults. From
-those roots only `MEMORY.md`, `memory/*.md`, and `skills` are eligible;
+those roots only `MEMORY.md`, `USER.md`, `memory/*.md`, and `skills` are eligible;
 instruction, identity, and persona files remain excluded. Hermes subtracts
 bundled names from `.bundled_manifest` and hub-installed names/install paths
 from `.hub/lock.json`; `.archive`, `.hub`, dependency, and cache trees are
