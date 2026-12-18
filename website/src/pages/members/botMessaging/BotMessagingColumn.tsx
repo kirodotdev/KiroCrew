@@ -20,8 +20,8 @@ function Column({ bot, botLabel, children }: { bot: string; botLabel: string; ch
   const channel = useConversation(useOpenChannel())
   const [slot, setSlot] = useState<HTMLDivElement | null>(null)
   // The list holds every channel, so the open one may not hold this Bot: its
-  // details then speak for the first Bot that is in it.
-  const paneBot = !channel || channel.members.includes(bot) ? bot : channel.members.find(isBot) ?? bot
+  // details then speak for the first Bot that is in it, or for none.
+  const paneBot = !channel || channel.members.includes(bot) ? bot : channel.members.find(isBot) ?? ''
   return (
     <BotMessagingSwitcherSlot.Provider value={channel ? slot : null}>
       <div className="relative flex flex-1 min-w-0 min-h-0" data-testid="bot-messaging-column">

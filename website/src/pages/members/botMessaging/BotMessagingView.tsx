@@ -346,6 +346,7 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
   }, [onClose])
   if (!c) return null
   const listen = c.listen[bot] ?? 'all'
+  const botHere = !!bot && c.members.includes(bot)
   const candidates = Object.keys(users).filter(id => !c.members.includes(id))
   return (
     <aside className={`flex flex-col gap-3 overflow-y-auto p-3 ${className}`} aria-label={t('pages.botMessaging.details')} data-testid="bot-messaging-info">
@@ -396,8 +397,9 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
           ))}
         </div>
       )}
-      {bot && <PanelSectionHeader label={t('pages.botMessaging.this_bot', { name: name(bot) })} className="mt-1" />}
-      {bot && <div className="rounded-lg border border-border bg-bg-elevated p-2.5">
+      {/* Only for a Bot in this channel: the server refuses a listen mode for anyone else. */}
+      {botHere && <PanelSectionHeader label={t('pages.botMessaging.this_bot', { name: name(bot) })} className="mt-1" />}
+      {botHere && <div className="rounded-lg border border-border bg-bg-elevated p-2.5">
         <div className="mb-1.5 text-[12.5px] text-muted">{t('pages.botMessaging.listens_to')}</div>
         <SegmentedControl
           collapse={false}

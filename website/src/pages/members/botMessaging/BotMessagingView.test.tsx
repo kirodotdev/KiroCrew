@@ -188,6 +188,22 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
   })
 
+  it('a channel with no Bot in it offers no listen setting for the picked Bot', async () => {
+    const solo: Conversation = { ...TEAM, id: 'solo', name: 'solo', members: ['owner'], listen: {} }
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([solo])
+    act(() => { botMessagingView.openChannel('solo') })
+    // Rendered inside act: the user and channel reads settle before the asserts.
+    await act(async () => { renderIn(<BotMessagingColumn bot="momo" botLabel="Momo Helper"><div>thread</div></BotMessagingColumn>) })
+    await screen.findByText('hi')
+    await act(async () => { screen.getByRole('button', { name: 'Channel details' }).click() })
+    await screen.findByTestId('bot-messaging-info')
+    expect(screen.queryByText('Listens to')).toBeNull()
+    expect(screen.queryByText('Momo Helper in this channel')).toBeNull()
+    // Closed here, inside act: the afterEach close would re-render outside it.
+    await act(async () => { botMessagingView.close() })
+    cleanup()
+  })
+
   it('a channel left open reads as closed once bot messaging is off', () => {
     act(() => { botMessagingView.openChannel('team') })
     let open: string | null = 'unset'
