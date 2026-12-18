@@ -257,7 +257,6 @@ def test_an_alias_of_a_covered_target_is_covered_on_windows(work: Path, prefix: 
         lambda w: "\\\\?\\UNC\\server\\share\\f",
         lambda w: "\\\\?\\" + str(w / "out" / "a.txt."),
         lambda w: "\\\\?\\" + str(w / "out" / "NUL"),
-        lambda w: "\\\\.\\" + w.drive + "\\..\\" + str((w / "out" / "a.txt").relative_to(w.anchor)),
         lambda w: "\\\\?\\" + str(w / "out" / "a.txt").replace("\\", "/"),
         lambda w: "\\??\\" + str(w / "out" / "a.txt").replace("\\", "/"),
         lambda w: "\\??/" + str(w / "out" / "a.txt"),
@@ -268,7 +267,6 @@ def test_an_alias_of_a_covered_target_is_covered_on_windows(work: Path, prefix: 
         "verbatim-unc",
         "trailing-dot",
         "dos-device",
-        "dotdot-off-drive",
         "verbatim-slash",
         "nt-slash",
         "nt-rooted",
@@ -278,12 +276,24 @@ def test_an_alias_keeps_refusing_what_its_plain_spelling_would_not_cover_on_wind
     work: Path, target: Any
 ) -> None:
     """Outside the entry, a UNC share, a name only the verbatim spelling reaches (Win32
-    trims the dot and maps ``NUL`` to the device), a ``..`` that Win32 applies to the
-    ``\\\\.\\`` root, so ``\\\\.\\C:\\..\\x`` is not ``C:\\x``, a ``/`` that the verbatim
+    trims the dot and maps ``NUL`` to the device), a ``/`` that the verbatim
     ``\\\\?\\`` and ``\\??\\`` pass on as a name character, or ``\\??/``, which Win32
     reads as a path rooted on the current drive: still refused."""
     verdict = _judge(_own_request(_write(target(work)), _settings("out"), work))
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-write-allowlist")
+
+
+@_windows_only
+def test_a_dotdot_that_climbs_off_the_drive_is_refused_as_a_device_path_on_windows(
+    work: Path,
+) -> None:
+    """Win32 applies a ``..`` to the ``\\\\.\\`` root, so ``\\\\.\\C:\\..\\x`` is not
+    ``C:\\x``: the path floor refuses it as a device path before the allowlist tier."""
+    target = (
+        "\\\\.\\" + work.drive + "\\..\\" + str((work / "out" / "a.txt").relative_to(work.anchor))
+    )
+    verdict = _judge(_own_request(_write(target), _settings("out"), work))
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "param-paths")
 
 
 @_windows_only
