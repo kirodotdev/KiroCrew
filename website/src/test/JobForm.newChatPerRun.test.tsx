@@ -1,9 +1,9 @@
 /** Tests for the job form's "Start each run in a new chat" switch (issue #22701).
  *
  *  The switch is `new_chat_per_run`: every run of a stateless agent job opens its
- *  own chat tab on its own fresh session. The form chooses a fresh session only
- *  when it creates a job, so the switch is offered on a new job and on a job that
- *  already starts fresh, and it is refused on a job that keeps one session.
+ *  own chat tab on its own fresh session. It is offered on a new job and on a
+ *  job with "Fresh session each run" on, and refused on a job that keeps one
+ *  session until that switch is turned on.
  */
 
 import { screen, waitFor } from '@testing-library/react'
@@ -27,6 +27,7 @@ vi.mock('../api/client', () => ({
 
 const FOLDERS: ChatFolder[] = [{ id: 'work', name: 'Work', order: 0 }]
 const SWITCH = 'Start each run in a new chat'
+const FRESH = 'Fresh session each run'
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
   return {
@@ -52,6 +53,9 @@ describe('the new-chat-per-run switch', () => {
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     expect(toggle).toBeChecked()
+    // A new chat per run already starts each run fresh: that switch reads on and takes no input.
+    expect(screen.getByLabelText(FRESH)).toBeChecked()
+    expect(screen.getByLabelText(FRESH)).toHaveAttribute('aria-disabled', 'true')
     // Each run's new tab is filed, so the picker takes input and says where it goes.
     const picker = screen.getByLabelText('Chat folder')
     expect(picker).toBeEnabled()
@@ -62,6 +66,56 @@ describe('the new-chat-per-run switch', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
     expect(api.createCron).toHaveBeenCalledWith(expect.objectContaining({ new_chat_per_run: true, chat_folder_id: 'work' }))
+    // The create route already makes a per-run job stateless, so the form leaves that to it.
+    expect(vi.mocked(api.createCron).mock.calls[0][0]).not.toHaveProperty('persistent_session')
+  })
+
+  it('creates a stateless job that runs often with Fresh session each run', async () => {
+    const onSaved = vi.fn()
+    renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={onSaved} />)
+    await userEvent.type(await screen.findByLabelText('Name'), 'poller')
+    await userEvent.type(screen.getByLabelText('Message'), 'Check the queue.')
+    expect(screen.getByText(/Suits a job that runs often/)).toBeVisible()
+    await userEvent.click(screen.getByLabelText(FRESH))
+    // No tab to file, so the picker is refused.
+    expect(screen.getByLabelText('Chat folder')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(api.createCron).toHaveBeenCalledWith(expect.objectContaining({ persistent_session: false, new_chat_per_run: false }))
+  })
+
+  it('turns an existing job stateless, and leaves the setting alone on an unrelated save', async () => {
+    const onSaved = vi.fn()
+    renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={onSaved} job={makeJob({ persistent_session: true })} />)
+    const fresh = await screen.findByLabelText(FRESH)
+    expect(fresh).not.toBeChecked()
+    await userEvent.click(screen.getByLabelText('Strict schedule'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
+    await userEvent.click(fresh)
+    // With a fresh session per run, a new chat per run is offered again.
+    expect(screen.getByLabelText(SWITCH)).not.toHaveAttribute('aria-disabled')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2))
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ persistent_session: false }))
+  })
+
+  it('does not undo a fresh session saved elsewhere when a refresh swaps the job under an open form', async () => {
+    const onSaved = vi.fn()
+    const job = makeJob({ persistent_session: true, chat_folder_id: 'work' })
+    const { rerender } = renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={onSaved} job={job} />)
+    await screen.findByLabelText(FRESH)
+    // The store clears the folder of a job made stateless elsewhere.
+    rerender(<JobForm layout="vertical" agents={[]} onSaved={onSaved} job={{ ...job, persistent_session: false, chat_folder_id: '' }} />)
+    // The untouched switch follows the stored job, and so does the folder gate.
+    expect(screen.getByLabelText(FRESH)).toBeChecked()
+    expect(screen.getByLabelText('Chat folder')).toBeDisabled()
+    await userEvent.click(screen.getByLabelText('Strict schedule'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ chat_folder_id: '' }))
   })
 
   it("keeps an existing per-run job's folder on save, and drops it with the switch", async () => {

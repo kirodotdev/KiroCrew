@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service import fields
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 from kiro_crew.session_surface import set_dashboard_surfaced
@@ -253,6 +254,15 @@ def test_the_store_refuses_the_switch_on_a_job_that_runs_more_than_once_a_day(tm
     with pytest.raises(ValueError, match="at most once a day"):
         svc.update_job(daily.id, **schedule)
     assert svc.get_job(daily.id).schedule.cron_expr == "0 9 * * *"
+
+
+def test_the_too_often_refusal_names_the_switches_and_the_way_to_a_fresh_session():
+    """Shown verbatim under the Schedule form's Save button: it names each
+    switch by its label and says how a frequent job gets a fresh session."""
+    message = fields._NEW_CHAT_PER_RUN_TOO_OFTEN
+    assert message.startswith('"Start each run in a new chat" (new_chat_per_run)')
+    assert '"Fresh session each run" (persistent_session false)' in message
+    assert "turn new_chat_per_run off" not in message
 
 
 @pytest.mark.parametrize(
