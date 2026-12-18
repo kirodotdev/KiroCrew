@@ -220,7 +220,6 @@ async def approve_listed_call(
     # Deferred: the decider imports this module. The runner is the one import path of
     # the decider's own functions.
     from kiro_crew.dashboard import chat_runner
-
     from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
 
     if chat_runner._operator_confirms_call(turn.state, event):
