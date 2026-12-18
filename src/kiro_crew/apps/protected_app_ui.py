@@ -60,11 +60,11 @@ _WITHDRAWN_PREFIX = ".withdrawn-"
 
 #: The UI route refuses larger files (``routes_static._UI_MAX_BYTES``), so none is kept.
 _MAX_BYTES = 8 * 1024 * 1024
-# A walk that follows directory links can reach one directory by many paths, so
-# the whole copy is bounded too; past either cap the copy fails and the previous
-# copy stays.
-_MAX_TOTAL_BYTES = 256 * 1024 * 1024
-_MAX_DIRS = 20_000
+# A followed directory link can reach one directory by many paths, so what is
+# reached through links is bounded; past either cap links are no longer followed
+# and the rest of the copy goes on.
+_MAX_ALIAS_BYTES = 256 * 1024 * 1024
+_MAX_ALIAS_DIRS = 20_000
 _INSTALLED_META = "installed.json"
 
 
@@ -110,9 +110,9 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     resolves inside the tree, to no directory an install leaves out, and to no
     directory already on the path being walked, so a link that escapes the tree or
     loops back is skipped and nothing outside is read. A script reached through a
-    followed link is copied at the path it is asked for. The walk is bounded by
-    ``_MAX_DIRS`` directories and ``_MAX_TOTAL_BYTES`` copied; past either it raises
-    ``ValueError``.
+    followed link is copied at the path it is asked for. What links reach is
+    bounded by ``_MAX_ALIAS_DIRS`` directories and ``_MAX_ALIAS_BYTES`` copied; past
+    either, links are no longer followed and the rest of the tree is still copied.
     *allow_hardlinks* is for the source an owner installs from, which the install
     copies whatever its link count; an app's own folder never gets it, since a hard
     link there could stand for a file outside the tree.
@@ -130,31 +130,44 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     def _excluded(name: str) -> bool:
         return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
 
-    # The real directories on the path from the root to each walked directory.
-    on_path: dict[str, frozenset[str]] = {str(src_root): frozenset({os.path.realpath(src_root)})}
-    walked = 0
-    copied = 0
+    # The real directories on the path from the root to each walked directory, and
+    # whether a followed link is on that path.
+    on_path: dict[str, tuple[frozenset[str], bool]] = {
+        str(src_root): (frozenset({os.path.realpath(src_root)}), False)
+    }
+    alias_dirs = 0
+    alias_bytes = 0
+
+    def _over_budget() -> bool:
+        return alias_dirs >= _MAX_ALIAS_DIRS or alias_bytes > _MAX_ALIAS_BYTES
 
     def _skipped_dir(dir_path: str, name: str) -> bool:
+        nonlocal alias_dirs
         # The same names an install leaves out of the app tree (build inputs,
         # dependency trees, VCS data).
         if _excluded(name):
             return True
         path = Path(dir_path) / name
         real = os.path.realpath(path)
+        reals, aliased = on_path[dir_path]
         if is_link_or_junction(path):
             if not _inside(real, kernel_root):
                 return True
             rel = Path(real).relative_to(kernel_root).parts
-            if any(_excluded(part) for part in rel) or real in on_path[dir_path]:
+            if any(_excluded(part) for part in rel) or real in reals:
                 return True
-        on_path[os.path.join(dir_path, name)] = on_path[dir_path] | {real}
+            aliased = True
+        if aliased:
+            if _over_budget():
+                return True
+            alias_dirs += 1
+            if alias_dirs == _MAX_ALIAS_DIRS:
+                logger.warning("%s: directory links reach too much; no more are followed", src_root)
+        on_path[os.path.join(dir_path, name)] = (reals | {real}, aliased)
         return False
 
     for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=True):
-        walked += 1
-        if walked > _MAX_DIRS:
-            raise ValueError(f"more than {_MAX_DIRS} script directories under {src_root}")
+        aliased = on_path[dir_path][1]
         # A Windows junction is not a symlink to os.walk, so it is pruned by name.
         dirs[:] = [d for d in dirs if not _skipped_dir(dir_path, d)]
         on_path.pop(dir_path, None)
@@ -188,9 +201,10 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
                 data = bounded_read(src, _MAX_BYTES + 1)
             if len(data) > _MAX_BYTES:
                 continue
-            copied += len(data)
-            if copied > _MAX_TOTAL_BYTES:
-                raise ValueError(f"more than {_MAX_TOTAL_BYTES} script bytes under {src_root}")
+            if aliased:
+                alias_bytes += len(data)
+                if alias_bytes > _MAX_ALIAS_BYTES:
+                    continue
             out_dir = dest_root / rel_dir
             mkdirs_owner_only(out_dir)
             (out_dir / file_name).write_bytes(data)

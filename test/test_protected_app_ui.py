@@ -458,17 +458,23 @@ def test_sibling_directory_links_to_each_other_are_walked_once(tmp_path):
     assert not (dest / "y" / "m" / "l").exists()
 
 
-def test_a_link_fan_out_past_the_cap_fails_the_copy(tmp_path, monkeypatch):
+def test_a_link_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch):
     from kiro_crew.apps import protected_app_ui
 
     ui = tmp_path / "ui"
     (ui / "base").mkdir(parents=True)
+    (ui / "base" / "index.mjs").write_bytes(INSTALLED)
     for i in range(4):
         make_dir_link(ui / f"alias{i}", ui / "base")
-    monkeypatch.setattr(protected_app_ui, "_MAX_DIRS", 3)
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_DIRS", 2)
 
-    with pytest.raises(ValueError):
-        protected_app_ui._copy_scripts(ui, tmp_path)
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "base" / "index.mjs").read_bytes() == INSTALLED
+    copied = [d for d in range(4) if (dest / f"alias{d}" / "index.mjs").exists()]
+    assert len(copied) == 2
 
 
 @pytest.mark.asyncio
