@@ -22,3 +22,9 @@ def test_nan_and_infinite_deltas_are_not_ranked(tmp_path):
     lines = [_row("nan", "NaN"), _row("ninf", "-Infinity"), _row("good", -0.1), _row("ok", -0.05)]
     arch = _archive(tmp_path, lines)
     assert [r["cand_id"] for r in arch.top_k()] == ["good", "ok"]
+
+
+def test_a_bignum_delta_is_not_ranked(tmp_path):
+    lines = [_row("big", 10**400), _row("good", -0.1)]
+    arch = _archive(tmp_path, lines)
+    assert [r["cand_id"] for r in arch.top_k()] == ["good"]
