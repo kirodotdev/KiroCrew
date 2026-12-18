@@ -364,7 +364,15 @@ bound decides (`_headless_mode_refusal`; no bound mode is refused). A room membe
 (`channel:<room>:<agent>`) is admitted by its live allocation: a room has no private
 mode and records none. Side-question and thread keys (`side:`, `thread:`) are not
 admitted; their turns run read-only or reject every tool. Every admission writes an
-SEL allow row. A user who wants such a chat's document kept adds it
+SEL allow row, and a branch that decides the caller's own mode answers at once, so a
+`hook:nightly` run never takes an unrelated `nightly` chat's mode. Before any of it, a
+TCP caller whose declared key no transport attests (`unattested_session_key`) is
+refused 403 `session_unattested` in either `dashboard.unattested_session_keys` mode, as
+the session ledger is; the trade-off is that such a host's agent cannot add a document.
+`dashboard:ui` is the browser's placeholder elsewhere, but this route has no browser
+caller, so here it names only a chat whose slot is `ui`: that slot's mode decides, and
+with no such slot it is 400 `unknown_session`. A user who wants a private chat's
+document kept adds it
 from the Library. Searching the library is unchanged: an incognito chat still uses it.
 
 **No auto-registration of any kind.** There is no workspace drop folder, no

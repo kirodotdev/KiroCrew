@@ -25,11 +25,18 @@ def _slot(mode: str) -> SimpleNamespace:
     return SimpleNamespace(memory_mode=mode, is_restricted=mode != "persistent")
 
 
-def _make_app(slots: dict, live: dict | None = None) -> web.Application:
+def _make_app(slots: dict, live: dict | None = None, unattested: bool = False) -> web.Application:
     """*live* maps a headless session key the gateway runs to its admitted mode;
-    a ``None`` mode is a live allocation whose runner bound no mode."""
+    a ``None`` mode is a live allocation whose runner bound no mode. *unattested*
+    marks the request the way ``token_auth`` marks a TCP caller no transport attests."""
     live = live or {}
-    app = web.Application()
+
+    @web.middleware
+    async def mark(request, handler):
+        request["unattested_session_key"] = unattested
+        return await handler(request)
+
+    app = web.Application(middlewares=[mark])
     state = MagicMock()
     state._slots = slots
     state._restricted_keys = {f"dashboard:{n}" for n, s in slots.items() if s.is_restricted}
@@ -136,6 +143,57 @@ async def test_a_webhook_or_room_key_with_no_live_run_is_unknown(key, add_doc):
     status, body = await _post(_make_app({}), key)
     assert (status, body["code"]) == (400, "unknown_session")
     add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["dashboard:main", "cli_chat"])
+async def test_an_unattested_caller_is_refused_whatever_key_it_declares(key, add_doc):
+    app = _make_app({"main": _slot("persistent")}, unattested=True)
+    status, body = await _post(app, key)
+    assert (status, body["code"]) == (403, "session_unattested")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+async def test_a_private_chat_named_ui_is_refused(mode, add_doc):
+    """``dashboard:ui`` is also the browser's placeholder; here it names the chat."""
+    status, body = await _post(_make_app({"ui": _slot(mode)}), "dashboard:ui")
+    assert (status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_persistent_chat_named_ui_stores_the_document(add_doc):
+    status, body = await _post(_make_app({"ui": _slot("persistent")}), "dashboard:ui")
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_bare_browser_placeholder_is_unknown(add_doc):
+    status, body = await _post(_make_app({}), "dashboard:ui")
+    assert (status, body["code"]) == (400, "unknown_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["hook:nightly", "cron:nightly"])
+async def test_a_live_run_does_not_take_a_same_named_chats_mode(key, add_doc):
+    """A persistent run whose key ends like an incognito chat's name still stores."""
+    app = _make_app({"nightly": _slot("incognito")}, live={key: "persistent"})
+    status, body = await _post(app, key)
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_live_room_member_does_not_take_a_same_named_chats_mode(add_doc):
+    key = "channel:room1:a1b2c3d4"
+    app = _make_app({"room1:a1b2c3d4": _slot("incognito")}, live={key: None})
+    status, body = await _post(app, key)
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
 
 
 @pytest.mark.asyncio

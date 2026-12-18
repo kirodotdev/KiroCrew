@@ -189,27 +189,71 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+def _refused(sk: str, operation: str, resources: str, body: dict, status: int) -> web.Response:
+    """The audited refusal every branch of :func:`_private_session_refusal` answers."""
+    sel().log_api_access(
+        caller=sk, operation=operation, outcome="denied", source="dashboard", resources=resources
+    )
+    return web.json_response(body, status=status)
+
+
+def _allowed(sk: str, operation: str, resources: str) -> None:
+    sel().log_api_access(
+        caller=sk, operation=operation, outcome="allowed", source="dashboard", resources=resources
+    )
+
+
+_RESTRICTED_BODY = {
+    "error": "Adding documents to the knowledge library is not allowed in this session mode.",
+    "code": "restricted_session",
+}
+
+
 async def _private_session_refusal(request: web.Request) -> web.Response | None:
-    """Refuse an unrecognized, incognito or temporary session, or ``None``.
+    """Refuse an unattested, unrecognized, incognito or temporary session, or ``None``.
 
     A private chat learns nothing new, so its agent must not file a document in the
     persistent library. The two halves of ``_memory_write_gate``, in its order:
     recognition first, because the restricted check answers False for an unknown key.
+    A branch that decides the caller's own mode returns at once: the restricted check
+    matches a dashboard slot by the key's suffix, so a ``hook:nightly`` run would
+    otherwise take an unrelated ``nightly`` chat's mode.
     """
     state = request.app["state"]
     sk = _read_session_key(request)
     operation = "knowledge.agent_document.add"
+    if request.get("unattested_session_key") is True:
+        # An internal-secret TCP caller whose declared key no transport attests is
+        # refused in either ``dashboard.unattested_session_keys`` mode, as the
+        # session ledger does: the key it names is the whole privacy decision.
+        return _refused(
+            sk,
+            operation,
+            "unattested_session_block",
+            {"error": "caller session is not attested", "code": "session_unattested"},
+            403,
+        )
     if sk == CLI_SESSION_KEY:
         # shortcut: a plain terminal chat has no slot, transcript or binding to be
         # recognized by, and it is always persistent. If it ever gains a private
         # mode, it needs a record this check can read.
-        sel().log_api_access(
-            caller=sk,
-            operation=operation,
-            outcome="allowed",
-            source="dashboard",
-            resources="cli_chat",
-        )
+        _allowed(sk, operation, "cli_chat")
+        return None
+    if sk == "dashboard:ui":
+        # The browser's placeholder key never calls this agent-only route, so here it
+        # names only a chat whose slot is ``ui``, and that chat's own mode decides.
+        slot = getattr(state, "_slots", {}).get("ui")
+        if slot is None:
+            return _refused(
+                sk,
+                operation,
+                "unknown_session",
+                {"error": "unknown session", "code": "unknown_session"},
+                400,
+            )
+        if slot.is_restricted:
+            return _refused(sk, operation, "restricted_session_block", _RESTRICTED_BODY, 403)
+        _allowed(sk, operation, "dashboard_slot_ui")
         return None
     sessions = getattr(state, "sessions", None)
     live = sessions is not None and sessions.has_session(sk) is True
@@ -220,33 +264,24 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         refusal = await _headless_mode_refusal(state, sk, operation, is_incognito_transcript)
         if refusal is not None:
             return refusal
-        sel().log_api_access(
-            caller=sk,
-            operation=operation,
-            outcome="allowed",
-            source="dashboard",
-            resources="live_cron_session" if sk.startswith("cron:") else "live_hook_session",
+        _allowed(
+            sk, operation, "live_cron_session" if sk.startswith("cron:") else "live_hook_session"
         )
-    elif live and sk.startswith("channel:"):
+        return None
+    if live and sk.startswith("channel:"):
         # shortcut: a room member (``channel:<room>:<agent>``) records no memory
         # mode, and a room has no private mode, so its live allocation is enough.
         # If rooms gain a private mode, bind it at member creation and route this
         # key through ``_headless_mode_refusal`` with the two above.
-        sel().log_api_access(
-            caller=sk,
-            operation=operation,
-            outcome="allowed",
-            source="dashboard",
-            resources="live_room_session",
-        )
-    else:
-        # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a
-        # persistent session known only through its store binding.
-        refusal = await _recognize_session(
-            state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
-        )
-        if refusal is not None:
-            return refusal
+        _allowed(sk, operation, "live_room_session")
+        return None
+    # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a
+    # persistent session known only through its store binding.
+    refusal = await _recognize_session(
+        state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
+    )
+    if refusal is not None:
+        return refusal
     if not _is_restricted_session(state, request):
         return None
     claim = request.get("app")
@@ -258,14 +293,7 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         resources="restricted_session_block",
         app=claim if isinstance(claim, str) else "",
     )
-    return web.json_response(
-        {
-            "error": "Adding documents to the knowledge library is not allowed in this "
-            "session mode.",
-            "code": "restricted_session",
-        },
-        status=403,
-    )
+    return web.json_response(_RESTRICTED_BODY, status=403)
 
 
 async def add_agent_document_route(request: web.Request) -> web.Response:
