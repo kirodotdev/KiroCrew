@@ -1,8 +1,9 @@
 """Steering a live turn.
 
-The steer entry, kiro-cli's request to drop the steers a turn has not read, the codex
-steering-request protocol, settling abandoned answers, and the injected, proven and
-denied steer bookkeeping the dispatch loop reads.
+The steer entry, kiro-cli's request to drop the steers a turn has not read, KAS's request
+to take one of them back by its id, the codex steering-request protocol, settling
+abandoned answers, and the injected, proven and denied steer bookkeeping the dispatch
+loop reads.
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -23,10 +24,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
+from kiro_crew.acp.steering_wire import forget_steer_ids, steer_withdrawn
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
     ACP_BACKENDS_STEERING_REQUEST,
@@ -34,12 +37,15 @@ from kiro_crew.acp.types import (
     EVENT_STEER_CONSUMED,
     MAX_STEERING_ANSWERS,
     MAX_STEERING_TEXT_CHARS,
+    MAX_WITHDRAWABLE_STEERS,
     METHOD_CANCEL,
     METHOD_GOOSE_SESSION_STEER,
     METHOD_SESSION_STEER_CLEAR,
+    METHOD_SESSION_STEER_WITHDRAW,
     METHOD_SESSION_STEERING,
     OWN_STEERING_REQUEST_METHODS,
     STEER_CLEAR_ANSWER_WAIT_SECS,
+    STEER_WITHDRAW_ANSWER_WAIT_SECS,
     STEERING_ANSWER_READ,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
@@ -124,7 +130,8 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
         return sent
     wrapped = wrap_user_message(text)
     await self._runtime.send_request(
-        "_session/steer", steer_params(self._session_id, wrapped, origin)
+        "_session/steer",
+        steer_params(self._session_id, wrapped, origin, _withdrawable_steer_id(self, text, origin)),
     )
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
     # Stamped HERE, at the innermost write, because this is the one point
@@ -180,6 +187,72 @@ async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
         logger.info("steer clear on %s refused: %s", self._session_id, type(error).__name__)
         self._steer_clear_refused = True
         return False
+    return True
+
+
+def _withdrawable_steer_id(handle: AcpSessionHandle, text: str, origin: str) -> str:
+    """The id a user's steer is sent under on a host that can take it back, else "".
+
+    The engine queues the steer under this id and names it in its reports, so
+    :func:`withdraw_steer` can name the one steer to take back. Only a user's steer
+    gets one: nobody takes back an automation's. Steers with the same text keep an
+    id each, oldest first.
+    """
+    if origin != STEER_ORIGIN_USER or not handle.supports_steer_withdraw:
+        return ""
+    ids = handle._steer_withdraw_ids
+    if ids is None:
+        ids = handle._steer_withdraw_ids = {}
+    while ids and sum(len(held) for held in ids.values()) >= MAX_WITHDRAWABLE_STEERS:
+        oldest = next(iter(ids))
+        ids[oldest].pop(0)
+        if not ids[oldest]:
+            del ids[oldest]
+    message_id = f"steer-{uuid.uuid4().hex}"
+    ids.setdefault(text, []).append(message_id)
+    return message_id
+
+
+async def withdraw_steer(self: AcpSessionHandle, message: str) -> bool | None:
+    """Ask KAS to take back the steer sent as *message*, if the turn has not read it.
+
+    Of several unread steers with that text, the oldest is named; they read the same.
+    Only a host that advertised the request has it (``supports_steer_withdraw``).
+    True means the engine answered ``withdrawn: true``: the steer left its queue
+    unread, and no other steer was touched. False means it was not taken back: the
+    turn read it or is past it, this session sent no such steer under an id, or the
+    engine refused the request, after which the session stops offering it. None
+    means no answer came within ``STEER_WITHDRAW_ANSWER_WAIT_SECS``, or the runtime
+    died, so whether it was taken back is unknown.
+
+    The answer is read off the session queue (``send_request_for_answer``), as the
+    clear's is. A runtime that dies under the write raises, as a steer's write does.
+    """
+    text = (message or "").strip()
+    held = (self._steer_withdraw_ids or {}).get(text) or []
+    message_id = held[0] if held else ""
+    if not message_id or not self._session_id or not self.supports_steer_withdraw:
+        return False
+    answer = await self._runtime.send_request_for_answer(
+        METHOD_SESSION_STEER_WITHDRAW, {"sessionId": self._session_id, "messageId": message_id}
+    )
+    done, _ = await asyncio.wait({answer}, timeout=STEER_WITHDRAW_ANSWER_WAIT_SECS)
+    if not done:
+        self._runtime.forget_request(answer)
+        return None
+    if answer.cancelled():
+        return None
+    error = answer.exception()
+    if isinstance(error, AcpRuntimeDead):
+        return None
+    if error is not None:
+        # The class only, as for a refused clear: the text is the backend's.
+        logger.info("steer withdraw on %s refused: %s", self._session_id, type(error).__name__)
+        self._steer_withdraw_refused = True
+        return False
+    if not steer_withdrawn(answer.result()):
+        return False
+    forget_steer_ids(self._steer_withdraw_ids, [message_id])
     return True
 
 

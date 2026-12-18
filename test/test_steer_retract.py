@@ -1251,6 +1251,139 @@ async def test_the_event_loop_hands_a_drop_to_its_phase(monkeypatch):
     assert len(handed) == 1, "the turn hands kiro-cli's drop report to the take-back once"
 
 
+def _withdraw_client(*, answer: object = True, refuses: bool = False) -> MagicMock:
+    """A live KAS client that takes one steer back by its id."""
+    client = _retract_client()
+    client.supports_steer_withdraw = True
+    client.clear_pending_steers = AsyncMock(side_effect=AssertionError("a withdraw never clears"))
+
+    async def withdraw(_message: str):
+        if refuses:
+            client.supports_steer_withdraw = False
+            client.supports_steer_retract = False
+        return answer
+
+    client.withdraw_steer = AsyncMock(side_effect=withdraw)
+    return client
+
+
+class TestTheWithdraw:
+    """KAS takes back the one steer asked for, and its answer decides at once."""
+
+    @pytest.mark.asyncio
+    async def test_a_withdrawn_steer_is_taken_back_and_the_others_stay_put(self, harness):
+        client = harness.slot._acp_client = _withdraw_client()
+        async with TestClient(TestServer(harness.app)) as http:
+            for text in ("first", "take me back", "last"):
+                await _steer(http, text)
+            client.steer.reset_mock()
+            resp = await _retract(http, _mid_of(harness.slot, "take me back"), "unsend")
+
+        assert resp.status == 202
+        client.withdraw_steer.assert_awaited_once_with("take me back")
+        client.clear_pending_steers.assert_not_awaited()
+        client.steer.assert_not_awaited()
+        assert harness.slot._pending_steers == ["first", "last"]
+        states = {
+            m["content"] or "(taken back)": m["meta"]["steerState"]
+            for m in _steer_rows(harness.slot)
+        }
+        assert states == {
+            "first": STEER_STATE_WRITTEN,
+            "(taken back)": STEER_STATE_RETRACTED,
+            "last": STEER_STATE_WRITTEN,
+        }
+        assert harness.slot._steer_retract is None
+        assert harness.slot._steer_clear is None
+
+    @pytest.mark.asyncio
+    async def test_queue_instead_puts_the_withdrawn_steer_in_the_queue(self, harness):
+        harness.slot._acp_client = _withdraw_client()
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, "use the blue fleet")
+            await _retract(http, _mid_of(harness.slot, "use the blue fleet"), "queue")
+
+        assert harness.slot._pending_steers == []
+        assert [e["content"] for e in harness.slot._queue] == ["use the blue fleet"]
+
+    @pytest.mark.asyncio
+    async def test_a_steer_the_turn_read_first_answers_not_pending(self, harness):
+        harness.slot._acp_client = _withdraw_client(answer=False)
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, "use the blue fleet")
+            resp = await _retract(http, _mid_of(harness.slot, "use the blue fleet"), "edit")
+            body = await resp.json()
+
+        assert resp.status == 409
+        assert body["code"] == "steer_not_pending"
+        assert harness.slot._pending_steers == ["use the blue fleet"]
+        (row,) = _steer_rows(harness.slot)
+        assert row["meta"]["steerState"] == STEER_STATE_WRITTEN
+        assert harness.slot._steer_retract is None
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_withdraws_the_offer(self, harness):
+        harness.slot._acp_client = _withdraw_client(answer=False, refuses=True)
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, "use the blue fleet")
+            resp = await _retract(http, _mid_of(harness.slot, "use the blue fleet"), "unsend")
+            body = await resp.json()
+
+        assert resp.status == 409
+        assert body["code"] == "steer_retract_unsupported"
+        (row,) = _steer_rows(harness.slot)
+        assert row["meta"][STEER_RETRACTABLE_META] is False
+        assert harness.slot._pending_steers == ["use the blue fleet"]
+
+    @pytest.mark.asyncio
+    async def test_a_late_answer_is_settled_by_the_engines_cleared_report(self, harness):
+        harness.slot._acp_client = _withdraw_client(answer=None)
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, "use the blue fleet")
+            await _steer(http, "and log it")
+            resp = await _retract(http, _mid_of(harness.slot, "use the blue fleet"), "unsend")
+
+        assert resp.status == 202
+        assert harness.slot._steer_retract is not None
+        assert harness.slot._steer_clear is None
+        steer_retract.on_withdrawn(harness.state, harness.slot, "use the blue fleet")
+        states = {
+            m["content"] or "(taken back)": m["meta"]["steerState"]
+            for m in _steer_rows(harness.slot)
+        }
+        assert states == {"(taken back)": STEER_STATE_RETRACTED, "and log it": STEER_STATE_WRITTEN}
+        assert harness.slot._steer_retract is None
+        assert harness.slot._pending_steers == ["and log it"]
+
+    @pytest.mark.asyncio
+    async def test_a_cleared_report_for_another_steer_leaves_the_take_back_armed(self, harness):
+        harness.slot._acp_client = _withdraw_client(answer=None)
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, "use the blue fleet")
+            await _steer(http, "and log it")
+            await _retract(http, _mid_of(harness.slot, "use the blue fleet"), "unsend")
+
+        steer_retract.on_withdrawn(harness.state, harness.slot, "and log it")
+
+        assert harness.slot._steer_retract is not None
+        assert harness.slot._pending_steers == ["use the blue fleet", "and log it"]
+
+    @pytest.mark.asyncio
+    async def test_the_turn_hands_a_withdrawn_report_to_the_take_back(self, harness, monkeypatch):
+        from kiro_crew.dashboard.chat_turn import steer_queue
+
+        seen = []
+        monkeypatch.setattr(
+            steer_retract, "on_withdrawn", lambda state, slot, text: seen.append((slot, text))
+        )
+
+        steer_queue._on_steer_withdrawn(
+            SimpleNamespace(state=harness.state, slot=harness.slot), SimpleNamespace(text="x")
+        )
+
+        assert seen == [(harness.slot, "x")]
+
+
 class TestTheSessionProvider:
     """The dashboard reaches kiro-cli's clear through ``AcpSessionProvider``."""
 
@@ -1267,6 +1400,22 @@ class TestTheSessionProvider:
 
         handle.supports_steer_retract = False
         assert self._provider(handle).supports_steer_retract is False
+
+    def test_it_offers_a_withdraw_only_when_its_handle_does(self):
+        handle = MagicMock()
+        handle.supports_steer_withdraw = True
+        assert self._provider(handle).supports_steer_withdraw is True
+
+        handle.supports_steer_withdraw = False
+        assert self._provider(handle).supports_steer_withdraw is False
+
+    @pytest.mark.asyncio
+    async def test_the_withdraw_goes_to_its_handle_and_the_answer_comes_back(self):
+        handle = MagicMock()
+        handle.withdraw_steer = AsyncMock(return_value=True)
+
+        assert await self._provider(handle).withdraw_steer("use the blue fleet") is True
+        handle.withdraw_steer.assert_awaited_once_with("use the blue fleet")
 
     @pytest.mark.asyncio
     async def test_the_clear_goes_to_its_handle_and_the_answer_comes_back(self):

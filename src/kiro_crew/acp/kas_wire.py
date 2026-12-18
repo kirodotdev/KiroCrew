@@ -106,6 +106,10 @@ FIELD_KIND = "kind"
 FIELD_USAGE_PERCENTAGE = "usagePercentage"
 FIELD_CONVERSATION_SUMMARY = "conversationSummary"
 FIELD_CONTENT = "content"
+# The id of the steer a ``steering_queued`` or ``steering_injected`` names, and the
+# ids a ``steering_cleared`` names.
+FIELD_MESSAGE_ID = "messageId"
+FIELD_MESSAGE_IDS = "messageIds"
 FIELD_PROMPT_TURN_SUMMARIES = "promptTurnSummaries"
 FIELD_AGENT_SUBTASK_ID = "agentSubtaskId"
 # A permission request's asker (:func:`requesting_subagent`).

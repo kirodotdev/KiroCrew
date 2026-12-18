@@ -268,6 +268,25 @@ ACP_BACKENDS_STEER_CONCURRENT_PROMPT = frozenset({ACP_BACKEND_OPENCODE})
 # so neither can tell a dropped steer from a delivered one.
 ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 
+# Backends whose ``_session/steer/withdraw`` takes ONE steer, named by the id it was
+# sent under, off the queue when the running turn has not read it, and answers
+# whether it did. Read by ``supports_steer_withdraw``, and only on a process whose
+# handshake advertised it (``agentCapabilities._meta.kiro.steerWithdraw``): an
+# engine older than the request answers ``-32601``, and membership alone would offer
+# the dashboard's Unsend, Edit and Queue instead on a steer that engine cannot give
+# back.
+#
+# KAS is a member on a LIVE capture against a KAS build that serves the request:
+# ``test/fixtures/acp_frames/kas/steer-withdraw-live.jsonl``. Two steers were sent
+# under ids of Crew's own while a shell call ran, and each was echoed as
+# ``steering_queued``. ``_session/steer/withdraw`` naming the first was answered
+# ``{withdrawn: true}`` and followed by ``steering_cleared`` naming that id only.
+# The second was reported ``steering_injected`` after the call ended and the turn's
+# answer obeyed it, not the first. A withdraw naming the second after that was
+# answered ``{withdrawn: false}`` and changed nothing. Unlike a clear, the answer
+# itself is the evidence, and no other steer is dropped, so nothing is sent again.
+ACP_BACKENDS_STEER_WITHDRAW = frozenset({ACP_BACKEND_KAS})
+
 # Backends that can serve a MANUAL ``/compact`` (the user-typed slash command).
 # Every member acts on the ``/compact`` prompt that ``AcpProvider.compact()``
 # sends. They do not all answer it the same way, and that split is

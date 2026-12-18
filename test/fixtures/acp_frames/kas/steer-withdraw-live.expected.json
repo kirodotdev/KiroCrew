@@ -1,0 +1,450 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "kiro": {
+          "extensionMethods": [
+            "_kiro/knowledge",
+            "_kiro/memory/list",
+            "_kiro/memory/get",
+            "_kiro/memory/create",
+            "_kiro/memory/update",
+            "_kiro/memory/delete",
+            "_kiro/memory/import",
+            "_kiro/memory/previewImport",
+            "_kiro/memory/export",
+            "_kiro/memory/getImportPrompt",
+            "_kiro/memory/getSyncStatus",
+            "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
+            "_kiro/codeIntelligence",
+            "_kiro/environment/start_ssh_session",
+            "_kiro/environment/get_network_configuration",
+            "_kiro/session/context",
+            "_kiro/session/compact",
+            "_kiro/session/recap",
+            "_kiro/session/export",
+            "_kiro/session/history",
+            "_kiro/session/recordRelationship",
+            "_kiro/session/delete",
+            "_kiro/session/rename",
+            "_kiro/job/cancel",
+            "_kiro/job/output",
+            "_kiro/job/moveToBackground",
+            "_kiro/events/list",
+            "_kiro/events/unsubscribe",
+            "_kiro/config/template",
+            "_kiro/permissions/presets/list",
+            "_kiro/permissions/presets/stores",
+            "_kiro/permissions/presets/add",
+            "_kiro/permissions/presets/remove",
+            "_kiro/configuration/getState",
+            "_kiro/configuration/set",
+            "_kiro/gateway/setKey",
+            "_kiro/gateway/removeKey",
+            "_kiro/workflow/new",
+            "_kiro/workflow/invoke",
+            "_kiro/workflow/load",
+            "_kiro/workflow/inspect",
+            "_kiro/workflow/list",
+            "_kiro/workflow/pause",
+            "_kiro/workflow/cancel",
+            "_kiro/workflow/delete",
+            "_kiro/workflow/listRecipes",
+            "_kiro/workflow/listWatchHandlers",
+            "_kiro/workflow/resumeAll",
+            "_kiro/workflow/retry",
+            "_kiro/workflow/update",
+            "_kiro/workflow/resume",
+            "_kiro/sourceProviders/list",
+            "_kiro/sourceProviders/listResources",
+            "_kiro/environment/create_sandbox",
+            "_kiro/environment/resume_sandbox",
+            "_kiro/environment/stop_sandbox",
+            "_kiro/environment/delete_sandbox",
+            "_kiro/environment/update_sandbox"
+          ],
+          "steerWithdraw": true
+        }
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "close": {},
+        "delete": {},
+        "fork": {
+          "_meta": {
+            "kiro": {
+              "messageId": true
+            }
+          }
+        },
+        "list": {}
+      }
+    },
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "frame": "response",
+    "id": 2,
+    "session_id": "kas-sw-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "command": "sleep 20",
+          "description": "Wait twenty seconds",
+          "run_in_background": false
+        },
+        "title": "Wait twenty seconds",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_input": "{\n  \"command\": \"sleep 20\",\n  \"description\": \"Wait twenty seconds\",\n  \"run_in_background\": false\n}",
+        "tool_kind": "execute",
+        "wire_title": "Wait twenty seconds"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "harness_tool_id": "run_command",
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "always-accept",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Deny"
+          },
+          {
+            "id": "always-reject",
+            "label": "Always deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "sleep 20",
+          "description": "Wait twenty seconds",
+          "run_in_background": false
+        },
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "sleep 20",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_input": "{\n  \"command\": \"sleep 20\",\n  \"description\": \"Wait twenty seconds\",\n  \"run_in_background\": false\n}",
+        "tool_name": "run_command"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always-accept",
+      "once": "accept",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 4
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 20",
+          "description": "Wait twenty seconds",
+          "run_in_background": false
+        },
+        "title": "Wait twenty seconds",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_input": "{\n  \"command\": \"sleep 20\",\n  \"description\": \"Wait twenty seconds\",\n  \"run_in_background\": false\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 20",
+          "description": "Wait twenty seconds",
+          "run_in_background": false
+        },
+        "title": "Wait twenty seconds",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_input": "{\n  \"command\": \"sleep 20\",\n  \"description\": \"Wait twenty seconds\",\n  \"run_in_background\": false\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 5
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 6
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_final": true,
+        "tool_output": "Output:\n\n\nExit Code: 0",
+        "tool_output_bytes": 22,
+        "tool_output_digest": "f2fd2dac33b455dc61353b696891a8320086f2451950b4b012f1b11b1695ba8a",
+        "tool_status": "completed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 20",
+          "description": "Wait twenty seconds",
+          "run_in_background": false
+        },
+        "title": "Wait twenty seconds",
+        "tool_call_id": "run_command_kas-sw-tool-1",
+        "tool_input": "{\n  \"command\": \"sleep 20\",\n  \"description\": \"Wait twenty seconds\",\n  \"run_in_background\": false\n}",
+        "wire_title": "Wait twenty seconds"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 7
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "BANANA\n\n[STE"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "BANANA\n\n[STE",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "ERING steer-capture-"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "ERING steer-capture-",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "b:"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "b:",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " Replied with the word BANAN"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " Replied with the word BANAN",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "A,"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "A,",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " as the ste"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " as the ste",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "ering message asked,"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "ering message asked,",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " after `"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " after `",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "sleep 20` finished"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "sleep 20` finished",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": ".]"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": ".]",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "stop_reason": "end_turn"
+  }
+]

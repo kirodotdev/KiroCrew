@@ -1059,6 +1059,15 @@ class AcpSessionProvider(LLMProvider):
         return await self._guarded(self._handle.clear_pending_steers(), own_write_only=True)
 
     @property
+    def supports_steer_withdraw(self) -> bool:
+        """True when the backing handle can take one unread steer back by its id."""
+        return self._handle.supports_steer_withdraw is True
+
+    async def withdraw_steer(self, message: str) -> bool | None:
+        """Forward a steer withdraw to the session handle (KAS ``_session/steer/withdraw``)."""
+        return await self._guarded(self._handle.withdraw_steer(message), own_write_only=True)
+
+    @property
     def steer_needs_loss_recovery(self) -> bool:
         """True when a delivered steer can still be lost (see the handle)."""
         return self._handle.steer_needs_loss_recovery is True

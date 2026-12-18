@@ -438,6 +438,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "control whose clear names nothing, which leaves the steer to run, and is a "
         "defect"
     ),
+    "ACP_BACKENDS_STEER_WITHDRAW": (
+        "whether one pending steer can be taken back by its id (the same Unsend, Edit "
+        "and Queue instead, on an engine that answers for the one steer asked). The "
+        "controls are drawn only on a steer the running engine advertised it can give "
+        "back, so no reader is promised an undo the engine lacks. A wrong membership "
+        "changes nothing on an engine that does not advertise the request"
+    ),
     "ACP_BACKENDS_SERIAL_SESSION_STARTS": (
         "which backend's process answers session starts and mode switches one at a "
         "time. It decides only what a timed-out start's error says about the "

@@ -618,6 +618,9 @@ async def _run_turn(
     self._turn_done.clear()
     self._agent_turn_reading = agent_started
     self._prompt_starts += 1
+    # The engine drops every steer it holds at a turn boundary, so no id from an
+    # earlier turn names a steer that can still be taken back.
+    self._steer_withdraw_ids = None
     # Reset the stored stop_reason: only a real `complete` response sets it,
     # and the synthetic-terminal paths (cancel-unacked / stale / tool-stall /
     # timeout) call _turn_done.set() WITHOUT updating it. Without this reset,

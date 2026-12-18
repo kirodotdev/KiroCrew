@@ -37,6 +37,7 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.client_transport import bounded_commands
 from kiro_crew.acp.engine_fallback import KAS_KIND_MODEL_FALLBACK, normalize_kas
+from kiro_crew.acp.steering_wire import forget_steer_ids
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_HOOKS_LIST,
@@ -45,6 +46,7 @@ from kiro_crew.acp.types import (
     EVENT_STEER_CLEARED,
     EVENT_STEER_CONSUMED,
     EVENT_STEER_QUEUED,
+    EVENT_STEER_WITHDRAWN,
     METHOD_KAS_CHECKPOINT_REVERT,
     METHOD_KAS_CODE_INTELLIGENCE,
     METHOD_KAS_KNOWLEDGE,
@@ -555,8 +557,14 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
         # consumes); queued/cleared mirror the kiro path. Never trust
         # backend-echoed steer text — redact before it reaches any surface.
         if kind == kas_wire.KIND_STEERING_CLEARED:
-            return [AcpEvent(kind=EVENT_STEER_CLEARED)]
+            withdrawn = forget_steer_ids(
+                self._steer_withdraw_ids, kiro.get(kas_wire.FIELD_MESSAGE_IDS)
+            )
+            return [AcpEvent(kind=EVENT_STEER_CLEARED)] + [
+                AcpEvent(kind=EVENT_STEER_WITHDRAWN, text=text) for text in withdrawn
+            ]
         if kind == kas_wire.KIND_STEERING_INJECTED:
+            forget_steer_ids(self._steer_withdraw_ids, [kiro.get(kas_wire.FIELD_MESSAGE_ID)])
             # The steer now sits in history after the prompt; a rewind to
             # the prompt would drop it too.
             self._kas_prompt_row = None

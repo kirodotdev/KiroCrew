@@ -111,6 +111,7 @@ from kiro_crew.acp_backends import (  # noqa: F401 - re-exported for existing im
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,
+    ACP_BACKENDS_STEER_WITHDRAW,
     ACP_BACKENDS_STEERING_REQUEST,
     ACP_BACKENDS_STRUCTURED_REFUSAL,
     ACP_BACKENDS_TOOL_SEARCH_OVERLAY,
@@ -189,6 +190,9 @@ EVENT_STEER_CLEARED = "steer_cleared"
 #: Not KAS's ``steering_cleared``, which arrives after a turn ends and names steers
 #: the turn already read (``EVENT_STEER_CLEARED``).
 EVENT_STEER_DROPPED = "steer_dropped"
+#: KAS reported one of this session's user steers cleared unread
+#: (``steering_cleared`` naming an id Crew sent it under). ``text`` is the steer.
+EVENT_STEER_WITHDRAWN = "steer_withdrawn"
 #: A typed :class:`StructuredStatus` from the EXECUTION LAYER (the versioned
 #: ``kirocrew/status`` extension on a routed ``session/update`` frame, or the
 #: watchdog's own post-stall classification). Never derived from model text —
@@ -250,6 +254,16 @@ STEERING_ANSWER_WAIT_SECS = 8.0
 # healthy session answers in milliseconds.
 METHOD_SESSION_STEER_CLEAR = "_session/steer/clear"
 STEER_CLEAR_ANSWER_WAIT_SECS = 5.0
+# KAS's request to take one steer, named by its id, off the queue when the turn has
+# not read it (``ACP_BACKENDS_STEER_WITHDRAW``). Its answer waits for the engine's
+# write of the row that keeps a reload from queueing the steer again, so it is
+# bounded like the clear's.
+METHOD_SESSION_STEER_WITHDRAW = "_session/steer/withdraw"
+STEER_WITHDRAW_ANSWER_WAIT_SECS = 5.0
+# Most steer ids a session keeps for a take-back. A turn's steers are forgotten as
+# the engine reports each one read or cleared; the bound covers an engine that
+# stops reporting.
+MAX_WITHDRAWABLE_STEERS = 64
 
 
 METHOD_SESSION_LOAD = "session/load"

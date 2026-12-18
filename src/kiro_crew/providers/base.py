@@ -861,6 +861,23 @@ class LLMProvider(ABC):
         return False
 
     @property
+    def supports_steer_withdraw(self) -> bool:
+        """True when one steer the turn has not read yet can be taken back by name with
+        :meth:`withdraw_steer`, leaving every other steer where it is. Default False,
+        granted by opt-in. A provider that answers True also answers True for
+        :attr:`supports_steer_retract`."""
+        return False
+
+    async def withdraw_steer(self, message: str) -> bool | None:
+        """Ask the backend to take back the steer sent as *message*.
+
+        True when the backend says the steer left its queue unread, False when it
+        was not taken back (the turn read it, or the backend refused or has no such
+        request), None when no answer came in time. Default False: nothing is sent.
+        """
+        return False
+
+    @property
     def steer_needs_loss_recovery(self) -> bool:
         """True when a steer this provider accepted can still be dropped.
 

@@ -43,6 +43,47 @@ def steering_advertised(init_resp: object) -> bool:
     return isinstance(steering, dict) and steering.get("supported") is True
 
 
+def steer_withdraw_advertised(init_resp: object) -> bool:
+    """Whether an ``initialize`` result advertises ``_session/steer/withdraw``.
+
+    KAS states it as ``agentCapabilities._meta.kiro.steerWithdraw``. Only a literal
+    ``true`` counts; an engine older than the request states nothing.
+    """
+    caps = init_resp.get("agentCapabilities") if isinstance(init_resp, dict) else None
+    meta = caps.get("_meta") if isinstance(caps, dict) else None
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    return isinstance(kiro, dict) and kiro.get("steerWithdraw") is True
+
+
+def steer_withdrawn(result: object) -> bool:
+    """Whether a ``_session/steer/withdraw`` answer says the steer left the queue unread.
+
+    Only a literal ``withdrawn: true`` counts. Any other shape reads as not
+    withdrawn, which leaves the steer to the turn.
+    """
+    return isinstance(result, dict) and result.get("withdrawn") is True
+
+
+def forget_steer_ids(ids: dict[str, list[str]] | None, message_ids: object) -> list[str]:
+    """Drop from *ids* (steer text to its steers' ids) every id *message_ids* names.
+
+    Returns the text of each steer dropped, once per id. *message_ids* is what the
+    engine sent, so anything but a list of strings names nothing.
+    """
+    if not ids or not isinstance(message_ids, (list, tuple)):
+        return []
+    named = {message_id for message_id in message_ids if isinstance(message_id, str)}
+    forgotten: list[str] = []
+    for text in list(ids):
+        kept = [message_id for message_id in ids[text] if message_id not in named]
+        forgotten.extend([text] * (len(ids[text]) - len(kept)))
+        if kept:
+            ids[text] = kept
+        else:
+            del ids[text]
+    return forgotten
+
+
 def goose_announced_run(params: object) -> tuple[bool, str | None]:
     """``(announced, run_id)`` for a goose ``session/update`` *params*.
 

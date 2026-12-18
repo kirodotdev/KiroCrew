@@ -954,6 +954,13 @@ async def _on_steer_dropped(turn: _ChatTurn, event) -> None:
     await steer_retract.on_dropped(turn.state, turn.slot)
 
 
+def _on_steer_withdrawn(turn: _ChatTurn, event) -> None:
+    """KAS cleared one of this session's steers unread: settle a take-back of it."""
+    from kiro_crew.dashboard import steer_retract
+
+    steer_retract.on_withdrawn(turn.state, turn.slot, event.text or "")
+
+
 async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     """A steer the session took in mid-turn."""
     _person_steered_turn = turn._person_steered_turn

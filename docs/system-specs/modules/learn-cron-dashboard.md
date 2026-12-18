@@ -4987,7 +4987,8 @@ over-keep default. Pinned by the requeue sendId tests in
 `written` steer row carries `meta.steerRetract: true` when it can be taken back:
 the session's own human typed it into the composer (not a peer, a channel, an
 automation or a Bot's responsive turn), and the slot's live client answers
-`supports_steer_retract` (`ACP_BACKENDS_STEER_RETRACT`, kiro-cli). The dashboard
+`supports_steer_retract` (`ACP_BACKENDS_STEER_RETRACT`, kiro-cli, or
+`ACP_BACKENDS_STEER_WITHDRAW`, a KAS that advertises `steerWithdraw`). The dashboard
 draws Unsend, Edit and Queue instead from that mark alone, and the
 `steer_push` frame carries it too. A hard Stop discards the pending steers
 without settling their rows, and a gateway restart mid-turn leaves them as saved,
@@ -5041,9 +5042,19 @@ resend that fails leaves its steer pending for the teardown's requeue. Cancellin
 a requeued steer's queue card hands its text back to the composer, so
 `api_chat_slot_queue_cancel` settles the steer's linked row as an Edit leaves one
 (`settle_cancelled_requeue`): `retracted`, action `edit`, content cleared. A
-linked row that is no longer `requeued` is left as it is. Pinned by
-`test_steer_retract.py`, `test_steer_clear_handle.py` and
-`test_queue_cancel_requeued_steer_row.py`.
+linked row that is no longer `requeued` is left as it is. On KAS the take-back
+names the one steer instead (`_withdraw`): each user steer is sent under an id of
+Crew's own (`steer_params`' `messageId`), and `_session/steer/withdraw` with that id
+answers `withdrawn: true` when the steer left the engine's queue unread. That answer
+is the evidence, so the steer is taken back at once, no clear is written and no
+other steer is sent again. `withdrawn: false` (the turn read it or moved past it)
+answers 409 `steer_not_pending` and leaves the row for the consumption echo; a
+refused request withdraws the offer. The engine's `steering_cleared` naming the
+steer's id reaches the turn as `EVENT_STEER_WITHDRAWN` and takes an armed take-back
+of that steer back too (`on_withdrawn`), so an answer that came late still settles
+the row. The ids are kept per turn, one per steer, so two steers with the same text
+are taken back one at a time. Pinned by `test_steer_retract.py`, `test_steer_clear_handle.py`,
+`test_steer_withdraw_handle.py` and `test_queue_cancel_requeued_steer_row.py`.
 
 **A manual `/compact` takes no steer.** That turn runs the compaction, not a
 prompt, so a steer would reach nothing the model reads. `_begin_compact_command`

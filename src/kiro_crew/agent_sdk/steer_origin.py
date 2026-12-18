@@ -14,12 +14,18 @@ STEER_ORIGIN_USER = "user"
 STEER_ORIGIN_AUTOMATION = "automation"
 
 
-def steer_params(session_id: str, wrapped: str, origin: str) -> dict[str, str]:
+def steer_params(
+    session_id: str, wrapped: str, origin: str, message_id: str = ""
+) -> dict[str, str]:
     """The params of a kiro ``_session/steer`` for *wrapped* text written by *origin*.
 
     A user's steer keeps the params it always had; any other origin is named.
+    *message_id*, when given, is the id the engine queues the steer under, so the
+    sender can name that steer later (``_session/steer/withdraw``).
     """
     params = {"sessionId": session_id, "message": wrapped}
     if origin != STEER_ORIGIN_USER:
         params["origin"] = origin
+    if message_id:
+        params["messageId"] = message_id
     return params

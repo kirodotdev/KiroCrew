@@ -53,10 +53,12 @@ from kiro_crew.acp.session_handle_watchdog import (
     _load_watchdog_settings,
 )
 from kiro_crew.acp.skill_reads import SkillReadTracker
+from kiro_crew.acp.steering_wire import steer_withdraw_advertised
 from kiro_crew.acp.types import (
     ACP_BACKENDS_SENT_IMAGE_RECORD,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_RETRACT,
+    ACP_BACKENDS_STEER_WITHDRAW,
     ACP_BACKENDS_STEERING_REQUEST,
     OWN_STEERING_REQUEST_METHODS,
     AcpEvent,
@@ -234,6 +236,7 @@ class AcpSessionHandle:
     # Steering a live turn: ``kiro_crew.acp.session_handle_steering``.
     steer = _sh_steering.steer
     clear_pending_steers = _sh_steering.clear_pending_steers
+    withdraw_steer = _sh_steering.withdraw_steer
     _steer_via_steering_request = _sh_steering._steer_via_steering_request
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
@@ -1239,6 +1242,17 @@ class AcpSessionHandle:
     # the session stops offering a pending steer back. See ``clear_pending_steers``.
     _steer_clear_refused: bool = False
 
+    # Set once the engine refuses ``_session/steer/withdraw`` although its handshake
+    # advertised it (a relay in front of it that does not carry the request), so the
+    # session stops offering a pending steer back. See ``withdraw_steer``.
+    _steer_withdraw_refused: bool = False
+
+    # The ids the steers this turn can still take back were sent under, oldest first,
+    # by the steer's text. None until the first such steer; emptied when a turn
+    # starts. An id leaves when the engine reports it read or cleared. See
+    # ``withdraw_steer``.
+    _steer_withdraw_ids: "dict[str, list[str]] | None" = None
+
     # The spec's ``toolsSettings`` shell and write allowlists on a harness that never
     # reads them, stamped by its own setup (``HarnessAdapter.bind_session_handle``)
     # and carried on this session's permission requests. None: no allowlist.
@@ -1308,10 +1322,27 @@ class AcpSessionHandle:
         Membership in ``ACP_BACKENDS_STEER_RETRACT``, read from the runtime's own
         backend id, and False once the host refused the request
         (:meth:`clear_pending_steers`), so a build without it is not offered again.
+        Also True on a host that takes one steer back by its id
+        (:attr:`supports_steer_withdraw`).
         """
         return (
             self._runtime.acp_backend in ACP_BACKENDS_STEER_RETRACT
             and not self._steer_clear_refused
+        ) or self.supports_steer_withdraw
+
+    @property
+    def supports_steer_withdraw(self) -> bool:
+        """True when one steer this session has not read yet can be taken back by its id.
+
+        Membership in ``ACP_BACKENDS_STEER_WITHDRAW``, read from the runtime's own
+        backend id, on a process whose handshake advertised the request
+        (``steer_withdraw_advertised``), and False once that process refused it
+        (:meth:`withdraw_steer`).
+        """
+        return (
+            self._runtime.acp_backend in ACP_BACKENDS_STEER_WITHDRAW
+            and not self._steer_withdraw_refused
+            and steer_withdraw_advertised(self.initialize_result)
         )
 
     @property

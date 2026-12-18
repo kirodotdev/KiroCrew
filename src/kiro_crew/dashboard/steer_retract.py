@@ -24,6 +24,14 @@ or not:
   read or dropped the steer may still be queued, so the take-back is released and
   its row left unchanged (:func:`on_hard_stop`).
 
+KAS takes one steer back by the id it was sent under instead
+(``_session/steer/withdraw``, ``ACP_BACKENDS_STEER_WITHDRAW``), and its answer is the
+evidence: ``withdrawn: true`` means the steer left its queue unread, so it is taken
+back at once and no other steer is touched (:func:`_withdraw`). The engine's
+``steering_cleared`` naming the steer settles it too (:func:`on_withdrawn`), which
+covers an answer that came late. With no answer at all, the turn's reports above
+settle it as for kiro-cli.
+
 The person sees which one happened on the steer's own row: ``retracted`` (with
 the action), ``consumed``, or ``requeued`` for a ``queue`` take-back the turn's end
 overtook, since that requeue is exactly what was asked. The route only arms the
@@ -221,8 +229,10 @@ async def begin(state: "DashboardState", slot: "_ChatSlot", mid: str, action: st
         directive_user_origin=True,
         turn=slot.task,
     )
-    clear = SteerClear(batch=tuple(slot._pending_steers), turn=slot.task)
     slot._steer_retract = record
+    if getattr(client, "supports_steer_withdraw", False) is True:
+        return await _withdraw(state, slot, client, record)
+    clear = SteerClear(batch=tuple(slot._pending_steers), turn=slot.task)
     slot._steer_clear = clear
     try:
         answered = await client.clear_pending_steers()
@@ -247,6 +257,61 @@ async def begin(state: "DashboardState", slot: "_ChatSlot", mid: str, action: st
         _withdraw_offer(state, slot, record)
         return RETRACT_UNSUPPORTED
     return RETRACT_ACCEPTED
+
+
+async def _withdraw(
+    state: "DashboardState", slot: "_ChatSlot", client: Any, record: SteerRetract
+) -> str:
+    """Take *record*'s steer back by its id; return a ``RETRACT_*``.
+
+    ``withdrawn: true`` takes it back now. ``withdrawn: false`` means the turn read it
+    or moved past it, so nothing is taken back and the answer is ``not_pending``; the
+    row settles as ``consumed`` when the read is reported. The engine refusing the
+    request, after which the client stops offering it, withdraws the row's offer. No
+    answer leaves the take-back armed: the engine's ``steering_cleared`` for the steer
+    settles it (:func:`on_withdrawn`), and otherwise the turn's own reports do.
+    """
+    try:
+        withdrawn = await client.withdraw_steer(_wire(slot, record.message))
+    except Exception as exc:
+        logger.warning("steer withdraw for slot %s failed: %s", slot.key, type(exc).__name__)
+        withdrawn = None
+    if slot._steer_retract is not record:
+        # The turn settled it while the answer was owed; the row says how.
+        return RETRACT_ACCEPTED
+    if withdrawn is True:
+        slot._steer_retract = None
+        if record.message in slot._pending_steers:
+            take_back(state, slot, record)
+        return RETRACT_ACCEPTED
+    if withdrawn is None:
+        return RETRACT_ACCEPTED
+    slot._steer_retract = None
+    if getattr(client, "supports_steer_withdraw", False) is not True:
+        _withdraw_offer(state, slot, record)
+        return RETRACT_UNSUPPORTED
+    return RETRACT_NOT_PENDING
+
+
+def on_withdrawn(state: "DashboardState", slot: "_ChatSlot", text: str) -> None:
+    """KAS reported the steer sent as *text* cleared unread: take back an armed record of it.
+
+    The report arrives whatever became of the withdraw's own answer, so a take-back
+    whose answer was late or lost still settles. Nothing is done for a steer that no
+    take-back names: the turn's teardown requeues it as any steer the turn never read.
+    """
+    record = slot._steer_retract
+    if record is None or record.message not in slot._pending_steers:
+        return
+    if _wire(slot, record.message).strip() != text.strip():
+        return
+    slot._steer_retract = None
+    take_back(state, slot, record)
+
+
+def _wire(slot: "_ChatSlot", message: str) -> str:
+    """The text *message* was sent to the backend as."""
+    return responsive_chat.turn_state(slot).steers.get(message, message)
 
 
 async def wait_for_clear(slot: "_ChatSlot") -> None:
