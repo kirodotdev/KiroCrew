@@ -1,8 +1,11 @@
-"""A grant on an execution record leaves no server its caller was refused or never got.
+"""A grant on an execution record: the record is the grant, its answer comes after.
 
-Pinned: a ``spawn_continue(mcp_servers=)`` whose dispatch is cancelled takes its grant
-back and re-raises, also under a second cancel; a raise still does; with the switch off
-nothing is granted. Every wait is bounded; no clock is read.
+Pinned for ``work_grant_mcp``: the worker's record is the commit and nothing takes it
+back; the ``decide`` after it only answers the worker's question, and the next grant
+call writes an answer a failure, a cancel or a crash lost. For
+``spawn_continue(mcp_servers=)``: a cancelled dispatch takes its grant back and
+re-raises, also under a second cancel; a raise still does; off, nothing is granted.
+Every wait is bounded; no clock is read.
 """
 
 from __future__ import annotations
@@ -16,8 +19,19 @@ import pytest
 from handlers_messaging_coverage_helpers import _Req, _run, _state
 from test_continue_mcp_route import _mgr
 from test_continue_mcp_route import grants as _grants_fixture  # noqa: F401 - by name below
+from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
+    CONDUCTOR,
+    WORKER_KEY,
+    _grant,
+    _open_item,
+    _world,
+    delivered,
+    records,
+)
 
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+from kiro_crew import work_ledger as wl
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "delivered")
 
 _WAIT = 10.0
 
@@ -127,3 +141,67 @@ async def test_a_repeated_cancel_does_not_cut_the_continues_put_back(monkeypatch
 
     await gate.gone()
     assert task.cancelled() and undone == ["subagent:conv1"]
+
+
+# ── work_grant_mcp: one store, one answer after it ───────────────────
+
+
+@pytest.fixture
+def recs(request):
+    """``test_work_grant_mcp``'s worker records, by another name (its import is the fixture)."""
+    return request.getfixturevalue("records")
+
+
+def _asked() -> str:
+    item_id = _open_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="need slack")
+    return item_id
+
+
+def _answered(item_id: str) -> bool:
+    return wl._decided_after_report(wl.read_work_item(CONDUCTOR, item_id)) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_grant_answers_the_workers_question(recs):
+    item_id = _asked()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and "note" not in body, body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ("slack",) and _answered(item_id)
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_is_written_by_the_next_grant_call(recs, monkeypatch):
+    """A cancel or a crash between the record write and the answer reads as this."""
+    item_id = _asked()
+    real = wl.apply_conductor_action
+    with monkeypatch.context() as lost:
+        lost.setattr(wl, "apply_conductor_action", _refuse_write)
+        status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+    assert status == 200 and "not recorded" in body["note"], body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ("slack",) and not _answered(item_id)
+    assert wl.apply_conductor_action is real
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["already_granted"] == ["slack"] and "note" not in body, body
+    assert _answered(item_id)
+    assert "Granted MCP servers: slack" in wl.read_work_item(CONDUCTOR, item_id).decision
+
+
+@pytest.mark.asyncio
+async def test_an_answered_retry_writes_nothing(recs):
+    item_id = _asked()
+    await _grant({"item_id": item_id, "servers": ["slack"]})
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["servers_added"] == [], body
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == decision
+
+
+def _refuse_write(*a: Any, **k: Any) -> Any:
+    raise wl.WorkLedgerError("disk full", code="io_error")
