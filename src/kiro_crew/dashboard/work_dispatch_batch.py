@@ -642,7 +642,7 @@ async def _start_one(
     except Exception as exc:  # noqa: BLE001 - what landed is read below
         why = _say(exc)
     # A bind answered as refused (or raised) may still have landed: then it is started.
-    if why and await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker):
+    if why and bool(await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker)):
         why = ""
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
