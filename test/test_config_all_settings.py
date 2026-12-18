@@ -40,6 +40,16 @@ def _make_app() -> web.Application:
     return app
 
 
+@pytest.fixture(autouse=True)
+def _fresh_resource_limit_warnings(_floor_monkeypatch):
+    """The resource-limit refusal log is once per key per process: each test gets its own
+    record, so a case's warning does not depend on which case ran first on the worker.
+    Patched through the facade, which writes every module holding the name."""
+    from kiro_crew.config import sections
+
+    _floor_monkeypatch.setattr(sections, "_WARNED_RESOURCE_LIMIT_KEYS", set())
+
+
 @pytest.fixture
 def tmp_config(tmp_path):
     cfg_path = tmp_path / "config.json"
@@ -460,7 +470,8 @@ def _loaded(path: str, value: object) -> object:
     )
     loaded: object = build_config(doc)
     for name in names:
-        loaded = getattr(loaded, name)
+        # A section the loader keeps as a plain mapping is read by key.
+        loaded = loaded[name] if isinstance(loaded, dict) else getattr(loaded, name)
     return loaded
 
 
@@ -476,7 +487,8 @@ async def _assert_refused(tmp_config, path: str, value: object) -> None:
 
 #: Saves reported to answer 200 and then run as another value, because the key's
 #: loader replaces the value rather than clamp it: a 35-day ceiling runs as the
-#: shipped 7 days, a 100% notice and an hour of 24 as off, a port of 0 as 7778.
+#: shipped 7 days, a 100% notice and an hour of 24 as off, a port of 0 as 7778, and a
+#: CPU weight or a cgroup percent outside its range as unset.
 _REPLACED_SAVES = [
     ("monitoring.max_runtime_secs", 35 * 86400),
     ("monitoring.budget_notice_pct", 100),
@@ -489,7 +501,22 @@ _REPLACED_SAVES = [
     ("instances.connect_timeout_secs", 0.5),
     ("instances.mint_timeout_secs", 5.0),
     ("skills.auto_similarity_threshold", 1.5),
+    ("resource_limits.cpu_weight", 0),
+    ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.scope_memory_high_pct", 101),
+    ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"), [(p, v) for p, v in _REPLACED_SAVES if p.startswith("resource_limits.")]
+)
+def test_each_resource_limit_case_sees_its_own_refusal_warning(path, value, caplog) -> None:
+    """A case that runs after another on the same worker still gets the loader's warning."""
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+    assert _loaded(path, value) is None
+    key = path.split(".")[1]
+    assert any(f"resource_limits.{key} = {value!r}" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize(("path", "value"), _REPLACED_SAVES)
@@ -518,6 +545,32 @@ async def test_each_declared_bound_is_the_last_value_its_loader_keeps(tmp_config
             for name in path.split("."):
                 saved = saved[name]
             assert saved == bound, path
+
+
+def test_no_number_rule_accepts_a_save_the_loader_reads_as_no_value() -> None:
+    """A loader that ignores a number outside its range hands back no value, so a rule
+    that accepts one answers 200 for a key that then runs unset. Every number key with
+    a save rule is tried at the rule's own bounds, and at 0 and 1 where it takes them."""
+    checked = 0
+    for entry in SCHEMA_REGISTRY:
+        spec = _editable_config_spec(entry.path)
+        if entry.type not in ("integer", "number") or spec is None:
+            continue
+        if spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
+            continue
+        step = 1 if entry.type == "integer" else 0.5
+        edges = [spec.get("min"), spec.get("max"), 0, 1]
+        if "exclusive_min" in spec:
+            edges.append(spec["exclusive_min"] + step)
+        for edge in (e for e in edges if e is not None):
+            value = int(edge) if entry.type == "integer" else float(edge)
+            if settings_value_error(entry.path, value) is not None:
+                continue
+            checked += 1
+            ran = _loaded(entry.path, value)
+            is_number = isinstance(ran, (int, float)) and not isinstance(ran, bool)
+            assert is_number, f"{entry.path}={value} saves and then runs as {ran!r}"
+    assert checked, "no number key has a save rule, so this test checks nothing"
 
 
 #: Numbers whose loader runs ``0`` or less as the default but keeps a small value above it.

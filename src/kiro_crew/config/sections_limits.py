@@ -571,6 +571,8 @@ class ResourceLimitsConfig:
             "range uses the module default. Emitted only when the cpu "
             "controller is delegated to the user manager.",
             nullable=True,
+            min=1,
+            max=10000,
         ),
     )
     background_cpu_weight: int | None = field(
@@ -638,6 +640,7 @@ class ResourceLimitsConfig:
                 "(90); 0 emits no MemoryHigh at all. Linux only."
             ),
             nullable=True,
+            max=100,
         ),
     )
     slice_reclaim_trigger_pct: int | None = field(
@@ -652,6 +655,7 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            max=99,
         ),
     )
     xdist_auto_cap: int | None = field(
