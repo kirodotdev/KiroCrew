@@ -168,6 +168,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _write_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import add_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import confirm_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import delete_source  # noqa: F401
@@ -217,6 +218,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reconcile_artifact_source_task,
     )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import _sqlite_compat  # noqa: F401
     from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew._sqlite_compat import fts5_segment_for_index  # noqa: F401
     from kiro_crew._sqlite_compat import sqlite3  # noqa: F401

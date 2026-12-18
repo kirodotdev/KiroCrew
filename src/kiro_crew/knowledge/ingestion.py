@@ -656,10 +656,10 @@ class IngestionPipeline:
         ingested again once the harness is fixed. Nothing else is written: the
         refusal arrives before any item, so the source's old items stay.
 
-        *repair* is a re-read the caller selected (``read_stamps``): the document is
-        as it was, so the job row goes and the source keeps its status. The caller
-        tries again each sweep, and a refusal that lasts would otherwise add a
-        failed job per sweep.
+        *repair* is a re-read the caller selected (``read_stamps``, empty for a folder file
+        a refusal left ``failed``): the document is as it was, so the job row goes and the
+        source keeps its status. The caller tries again each sweep, and a refusal that
+        lasts would otherwise add a failed job per sweep.
         """
         db = self.store.db
         if repair:
