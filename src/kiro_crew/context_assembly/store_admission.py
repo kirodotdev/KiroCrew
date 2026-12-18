@@ -85,6 +85,60 @@ class _ShownLessons:
         return duplicate
 
 
+def lesson_query(
+    builder: ContextBuilder,
+    session_key: str | None,
+    text: str,
+    *,
+    request: str,
+    matches_skills: bool,
+    person_sent: bool,
+    fresh: bool,
+) -> str:
+    """The text a re-send after a compaction ranks preferences and lessons by on this turn.
+
+    *text* on a turn that *matches_skills*; when a person also sent it, *request* (the
+    person's request: the hook's output on a hook rewrite, otherwise what session start
+    ranks by, so an ``@prompt`` turn's prompt body) is kept as *session_key*'s last
+    request, up to ``MAX_LONG_STRING`` characters; a longer one is cut and logged.
+    A turn that matches no skill ranks by that request, or by nothing when there is
+    none: the first turn of a *fresh* conversation (not a resume) starts the record
+    again, so a new conversation on the same key never ranks by the one before. No
+    *session_key*, no record. Each request the session bound drops is counted and logged.
+    """
+    if not session_key:
+        return text if matches_skills else ""
+    # Imported at call time, like every Kiro Crew name an owner reads. The re-send ranks
+    # the kept request by its words, as session start ranks the whole request, so the
+    # bound is the cap on one message; across the sessions kept, memory stays bounded.
+    from kiro_crew.validation import MAX_LONG_STRING
+
+    keep = matches_skills and person_sent
+    if keep and len(request) > MAX_LONG_STRING:
+        logger.info(
+            "Kept requests for continuation lessons: kept the first %d of a %d-character request",
+            MAX_LONG_STRING,
+            len(request),
+        )
+    key = builder._cap_memo_key(session_key)
+    with builder._lessons_shown_lock:
+        if keep:
+            builder._lesson_queries[key] = request[:MAX_LONG_STRING]
+            builder._lesson_queries.move_to_end(key)
+            while len(builder._lesson_queries) > _LESSONS_SHOWN_SESSIONS:
+                builder._lesson_queries.popitem(last=False)
+                builder._lesson_queries_dropped += 1
+                logger.info(
+                    "Kept requests for continuation lessons: dropped the oldest session's"
+                    " request (%d dropped since start, %d sessions kept)",
+                    builder._lesson_queries_dropped,
+                    _LESSONS_SHOWN_SESSIONS,
+                )
+        elif fresh:
+            builder._lesson_queries.pop(key, None)
+        return text if matches_skills else builder._lesson_queries.get(key, "")
+
+
 def turn_lessons_block(
     builder: ContextBuilder,
     text: str,

@@ -33,6 +33,7 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp
@@ -152,6 +153,7 @@ def build_message(
     auto_approves: bool = False,
     auto_reply_language: str = "",
     slack_sender: str | None = None,
+    from_trusted_bot: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -189,7 +191,9 @@ def build_message(
     word, a listed person's line is followed by the rule sentence, and their
     ``[SLACK SENDER]`` block goes ahead of it when it is due
     (``slack.sender_label.turn_sender``, ``delivery_records.slack_sender_due``).
-    ``None``, every other caller's value, changes nothing.
+    ``None``, every other caller's value, adds none of these. A sender also marks
+    the turn as one a person sent (see *directive_user_origin*), unless it is a
+    trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
 
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
@@ -245,6 +249,9 @@ def build_message(
     the guidance offers ``suggest_followup`` only when that applier would
     admit it. The default ``False`` matches the applier's: a cron, a wake,
     a sub-agent, a peer send or a slot-less channel turn is not offered it.
+    ``True``, or a *slack_sender* that is not a trusted bot's post, also keeps the
+    turn's request as the one the lessons re-sent after a compaction rank by
+    (``store_admission.lesson_query``). A trusted bot's post is not one a person sent.
 
     Pass *tab_notices*, a list the turn owns, from a channel turn's engine that
     settles it through ``turn_bracket.rollback_skill_bodies``: the sub-agent notices
@@ -939,6 +946,25 @@ def build_message(
         context_groups=store_groups,
     )
 
+    # A re-send after a compaction ranks by the turn's span (or a transform hook's
+    # output) on a turn that matches skills, and on one that matches none (a runner
+    # continuation) by the last request a person sent on a dashboard slot or from a
+    # Slack door. A wake, a trusted bot's Slack post or another producer's turn ranks by
+    # its own text and keeps nothing. Only a new conversation starts the record again: a
+    # resume or a replayed history continues the one it had. An incognito turn keeps no
+    # record.
+    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
+    _lesson_query = _store_admission.lesson_query(
+        self,
+        None if blocks_reads else session_key,
+        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
+        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
+        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
+        matches_skills=skill_trigger_text != "",
+        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
+        fresh=is_new_session and not resumed and not compressed_history,
+    )
+
     # Post-compaction re-injection: the skills index was lost when the
     # session-start context was compacted. Re-inject it so the model can
     # still discover skills by name/$token/skill_search.
@@ -977,13 +1003,7 @@ def build_message(
                 native_launch_sources=native_launch_sources,
                 soul_voice=_soul_voice(),
                 auto_language=auto_reply_language,
-                # The user's own text (or a transform hook's output), never a
-                # dispatcher prefix, ranks the lessons -- as on the per-message path.
-                query_text=(
-                    hook_result.text
-                    if hook_result.action == ctx.HOOK_MODIFY
-                    else text[user_text_range[0] : user_text_range[1]]
-                ),
+                query_text=_lesson_query,
             )
         )
         # A conductor lost the goal-conductor body it read; the index above only

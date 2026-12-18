@@ -1079,11 +1079,11 @@ async def handle_message(
     ``start_priority`` orders a cold start: the Slack event and interaction paths
     pass FOREGROUND for a person's message (rule: ``kiro_crew.start_priority``).
 
-    NOTE: ``from_trusted_bot`` is consumed only in the error path (echo-loop
-    suppression). Early-reply paths (hook auto-reply, !status, !sessions) still
-    post to Slack unconditionally — safe today because trusted bots send
-    structured commands (``[TASK:id]``, ``[ACK:id]``) that don't match those
-    patterns. Extend if that assumption changes.
+    NOTE: ``from_trusted_bot`` is consumed in the error path (echo-loop suppression)
+    and by ``build_message``, which keeps no request of it. Early-reply paths (hook
+    auto-reply, !status, !sessions) still post to Slack unconditionally — safe today
+    because trusted bots send structured commands (``[TASK:id]``, ``[ACK:id]``) that
+    don't match those patterns. Extend if that assumption changes.
 
     This function accepts individual parameters for backward compatibility.
     New callers can use ``MessageContext`` to group the service parameters.
