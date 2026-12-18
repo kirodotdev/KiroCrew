@@ -23,8 +23,8 @@ from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
     FABRIC_PENDING_CALLS_MAX,
-    WIRE_BYTES,
     OFFLOAD_STEP_WORKERS,
+    WIRE_BYTES,
     OnStepPool,
     RankedStepPool,
 )
@@ -135,7 +135,7 @@ class LoopFabric:
         self._ask_watch: Any = None
 
     def _sized_read(self, stdin: Any) -> Any:
-        """One frame, carrying its wire bytes under ``WIRE_BYTES`` (a key JSON cannot send):
+        """One frame, carrying its wire bytes under ``WIRE_BYTES`` (set after the parse):
         on the request, and on an offloaded call's ``arguments``, which ``wrap_call`` takes."""
         counted = _Counted(stdin)
         msg = self._read(counted)

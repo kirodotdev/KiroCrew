@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import collections
 import io
-import random
 import json
+import random
 import threading
 import time
 import types
@@ -315,3 +315,11 @@ def test_the_parked_table_refuses_past_the_bytes_and_frees_them(monkeypatch, req
     finally:
         release.set()
         harness.close()
+
+
+def test_a_client_cannot_send_its_own_size(f):
+    frame = _call(1, "t", "x" * 1000)
+    frame[fab.WIRE_BYTES] = 0
+    frame["params"]["arguments"][fab.WIRE_BYTES] = 0
+    req = _read(f, frame)
+    assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == _wire(frame) > 1000
