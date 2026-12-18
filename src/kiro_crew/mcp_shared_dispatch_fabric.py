@@ -23,6 +23,7 @@ from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
     FABRIC_PENDING_CALLS_MAX,
+    WIRE_BYTES,
     OFFLOAD_STEP_WORKERS,
     OnStepPool,
     RankedStepPool,
@@ -35,6 +36,28 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 #: Threads answering ``tools/list`` for a server that offloads its calls: its own pool, so
 #: long calls never hold a list and a list's gateway reads never hold the read loop.
 LIST_STEP_WORKERS = 16
+
+#: Wire bytes (each frame's length as read) one backend's queue and parked table hold:
+#: 2 frames = 128 MiB. Not resident memory: Python holds about 27 times the wire bytes
+#: for container-dense arguments (measured 27.1), about 3.4 GB at the bound.
+FABRIC_HELD_ARGS_BYTES_MAX = 2 * mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES
+
+
+class _Counted:
+    """A stdin whose ``buffer`` counts what ``_read_message`` reads (it reads no other)."""
+
+    def __init__(self, stdin: Any) -> None:
+        self.buffer, self.raw, self.n = self, stdin.buffer, 0
+
+    def readline(self, *a: Any) -> bytes:
+        return self._count(self.raw.readline(*a))
+
+    def read(self, *a: Any) -> bytes:
+        return self._count(self.raw.read(*a))
+
+    def _count(self, data: bytes) -> bytes:
+        self.n += len(data)
+        return data
 
 
 def step_rank(entry: Any) -> int:
@@ -91,6 +114,7 @@ class LoopFabric:
         step_workers: int | None,
         pending_wait_max_secs: float | None,
         offload_calls: bool,
+        deferred: dict[str, Any],
     ) -> None:
         self.server_name = server_name
         self.offload_calls = offload_calls
@@ -99,20 +123,46 @@ class LoopFabric:
         # Read from its owner when the loop starts: the ``mcp_shared`` facade patches it there.
         self.step_workers = step_workers or mcp_shared_calls.DEFERRED_STEP_WORKERS
         self.pending_wait_max_secs = pending_wait_max_secs
-        #: ``id(request)`` -> when it was buffered, for the wait bound.
-        self.pending_since: dict[int, float] = {}
+        #: ``id(request)`` -> when it was buffered (for the wait bound) and its wire bytes.
+        self.pending_since: dict[int, tuple[float, int]] = {}
+        self.pending_total = 0
+        self.deferred = deferred  # parked table. shortcut: _cap sums it; keep a total if slow
+        self._read = mcp_shared_wire._read_message
+        mcp_shared_wire._read_message = self._sized_read  # every frame, pump included
         self.step_pool: RankedStepPool | None = None
         self._list_pool: RankedStepPool | None = None
         #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
         self._ask_watch: Any = None
 
-    @staticmethod
-    def pending_max() -> int:
-        return FABRIC_PENDING_CALLS_MAX
+    def _sized_read(self, stdin: Any) -> Any:
+        """One frame, carrying its wire bytes under ``WIRE_BYTES`` (a key JSON cannot send):
+        on the request, and on an offloaded call's ``arguments``, which ``wrap_call`` takes."""
+        counted = _Counted(stdin)
+        msg = self._read(counted)
+        if isinstance(msg, dict):
+            msg[WIRE_BYTES] = counted.n
+            params = msg.get("params")
+            if (
+                self.offload_calls
+                and msg.get("method") == "tools/call"
+                and isinstance(params, dict)
+            ):
+                if params.get("arguments") is None:  # main reads both as a fresh {}
+                    params["arguments"] = {}
+                if isinstance(params["arguments"], dict):
+                    params["arguments"][WIRE_BYTES] = counted.n
+        return msg
 
-    @staticmethod
-    def parked_max() -> int:
-        return FABRIC_DEFERRED_PARKED_MAX
+    def _cap(self, cap: int, size: int) -> int:
+        """*cap*, or 0 (refused as full) past ``FABRIC_HELD_ARGS_BYTES_MAX`` held bytes."""
+        parked = sum(getattr(e.deferred, "held_bytes", 0) for e in self.deferred.values())
+        return 0 if self.pending_total + parked + size > FABRIC_HELD_ARGS_BYTES_MAX else cap
+
+    def pending_max(self, req: Any) -> int:
+        return self._cap(FABRIC_PENDING_CALLS_MAX, req.get(WIRE_BYTES, 0))
+
+    def parked_max(self, boxed: Any) -> int:
+        return self._cap(FABRIC_DEFERRED_PARKED_MAX, getattr(boxed, "held_bytes", 0))
 
     # -- calls and lists -------------------------------------------------------------
 
@@ -125,7 +175,7 @@ class LoopFabric:
         inner = call_tool_fn
 
         def offloaded(name: str, args: dict[str, Any]) -> "str | DeferredTool":
-            return OnStepPool(lambda: inner(name, args))
+            return OnStepPool(lambda: inner(name, args), args.pop(WIRE_BYTES, 0))
 
         return offloaded
 
@@ -162,7 +212,13 @@ class LoopFabric:
     # -- the buffered queue ----------------------------------------------------------
 
     def note_pending(self, req: Any) -> None:
-        self.pending_since[id(req)] = time.monotonic()
+        self.pending_since[id(req)] = (time.monotonic(), req.get(WIRE_BYTES, 0))
+        self.pending_total += self.pending_since[id(req)][1]
+
+    def forget_pending(self, req: Any) -> float | None:
+        since, size = self.pending_since.pop(id(req), (None, 0))
+        self.pending_total -= size
+        return since
 
     def take_next(
         self,
@@ -175,7 +231,7 @@ class LoopFabric:
         """The buffered call to run next (a person's, then a conductor's, then any, oldest
         first), or ``None`` when it waited past the server's bound and was answered busy."""
         req = _take_next_call(pending, req_caller)
-        since = self.pending_since.pop(id(req), None)
+        since = self.forget_pending(req)
         waited = time.monotonic() - since if since is not None else 0.0
         # Waits as long as its caller does (a cancel drops it), unless the server
         # bounds it (``pending_wait_max_secs``).
@@ -269,6 +325,8 @@ class LoopFabric:
             self._ask_watch.service(deferred, self.step_pool)
 
     def shutdown(self) -> None:
+        if mcp_shared_wire._read_message == self._sized_read:
+            mcp_shared_wire._read_message = self._read
         for pool in (self.step_pool, self._list_pool):
             if pool is not None:
                 pool.shutdown()

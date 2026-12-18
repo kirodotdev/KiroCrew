@@ -18,9 +18,9 @@ from typing import Any, Callable
 
 from kiro_crew.mcp_shared_calls import DeferredTool, _StepPool
 
-#: The pending-call bound with the runtime fabric on: a memory bound only (a request is
-#: a small dict, about 1 KB), sized past any fleet one gateway runs (many conductors of
-#: 1000 workers, each worker's calls), so a call waits its turn instead of being refused.
+#: The pending-call bound with the runtime fabric on, past any fleet one gateway runs, so
+#: a call waits instead of being refused. A request carries its args, up to a 64 MiB
+#: frame: ``mcp_shared_dispatch_fabric.FABRIC_HELD_ARGS_BYTES_MAX`` bounds their bytes.
 FABRIC_PENDING_CALLS_MAX = 65536
 
 #: The parked-call bound with the runtime fabric on. A parked entry is a dict slot; its
@@ -43,6 +43,10 @@ ABANDONED_WHILE_RUNNING = (
     "as it was; first check what it would have changed, then redo only what is missing."
 )
 
+#: The key a frame's wire bytes ride under on its request and arguments: not a string, so
+#: no JSON text can send it, and ``LoopFabric.wrap_call`` takes it off before the tool runs.
+WIRE_BYTES = object()
+
 #: :meth:`RankedStepPool.submit`'s rank for a step whose caller names no origin.
 STEP_RANK_DEFAULT = 2
 
@@ -58,8 +62,9 @@ class OnStepPool(DeferredTool):
     deferred carries on as its own steps.
     """
 
-    def __init__(self, run: Callable[[], "str | DeferredTool"]) -> None:
+    def __init__(self, run: Callable[[], "str | DeferredTool"], held_bytes: int = 0) -> None:
         self._run: "Callable[[], str | DeferredTool] | None" = run
+        self.held_bytes = held_bytes  # its args', while parked (``LoopFabric.parked_max``)
         self._inner: DeferredTool | None = None
         self._queued_at = time.monotonic()
         self.phase = "queued"

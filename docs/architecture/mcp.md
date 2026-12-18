@@ -2109,7 +2109,15 @@ gateway start). With it off each is main's:
   tool thread queues main's 32 calls and answers "Server busy" from the 33rd, each with
   main's busy error (a lower patched bound still holds). On, the trunk's offload, list
   pool, ask watch and the fabric's bounds (`mcp_shared_calls_fabric`:
-  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply. An
+  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply,
+  and the queue and the table together hold at most
+  `mcp_shared_dispatch_fabric.FABRIC_HELD_ARGS_BYTES_MAX` (two 64 MiB frames, 128 MiB) of
+  wire bytes: each frame's length as it was read, carried on the request, then its
+  pending record, then the parked call (`LoopFabric._sized_read`, `note_pending`,
+  `wrap_call`), with no table beside them and no walk of the parsed value. A call past it
+  gets the busy refusal its count bound gives. That is not resident memory: Python holds
+  about 27 times the wire bytes for container-dense arguments (measured 27.1), about
+  3.4 GB at the bound. An
   `accept_eval` over the caller's own ledger is main's too: one read of the whole board
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most

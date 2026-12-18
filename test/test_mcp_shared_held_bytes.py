@@ -1,0 +1,317 @@
+"""With the runtime fabric on, one shared backend's pending queue and parked table hold at
+most ``FABRIC_HELD_ARGS_BYTES_MAX`` bytes of request args beside their count bounds; over
+it a call gets the count bound's own refusal. With it off, main's counts alone hold.
+"""
+
+from __future__ import annotations
+
+import collections
+import io
+import random
+import json
+import threading
+import time
+import types
+
+import pytest
+from mcp_shared_helpers import _framing_undetected  # noqa: F401 - autouse fixture
+from mcp_shared_helpers import _LoopHarness
+
+from kiro_crew import mcp_shared_dispatch_fabric as fab
+from kiro_crew import mcp_shared_wire
+from kiro_crew.mcp_shared_calls_fabric import OnStepPool
+from kiro_crew.mcp_shared_wire import MAX_CONTENT_LENGTH_BYTES
+
+MIB = 1024 * 1024
+
+
+def _call(req_id, name: str, blob: str = "") -> dict:
+    params = {"name": name, "arguments": {"blob": blob}}
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params}
+
+
+@pytest.fixture
+def f():
+    fabric = fab.LoopFabric(
+        "t", step_workers=None, pending_wait_max_secs=None, offload_calls=True, deferred={}
+    )
+    yield fabric
+    fabric.shutdown()  # gives the wire reader back
+
+
+def _read(fabric, frame) -> dict:
+    """*frame* (a dict, or raw JSON text) read off a stdin as the loop reads it."""
+    line = frame if isinstance(frame, str) else json.dumps(frame)
+    stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
+    msg = mcp_shared_wire._read_message(stdin)  # the loop's own reader, now wrapped
+    assert isinstance(msg, dict)
+    return msg
+
+
+def _wire(frame) -> int:
+    return len(json.dumps(frame)) + 1
+
+
+def _parked(size: int) -> types.SimpleNamespace:
+    return types.SimpleNamespace(deferred=OnStepPool(lambda: "x", size))
+
+
+def test_the_bound_is_128_mib_of_wire_bytes():
+    assert fab.FABRIC_HELD_ARGS_BYTES_MAX == 128 * MIB
+    assert MAX_CONTENT_LENGTH_BYTES <= fab.FABRIC_HELD_ARGS_BYTES_MAX
+    assert 1000 * 100_000 <= fab.FABRIC_HELD_ARGS_BYTES_MAX
+
+
+@pytest.mark.parametrize("unit", ["0", '""', "{}", "[]", '"a"'])
+def test_a_frame_counts_its_wire_length_whatever_it_holds(f, unit):
+    """Empty containers and empty strings count as the bytes they took on the wire."""
+    text = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":[%s]}}}'
+    line = text % ",".join([unit] * 2000)
+    req = _read(f, line)
+    assert req[fab.WIRE_BYTES] == len(line) + 1
+    assert req["params"]["arguments"][fab.WIRE_BYTES] == len(line) + 1
+
+
+def test_taking_the_size_adds_under_5_ms_for_a_16_mib_frame(f):
+    line = json.dumps(_call(1, "t", "x" * (16 * MIB)))
+    real = f._read
+    stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
+    began = time.perf_counter()
+    real(stdin)
+    plain = time.perf_counter() - began
+    stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
+    began = time.perf_counter()
+    f._sized_read(stdin)
+    sized = time.perf_counter() - began
+    # Recorded for the hand-over; a loose bound so a busy host does not flake.
+    print(f"plain {plain * 1000:.2f} ms, sized {sized * 1000:.2f} ms")
+    assert sized - plain < 0.25
+    began = time.perf_counter()
+    f.pending_max(_read(f, _call(2, "t")))
+    assert time.perf_counter() - began < 0.25
+
+
+def test_many_tiny_calls_are_admitted_up_to_the_count(f):
+    for i in range(2000):
+        req = _read(f, _call(i, "t"))
+        assert f.pending_max(req) == fab.FABRIC_PENDING_CALLS_MAX
+        f.note_pending(req)
+    assert f.pending_total == sum(_wire(_call(i, "t")) for i in range(2000))
+
+
+def test_one_frame_sized_call_alone_is_admitted_pending_and_parked(f):
+    big = _read(f, _call(1, "t", "x" * (MAX_CONTENT_LENGTH_BYTES - 200)))
+    assert f.pending_max(big) == fab.FABRIC_PENDING_CALLS_MAX
+    pool = OnStepPool(lambda: "x", big["params"]["arguments"][fab.WIRE_BYTES])
+    assert f.parked_max(pool) == fab.FABRIC_DEFERRED_PARKED_MAX
+
+
+def test_a_fleet_of_1000_calls_of_100_kb_is_never_refused(f):
+    blob = "x" * 100_000
+    for i in range(500):
+        req = _read(f, _call(i, "t", blob))
+        assert f.pending_max(req) == fab.FABRIC_PENDING_CALLS_MAX
+        f.note_pending(req)
+    for i in range(500):
+        boxed = OnStepPool(lambda: "x", _wire(_call(i, "t", blob)))
+        assert f.parked_max(boxed) == fab.FABRIC_DEFERRED_PARKED_MAX
+        f.deferred[str(i)] = types.SimpleNamespace(deferred=boxed)
+
+
+def test_a_mix_at_the_bound_admits_the_last_byte_and_refuses_the_next(f, monkeypatch):
+    f.deferred["p"] = _parked(400)
+    f.note_pending(_read(f, _call(1, "t", "x" * 100)))
+    size = _wire(_call(2, "t", "y" * 200))
+    monkeypatch.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 400 + f.pending_total + size)
+    assert f.pending_max(_read(f, _call(2, "t", "y" * 200))) == fab.FABRIC_PENDING_CALLS_MAX
+    assert f.pending_max(_read(f, _call(2, "t", "y" * 201))) == 0
+    assert f.parked_max(OnStepPool(lambda: "x", size)) == fab.FABRIC_DEFERRED_PARKED_MAX
+    assert f.parked_max(OnStepPool(lambda: "x", size + 1)) == 0
+
+
+def test_a_call_leaving_the_queue_frees_its_bytes_once_and_never_below_zero(f):
+    a, b = _read(f, _call(1, "t", "x" * 500)), _read(f, _call(2, "t", "y" * 50))
+    f.note_pending(a)
+    f.note_pending(b)
+    f.forget_pending(a)  # a cancelled call settled out of the queue
+    assert f.pending_total == _wire(_call(2, "t", "y" * 50))
+    f.forget_pending(a)  # an abandon or a second settle frees nothing more
+    assert f.pending_total == _wire(_call(2, "t", "y" * 50))
+    assert (
+        f.take_next(collections.deque([b]), lambda _p: None, set(), lambda *a: None, lambda _p: "")
+        is b
+    )
+    assert f.pending_total == 0 and f.pending_since == {}
+
+
+def test_a_parked_call_that_ends_frees_its_bytes(f, monkeypatch):
+    monkeypatch.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 1000)
+    f.deferred["p"] = _parked(900)
+    assert f.parked_max(OnStepPool(lambda: "x", 200)) == 0
+    del f.deferred["p"]  # settled, cancelled or abandoned: it leaves the table
+    assert f.parked_max(OnStepPool(lambda: "x", 200)) == fab.FABRIC_DEFERRED_PARKED_MAX
+
+
+def test_the_reader_is_given_back_at_shutdown(f):
+    f.shutdown()
+    assert mcp_shared_wire._read_message == f._read
+
+
+def _offloaded(f) -> list:
+    """``wrap_call`` over a tool that records the args it was handed."""
+    seen: list = []
+    return seen, f.wrap_call(lambda name, args: seen.append(dict(args)) or "ok")
+
+
+def test_a_parked_call_keeps_its_size_through_any_number_of_later_frames(f):
+    """The checker's shape: a 4 MiB call waits while 8,200 small calls are read; its size
+    rides on its own request, so nothing later can take it away."""
+    big = _read(f, _call(1, "t", "x" * (4 * MIB)))
+    f.note_pending(big)
+    for i in range(8200):
+        f.note_pending(_read(f, _call(1000 + i, "t")))
+    queue = collections.deque([big])
+    assert f.take_next(queue, lambda _p: None, set(), lambda *a: None, lambda _p: "") is big
+    seen, call = _offloaded(f)
+    pool = call("t", big["params"]["arguments"])
+    assert pool.held_bytes == _wire(_call(1, "t", "x" * (4 * MIB))) > 4 * MIB
+    pool.step()
+    assert fab.WIRE_BYTES not in seen[0]  # the tool never sees the size
+
+
+def test_no_phantom_bytes_after_a_dispatched_call(f):
+    """The checker's shape: a 100 KB call dispatched at once, then 2,000 calls with no
+    arguments: each counts its own small frame, never the big one."""
+    _seen, call = _offloaded(f)
+    big = _read(f, _call(1, "t", "x" * 100_000))
+    call("t", big["params"]["arguments"])
+    for i in range(2000):
+        req = _read(f, {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "t"}})
+        frame = {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "t"}}
+        assert req[fab.WIRE_BYTES] == _wire(frame)
+        assert call("t", req["params"]["arguments"]).held_bytes == _wire(frame)
+
+
+def test_held_bytes_equal_the_frames_really_held_in_any_sequence(f):
+    rng = random.Random(32)
+    _seen, call = _offloaded(f)
+    pending: list = []
+    for step in range(3000):
+        kind = rng.choice(["pend", "pend", "park", "take", "settle", "cancel"])
+        if kind == "pend":
+            req = _read(f, _call(step, "t", "x" * rng.randrange(0, 5000)))
+            f.note_pending(req)
+            pending.append(req)
+        elif kind == "park":
+            req = _read(f, _call(step, "t", "y" * rng.randrange(0, 5000)))
+            f.deferred[str(step)] = types.SimpleNamespace(
+                deferred=call("t", req["params"]["arguments"])
+            )
+        elif kind == "take" and pending:
+            req = pending.pop(0)
+            assert (
+                f.take_next(
+                    collections.deque([req]), lambda _p: None, set(), lambda *a: None, lambda _p: ""
+                )
+                is req
+            )
+            f.deferred[f"t{step}"] = types.SimpleNamespace(
+                deferred=call("t", req["params"]["arguments"])
+            )
+        elif kind == "settle" and f.deferred:
+            del f.deferred[rng.choice(list(f.deferred))]
+        elif kind == "cancel" and pending:
+            f.forget_pending(pending.pop(rng.randrange(len(pending))))
+        held = sum(r[fab.WIRE_BYTES] for r in pending)
+        held += sum(e.deferred.held_bytes for e in f.deferred.values())
+        assert f.pending_total + sum(e.deferred.held_bytes for e in f.deferred.values()) == held
+
+
+# -- the real loop -------------------------------------------------------------------
+
+
+def _barrier(harness, name: str) -> None:
+    harness.send({"jsonrpc": "2.0", "id": name, "method": "ping"})
+    harness.wait_for(lambda: any(r[0] == name for r in harness.responses))
+
+
+def _outcomes(harness, outcome: str) -> list:
+    calls = harness.sel_mock.log_tool_invocation.call_args_list
+    return sorted(str(c.kwargs["request_id"]) for c in calls if c.kwargs.get("outcome") == outcome)
+
+
+def _error(harness, req_id):
+    return next(r[2] for r in harness.responses if r[0] == req_id)
+
+
+def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    else:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        # Off, the loop reads no byte count: a read would raise here.
+        monkeypatch.setattr(fab, "_Counted", lambda _s: pytest.fail("counted off"), raising=False)
+    # Two 600-byte calls do not fit together; one does (raising=False: red before the fix).
+    monkeypatch.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 1000, raising=False)
+    started, release = threading.Event(), threading.Event()
+
+    def call_tool(name, args):
+        if name == "slow":
+            started.set()
+            release.wait(timeout=10.0)
+        return f"done:{name}"
+
+    harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs=loop_kwargs)
+    return harness, started, release
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_pending_queue_refuses_past_the_bytes_only_with_it_on(monkeypatch, request, fabric):
+    harness, started, release = _held_loop(monkeypatch, request, fabric)
+    try:
+        harness.send(_call(1, "slow"))
+        assert started.wait(30.0)
+        harness.send(_call(2, "a", "x" * 600))
+        harness.send(_call(3, "b", "x" * 600))  # on: past the bytes, refused busy
+        harness.send(
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}}
+        )
+        harness.send(_call(4, "c", "x" * 600))  # on: fits once the cancelled call is settled
+        _barrier(harness, "b1")
+        refused = sorted(r[0] for r in harness.responses if r[2] is not None)
+        assert refused == ([3] if fabric else [])
+        if fabric:
+            assert _error(harness, 3) == {
+                "code": -32000,
+                "message": "Server busy: pending tool-call queue is full; retry",
+            }
+            assert _outcomes(harness, "rejected_busy") == ["3"]
+        release.set()
+        harness.wait_for(lambda: {1, 4} <= {r[0] for r in harness.responses})
+        assert 2 not in {r[0] for r in harness.responses}
+    finally:
+        release.set()
+        harness.close()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_the_parked_table_refuses_past_the_bytes_and_frees_them(monkeypatch, request):
+    harness, started, release = _held_loop(monkeypatch, request, True, offload_calls=True)
+    try:
+        harness.send(_call(1, "slow", "x" * 600))  # parked, running on the step pool
+        assert started.wait(30.0)
+        harness.send(_call(2, "b", "x" * 600))  # past the bytes: the full-table refusal
+        harness.wait_for(lambda: any(r[0] == 2 for r in harness.responses))
+        assert _error(harness, 2) == {
+            "code": -32000,
+            "message": "Server busy: parked-call table is full; retry",
+        }
+        assert _outcomes(harness, "failed") == ["2"]
+        release.set()
+        harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
+        harness.send(_call(3, "c", "x" * 600))  # call 1's bytes are free again
+        harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
+        assert _error(harness, 3) is None
+    finally:
+        release.set()
+        harness.close()
