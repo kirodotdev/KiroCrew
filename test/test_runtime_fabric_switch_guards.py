@@ -938,6 +938,38 @@ def test_every_main_row_is_mains_function_at_main_base() -> None:
     assert not [f for f in found if f.rule == "G4-not-main"], "\n".join(map(str, found))
 
 
+@_DRAFT
+def test_every_row_keeps_the_main_digest_and_delta_pin_writes() -> None:
+    """The two columns no digest check reads: a row that stores them holds main's function
+    at MAIN_BASE (``main_digest``) and our lines against it (``delta``) exactly as ``pin``
+    writes them, so a hand-edited or stale value in either column goes red.
+    shortcut: a row with both columns empty (our own function, or one main moved to
+    another module) is not checked, since proving it empty needs a search of all of main;
+    upgrade when a row's empty columns hide a stale main."""
+    _need_main()
+    copies = getattr(DATA, "SWITCH_COPIES", {})
+    bad: list[str] = []
+    ours_at: dict = {}
+    mains_at: dict = {}
+    for (module, qual), row in sorted(g.read_rows().items()):
+        if not (row.main_digest or row.delta):
+            continue
+        if module not in ours_at:
+            ours_at[module] = g._source_at(REPO, None, module)
+            mains_at[module] = g._source_at(None, DATA.MAIN_BASE, module)
+        ours, mains = ours_at[module], mains_at[module]
+        assert ours and mains, f"{module}:{qual}: module missing at HEAD or MAIN_BASE"
+        our_text = g.project(ours[0], module, qual, frozenset(copies.get(module, ())), ours[1])
+        main_text = g.project(mains[0], module, qual, is_package=mains[1])
+        want = (g.digest_of(main_text), g._gm.delta_digest(main_text, our_text))
+        if (row.main_digest, row.delta) != want:
+            bad.append(
+                f"{module}:{qual}: main_digest {row.main_digest!r} delta {row.delta!r}, "
+                f"pin writes {want[0]!r} {want[1]!r}"
+            )
+    assert not bad, "\n".join(bad)
+
+
 def test_off_settings_passes_exactly_the_ruled_extra_path() -> None:
     main = {"a.x", "b.y"}
     extra = frozenset({"dashboard.feature_previews.runtime_fabric"})

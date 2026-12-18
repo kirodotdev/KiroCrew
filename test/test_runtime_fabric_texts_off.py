@@ -340,10 +340,11 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md and
-# docs/configuration.md are main 08a9e063961c's (their last main commits are 4cc2a9351e3 and
-# 7c34131a1e1); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
+# docs/configuration.md are main 3830363a15de's (their last main commits are 4cc2a9351e3 and
+# f4aa004ab48); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
 # bbada8bc9ac0's (main 50336802860); config/prompt.md is 3b5a03a20bf's; docs/subagents.md is
-# 41bd444e32e's; docs/session-control.md and builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's;
+# 41bd444e32e's; docs/session-control.md is main dadb9ce699b8's (its last main commit is 85fad9d0dc8);
+# builtin_skills/goal-conductor/SKILL.md is a3ac3685ab4's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
@@ -355,10 +356,10 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "5b838dee1f92d56237f9f7f180e24cd392491dd2e2d1c394c7cdda6b17561587",
-    "docs/configuration.md": "f541fd39b46d9968115867536199c2a3ca465b44d9fa7b0d7ad8dbfeaa314580",
+    "docs/configuration.md": "7d0473b98c8e7fa51973378c655979ca52092931d1708a1fffc9fa858c79ba60",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "9cd068fe5d9de241a7a5f63b51ac87922d211dd21ed61530beae264d9fd23304",
-    "docs/session-control.md": "8a01c8b03082670eaf545ebf9dc89ad65bf4cc265cee83d6430d744e56174792",
+    "docs/session-control.md": "156c6d603a1354abeec0b6cba1546619197a1c4ffb257dd40edb4d982a8fdbf3",
     "docs/subagents.md": "a3bacfbcd57093c023abb521aecaad008faac8f8bb726fe172f874544557d4a4",
     "docs/work-ledger.md": "53da8da8c838765a67bcc72769d19706c6d1eebd326840309f467973eee2c166",
 }
