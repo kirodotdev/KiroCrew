@@ -61,7 +61,13 @@ def _kas_runtime(monkeypatch, *, sink: bool = True):
         return {}
 
     async def _fake_agents(
-        agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
+        agent,
+        *,
+        member_dispatch=False,
+        crew_panel=False,
+        session_key="",
+        session_cwd=None,
+        worker_stub_names=None,
     ):
         return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": []}])
 
