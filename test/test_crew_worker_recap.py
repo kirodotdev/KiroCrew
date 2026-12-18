@@ -500,6 +500,17 @@ async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_fenced_example_is_one_line_and_leaves_room_for_the_instruction(recap, monkeypatch):
+    text = "```diff\n-a\n+b\n-c\n+d\n```\n\nApply this diff to x.py and run the tests."
+    _closed_with(monkeypatch, [_sent(MATE, text)])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")).splitlines() == [
+        "(diff)",
+        "Apply this diff to x.py and run the tests.",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_live_session_whose_window_is_pending_reads_its_transcript(recap, monkeypatch):
     """A pending window's restore tail can hold no envelope, and has no human-turn
     marker: the task comes from the bounded transcript, as for a closed session."""

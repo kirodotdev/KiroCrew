@@ -32,7 +32,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.handlers import crew_workers
 from kiro_crew.dashboard.slot_projection import summary_rows
-from kiro_crew.preview_text import strip_markdown_preview
+from kiro_crew.preview_text import collapse_fences, strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +293,10 @@ def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
         sent = _SEED_RE.match(content)
         if sent is None or sent.group("sender") not in senders:
             continue
-        lines = [strip_markdown_preview(x) for x in content[sent.end() :].splitlines()]
+        # A fenced block becomes one placeholder line first, so an example the Bot
+        # pasted does not crowd the instruction out of the excerpt.
+        body = collapse_fences(content[sent.end() :])
+        lines = [strip_markdown_preview(x) for x in body.splitlines()]
         lines = [x.strip() for x in lines if x.strip("*_`#> \t")]
         if not lines:
             continue
