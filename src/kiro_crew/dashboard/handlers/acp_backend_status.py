@@ -204,6 +204,12 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.
         "found_version": state.found_version if state.installed == MISSING else "",
+        # The harness's own CLI, found while its ACP adapter is the missing component
+        # (``BackendInstallState.present_components``); MISSING-only, like the
+        # components it sits beside, so the panel asks for the adapter by name.
+        "present_components": (
+            list(state.present_components) if state.installed == MISSING else []
+        ),
         # Clamped to a MISSING-free verdict for the same reason as
         # ``missing_components`` above: "installed but the running gateway
         # cannot use it yet" is only meaningful once the components are

@@ -503,6 +503,45 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     expect(useButton(name)).toBeDisabled()
   })
 
+  it('asks for the ACP adapter, not the agent, when only the adapter is missing', async () => {
+    // A host with the Codex CLI and no codex-acp must not read "Install OpenAI
+    // Codex on the gateway host.": its user would go and reinstall Codex.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'codex', 'claude']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('kiro', card()),
+        probeRow('codex', {
+          installed: 'missing',
+          missing_components: ['codex-acp'],
+          install_command: 'npm i -g @agentclientprotocol/codex-acp@2',
+          present_components: ['codex'],
+          ...card(),
+        }),
+        probeRow('claude', { installed: 'missing', missing_components: ['claude'], ...card() }),
+      ],
+    })
+    wrap()
+    const codex = acpBackendName({ id: 'codex', policy_id: 'codex' })
+    await waitFor(() => expect(rowLabel(codex).textContent).toContain('Not installed'))
+    const describedBy = row(codex).getAttribute('aria-describedby')
+    expect(document.getElementById(describedBy as string)?.textContent).toContain(
+      'ACP adapter missing on this machine: codex-acp',
+    )
+    highlight(codex)
+    await waitFor(() =>
+      expect(detail().textContent).toContain(`Install the ${codex} ACP adapter (codex-acp) on the gateway host.`),
+    )
+    expect(detail().textContent).toContain(`${codex} CLI found on the gateway host.`)
+    expect(detail().textContent).not.toContain(`Install ${codex} on the gateway host.`)
+    expect(useButton(codex)).toBeDisabled()
+
+    // The agent's own CLI is the missing half: the card still names the agent.
+    const claude = acpBackendName({ id: 'claude', policy_id: 'claude' })
+    highlight(claude)
+    await waitFor(() => expect(detail().textContent).toContain(`Install ${claude} on the gateway host.`))
+    expect(detail().textContent).not.toContain('CLI found')
+  })
+
   it('names Node.js under an npm install command, and only under one', async () => {
     // #36377: on a host without Node.js `npm i -g opencode-ai@1` fails with
     // "npm: command not found" and the card never said npm comes with Node.js.

@@ -103,8 +103,10 @@ COMPONENT_CLAUDE_CODE_CLI = "claude"
 #: The codex-acp adapter. ONE component, not two: the adapter bundles its own
 #: Codex, so a host with no ``codex`` is not a half-install. Crew hands the host's
 #: ``codex`` to the adapter as ``CODEX_PATH`` at spawn only when it is at least the
-#: bundled version (``acp/harness/codex.py``); the install probe does not look for it.
+#: bundled version (``acp/harness/codex.py``). The install probe looks for the host
+#: ``codex`` only to name it in ``present_components``, never for the verdict.
 COMPONENT_CODEX_ACP_ADAPTER = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CODEX]
+COMPONENT_CODEX_CLI = "codex"
 
 #: The component of a harness that serves ACP from its own binary is that binary, so
 #: it is read from ``ACP_BACKEND_LAUNCH`` rather than named a second time here. ONE
@@ -179,6 +181,11 @@ class BackendInstallState:
     ``install_instructions`` is prose for an install no one-line command performs
     (Antigravity's archive download): the panel shows it as text, never in the
     copy block ``install_command`` fills.
+
+    ``present_components`` is non-empty only on a ``MISSING`` verdict whose ACP
+    adapter is the absent component: it names the harness's own CLI, which DOES
+    resolve, so the card asks for the adapter rather than for the harness. Names
+    only, never a path, and nothing about which binary a session runs.
     """
 
     backend: str
@@ -189,6 +196,7 @@ class BackendInstallState:
     restart_required: bool = False
     found_version: str = ""
     install_instructions: str = ""
+    present_components: Tuple[str, ...] = ()
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -356,6 +364,9 @@ def _probe_claude() -> BackendInstallState:
         MISSING,
         tuple(missing),
         command,
+        present_components=(
+            (COMPONENT_CLAUDE_CODE_CLI,) if missing == [COMPONENT_CLAUDE_ACP_ADAPTER] else ()
+        ),
     )
 
 
@@ -424,6 +435,9 @@ def _probe_codex() -> BackendInstallState:
     ``restart_required`` mirrors the claude probe: when the adapter resolves now
     but the running gateway cached a negative, the honest answer is "installed,
     restart to use it" rather than a promise the next spawn breaks.
+
+    With the adapter absent, the host ``codex`` is looked up only so the row can say
+    it was found: a host with Codex and no adapter was told to install Codex.
     """
     policy_id = _policy_id(ACP_BACKEND_CODEX)
     if acp_driver.codex_adapter_resolves():
@@ -439,6 +453,7 @@ def _probe_codex() -> BackendInstallState:
         MISSING,
         (COMPONENT_CODEX_ACP_ADAPTER,),
         acp_driver.codex_adapter_install_command(),
+        present_components=(COMPONENT_CODEX_CLI,) if acp_driver.host_codex_resolves() else (),
     )
 
 
@@ -477,6 +492,7 @@ def _probe_pi() -> BackendInstallState:
         MISSING,
         tuple(missing),
         acp_driver.pi_install_command(),
+        present_components=(COMPONENT_PI_CLI,) if missing == [COMPONENT_PI_ACP_ADAPTER] else (),
     )
 
 
