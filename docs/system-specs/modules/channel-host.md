@@ -246,9 +246,23 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   steer is requeued without the mark); a busy or paused session leaves the cursor
   and the shim retries. A message is held, not delivered, while the `channels`
   policy denies the entry's `channel_type` (asked per message, so a deny needs no
-  restart), while a dashboard YOLO grant is live (`is_yolo_active`), and while the
-  bot's session trusts all tools (`_slot_is_trusted`). A session that cannot take
-  it (closed, no dashboard) leaves the cursor before that event, and the shim
+  restart). Neither a live dashboard YOLO grant nor the session's Trust holds a
+  chat message back: its turn is untrusted whenever it starts, so it takes
+  neither grant and every tool call that asks for permission reaches the
+  approval card. A tool the Bot's own spec pre-allows (`allowedTools`) raises no
+  permission request on a harness that reads those grants, so it runs with no
+  card on such a turn as on any other. One case still holds a chat message under
+  either grant: while Kiro Workflows can run at all (`kas_workflows_enabled`:
+  `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
+  hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
+  the run, so the host passes `hold_under_grants` for chat messages then
+  (`boot.workflows_on`, read per message from the live config). The same hold
+  applies in a chat whose session was started with the workflow tools and keeps
+  them after the switch is turned off (`deliver._session_has_workflows`, asked
+  by the key the chat's turns claim). (An MCP event's
+  wake is always held under either grant: the auto events shim passes
+  `hold_under_grants`.) A session that cannot
+  take it (closed, no dashboard) leaves the cursor before that event, and the shim
   retries with back-off.
 
 ## Auto events shim (prototype)
@@ -539,15 +553,6 @@ refuses (`ConfigWriteRefused`, such as a change outside Kiro Crew awaiting
 review) answers 409 with its code and drops this save's tokens. The edit dialog's
 footer holds Remove and Save; the dialog's own close button cancels.
 
-Delivery holds every message while the Bot's chat trusts all tools (Inbound,
-above), and a Bot whose record names no approval mode opens its chat in Trust. So
-the read also says `trust_holds_messages` when the Bot has a connection and its
-chat trusts all tools: the open chat's own grant (`_slot_is_trusted`) when it is
-open, else the mode its record opens it with. The Channels group then shows a
-warning that Slack messages will not reach the Bot until Trust is turned off, with
-a button that opens the Settings page on the same card, where that mode is set.
-The hold itself is not loosened for a Bot's chat.
-
 Before the token fields, the Connect dialog offers **Create the Slack app**: a link
 to Slack's own "Create an app" page (`api.slack.com/apps?new_app=1&manifest_json=…`)
 with the Slack server's manifest (above) filled in under the Bot's name, Socket Mode on, no
@@ -621,7 +626,9 @@ bad entry is skipped with a warning that names the field, never a value.
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
 upload and posture gate commands, the scrub the posture gate also answers),
 `test/test_channel_host_runtime.py` (the CLI, the MCP client, the server process
-loop, boot wiring, delivery lookups), `test/test_bot_channels.py` (the Bots page
+loop, boot wiring, delivery lookups), `test/test_channel_host_trust_delivery.py` (a
+message delivered under Trust or YOLO, its tool call at the approval card),
+`test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own

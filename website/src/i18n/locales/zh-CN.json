@@ -19940,8 +19940,6 @@
       "unassigned": "未指派"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "这个 Bot 的聊天信任所有工具时，Slack 消息不会送到它这里。在设置里关掉 {{trust}}，消息才能进来。",
-      "bot_channels_open_settings": "打开设置",
       "bot_channels_create_app": "创建 {{channel}} 应用",
       "bot_channels_create_app_body": "这个 Bot 还没有 {{channel}} 应用？点按钮创建一个，所需设置已经填好。装到你的工作区后，把它的两个令牌复制到下面。",
       "bot_channels_title": "频道",

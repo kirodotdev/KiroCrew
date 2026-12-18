@@ -349,6 +349,7 @@ class AutoEvents:
                 session_key,
                 mcp_event_text(server, event),
                 admit=lambda slot: _slot_bound_as(slot, session_key, binding),
+                hold_under_grants=True,
             )
 
         return SpecEventsShim(

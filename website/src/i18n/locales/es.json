@@ -20888,8 +20888,6 @@
       "unassigned": "Sin asignar"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "Los mensajes de Slack no llegarán a este Bot mientras su chat confíe en todas las herramientas. Desactiva {{trust}} en Ajustes para que lleguen.",
-      "bot_channels_open_settings": "Abrir Ajustes",
       "bot_channels_create_app": "Crear la app de {{channel}}",
       "bot_channels_create_app_body": "¿Este Bot aún no tiene una app de {{channel}}? Crea una con los ajustes que necesita ya rellenados, instálala en tu espacio de trabajo y copia abajo sus dos tokens.",
       "bot_channels_title": "Canales",
