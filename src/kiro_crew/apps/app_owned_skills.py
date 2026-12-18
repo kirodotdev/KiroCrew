@@ -773,6 +773,18 @@ class AppSkillStore:
 
     # ---- the owner's review
 
+    def _review_digest(self, candidate: str, live: _Live | None) -> str:
+        """The ``content_sha256`` the owner's review returns and approve and dismiss check.
+
+        For a new skill it is the candidate's own hash. For an update it binds the
+        candidate and the live body the diff was drawn against, so an approval never
+        replaces a live body the owner changed after reading the diff.
+        """
+        if live is None:
+            return content_hash(candidate)
+        bound = f"{content_hash(candidate)}\n{content_hash(live.content)}"
+        return content_hash(bound)
+
     def pending_row(self, slug: str) -> dict[str, Any] | None:
         """The owner's pending-queue row for *slug*'s candidate, redacted."""
         pending = self._pending(slug)
@@ -812,7 +824,7 @@ class AppSkillStore:
             "content": shown,
             "scripts": [],
             "meta": {"kind": row["kind"], "target": row["target"], "app": self.app},
-            "content_sha256": content_hash(text),
+            "content_sha256": self._review_digest(text, self._live(slug)),
         }
         if row["kind"] == "update":
             live = self._live(slug)
@@ -847,7 +859,9 @@ class AppSkillStore:
         if pending is None:
             raise PendingApprovalRefused("not_found")
         text = pending[0]
-        if content_hash(text) != seen_sha256:
+        live = self._live(slug)
+        if self._review_digest(text, live) != seen_sha256:
+            # The candidate, or the live body its diff was read against, changed.
             raise PendingApprovalRefused("content_changed")
         if _redacted(text) != text:
             # Written into the folder by something other than the app's route (which
@@ -861,7 +875,6 @@ class AppSkillStore:
         except AppSkillError:
             raise PendingApprovalRefused("invalid_candidate") from None
         name = self.live_name(slug)
-        live = self._live(slug)
         if live is None and self._foreign(slug):
             # The owner keeps a skill of this name: the app's candidate never replaces it.
             raise PendingApprovalRefused("live_exists")
@@ -892,7 +905,9 @@ class AppSkillStore:
         if pending is None:
             return False
         digest = content_hash(pending[0])
-        if seen_sha256 is not None and digest != seen_sha256:
+        # A dismissal changes no live body, so the candidate's own hash names it too.
+        named = {digest, self._review_digest(pending[0], self._live(slug))}
+        if seen_sha256 is not None and seen_sha256 not in named:
             raise PendingDismissRefused("content_changed")
         try:
             self._write(

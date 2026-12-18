@@ -2242,7 +2242,10 @@ each installed app's rows, `slug` `app~<app>~<slug>` (`~` is in no auto-skill sl
 app name), `source: "app"`, `app`, `kind` `new` or `update`; the detail adds the
 redacted body and, for an update, the live body and a unified diff; approve and dismiss
 dispatch on the id under `_SKILL_WRITE_LOCK`, approve compares `content_sha256` with the
-candidate (409 `pending_skill_changed`) and re-checks the content contract (refusal
+review digest (409 `pending_skill_changed`): the candidate's hash for a new skill, and for
+an update a hash binding the candidate and the live body its diff was drawn against, so an
+approval never replaces a live body the owner changed after reading the diff (dismiss
+accepts either hash, since it changes no live body) and re-checks the content contract (refusal
 `invalid_candidate` for a candidate that reached the folder another way), and neither
 runs the auto-skill lifecycle bound. A candidate that leaves the queue (approved,
 dismissed, withdrawn by the app's update or delete, or moved out by an uninstall) emits

@@ -224,6 +224,28 @@ def test_an_approval_of_bytes_nobody_read_is_refused(loader: SkillsLoader) -> No
     assert f"{APP}/user/weekly" not in _catalog(loader)
 
 
+def test_an_approval_never_replaces_a_live_body_changed_after_the_review(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    created = store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "the app's change"), created["hash"])
+    detail = store.pending_detail("weekly")  # the owner reads the diff
+    assert detail is not None
+    live = loader._dir / APP / "user" / "weekly" / "SKILL.md"
+    live.write_text(_body("weekly", "the owner's edit"), "utf-8")
+    with pytest.raises(PendingApprovalRefused) as err:
+        store.approve("weekly", detail["content_sha256"])
+    assert err.value.reason == "content_changed"
+    assert live.read_text("utf-8") == _body("weekly", "the owner's edit")
+    # A fresh read shows the owner's edit in the diff, and approves.
+    fresh = store.pending_detail("weekly")
+    assert fresh is not None and "the owner's edit" in fresh["update_preview"]["diff"]
+    store.approve("weekly", fresh["content_sha256"])
+    assert live.read_text("utf-8") == _body("weekly", "the app's change")
+
+
 def test_turning_off_removes_context_and_needs_no_approval(loader: SkillsLoader) -> None:
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))
