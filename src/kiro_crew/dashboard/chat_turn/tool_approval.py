@@ -732,7 +732,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         state.is_yolo_active()
         and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
     )
-    _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
+    _web_ask = person_ask.term_past_trust(await person_ask.needs_person(event, soft_confirm=_soft))
     turn._web_ask = _web_ask
     if _nobody:
         await _soft_confirm.audit_unattended(
