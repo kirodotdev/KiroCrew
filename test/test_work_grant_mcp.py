@@ -12,10 +12,12 @@ claude, codex and pi are covered by the reload seam's own contract here, not liv
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1041,50 +1043,82 @@ async def test_a_single_grant_still_quotes_the_decision_it_read(records, deliver
     assert decision == grant.granted_text(["puppeteer"]) + "\n\nEarlier decision: D0"
 
 
-def _meet_after_record(monkeypatch, records: _Records, order: list[str]) -> None:
-    """Let *parties* grants meet after their record write and again inside a rollback,
-    between its re-read and its write, so unserialized grants interleave there. A
-    barrier that times out (grants run one at a time) lets each through alone."""
-    import threading
+class _Watched:
+    """Lock maps whose locks count the grants parked on them, readable from a thread."""
 
-    after_record = threading.Barrier(len(order), timeout=1)
-    recorded = {name: threading.Event() for name in order}
-    in_rollback = threading.Barrier(2, timeout=1)
-    real_grant, real_read, real_restore = grant._grant_record, records.read, grant._restore_record
-    rolling_back = threading.local()
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.parked = 0
+        self.wrote = 0
 
-    def meet(barrier: Any) -> None:
+    def map(self) -> Any:
+        locks: dict[Any, asyncio.Lock] = {}
+        watched = self
+
+        class _Map:
+            def setdefault(self, key: Any, default: asyncio.Lock) -> Any:
+                return _ParkingLock(watched, locks.setdefault(key, default))
+
+        return _Map()
+
+    def note(self, parked: int = 0, wrote: int = 0) -> None:
+        with self.cond:
+            self.parked += parked
+            self.wrote += wrote
+            self.cond.notify_all()
+
+    def until(self, ready: Callable[[], bool], what: str) -> None:
+        """Wait for *ready*; a deadline that passes fails the test, never lets it on."""
+        with self.cond:
+            if not self.cond.wait_for(ready, timeout=30):
+                raise AssertionError(f"never happened: {what}")
+
+
+class _ParkingLock:
+    def __init__(self, watched: _Watched, lock: asyncio.Lock) -> None:
+        self._watched, self._lock = watched, lock
+
+    async def __aenter__(self) -> None:
+        parks = self._lock.locked()
+        if parks:
+            self._watched.note(parked=1)
         try:
-            barrier.wait()
-        except threading.BrokenBarrierError:
-            pass
+            await self._lock.acquire()
+        finally:
+            if parks:
+                self._watched.note(parked=-1)
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self._lock.release()
+
+
+def _first_waits_for_the_rest(monkeypatch, parties: int) -> None:
+    """The first grant to write the record waits, inside that write, until each other
+    grant is parked on the item lock or has written the record itself. With the lock the
+    others park, so the grants run one at a time; without it they all read the item and
+    write before the first decides, so they interleave. Nothing here passes by a timeout."""
+    watched = _Watched()
+    monkeypatch.setattr(grant, "_ITEM_LOCKS", watched.map())
+    real_grant = grant._grant_record
+    first: list[bool] = []
 
     def gated_grant(session_key, slot, names, granter):
-        # Record writes in *order*, each after the one before it (or alone, on a timeout).
-        i = order.index("+".join(names))
-        if i:
-            recorded[order[i - 1]].wait(1)
-        out = real_grant(session_key, slot, names, granter)
-        recorded[order[i]].set()
-        meet(after_record)
-        return out
-
-    def gated_read(key: str, **kw: Any):
-        out = real_read(key, **kw)
-        if getattr(rolling_back, "on", False):
-            meet(in_rollback)
-        return out
-
-    def gated_restore(*a: Any) -> None:
-        rolling_back.on = True
+        with watched.cond:
+            leads = not first
+            first.append(True)
         try:
-            real_restore(*a)
+            out = real_grant(session_key, slot, names, granter)
         finally:
-            rolling_back.on = False
+            if not leads:
+                watched.note(wrote=1)
+        if leads:
+            watched.until(
+                lambda: watched.parked + watched.wrote == parties - 1,
+                "every other grant parked on the lock or wrote the record",
+            )
+        return out
 
     monkeypatch.setattr(grant, "_grant_record", gated_grant)
-    monkeypatch.setattr(execution_context, "read_session_execution", gated_read)
-    monkeypatch.setattr(grant, "_restore_record", gated_restore)
 
 
 def _with_github(monkeypatch) -> None:
@@ -1102,11 +1136,9 @@ async def _call(body: dict[str, Any]):
 
 
 async def test_three_grants_on_one_worker_run_one_at_a_time(records, delivered, monkeypatch):
-    import asyncio
-
     _with_github(monkeypatch)
     item_id = _open_item()
-    _meet_after_record(monkeypatch, records, ["puppeteer", "github", "slack"])
+    _first_waits_for_the_rest(monkeypatch, 3)
 
     out = await asyncio.gather(
         *(_call({"item_id": item_id, "servers": [n]}) for n in ("puppeteer", "slack", "github"))
@@ -1122,12 +1154,10 @@ async def test_three_grants_on_one_worker_run_one_at_a_time(records, delivered, 
 
 
 async def test_four_overlapping_grants_each_name_told_once(records, delivered, monkeypatch):
-    import asyncio
-
     _with_github(monkeypatch)
     item_id = _open_item()
     asks = (["puppeteer"], ["slack"], ["puppeteer", "github"], ["slack", "github"])
-    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+    _first_waits_for_the_rest(monkeypatch, len(asks))
 
     out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
 
@@ -1152,11 +1182,9 @@ async def test_four_overlapping_grants_each_name_told_once(records, delivered, m
     ],
 )
 async def test_an_already_granted_answer_stays_true(asks, records, delivered, monkeypatch):
-    import asyncio
-
     _with_github(monkeypatch)
     item_id = _open_item()
-    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+    _first_waits_for_the_rest(monkeypatch, len(asks))
 
     out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
 
