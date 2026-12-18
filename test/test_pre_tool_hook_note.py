@@ -364,14 +364,15 @@ _RUNGS = {
     "trust_reads": dict(prepare=_set("_trust_reads", True), event=_shell_event()),
     "trusted_pattern": dict(prepare=_set("_trusted_patterns", {"ls"}), event=_shell_event()),
     "unattended": dict(
-        patches={
-            "kiro_crew.dashboard.crew_api_unattended.approve_listed_call": AsyncMock(
-                return_value="approved"
-            )
-        }
+        patched=lambda: patch(
+            "kiro_crew.dashboard.crew_api_unattended.approve_listed_call",
+            AsyncMock(return_value="approved"),
+        )
     ),
     "native_crew": dict(
-        patches={"kiro_crew.dashboard.chat_runner._crew_root_own_worker_call": lambda *a: True}
+        patched=lambda: patch(
+            "kiro_crew.dashboard.chat_runner._crew_root_own_worker_call", lambda *a: True
+        )
     ),
 }
 
@@ -380,10 +381,8 @@ _RUNGS = {
 @pytest.mark.parametrize("rung", sorted(_RUNGS))
 async def test_every_rung_that_approves_with_no_card_steers_the_note(tmp_path, rung) -> None:
     case = dict(_RUNGS[rung])
-    patches = case.pop("patches", {})
-    with contextlib.ExitStack() as stack:
-        for target, value in patches.items():
-            stack.enter_context(patch(target, value))
+    patched = case.pop("patched", contextlib.nullcontext)
+    with patched():
         _, client, _ = await _run(
             tmp_path, _result("size-check", 0, _note_stdout()), auto=False, **case
         )
@@ -464,10 +463,8 @@ async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
 async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case) -> None:
     """The hook still runs and the call is approved; only the note is skipped."""
     case = dict(case)
-    patches = case.pop("patches", {})
-    with contextlib.ExitStack() as stack:
-        for target, value in patches.items():
-            stack.enter_context(patch(target, value))
+    patched = case.pop("patched", contextlib.nullcontext)
+    with patched():
         state, client, _ = await _run(tmp_path, _result("size-check", 0, _note_stdout()), **case)
     state._hook_store.fire.assert_awaited()
     client.approve_tool.assert_called_once()
@@ -495,3 +492,29 @@ async def test_a_queued_heartbeat_prompt_runs_as_a_heartbeat_turn(tmp_path, monk
     ):
         assert await chat_runner._start_next_queued_turn(state, slot) is True
     assert run.call_args.kwargs.get("_heartbeat_prompt") is True
+
+
+@pytest.mark.parametrize("heartbeat", [False, True])
+@pytest.mark.asyncio
+async def test_a_retried_heartbeat_prompt_is_still_a_heartbeat_turn(heartbeat: bool) -> None:
+    """An empty reply requeues the turn (``_queue_recovery``): the retry of a heartbeat
+    prompt keeps ``_heartbeat_prompt``, so it gets no hook note either."""
+    from turn_harness import TurnScript, run_turn
+
+    from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_END_TURN, AcpEvent
+
+    record = await run_turn(
+        TurnScript(
+            events=[AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)],
+            message="[Heartbeat]\ncheck in",
+            user_row=False,
+            run_kwargs={
+                "_synthetic_payload": True,
+                "_text_injected": True,
+                "_heartbeat_prompt": heartbeat,
+            },
+        )
+    )
+    [retry] = record.successors
+    assert retry.kwargs["_synthetic_recovery_turn"] is True
+    assert retry.kwargs.get("_heartbeat_prompt", False) is heartbeat
