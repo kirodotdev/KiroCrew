@@ -24,11 +24,11 @@ from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
     FABRIC_PENDING_CALLS_MAX,
     OFFLOAD_STEP_WORKERS,
-    WIRE_BYTES,
     OnStepPool,
     RankedStepPool,
 )
 from kiro_crew.mcp_shared_dispatch_queue import _answer_waited_too_long, _take_next_call
+from kiro_crew.mcp_shared_wire_sized import WIRE_BYTES, read_sized
 from kiro_crew.validation_parts.wire_envelopes import JSONRPC_INTERNAL_ERROR
 
 logger = logging.getLogger("kiro_crew.mcp_shared")
@@ -47,23 +47,6 @@ def _size(held: Any) -> int:
     """Wire bytes, an int from 0 to a frame and its header; a carried frame keeps a client's."""
     ok = type(held) is int and held >= 0
     return min(held, mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES + 1024) if ok else 0
-
-
-class _Counted:
-    """A stdin whose ``buffer`` counts what ``_read_message`` reads (it reads no other)."""
-
-    def __init__(self, stdin: Any) -> None:
-        self.buffer, self.raw, self.n = self, stdin.buffer, 0
-
-    def readline(self, *a: Any) -> bytes:
-        return self._count(self.raw.readline(*a))
-
-    def read(self, *a: Any) -> bytes:
-        return self._count(self.raw.read(*a))
-
-    def _count(self, data: bytes) -> bytes:
-        self.n += len(data)
-        return data
 
 
 def step_rank(entry: Any) -> int:
@@ -141,23 +124,8 @@ class LoopFabric:
         self._ask_watch: Any = None
 
     def _sized_read(self, stdin: Any) -> Any:
-        """One frame, carrying its wire bytes under ``WIRE_BYTES`` (set after the parse):
-        on the request, and on an offloaded call's ``arguments``, which ``wrap_call`` takes."""
-        counted = _Counted(stdin)
-        msg = self._read(counted)
-        if isinstance(msg, dict):
-            msg[WIRE_BYTES] = counted.n
-            params = msg.get("params")
-            if (
-                self.offload_calls
-                and msg.get("method") == "tools/call"
-                and isinstance(params, dict)
-            ):
-                if params.get("arguments") is None:  # main reads both as a fresh {}
-                    params["arguments"] = {}
-                if isinstance(params["arguments"], dict):
-                    params["arguments"][WIRE_BYTES] = counted.n
-        return msg
+        """One frame with its wire bytes (``mcp_shared_wire_sized.read_sized``)."""
+        return read_sized(self._read, stdin)
 
     def _cap(self, cap: int, size: int) -> int:
         """*cap*, or 0 (refused as full) past ``FABRIC_HELD_ARGS_BYTES_MAX`` held bytes."""
@@ -175,10 +143,15 @@ class LoopFabric:
     def wrap_call(self, call_tool_fn: Callable[..., Any]) -> Callable[..., Any]:
         """Every call off the one tool thread (``OnStepPool``) when the server offloads:
         one shared backend serves every session, so a call that held the thread held
-        them all."""
-        if not self.offload_calls:
-            return call_tool_fn
+        them all. Either way the tool never sees the reader's size key."""
         inner = call_tool_fn
+        if not self.offload_calls:
+
+            def plain(name: str, args: dict[str, Any]) -> Any:
+                args.pop(WIRE_BYTES, None)
+                return inner(name, args)
+
+            return plain
 
         def offloaded(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             return OnStepPool(lambda: inner(name, args), _size(args.pop(WIRE_BYTES, 0)))

@@ -521,3 +521,13 @@ def _frame_within(
         if isinstance(item, BaseException):
             raise item
         return item
+
+
+from kiro_crew.edition_locks import runtime_fabric_on  # noqa: E402
+
+if runtime_fabric_on():  # sized from the first read: the early pump reads before the loop
+    from functools import partial  # noqa: E402, PLC0415
+
+    from kiro_crew.mcp_shared_wire_sized import read_sized  # noqa: E402, PLC0415 - on only
+
+    _read_message = partial(read_sized, _read_message)  # type: ignore[assignment]

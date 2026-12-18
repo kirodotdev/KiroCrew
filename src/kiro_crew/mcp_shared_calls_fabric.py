@@ -43,11 +43,6 @@ ABANDONED_WHILE_RUNNING = (
     "as it was; first check what it would have changed, then redo only what is missing."
 )
 
-#: The key a frame's wire bytes ride under on its request and arguments. The reader sets it
-#: after the parse, so a client that sends it is overwritten; ``LoopFabric.wrap_call``
-#: takes it off before the tool runs.
-WIRE_BYTES = "\x00kirocrew-wire-bytes"
-
 #: :meth:`RankedStepPool.submit`'s rank for a step whose caller names no origin.
 STEP_RANK_DEFAULT = 2
 
