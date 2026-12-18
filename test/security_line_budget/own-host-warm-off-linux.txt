@@ -1,0 +1,2 @@
++21
+The startup own-host warm off Linux: it publishes the synchronous seed and parses the hosts file against it without starting the DNS worker, whose lookups raise the macOS Local Network prompt; the hosts-file key, parse and warm take an optional own set for that.
