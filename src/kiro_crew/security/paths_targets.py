@@ -1184,8 +1184,8 @@ def _resolved_root_key() -> _ResolvedRoots:
     if roots.git_home:
         # Git's home may sit on a share the profile does not, so it is resolved in a
         # call of its own and a stall is charged to its own prefix. It still refuses,
-        # under the invariant above: lexical-only Git-home anchors would drop the
-        # canonical target of a linked leaf such as ``.ssh``.
+        # under the invariant above: the gate compares only against roots resolved
+        # fresh, and a stale or lexical Git home is neither.
         git_home, lexical = roots.git_home[0], roots
         cause = StallCause.RESOLUTION_FAILED
         try:

@@ -1,7 +1,7 @@
 """The folder Git for Windows takes as home is a root of the credential floor and mask.
 
 ``Path.home()`` reads ``USERPROFILE`` on Windows, while Git for Windows reads
-``HOME`` first and then ``HOMEDRIVE`` plus ``HOMEPATH``. These tests stand
+``HOME`` first. These tests stand
 ``Path.home()`` on one folder (the profile) and Git's home on another, then ask the
 read gate and the sandbox mask about Git's copy of the credential files.
 """
@@ -93,8 +93,8 @@ def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
 ) -> None:
     """A stalled Git home fails closed: its ``.ssh`` link's real target stays refused.
 
-    Lexical-only anchors would leave the key reachable at its canonical path, so the
-    gate refuses while Git's home cannot be resolved, as for every other home root.
+    The gate compares only against roots resolved fresh, so it refuses while Git's
+    home cannot be resolved, as for every other home root.
     """
     profile, git_home = homes
     store = tmp_path / "dotfiles-ssh"
@@ -144,10 +144,17 @@ def test_a_relative_home_adds_no_root(homes, monkeypatch) -> None:
     assert paths_resolver._git_home_root(str(profile)) is None
 
 
-def test_homedrive_homepath_is_a_root_when_home_is_unset(homes, monkeypatch) -> None:
-    _profile, git_home = homes
-    _set_homedrive(monkeypatch, git_home)
-    assert _covered(git_home) == [True, True, True]
+def test_homedrive_homepath_naming_a_missing_folder_adds_no_root(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """Git uses this pair only for an existing folder, so it never becomes a root.
+
+    A disconnected home share must not be probed on every gate decision.
+    """
+    profile, _git_home = homes
+    _set_homedrive(monkeypatch, tmp_path / "disconnected-share")
+    assert paths._resolve_root_anchors(str(profile)).git_home == ()
+    assert not security.is_sensitive_path(str(profile / "notes.txt"))
 
 
 def test_home_wins_over_homedrive_homepath(homes, monkeypatch, tmp_path) -> None:
