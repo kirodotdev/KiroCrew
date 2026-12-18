@@ -8914,6 +8914,8 @@
       "grants_reconsent_events": "WebSocket イベント: アプリがこれらのダッシュボードのリアルタイムイベントを受信または送信できるようにします。",
       "grants_reconsent_bots": "Bot へのアクセス: 渡した Bot に対してアプリができること。",
       "bots_title": "このアプリが使える Bot",
+      "unattended_title": "確認なしでの実行を承認済み",
+      "unattended_stop": "このアプリと、その Crew API アクセスがオンのときだけ、確認なしで実行されます。",
       "bots_scope_read": "チェックした Bot の名前、説明、作業中か待機中か、目標と進捗を見られます。チャット、ブリーフィング、ルールは見られません。",
       "bots_scope_wake": "このアプリ名が入った決まった一文で、チェックした Bot を起こします。Bot が読む文をアプリが書くことはできません。",
       "bots_pick_hint": "アプリが使えるのは、ここでチェックした Bot だけです。",
@@ -13060,7 +13062,7 @@
         "stop_confirm_body": "エージェントはキーの使用をやめます。「Kiro API キーを使う」から再び有効にできます。",
         "sign_in_kept": "Kiro のサインインは残りますが、使われません。",
         "saved_not_used": "このマシンに API キーが保存されていますが、使われていません。",
-      "sign_in_expired_body": "チャットは引き続き API キーを使います。Kiro アカウントを使うには、もう一度サインインしてください。",
+        "sign_in_expired_body": "チャットは引き続き API キーを使います。Kiro アカウントを使うには、もう一度サインインしてください。",
         "use_sign_in_instead": "代わりに自分のサインインを使う",
         "could_not_change": "キーを変更できませんでした"
       },

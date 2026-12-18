@@ -9253,6 +9253,8 @@
       "grants_reconsent_api": "Accès à l’API : permet à l’app d’appeler ces chemins de l’API {{productName}} avec son propre jeton.",
       "grants_reconsent_bots": "Accès Bot, c’est-à-dire ce que l’app peut faire avec les Bots que tu lui confies.",
       "bots_title": "Bots que cette app peut joindre",
+      "unattended_title": "Approuvés pour s'exécuter sans te demander",
+      "unattended_stop": "Ils ne s'exécutent sans te demander que si cette app et son accès à la Crew API sont activés.",
       "bots_scope_read": "Voir les Bots que tu coches, avec nom, description, occupé ou libre, objectifs et progrès. Jamais leurs chats, briefings ou règles.",
       "bots_scope_wake": "Réveiller un Bot que tu coches avec une note fixe qui nomme cette app. L’app ne peut pas écrire ce que lit le Bot.",
       "bots_pick_hint": "L’app n’atteint que les Bots que tu coches ici.",
@@ -13726,7 +13728,7 @@
         "stop_confirm_body": "Les agents cessent d’utiliser la clé. Réactive-la avec « Utiliser une clé d’API Kiro ».",
         "sign_in_kept": "Ta connexion Kiro est conservée, mais n’est pas utilisée.",
         "saved_not_used": "Une clé d’API est enregistrée sur cette machine, mais n’est pas utilisée.",
-      "sign_in_expired_body": "Les chats utilisent toujours ta clé d’API. Reconnecte-toi pour utiliser ton compte Kiro.",
+        "sign_in_expired_body": "Les chats utilisent toujours ta clé d’API. Reconnecte-toi pour utiliser ton compte Kiro.",
         "use_sign_in_instead": "Utiliser ma connexion à la place",
         "could_not_change": "Impossible de modifier la clé"
       },

@@ -9747,6 +9747,8 @@
       "bots_scope_tools_preview_off": "<preview>Bot sohbetlerinde uygulama araçları</preview> özelliğini açana kadar kapalıdır.",
       "bots_scope_wake": "İşaretlediğiniz bir botu, bu uygulamanın adını içeren sabit bir notla uyandırır. Uygulama, botun okuduğu metni yazamaz.",
       "bots_title": "Bu uygulamanın erişebildiği botlar",
+      "unattended_title": "Size sormadan çalışmak üzere onaylandı",
+      "unattended_stop": "Yalnızca bu uygulama ve Crew API erişimi açıkken size sormadan çalışırlar.",
       "browser_recipe_watch_note": "Reklam atlamak gibi kendiliğinden çalışan bir tıklama için bu ayrı onay gerekir. Yalnızca o tıklamayı durdurup uygulamayı korumak için buradan kapatın.",
       "browser_recipe_watch_switch": "{{name}}, medya oynatılırken kendiliğinden çalışır",
       "browser_recipes_card_heading": "Tarayıcınızdaki otomatik tıklamalar",
@@ -14204,7 +14206,7 @@
         "stop_confirm_body": "Ajanlar anahtarı kullanmayı bırakır. “Kiro API anahtarı kullan” ile yeniden aç.",
         "sign_in_kept": "Kiro oturum açman korunur, ama kullanılmaz.",
         "saved_not_used": "Bu makinede kayıtlı bir API anahtarı var, ama kullanılmıyor.",
-      "sign_in_expired_body": "Sohbetler API anahtarını kullanmaya devam eder. Kiro hesabını kullanmak için yeniden oturum aç.",
+        "sign_in_expired_body": "Sohbetler API anahtarını kullanmaya devam eder. Kiro hesabını kullanmak için yeniden oturum aç.",
         "use_sign_in_instead": "Bunun yerine kendi oturum açmamı kullan",
         "could_not_change": "Anahtar değiştirilemedi"
       },

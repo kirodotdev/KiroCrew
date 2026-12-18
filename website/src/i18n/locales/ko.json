@@ -8914,6 +8914,8 @@
       "grants_reconsent_events": "WebSocket 이벤트: 앱이 이 대시보드 실시간 이벤트를 받거나 보낼 수 있게 합니다.",
       "grants_reconsent_bots": "Bot 접근: 앱에 맡긴 Bot으로 앱이 할 수 있는 일입니다.",
       "bots_title": "이 앱이 쓸 수 있는 Bot",
+      "unattended_title": "묻지 않고 실행하도록 승인됨",
+      "unattended_stop": "이 앱과 Crew API 접근이 켜져 있을 때만 묻지 않고 실행됩니다.",
       "bots_scope_read": "체크한 Bot의 이름, 설명, 작업 중인지 여부, 목표와 진행 상황을 봅니다. 채팅, 브리핑, 규칙은 볼 수 없습니다.",
       "bots_scope_wake": "이 앱 이름이 들어간 정해진 한 줄로 체크한 Bot을 깨웁니다. Bot이 읽는 글은 앱이 쓸 수 없습니다.",
       "bots_pick_hint": "앱은 여기서 체크한 Bot만 쓸 수 있습니다.",
@@ -13060,7 +13062,7 @@
         "stop_confirm_body": "에이전트가 더 이상 키를 사용하지 않습니다. 'Kiro API 키 사용'에서 다시 켤 수 있습니다.",
         "sign_in_kept": "Kiro 로그인은 유지되지만 사용되지 않습니다.",
         "saved_not_used": "이 컴퓨터에 API 키가 저장되어 있지만 사용되지 않습니다.",
-      "sign_in_expired_body": "채팅은 계속 API 키를 사용합니다. Kiro 계정을 사용하려면 다시 로그인하세요.",
+        "sign_in_expired_body": "채팅은 계속 API 키를 사용합니다. Kiro 계정을 사용하려면 다시 로그인하세요.",
         "use_sign_in_instead": "대신 내 로그인 사용",
         "could_not_change": "키를 변경할 수 없습니다"
       },

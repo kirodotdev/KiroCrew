@@ -629,6 +629,13 @@ class KiroCrewConfig:
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
+    #: absent this load (a link whose target is gone). Describes this read; never
+    #: serialized. Only a default-on Feature Preview reads it
+    #: (``edition_locks._previews_unread``): every other setting loads as for an
+    #: absent file.
+    _config_layer_unread: bool = field(default=False, repr=False, compare=False)
+
     @property
     def degraded_sections(self) -> frozenset[str]:
         """Sections this load discarded (see ``_degraded_sections``)."""

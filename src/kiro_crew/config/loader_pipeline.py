@@ -393,6 +393,11 @@ class ConfigDocument:
     base_unreadable: bool = False
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
+    #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
+    #: but reads as absent: a link whose target is gone. Only a default-on preview
+    #: reads it (``edition_locks._previews_unread``); every other setting loads as
+    #: when the file is absent.
+    layer_unread: bool = False
     #: The base document's copy of each top-level section the overlay touched.
     base_shadow: dict = field(default_factory=dict)
     #: ``config.local.json`` as this read parsed it; ``{}`` on a cache hit.
@@ -479,6 +484,7 @@ def read_config_document() -> ConfigDocument:
     legacy_lazy_stamp: str | None = None
     base_unreadable = False
     overlay_unreadable = False
+    layer_unread = False
     # Capture the invalidation generation BEFORE disk I/O. A successful
     # write advances it, so this read cannot repopulate pre-write data
     # after the writer clears the cache even if the filesystem's coarse
@@ -514,6 +520,13 @@ def read_config_document() -> ConfigDocument:
         digestible = False
         logger.warning("Failed to load config from %s: %s", path, e)
         _mark_file_degraded(path)
+    if base_doc is None and not base_unreadable and os.path.lexists(path):
+        # Present as a name that reads as absent (a link whose target is gone): every
+        # setting loads as for an absent file, but a default-on preview reads off, and
+        # the read is not cached, so the next read after the target returns is clean.
+        layer_unread = True
+        digestible = False
+        logger.warning("config %s exists but reads as absent (a link whose target is gone)", path)
     if base_doc is not None:
         try:
             if base_seen:
@@ -529,7 +542,7 @@ def read_config_document() -> ConfigDocument:
                 base_unreadable = True
                 logger.warning("Config is not a JSON object, using defaults")
                 _mark_file_degraded(path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             base_unreadable = True
             # A digest names the BYTES, and a document that read whole but would
@@ -594,6 +607,11 @@ def read_config_document() -> ConfigDocument:
         digestible = False
         logger.warning("Failed to load config.local.json: %s", e)
         _mark_file_degraded(local_path)
+    if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
+        # As for the base file.
+        layer_unread = True
+        digestible = False
+        logger.warning("config.local.json exists but reads as absent (a link whose target is gone)")
     if local_doc is not None:
         try:
             if local_seen:
@@ -608,7 +626,7 @@ def read_config_document() -> ConfigDocument:
                 overlay_unreadable = True
                 logger.warning("config.local.json is not a JSON object, ignoring")
                 _mark_file_degraded(local_path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             overlay_unreadable = True
             # Same rule as the base file: bytes that read whole can be named
@@ -647,6 +665,7 @@ def read_config_document() -> ConfigDocument:
             content_digest=_content_digest_of(read_parts) if digestible else None,
             base_unreadable=base_unreadable,
             overlay_unreadable=overlay_unreadable,
+            layer_unread=layer_unread,
         )
 
     # Preserve fail-closed security semantics before advisory schema
@@ -815,6 +834,7 @@ def read_config_document() -> ConfigDocument:
         content_digest=content_digest,
         base_unreadable=base_unreadable,
         overlay_unreadable=overlay_unreadable,
+        layer_unread=layer_unread,
         base_shadow=base_shadow,
         overlay=local_data,
         overlay_keys=frozenset(local_data),
@@ -960,6 +980,7 @@ def build_config(
         setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
+        cfg._config_layer_unread = doc.layer_unread
         if (
             DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
             or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
@@ -1488,6 +1509,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._config_layer_unread = doc.layer_unread
     if (doc.base_unreadable or doc.overlay_unreadable) and (
         "sandbox_allow_unsandboxed_exec" not in agent_data
     ):

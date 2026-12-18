@@ -9254,6 +9254,8 @@
       "grants_reconsent_events": "Eventos de WebSocket: permite que la app reciba o envíe estos eventos del panel en tiempo real.",
       "grants_reconsent_bots": "Acceso a Bot: lo que la app puede hacer con los Bots que le das.",
       "bots_title": "Bots a los que llega esta app",
+      "unattended_title": "Aprobadas para ejecutarse sin preguntarte",
+      "unattended_stop": "Solo se ejecutan sin preguntarte mientras esta app y su acceso a la Crew API están activados.",
       "bots_scope_read": "Ver los Bots que marques: nombre, descripción, ocupado o libre, objetivos y progreso. Nunca sus chats, resúmenes ni reglas.",
       "bots_scope_wake": "Despertar a un Bot que marques con un aviso fijo que nombra esta app. La app no puede escribir lo que lee el Bot.",
       "bots_pick_hint": "La app solo llega a los Bots que marques aquí.",
@@ -13726,7 +13728,7 @@
         "stop_confirm_body": "Los agentes dejan de usar la clave. Vuelve a activarla desde «Usar una clave de API de Kiro».",
         "sign_in_kept": "Tu inicio de sesión de Kiro se mantiene, pero no se usa.",
         "saved_not_used": "Hay una clave de API guardada en esta máquina, pero no se usa.",
-      "sign_in_expired_body": "Los chats siguen usando tu clave de API. Inicia sesión de nuevo para usar tu cuenta de Kiro.",
+        "sign_in_expired_body": "Los chats siguen usando tu clave de API. Inicia sesión de nuevo para usar tu cuenta de Kiro.",
         "use_sign_in_instead": "Usar mi inicio de sesión",
         "could_not_change": "No se pudo cambiar la clave"
       },
