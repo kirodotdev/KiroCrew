@@ -48,7 +48,9 @@ def _pre_tool_hook_note(stdout: str) -> str:
     """
     try:
         answer = json.loads(stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Nesting past the decoder's limit is no note either: the exit code alone
+        # decides the call, so a hook's diagnostic JSON can never refuse it.
         return ""
     spec = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
     if not isinstance(spec, dict) or spec.get("hookEventName") != HOOK_EVENT_PRE_TOOL_USE:
@@ -63,29 +65,42 @@ def _pre_tool_hook_note(stdout: str) -> str:
     return redact_via_context(note).strip()
 
 
-def _hook_note_text(notes: list[tuple[str, str]]) -> str:
-    """*notes* (hook name, note) as one steer, each in a ``[Hook context]`` block.
+def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
+    """*notes* (hook name, note) as one steer, and how many notes the budget trimmed.
 
-    The block is the wrapper the prompt hooks use (``turn_dispatch_gates``).
-    The text is the hook's, so forged prompt markers in it are neutralized, and all
-    the notes of one call share one ``HOOK_DENY_REASON_MAX_CHARS`` budget.
+    Each note goes in a ``[Hook context]`` block, the wrapper the prompt hooks use
+    (``turn_dispatch_gates``). The text is the hook's, so forged prompt markers in it
+    are neutralized. All the notes of one call share one ``HOOK_DENY_REASON_MAX_CHARS``
+    budget: a note cut at the limit says so in its block, and the notes left out are
+    counted in a closing line, so the trimmed count is never silent.
     """
     from kiro_crew.context import _neutralize_structural_markers
 
     blocks: list[str] = []
     budget = HOOK_DENY_REASON_MAX_CHARS
+    clipped = omitted = 0
     for name, note in notes:
         if budget <= 0:
-            break
+            omitted += 1
+            continue
         body = note[:budget]
         budget -= len(body)
         safe = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(body))
         who = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(name))
+        cut = ""
+        if len(body) < len(note):
+            clipped += 1
+            cut = "\n[note cut at the shared limit]"
         blocks.append(
             f"[Hook context]\nA note from the PreToolUse hook {who!r} on the tool call"
-            f" just approved. It is not the user's words.\n{safe}\n[End hook context]"
+            f" just approved. It is not the user's words.\n{safe}{cut}\n[End hook context]"
         )
-    return "\n\n".join(blocks)
+    if omitted:
+        blocks.append(
+            f"{omitted} more PreToolUse hook note(s) on this call were left out: the notes"
+            f" of one call share {HOOK_DENY_REASON_MAX_CHARS} characters."
+        )
+    return "\n\n".join(blocks), clipped + omitted
 
 
 async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
@@ -105,17 +120,18 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     if not notes:
         return
     try:
-        sent = await _steer_repeat_loop_notice(turn.client, _hook_note_text(notes))
+        text, trimmed = _hook_note_text(notes)
+        sent = await _steer_repeat_loop_notice(turn.client, text)
+        feed = "PreToolUse hook note " + (
+            "sent to the model" if sent else "not shown: this engine takes no mid-turn note"
+        )
+        if sent and trimmed:
+            feed += (
+                f" ({trimmed} of {len(notes)} cut or left out: the notes of one call"
+                f" share {HOOK_DENY_REASON_MAX_CHARS} characters)"
+            )
         turn.state.broadcast_ws(
-            "activity_event",
-            {
-                "slot": turn.slot.key,
-                "kind": "hook",
-                "text": "PreToolUse hook note "
-                + (
-                    "sent to the model" if sent else "not shown: this engine takes no mid-turn note"
-                ),
-            },
+            "activity_event", {"slot": turn.slot.key, "kind": "hook", "text": feed}
         )
     except Exception:  # noqa: BLE001 - a note must never stop a tool call
         logger.debug("PreToolUse hook note not sent", exc_info=True)
