@@ -12,6 +12,7 @@ from kiro_crew.artifact_store import dashboard_package as pkg
 from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard import page_summaries
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SRC = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'state': 'green'})\n"
 SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI is healthy."}
@@ -276,3 +277,37 @@ def test_an_over_budget_note_is_not_held_by_the_floor(wired) -> None:
     wired["latest"]["ci"] = {"data": {"log": "x" * page_summaries.MAX_INPUT_CHARS}}
     assert _tick() == 1
     assert wired["records"][-1].startswith("Not summarized: its data is ")
+
+
+def test_an_apply_holding_the_page_lock_is_waited_for_and_rechecked(monkeypatch) -> None:
+    import threading
+
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    applied = [[SUMMARY]]
+    written: list[str] = []
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
+    monkeypatch.setattr(page_summaries, "_record", lambda *a: written.append(a[-1]) or True)
+    result: list[bool] = []
+    # Set the first time the append finds the lock taken: it is then waiting on the apply.
+    refused = threading.Event()
+    real_try = instance_store.try_acquire_lock
+
+    def try_acquire(fd, **kw):
+        got = real_try(fd, **kw)
+        if not got:
+            refused.set()
+        return got
+
+    monkeypatch.setattr(instance_store, "try_acquire_lock", try_acquire)
+    append = threading.Thread(
+        target=lambda: result.append(
+            page_summaries._record_if_current("slot-1", "ada-bot", "ada", SUMMARY, "old answer")
+        )
+    )
+    with instance_store.write_lock("ada-bot"):  # an apply in flight
+        append.start()
+        assert refused.wait(FALLBACK_TIMEOUT_SECS)  # the append waits for the apply
+        applied[0] = [{**SUMMARY, "name": "ci_status"}]  # the apply commits a new page
+    append.join()
+    assert result == [False] and written == []  # re-checked under the lock: dropped

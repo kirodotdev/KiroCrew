@@ -180,7 +180,8 @@ keeps only the applied summaries' names, and deleting a Bot drops its rows as a 
 its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
 them. Only a model call moves the floor's clock, so an over-budget note does not delay
 the next real summary, and the floor never holds back such a note either. A result is written only while its definition is still in force,
-read again after the model call in the same step as the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
+read again after the model call under the page's write lock (`instance.write_lock`, the
+lock apply, rollback and adopt hold) together with the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
 reused as a refresh type) never gets the old answer over its own record. The book's
 read-modify-write holds a file lock beside it as well as a thread lock, since
 `kirocrew agent delete` writes it from another process. Inputs over `MAX_INPUT_CHARS`

@@ -349,16 +349,21 @@ def _record_if_current(
 
     The page may have changed during the model call (a new prompt, or the name reused
     as a refresh type): a result for a definition not in force is dropped, never
-    written over the new page's record. The check and the append run in one step on
-    one thread, with no hop between them. Blocking.
-
-    shortcut: an apply that commits between the check and the append still gets the
-    old answer once, until its own script's next record; serializing with the page
-    store's apply would close it, if that ever shows up.
+    written over the new page's record. The check and the append both run under the
+    page's write lock (``instance.write_lock``), the one apply, rollback and adopt
+    hold, so no page change lands between them. Blocking; ``False`` when the lock
+    cannot be had, and the next tick tries again.
     """
-    if summary not in applied_summaries(slug):
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    try:
+        with instance_store.write_lock(slug):
+            if summary not in applied_summaries(slug):
+                return False
+            return _record(slot, slug, member, str(summary["name"]), text)
+    except (instance_store.InstanceError, OSError):
+        logger.warning("page summary for %s: the page lock was not had", slug, exc_info=True)
         return False
-    return _record(slot, slug, member, str(summary["name"]), text)
 
 
 def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
