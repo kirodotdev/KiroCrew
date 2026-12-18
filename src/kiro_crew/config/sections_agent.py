@@ -21,6 +21,7 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    AGENT_ENV_HELP,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
@@ -34,6 +35,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     PROVIDER_LIST_META,
+    WORKFLOW_MAX_DEPTH_HELP,
+    WORKFLOW_MAX_NESTED_RUNS_HELP,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -45,9 +48,7 @@ from kiro_crew.config.sections_agent_fields import (
 )
 from kiro_crew.config.sections_defaults import (
     DEFAULT_MODEL,
-    WORKFLOW_MAX_DEPTH_CEILING,
     WORKFLOW_MAX_DEPTH_DEFAULT,
-    WORKFLOW_MAX_NESTED_RUNS_CEILING,
     WORKFLOW_MAX_NESTED_RUNS_DEFAULT,
 )
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
@@ -1287,47 +1288,7 @@ class AgentConfig:
     )
     env: dict[str, str] = field(
         default_factory=dict,
-        metadata=_meta(
-            "Agent Environment Variables",
-            "Environment variables set on every agent process Kiro Crew starts for "
-            "a chat session, background session or subagent, on every backend, and "
-            "therefore inherited by everything that agent runs: shell tool calls, "
-            "the MCP servers the agent itself starts, and their children. Not the "
-            "gateway, MCP servers the gateway hosts, or Kiro Crew's own one-shot "
-            "helper commands. For non-sensitive configuration such as a proxy, a CA "
-            "bundle, an AWS profile or a package registry, e.g. "
-            '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_PROXY": '
-            '"localhost,127.0.0.1", "AWS_PROFILE": "dev"}. A value set here wins '
-            "over the same variable "
-            "in the gateway's own environment; variables Kiro Crew sets for the "
-            "session itself still win over this map, except defaults it fills in "
-            "only when a name is unset (agent.child_env_defaults, the pytest-xdist "
-            "worker cap), which this map overrides. A name this map refuses is "
-            "rejected when the setting is saved (kirocrew config set or a dashboard "
-            "write fails and names the key and the reason), and dropped with a "
-            "warning naming the key if a hand edit puts it in config.json. Values "
-            "are stored in plaintext, so a name that looks like a credential, with "
-            "a name segment that is or ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD "
-            "or CREDENTIAL (API_KEY, GITHUB_TOKEN, APIKEY), is refused: keep "
-            "credentials under Settings > Secrets. GOPRIVATE and "
-            "TOKENIZERS_PARALLELISM are not credential names. Also refused: names "
-            "Kiro Crew or the sandbox owns (PATH, HOME, TMPDIR, "
-            "DBUS_*_BUS_ADDRESS, KIROCREW_*, KIRO_*, OPENCODE_*, ...); names known "
-            "to make a shell, the loader, a runtime or a tool run code the command "
-            "did not name (LD_*, DYLD_*, PYTHON*, NODE_OPTIONS, BASH*, SHELLOPTS, "
-            "PS4, ZDOTDIR, IFS, SSH_*, GIT_* except GIT_TERMINAL_PROMPT and "
-            "GIT_SSL_CAINFO, and any name ending in PATH, LIB, OPT, OPTS, OPTIONS, "
-            "FLAGS, COMMAND, SHELL, EXECUTABLE, EDITOR, PAGER, ASKPASS, BROWSER, "
-            "...), including the location of a config file a tool may read a "
-            "program from (KUBECONFIG, AWS_CONFIG_FILE, any name ending in CONFIG, "
-            "CONFIG_DIR, CONFIG_FILE or CONFIG_HOME); the variables that move "
-            "a harness's sign-in directory (CLAUDE_CONFIG_DIR, CODEX_HOME, "
-            "XDG_CONFIG_HOME, XDG_DATA_HOME, ...); and names the agent environment "
-            "scrub removes. Takes effect for agent processes started after the "
-            "change: warm pooled processes and the shared background process are "
-            "replaced, while a session that is already running, and subagents "
-            "sharing its process, keep the environment that process started with.",
-        ),
+        metadata=_meta("Agent Environment Variables", AGENT_ENV_HELP),
     )
     cold_start_concurrency: int | str = field(
         default="auto",
@@ -1497,23 +1458,11 @@ class AgentConfig:
     )
     workflow_max_depth: int = field(
         default=WORKFLOW_MAX_DEPTH_DEFAULT,
-        metadata=_meta(
-            "Workflow Max Nesting Depth",
-            "Deepest dynamic-workflow run that workflow_run may start, counting a run "
-            "started outside any run as depth 1. A run started from a run's agent "
-            "session, or from a subagent that session spawned, is one level deeper. A "
-            "start past the cap is refused with an error, not queued. Clamped to "
-            f"1..{WORKFLOW_MAX_DEPTH_CEILING}.",
-        ),
+        metadata=_meta("Workflow Max Nesting Depth", WORKFLOW_MAX_DEPTH_HELP),
     )
     workflow_max_nested_runs: int = field(
         default=WORKFLOW_MAX_NESTED_RUNS_DEFAULT,
-        metadata=_meta(
-            "Workflow Max Nested Runs",
-            "How many runs one dynamic-workflow run may have in flight at once that "
-            "were started from inside it. A start past the cap is refused with an "
-            f"error, not queued. Clamped to 1..{WORKFLOW_MAX_NESTED_RUNS_CEILING}.",
-        ),
+        metadata=_meta("Workflow Max Nested Runs", WORKFLOW_MAX_NESTED_RUNS_HELP),
     )
     subagent_mem_buffer_pct: int = field(
         default=20,
