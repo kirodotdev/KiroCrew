@@ -1116,6 +1116,9 @@ async def test_three_grants_on_one_worker_run_one_at_a_time(records, delivered, 
     assert _granted(records) == ("github", "puppeteer", "slack")
     told = sorted(n for _k, _b, n in delivered)
     assert told == sorted(grant.granted_text([n]) for n in ("puppeteer", "slack", "github"))
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    for n in ("puppeteer", "slack", "github"):
+        assert decision.count(grant.granted_text([n])) == 1, decision
 
 
 async def test_four_overlapping_grants_each_name_told_once(records, delivered, monkeypatch):
@@ -1134,6 +1137,10 @@ async def test_four_overlapping_grants_each_name_told_once(records, delivered, m
     assert _granted(records) == ("github", "puppeteer", "slack")
     told = [n for _k, _b, text in delivered for n in ("github", "puppeteer", "slack") if n in text]
     assert sorted(told) == ["github", "puppeteer", "slack"], delivered
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    for _s, body in out:
+        if body["servers_added"]:
+            assert decision.count(grant.granted_text(body["servers_added"])) == 1, decision
 
 
 @pytest.mark.parametrize(
