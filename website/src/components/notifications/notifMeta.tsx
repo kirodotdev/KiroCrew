@@ -56,12 +56,12 @@ export function parseTs(ts: string | number): Date {
 
 export function dateGroup(d: Date): string {
   const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today.getTime() - 86400000)
-  const weekAgo = new Date(today.getTime() - 6 * 86400000)
-  if (d >= today) return i18nT('components.notifications.notifMeta.today')
-  if (d >= yesterday) return i18nT('components.notifications.notifMeta.yesterday')
-  if (d >= weekAgo) return i18nT('components.notifications.notifMeta.this_week')
+  // Civil-day count: a local day is 23h or 25h across a DST change, so subtracting 86400000 ms drifts an hour.
+  const dayOf = (x: Date) => Math.floor(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86_400_000)
+  const daysAgo = dayOf(now) - dayOf(d)
+  if (daysAgo <= 0) return i18nT('components.notifications.notifMeta.today')
+  if (daysAgo === 1) return i18nT('components.notifications.notifMeta.yesterday')
+  if (daysAgo <= 6) return i18nT('components.notifications.notifMeta.this_week')
   return fmtDateFields(d, { year: 'numeric', month: 'short' })
 }
 
