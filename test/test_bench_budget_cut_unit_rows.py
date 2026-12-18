@@ -21,6 +21,7 @@ from kiro_crew.eval.bench.target import RecencyBaseline
 SUITE = get("longmemeval")  # retrieval scorer with a judge: two calls per answerable query
 T0 = 1_690_000_000.0
 QUERIES = 4
+PID = "baseline:recency"
 
 
 def _unit(name: str) -> ItemUnit:
@@ -35,11 +36,11 @@ def _unit(name: str) -> ItemUnit:
     return ItemUnit(name, items, queries)
 
 
-def _run(units: int, max_calls: int, mode: str = "answer", target=None):
+def _run(units: int, max_calls: int, mode: str = "answer", target=None, providers=(PID,)):
     options = provider_run.RunOptions.from_request(
         {
             "suite": "tiny",
-            "providers": ["baseline:recency"],
+            "providers": list(providers),
             "k": [1, 5],
             "limit_instances": None,
             "mode": mode,
@@ -62,7 +63,7 @@ def _run(units: int, max_calls: int, mode: str = "answer", target=None):
             run,
             corpus,
             SUITE,
-            {"baseline:recency": target or RecencyBaseline()},
+            {p: target or RecencyBaseline() for p in providers},
             reader=reader,
             judge=judge,
         )
@@ -135,3 +136,32 @@ def test_a_failed_reset_after_the_cut_still_keeps_the_answered_rows() -> None:
     assert done.state == "failed"
     rows = provider_run.read_results(done.id)
     assert len([r for r in rows if r.get("correct") is not None]) == len(judged)
+
+
+@pytest.mark.parametrize("planned_na", [False, True])
+def test_a_provider_the_budget_stop_never_reached_says_so_in_the_report(planned_na: bool) -> None:
+    later = "baseline:recency-2"
+    done, _corpus, _judged = _run(2, 13, providers=(PID, later))
+    assert done.state == "budget_exhausted"
+    rows = provider_run.read_results(done.id)
+    assert not [r for r in rows if r.get("provider") == later]
+    if planned_na:
+        # A planned "cannot measure" reason gives way: it is not why this provider has no value.
+        done.plan = {"providers": [{"id": later, "name": later, "na": {"M1": "keeps no origin"}}]}
+    built = report.build(done, rows, suite=SUITE.to_dict())
+    first, second = built["providers"]
+    assert "not_run" not in first and second["not_run"] == report.NOT_RUN
+    assert first["dims"] and set(second["dims"]) == set(first["dims"])
+    assert {cell["reason"] for cell in second["dims"].values()} == {report.NOT_RUN}
+    assert f"{later}: {report.NOT_RUN}" in second["warnings"]
+    assert f"{later}: {report.NOT_RUN}" in built["warnings"]
+    text = report.markdown(built)
+    assert f"n/a ({report.NOT_RUN})" in text and "n/a ()" not in text
+
+
+def test_a_run_within_its_budget_marks_no_provider_not_run() -> None:
+    done, _corpus, _judged = _run(1, 100, providers=(PID, "baseline:recency-2"))
+    built = report.build(done, provider_run.read_results(done.id), suite=SUITE.to_dict())
+    assert done.state == "done"
+    assert not [p for p in built["providers"] if "not_run" in p]
+    assert "not run" not in report.markdown(built)
