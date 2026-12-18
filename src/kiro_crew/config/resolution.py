@@ -268,8 +268,8 @@ _logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
-    recognized = {f.name for f in fields(obj)} - _unserved_fabric_names()  # type: ignore[arg-type]
-    recognized |= recognized_extra
+    recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
+    recognized -= _unserved_fabric_names(raw)
     return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
 
 
@@ -504,28 +504,25 @@ _FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _unserved_fabric_names() -> frozenset[str]:
-    """Off, the fabric's field names main kept as unknown keys (:func:`_unknown_keys_of`
-    then captures a stored one, as main did). On, none."""
+def _unserved_fabric_names(raw: dict | None = None) -> frozenset[str]:
+    """Off, the fabric's field names: main does not model them, so :func:`_unknown_keys_of`
+    captures a stored one from *raw*, as main did. A key main's loader dropped
+    (:data:`_FABRIC_KEYS_MAIN_DROPPED`) whose *raw* value is ``None`` is the one
+    ``resource_limits`` normalization (``loader_pipeline.build_config``) adds, never a
+    stored value, so it is not captured. On, none."""
     from kiro_crew.config.schema import served
 
-    paths = {f"{s}.{k}": k for s, k in _FABRIC_FIELDS}
-    return frozenset(
-        k for p, k in paths.items() if p not in _FABRIC_KEYS_MAIN_DROPPED and not served(p)
-    )
+    paths = {f"{s}.{k}": k for s, k in _FABRIC_FIELDS if not served(f"{s}.{k}")}
+    filled = {k for p, k in paths.items() if p in _FABRIC_KEYS_MAIN_DROPPED and raw is not None}
+    return frozenset(k for k in paths.values() if k not in filled or (raw or {}).get(k) is not None)
 
 
 def drop_fabric_fields(emitted: dict) -> None:
     """With the runtime fabric off, *emitted* without the fabric's keys from the model:
-    :func:`restore_extra_section_keys` then fills back the stored ones, as main did. A
-    key main's loader dropped (:data:`_FABRIC_KEYS_MAIN_DROPPED`) goes at its default."""
-    from kiro_crew.config.schema import served
-
+    :func:`restore_extra_section_keys` then fills back the stored ones, as main did."""
     for section, key in _FABRIC_FIELDS:
-        block, path = emitted.get(section), f"{section}.{key}"
-        if isinstance(block, dict) and not served(path):
-            if path not in _FABRIC_KEYS_MAIN_DROPPED or block.get(key) is None:
-                block.pop(key, None)
+        if isinstance(emitted.get(section), dict) and key in _unserved_fabric_names():
+            emitted[section].pop(key, None)
 
 
 def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:

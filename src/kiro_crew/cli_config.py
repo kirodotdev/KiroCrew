@@ -331,7 +331,6 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
 
         cfg = KiroCrewConfig.load()
         d = cfg.to_dict(live=True)
-        drop_unserved_fabric_keys(d, main_kept=False)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
         sel().log_api_access(
