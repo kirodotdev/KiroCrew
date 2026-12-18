@@ -1520,15 +1520,14 @@ export function AboutPanel() {
               testId="update-install-retry-failed"
               askAgent
               actions={showCheckButton && (
-                <button
-                  type="button"
+                <Btn
                   className="whitespace-nowrap"
                   disabled={checking}
                   onClick={() => checkMutation.mutate()}
                   data-testid="update-install-again"
                 >
                   {i18nT('pages.settings.aboutPanel.install_again')}
-                </button>
+                </Btn>
               )}
             />
           )}
