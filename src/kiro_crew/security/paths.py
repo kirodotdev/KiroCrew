@@ -1096,6 +1096,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _climbs_past_drive,
         _expanded_spellings,
         _extend_cooldown,
         _fold_same_file_alias,

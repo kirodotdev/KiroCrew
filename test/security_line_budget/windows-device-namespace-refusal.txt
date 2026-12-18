@@ -1,4 +1,4 @@
-+44
++45
 `paths_resolver._is_device_namespace` reads a Windows volume-GUID, `GLOBALROOT` or other
 device-namespace spelling, or a drive spelling whose `..` climbs past the drive
 (`_climbs_past_drive`), and `paths._matches_gate_rows`, `paths.path_contains_sensitive`
