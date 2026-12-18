@@ -34,9 +34,9 @@ LANE_PACKAGE_JSON = REPO / "real_adapters" / "package.json"
 CASES = {
     CLAUDE: (
         CLAUDE_ACP_TESTED_VERSION,
-        "0.115.x",
-        ["0.114.9", "0.113.0", "0.116.0", "1.0.0"],
-        ["0.115.0", "0.115.7"],
+        "0.117.1 to 0.117.x",
+        ["0.117.0", "0.115.0", "0.118.0", "1.0.0"],
+        ["0.117.1", "0.117.7"],
     ),
     PI: (
         PI_ACP_TESTED_VERSION,

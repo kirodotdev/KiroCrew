@@ -278,7 +278,7 @@ placeholder key. No account and no real model call: every reply is the script's.
 
 ```bash
 LAB=$(mktemp -d /tmp/tools-capture-claude.XXXXXXXX)
-npm install --prefix "$LAB/adapter" @agentclientprotocol/claude-agent-acp@0.115.0
+npm install --prefix "$LAB/adapter" @agentclientprotocol/claude-agent-acp@0.117.1
 env -i PATH="$PATH" HOME="$LAB/home" KIROCREW_HOME="$LAB/crew" KIRO_HOME="$LAB/home/.kiro" \
   TMPDIR="$LAB/tmp" KIROCREW_PROFILE=standalone \
   CLAUDE_AGENT_ACP_BIN="$LAB/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js" \
@@ -297,9 +297,8 @@ is not. The exit codes are the KAS script's.
 The projected set is `claude_agent_builtin_tools(spec.tools)` plus `mcp__<server>__*`
 for each `@server` row (`mcp__<server>__<tool>` for an `@server/<tool>` row).
 
-All rows: claude-agent-acp 0.115.0, Claude Code 2.1.333 (the binary its agent SDK
-bundles), Linux; 2026-12-11, and `subagent` again on 2026-12-18 after #52829 started
-claude sessions in `default` mode.
+All rows: claude-agent-acp 0.117.1, Claude Code 2.1.341 (the binary its agent SDK
+bundles), 2026-12-18, Linux.
 
 | Variant | Fixture | Sent (`tools`, `strictMcpConfig`, array) | Offered | Scripted calls | Verdict |
 |---|---|---|---|---|---|
@@ -351,8 +350,8 @@ adapter the owner's `claude` (`CLAUDE_CODE_EXECUTABLE`, then mise, then PATH), w
 capture ran. A required run does not use it. Its launch names the Claude Code build
 the adapter ships (`harness.claude.required_run_claude_code`): the agent SDK's native
 package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`) whose version equals the
-exact SDK version the adapter's own manifest names. claude-agent-acp 0.115.0 pins SDK
-0.3.333, whose native build is Claude Code 2.1.333, the build every capture above ran.
+exact SDK version the adapter's own manifest names. claude-agent-acp 0.117.1 pins SDK
+0.3.341, whose native build is Claude Code 2.1.341, the build every capture above ran.
 The adapter version, which the claim gates, therefore fixes the engine version, with
 no `claude --version` run. The pin replaces any `CLAUDE_CODE_EXECUTABLE` the owner or
 the environment sets, and only for a required run: every other Claude Code session
@@ -374,5 +373,5 @@ runtime) is refused at session start, both with `no_enforcing_harness`.
   `0.66.179-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.
 - Claude Code: a local plugin serving an MCP server (no offline plugin set up) and any
-  adapter other than 0.115.0. A `claude` binary other than the one the agent SDK
+  adapter other than 0.117.1. A `claude` binary other than the one the agent SDK
   bundles is not captured and never runs a required run (Risk R1 above).
