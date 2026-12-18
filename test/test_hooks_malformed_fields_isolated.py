@@ -57,3 +57,22 @@ async def test_a_non_numeric_run_count_loads_as_zero(tmp_path):
     results = await store.fire("PreToolUse", tool_name="fs_write", tool_input={})
     assert {r.hook_id: r.exit_code for r in results} == {"bad": 0, "good": 2}
     assert store.get("bad").run_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_non_text_command_is_reported_on_a_non_gate_event(tmp_path):
+    bad = {**_GOOD, "id": "bad", "name": "bad", "event": "Stop", "command": ["exit", "0"]}
+    good = {**_GOOD, "event": "Stop", "command": "exit 0"}
+    (tmp_path / "hooks.json").write_text(json.dumps({"hooks": [bad, good]}))
+    store = ScriptHookStore(tmp_path)
+    results = await store.fire("Stop", context="done")
+    by_id = {r.hook_id: r for r in results}
+    assert "not text" in by_id["bad"].error
+    assert by_id["good"].exit_code == 0
+    assert store.get("bad").last_status == "error"
+
+
+def test_a_whole_float_run_count_keeps_its_value(tmp_path):
+    store = _store(tmp_path, run_count=42.0)
+    assert store.get("bad").run_count == 42
+    assert store.get("good").run_count == 0

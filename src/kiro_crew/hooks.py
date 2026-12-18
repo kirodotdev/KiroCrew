@@ -1513,6 +1513,8 @@ class ScriptHook:
         # Counters a fire adds to: a hand-edited string ``run_count`` made every
         # later fire raise on ``+= 1``, cutting off the other hooks of that fire.
         run_count = data.get("run_count", 0)
+        if isinstance(run_count, float) and run_count.is_integer():
+            run_count = int(run_count)
         if isinstance(run_count, bool) or not isinstance(run_count, int) or run_count < 0:
             run_count = 0
         last_run = data.get("last_run", 0.0)
