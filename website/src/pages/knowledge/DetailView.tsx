@@ -32,10 +32,12 @@ function failureText(error: unknown): string {
   return errMessage(error) || i18nT('pages.knowledge.detailView.error_no_reason')
 }
 
-function RelatedItems({ itemId, entities }: { itemId: string; entities: Entity[] }) {
+function RelatedItems({ itemId, entities, audience = '' }: { itemId: string; entities: Entity[]; audience?: string }) {
   const { data: related = [], isError, error } = useQuery({
-    queryKey: ['knowledge-related', itemId],
-    queryFn: () => knowledgeApi<(KnowledgeItem & { shared_entities?: number })[]>(`/items/${itemId}/related`),
+    queryKey: ['knowledge-related', itemId, audience],
+    // The page's audience picker narrows related items as it narrows the list.
+    queryFn: () => knowledgeApi<(KnowledgeItem & { shared_entities?: number })[]>(
+      `/items/${itemId}/related${audience ? `?audience=${encodeURIComponent(audience)}` : ''}`),
     enabled: (entities?.length ?? 0) > 0,
   })
 
@@ -181,7 +183,7 @@ function isMarkdownContent(item: KnowledgeItem): boolean {
   return itemTags(item.tags).some(t => t === 'content_type:markdown')
 }
 
-export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void }) {
+export default function DetailView({ itemId, onBack, onEntityClick, audience = '' }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void; audience?: string }) {
   const queryClient = useQueryClient()
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   // The archive or delete can finish after this view moved to another item or
@@ -340,7 +342,7 @@ export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: 
         </Card>
       )}
 
-      <RelatedItems itemId={item.id} entities={item.entities || []} />
+      <RelatedItems itemId={item.id} entities={item.entities || []} audience={audience} />
 
       <Card className="!mb-3">
         <div className="text-[13px] font-semibold text-text-strong mb-1">{i18nT('pages.knowledge.detailView.content')}</div>

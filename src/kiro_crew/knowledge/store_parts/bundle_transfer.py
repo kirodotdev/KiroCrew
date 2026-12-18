@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from kiro_crew.knowledge.audience import normalize_audience
+from kiro_crew.knowledge.audience import normalize_audience, outside_reserved_space
 from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
@@ -33,17 +33,6 @@ from kiro_crew.knowledge.store_parts.source_rows import (
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
-
-
-_BOT_URI_PREFIXES = ("agent://bot/", "upload://bot/")
-
-
-def _reserved_bot_member(uri: str) -> str | None:
-    """The member id a bot's own uri names, or None for any other uri."""
-    for prefix in _BOT_URI_PREFIXES:
-        if uri.startswith(prefix):
-            return uri[len(prefix):].split("/", 1)[0] or ""
-    return None
 
 
 class KnowledgeBundleError(ValueError):
@@ -548,21 +537,22 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 raise KnowledgeBundleError(
                     "'sources.created_at' must be valid UTF-8 text"
                 ) from None
+            # A row at an address only another reader may hold (a bot's own
+            # Auto-added row or upload, or Global's Auto-added row) moves to an
+            # address of its own audience, keeping its documents: left there it
+            # would sit where that reader's next add looks and refuse it every
+            # time. A restore is never refused for it, so a backup holding an
+            # older Global upload named ``bot/...`` restores whole.
+            safe_uri = outside_reserved_space(claimed_uri, normalize_audience(src.get("audience")))
+            if safe_uri != claimed_uri:
+                src = {**src, "uri": safe_uri}
+                claimed_uri = safe_uri
             # One id may name only one uri. ``sources.id`` is a PRIMARY KEY, so no
             # export produces two entries sharing one; accepting them would let the
             # later entry overwrite the earlier one's place in the map and file the
             # bundle's items under a source that was never named for them.
             if claimed_uris.setdefault(claimed_id, claimed_uri) != claimed_uri:
                 raise KnowledgeBundleError("'sources' repeats an id under two different uris")
-            # A bot's own rows (``agent://bot/<member>``, ``upload://bot/<member>/…``)
-            # belong to that bot. A row at one of those uris for any other
-            # audience would sit where that bot's next add looks and refuse it
-            # every time, so it is refused here, as an export never writes one.
-            reserved_for = _reserved_bot_member(claimed_uri)
-            if reserved_for is not None and normalize_audience(src.get("audience")) != reserved_for:
-                raise KnowledgeBundleError(
-                    "'sources.uri' names a bot's own source for another audience"
-                )
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
                 restored = props.get("sync_status")

@@ -898,7 +898,11 @@ async def get_related_items(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "invalid limit"}, status=400)
 
-    scope = await caller_scope(request)
+    # The page's audience picker narrows this list as it does /items, so a
+    # document opened while one bot is picked lists only what that view shows.
+    scope, view_refusal = await page_scope(request)
+    if view_refusal is not None:
+        return view_refusal
     items = await asyncio.to_thread(_related_items, store, item_id, limit, scope)
     if scope:
         items = await asyncio.to_thread(lambda: audience.scoped_item_rows(store.db, items, scope))

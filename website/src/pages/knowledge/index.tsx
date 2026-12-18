@@ -455,8 +455,8 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // Filters forwarded to each group's scoped item fetch. Memoized because it is
   // part of the group query key.
   const groupFilters = useMemo(
-    () => ({ type: typeFilter, status: statusFilter, namespace: namespaceFilter }),
-    [typeFilter, statusFilter, namespaceFilter]
+    () => ({ type: typeFilter, status: statusFilter, namespace: namespaceFilter, audience }),
+    [typeFilter, statusFilter, namespaceFilter, audience]
   )
 
   const ingestMutation = useMutation({
@@ -803,7 +803,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
             </div>
           </>
         ) : tab === 'list' ? (
-          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} /> : (
+          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} audience={audience} /> : (
             <>
               {listFilterBar}
 

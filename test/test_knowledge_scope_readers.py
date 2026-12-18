@@ -251,7 +251,8 @@ async def test_an_upload_refused_for_another_audience_gives_back_its_import_budg
     from kiro_crew.dashboard.handlers import knowledge as kh
 
     store, _ids = library
-    store.add_source("x.md", "local_file", "upload://bot/member-b/x.md", audience="member-b")
+    # An older row: bot B's, at the address a Global upload of x.md takes.
+    store.add_source("x.md", "local_file", "upload://x.md", audience="member-b")
     pipeline = SimpleNamespace(
         ingest_file=AsyncMock(),
         reserve_import_budget=AsyncMock(return_value="token-1"),
@@ -266,11 +267,10 @@ async def test_an_upload_refused_for_another_audience_gives_back_its_import_budg
     async def owner_gate(_request, _operation):
         return None
 
-    # A Global file name that spells bot B's upload row, sent raw as a browser may
-    # (aiohttp's own client would percent-encode the slashes).
+    # A Global upload of x.md, refused because that row is another audience's.
     raw = (
         b"--b0\r\n"
-        b'Content-Disposition: form-data; name="file"; filename="bot/member-b/x.md"\r\n'
+        b'Content-Disposition: form-data; name="file"; filename="x.md"\r\n'
         b"Content-Type: text/markdown\r\n\r\n# x\nbody\n\r\n--b0--\r\n"
     )
     with patch.object(kh, "require_owner_for_dashboard_caller", owner_gate):

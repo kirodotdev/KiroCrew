@@ -65,6 +65,63 @@ def for_member(member_id: str | None) -> KnowledgeReader:
     return KnowledgeReader(member_id=member_id) if member_id else GLOBAL_ONLY
 
 
+#: The Auto-added rows' scheme (``agent_source.AGENT_SOURCE_URI``).
+_AGENT_URI = "agent://"
+
+#: Scheme of an uploaded document's row.
+UPLOAD_URI = "upload://"
+
+#: The two address spaces that belong to one bot: its Auto-added row
+#: (``agent://bot/<member>``) and its uploads (``upload://bot/<member>/<name>``).
+_BOT_URI_PREFIXES = (f"{_AGENT_URI}bot/", f"{UPLOAD_URI}bot/")
+
+#: Where a Global upload goes when its name would land in a bot's space.
+_GLOBAL_UPLOAD_ESCAPE = f"{UPLOAD_URI}global/"
+
+
+def upload_uri(filename: str, member_id: str | None) -> str:
+    """The row uri of an upload for one bot, or for Global.
+
+    The one place these are made. A bot's upload lives under its own space; a
+    Global one never does, whatever its name: a name that would start with
+    ``bot/`` (or with the escape itself) goes under ``upload://global/``, so a
+    Global row can never sit at a bot's own address.
+    """
+    if member_id:
+        return f"{UPLOAD_URI}bot/{member_id}/{filename}"
+    if filename.startswith(("bot/", "global/")):
+        return f"{_GLOBAL_UPLOAD_ESCAPE}{filename}"
+    return f"{UPLOAD_URI}{filename}"
+
+
+def reserved_audience(uri: str) -> tuple[bool, str | None]:
+    """``(True, owner)`` for an address only *owner* may hold, else ``(False, None)``.
+
+    The Global Auto-added row (``agent://``) is Global's; ``agent://bot/<m>``
+    and ``upload://bot/<m>/…`` are bot *m*'s (an empty *m* is nobody's).
+    """
+    if uri == _AGENT_URI:
+        return True, None
+    for prefix in _BOT_URI_PREFIXES:
+        if uri.startswith(prefix):
+            return True, uri[len(prefix) :].split("/", 1)[0]
+    return False, None
+
+
+def outside_reserved_space(uri: str, audience: str | None) -> str:
+    """*uri* when *audience* may hold it, else an address of that audience's own.
+
+    A row restored at another reader's reserved address keeps its documents and
+    its audience under an upload address made the way an upload's is, so it
+    never sits where that reader's next add looks.
+    """
+    reserved, owner = reserved_audience(uri)
+    if not reserved or (owner or None) == (audience or None) and owner != "":
+        return uri
+    name = uri[len(UPLOAD_URI) :] if uri.startswith(UPLOAD_URI) else uri.replace("://", "/", 1)
+    return upload_uri(name, audience)
+
+
 def normalize_audience(value: object) -> str | None:
     """The stored form of an audience: None for Global, else the member id."""
     if not isinstance(value, str):

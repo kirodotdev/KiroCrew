@@ -300,6 +300,7 @@ def _page_app(store, identity: dict):
         ("/api/knowledge/items", kh.list_items),
         ("/api/knowledge/items/{id}", kh.get_item),
         ("/api/knowledge/items/{id}/content", kh.get_item_content),
+        ("/api/knowledge/items/{id}/related", kh.get_related_items),
         ("/api/knowledge/items/{id}/export", kh.export_item),
         ("/api/knowledge/source-counts", kh.source_counts),
         ("/api/knowledge/namespaces", kh.list_namespaces),
@@ -582,23 +583,79 @@ def test_a_bundle_cannot_file_one_audiences_documents_under_another(library, tmp
 
 
 @pytest.mark.parametrize(
-    "uri", ["agent://bot/member-b", "upload://bot/member-b/notes.md"], ids=["auto-added", "upload"]
+    ("uri", "planted", "moved_to"),
+    [
+        ("agent://bot/member-b", None, "agent/bot/member-b"),
+        ("agent://bot/member-b", "member-a", "bot/member-a/agent/bot/member-b"),
+        ("upload://bot/member-b/notes.md", None, "global/bot/member-b/notes.md"),
+        ("upload://bot/member-b/notes.md", "member-a", "bot/member-a/bot/member-b/notes.md"),
+        ("agent://", "member-a", "bot/member-a/agent/"),
+    ],
+    ids=[
+        "auto-added global",
+        "auto-added other bot",
+        "upload global",
+        "upload other bot",
+        "global row for a bot",
+    ],
 )
-@pytest.mark.parametrize("planted", [None, "member-a"], ids=["global", "other bot"])
-def test_a_bundle_cannot_plant_a_row_at_another_bots_own_uri(library, tmp_path, uri, planted):
-    from kiro_crew.knowledge.store import KnowledgeBundleError
-
+def test_a_bundle_row_at_another_readers_own_uri_moves_to_its_own(
+    library, tmp_path, uri, planted, moved_to
+):
     store, _ids, _ = library
     bundle = store.export_all()
-    bundle["sources"].append({
-        "id": "planted", "name": "Auto-added", "source_type": "agent", "uri": uri,
-        "audience": planted, "created_at": "2026-01-01T00:00:00",
-    })
+    bundle["sources"].append(
+        {
+            "id": "planted",
+            "name": "Planted",
+            "source_type": "agent",
+            "uri": uri,
+            "audience": planted,
+            "created_at": "2026-01-01T00:00:00",
+        }
+    )
     target = KnowledgeStore(str(tmp_path / "target.db"))
     try:
-        with pytest.raises(KnowledgeBundleError, match="bot's own source"):
-            target.import_bundle(bundle)
-        assert target.db.execute("SELECT COUNT(*) FROM sources WHERE uri = ?", (uri,)).fetchone()[0] == 0
+        target.import_bundle(bundle)
+        assert (
+            target.db.execute("SELECT COUNT(*) FROM sources WHERE uri = ?", (uri,)).fetchone()[0]
+            == 0
+        )
+        row = target.db.execute(
+            "SELECT audience FROM sources WHERE uri = ?", ("upload://" + moved_to,)
+        ).fetchone()
+        assert row is not None and row["audience"] == planted
+        # The rest of the backup restored with it.
+        assert {r["name"] for r in target.db.execute("SELECT name FROM sources")} >= {
+            "Global docs",
+            "A docs",
+            "B docs",
+            "Planted",
+        }
+    finally:
+        target._close_all_for_tests()
+
+
+def test_a_backup_with_an_older_global_upload_named_bot_restores_whole(library, tmp_path):
+    store, ids, _ = library
+    legacy = store.add_source("notes.md", "upload", "upload://bot/archive/notes.md")
+    store.add_item("legacy note", "kept text", "chunk", legacy)
+    store.db.commit()
+    bundle = store.export_all()
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        target.import_bundle(bundle)
+        row = target.db.execute(
+            "SELECT id, audience FROM sources WHERE uri = 'upload://global/bot/archive/notes.md'"
+        ).fetchone()
+        assert row is not None and row["audience"] is None
+        assert (
+            target.db.execute(
+                "SELECT COUNT(*) FROM items WHERE source_id = ?", (row["id"],)
+            ).fetchone()[0]
+            == 1
+        )
+        assert target.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == len(ids) + 1
     finally:
         target._close_all_for_tests()
 
@@ -606,10 +663,16 @@ def test_a_bundle_cannot_plant_a_row_at_another_bots_own_uri(library, tmp_path, 
 def test_a_bundle_keeps_a_bots_own_row_for_that_bot(library, tmp_path):
     store, _ids, _ = library
     bundle = store.export_all()
-    bundle["sources"].append({
-        "id": "own", "name": "Auto-added", "source_type": "agent", "uri": "agent://bot/member-b",
-        "audience": "member-b", "created_at": "2026-01-01T00:00:00",
-    })
+    bundle["sources"].append(
+        {
+            "id": "own",
+            "name": "Auto-added",
+            "source_type": "agent",
+            "uri": "agent://bot/member-b",
+            "audience": "member-b",
+            "created_at": "2026-01-01T00:00:00",
+        }
+    )
     target = KnowledgeStore(str(tmp_path / "target.db"))
     try:
         target.import_bundle(bundle)
@@ -619,6 +682,45 @@ def test_a_bundle_keeps_a_bots_own_row_for_that_bot(library, tmp_path):
         assert row is not None and row["audience"] == "member-b"
     finally:
         target._close_all_for_tests()
+
+
+@pytest.mark.parametrize(
+    ("name", "member", "uri"),
+    [
+        ("notes.md", None, "upload://notes.md"),
+        ("bot/member-b/notes.md", None, "upload://global/bot/member-b/notes.md"),
+        ("global/x.md", None, "upload://global/global/x.md"),
+        ("notes.md", "member-b", "upload://bot/member-b/notes.md"),
+    ],
+)
+def test_a_global_upload_never_takes_a_bots_own_address(name, member, uri):
+    assert audience.upload_uri(name, member) == uri
+    reserved, owner = audience.reserved_audience(uri)
+    assert (owner if reserved else None) == member
+
+
+@pytest.mark.asyncio
+async def test_related_items_follow_the_page_picker(library):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import knowledge
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    store, ids, _ = library
+    g_item = store.db.execute(
+        "SELECT id FROM items WHERE source_id = ?", (ids["global"],)
+    ).fetchone()[0]
+    app = _page_app(store, {"app": ""})
+    with patch.object(knowledge, "require_owner_for_dashboard_caller", owner_gate):
+        async with TestClient(TestServer(app)) as client:
+            every = await (await client.get(f"/api/knowledge/items/{g_item}/related")).text()
+            resp = await client.get(f"/api/knowledge/items/{g_item}/related?audience=:global")
+            global_only = await resp.text()
+            assert resp.status == 200, global_only
+    assert "a note" in every and "b note" in every
+    assert "a note" not in global_only and "b note" not in global_only
 
 
 def test_the_crew_api_searches_global_only_for_an_app_credential(library):
