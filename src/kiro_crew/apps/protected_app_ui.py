@@ -61,10 +61,11 @@ _WITHDRAWN_PREFIX = ".withdrawn-"
 #: The UI route refuses larger files (``routes_static._UI_MAX_BYTES``), so none is kept.
 _MAX_BYTES = 8 * 1024 * 1024
 # A followed directory link can reach one directory by many paths, so what is
-# reached through links is bounded; past either cap links are no longer followed
-# and the rest of the copy goes on.
+# reached through links is bounded. Past any cap, nothing more is read through a
+# link, a warning is logged once, and the rest of the copy goes on.
 _MAX_ALIAS_BYTES = 256 * 1024 * 1024
 _MAX_ALIAS_DIRS = 20_000
+_MAX_ALIAS_FILES = 20_000
 _INSTALLED_META = "installed.json"
 
 
@@ -103,16 +104,22 @@ def _inside(path: str, root: Path) -> bool:
     return Path(path).is_relative_to(root)
 
 
+def _is_junction(path: Path) -> bool:
+    return bool(getattr(os.path, "isjunction", lambda _p: False)(path))
+
+
 def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False) -> None:
     """Copy every regular script file under *src_root* into *dest_root*.
 
-    A file link is never followed. A directory link is followed only when it
+    A file link and a Windows junction are never followed; an install leaves a
+    junction out of the app tree too. A directory symlink is followed only when it
     resolves inside the tree, to no directory an install leaves out, and to no
     directory already on the path being walked, so a link that escapes the tree or
     loops back is skipped and nothing outside is read. A script reached through a
     followed link is copied at the path it is asked for. What links reach is
-    bounded by ``_MAX_ALIAS_DIRS`` directories and ``_MAX_ALIAS_BYTES`` copied; past
-    either, links are no longer followed and the rest of the tree is still copied.
+    bounded by ``_MAX_ALIAS_DIRS`` directories, ``_MAX_ALIAS_FILES`` files and
+    ``_MAX_ALIAS_BYTES`` bytes; past any of them, nothing more is read through a
+    link and the rest of the tree is still copied.
     *allow_hardlinks* is for the source an owner installs from, which the install
     copies whatever its link count; an app's own folder never gets it, since a hard
     link there could stand for a file outside the tree.
@@ -136,10 +143,19 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
         str(src_root): (frozenset({os.path.realpath(src_root)}), False)
     }
     alias_dirs = 0
+    alias_files = 0
     alias_bytes = 0
+    warned = False
 
-    def _over_budget() -> bool:
-        return alias_dirs >= _MAX_ALIAS_DIRS or alias_bytes > _MAX_ALIAS_BYTES
+    def _over_budget(*, entering_dir: bool = False) -> bool:
+        # A directory past the cap is not entered; a file past its caps is not read.
+        nonlocal warned
+        over = alias_files >= _MAX_ALIAS_FILES or alias_bytes >= _MAX_ALIAS_BYTES
+        over = over or (entering_dir and alias_dirs >= _MAX_ALIAS_DIRS)
+        if over and not warned:
+            warned = True
+            logger.warning("%s: directory links reach too much; the rest is not copied", src_root)
+        return over
 
     def _skipped_dir(dir_path: str, name: str) -> bool:
         nonlocal alias_dirs
@@ -151,18 +167,16 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
         real = os.path.realpath(path)
         reals, aliased = on_path[dir_path]
         if is_link_or_junction(path):
-            if not _inside(real, kernel_root):
+            if _is_junction(path) or not _inside(real, kernel_root):
                 return True
             rel = Path(real).relative_to(kernel_root).parts
             if any(_excluded(part) for part in rel) or real in reals:
                 return True
             aliased = True
         if aliased:
-            if _over_budget():
+            if _over_budget(entering_dir=True):
                 return True
             alias_dirs += 1
-            if alias_dirs == _MAX_ALIAS_DIRS:
-                logger.warning("%s: directory links reach too much; no more are followed", src_root)
         on_path[os.path.join(dir_path, name)] = (reals | {real}, aliased)
         return False
 
@@ -177,6 +191,10 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
                 continue
             if is_link_or_junction(Path(dir_path) / file_name):
                 continue
+            if aliased:
+                if _over_budget():
+                    continue
+                alias_files += 1
             try:
                 fd = os.open(os.path.join(dir_path, file_name), flags)
             except ValueError:
@@ -198,13 +216,15 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
                     or st.st_size > _MAX_BYTES
                 ):
                     continue
+                if aliased and alias_bytes + st.st_size > _MAX_ALIAS_BYTES:
+                    alias_bytes = _MAX_ALIAS_BYTES
+                    _over_budget()
+                    continue
                 data = bounded_read(src, _MAX_BYTES + 1)
             if len(data) > _MAX_BYTES:
                 continue
             if aliased:
                 alias_bytes += len(data)
-                if alias_bytes > _MAX_ALIAS_BYTES:
-                    continue
             out_dir = dest_root / rel_dir
             mkdirs_owner_only(out_dir)
             (out_dir / file_name).write_bytes(data)

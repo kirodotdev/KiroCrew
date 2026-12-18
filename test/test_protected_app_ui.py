@@ -409,23 +409,32 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert body["code"] == "app_ui_copy_failed"
 
 
+# Directory symlinks, which an install keeps on POSIX; a Windows junction is left out.
+_POSIX_LINKS = pytest.mark.skipif(os.name == "nt", reason="directory symlinks need POSIX")
+
+
+def _dir_symlink(link, target):
+    os.symlink(target, link, target_is_directory=True)
+
+
+@_POSIX_LINKS
 def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
     from kiro_crew.apps import protected_app_ui
 
     ui = tmp_path / "ui"
     (ui / "build").mkdir(parents=True)
     (ui / "build" / "index.mjs").write_bytes(INSTALLED)
-    make_dir_link(ui / "dist", ui / "build")
+    _dir_symlink(ui / "dist", ui / "build")
     (ui / "vendor").mkdir()
-    make_dir_link(ui / "vendor" / "dist", ui / "build")
+    _dir_symlink(ui / "vendor" / "dist", ui / "build")
     (ui / "node_modules").mkdir()
     (ui / "node_modules" / "dep.mjs").write_bytes(CHANGED)
-    make_dir_link(ui / "deps", ui / "node_modules")
-    make_dir_link(ui / "build" / "loop", ui)
+    _dir_symlink(ui / "deps", ui / "node_modules")
+    _dir_symlink(ui / "build" / "loop", ui)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "leak.mjs").write_bytes(CHANGED)
-    make_dir_link(ui / "escape", outside)
+    _dir_symlink(ui / "escape", outside)
 
     dest = tmp_path / "copy"
     dest.mkdir()
@@ -439,6 +448,7 @@ def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
     assert not (dest / "build" / "loop").exists()
 
 
+@_POSIX_LINKS
 def test_sibling_directory_links_to_each_other_are_walked_once(tmp_path):
     from kiro_crew.apps import protected_app_ui
 
@@ -446,8 +456,8 @@ def test_sibling_directory_links_to_each_other_are_walked_once(tmp_path):
     (ui / "x").mkdir(parents=True)
     (ui / "y").mkdir()
     (ui / "y" / "index.mjs").write_bytes(INSTALLED)
-    make_dir_link(ui / "x" / "l", ui / "y")
-    make_dir_link(ui / "y" / "m", ui / "x")
+    _dir_symlink(ui / "x" / "l", ui / "y")
+    _dir_symlink(ui / "y" / "m", ui / "x")
 
     dest = tmp_path / "copy"
     dest.mkdir()
@@ -458,6 +468,7 @@ def test_sibling_directory_links_to_each_other_are_walked_once(tmp_path):
     assert not (dest / "y" / "m" / "l").exists()
 
 
+@_POSIX_LINKS
 def test_a_link_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch):
     from kiro_crew.apps import protected_app_ui
 
@@ -465,7 +476,7 @@ def test_a_link_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch
     (ui / "base").mkdir(parents=True)
     (ui / "base" / "index.mjs").write_bytes(INSTALLED)
     for i in range(4):
-        make_dir_link(ui / f"alias{i}", ui / "base")
+        _dir_symlink(ui / f"alias{i}", ui / "base")
     monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_DIRS", 2)
 
     dest = tmp_path / "copy"
@@ -475,6 +486,41 @@ def test_a_link_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch
     assert (dest / "base" / "index.mjs").read_bytes() == INSTALLED
     copied = [d for d in range(4) if (dest / f"alias{d}" / "index.mjs").exists()]
     assert len(copied) == 2
+
+
+@_POSIX_LINKS
+def test_a_file_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "base").mkdir(parents=True)
+    for i in range(5):
+        (ui / "base" / f"c{i}.mjs").write_bytes(b"")
+    _dir_symlink(ui / "alias", ui / "base")
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_FILES", 2)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert len(list((dest / "base").iterdir())) == 5
+    assert len(list((dest / "alias").iterdir())) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+def test_a_junction_is_not_followed_as_the_install_leaves_it_out(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "build").mkdir(parents=True)
+    (ui / "build" / "index.mjs").write_bytes(INSTALLED)
+    make_dir_link(ui / "dist", ui / "build")
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert not (dest / "dist").exists()
 
 
 @pytest.mark.asyncio
