@@ -21,6 +21,7 @@ import { crewRouteNotServed, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorke
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
+import { creatorParent } from '../../../lib/creatorParent'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
@@ -84,13 +85,15 @@ export const CREW_WORKER_SEARCH_MIN = 6
  *  the slot and remounts the list, and the person keeps their search. */
 export const crewWorkerQueryKey = (root: string) => `mc-crew-workers-search:${root}`
 
-export function useCrewWorkerQuery(root: string): [string, (query: string) => void] {
-  const [query, setState] = useState(() => safeGetSessionItem(crewWorkerQueryKey(root)) || '')
+/** A root's search query, kept for this tab under `keyOf(root)` (the Workers
+ *  list's key by default; the Milestones list passes its own). */
+export function useCrewWorkerQuery(root: string, keyOf: (root: string) => string = crewWorkerQueryKey): [string, (query: string) => void] {
+  const [query, setState] = useState(() => safeGetSessionItem(keyOf(root)) || '')
   const set = useCallback((next: string) => {
     setState(next)
     // Storage off: the query lives as long as the list.
-    safeSetSessionItem(crewWorkerQueryKey(root), next)
-  }, [root])
+    safeSetSessionItem(keyOf(root), next)
+  }, [root, keyOf])
   return [query, set]
 }
 
@@ -343,18 +346,22 @@ export function CrewShowOlder({ root, omitted }: { root: string; omitted: number
 }
 
 /** The List's search box (from `CREW_WORKER_SEARCH_MIN` crew members up). */
-export function CrewWorkerSearch({ query, onChange, trailing }: { query: string; onChange: (query: string) => void; trailing?: ReactNode }) {
+export function CrewWorkerSearch({ query, onChange, trailing, placeholder, label, testId = 'crew-search', className = 'px-3 pt-3' }: {
+  query: string; onChange: (query: string) => void; trailing?: ReactNode
+  /** The Milestones list reuses the box with its own words, test id and spacing. */
+  placeholder?: string; label?: string; testId?: string; className?: string
+}) {
   const { t } = useTranslation()
   return <div className="shrink-0 flex flex-wrap items-end">
     <div className="min-w-[10rem] flex-1" role="search">
     <SearchFilterBar
       value={query}
       onChange={onChange}
-      placeholder={t('commandCenter.workers_search_placeholder')}
+      placeholder={placeholder ?? t('commandCenter.workers_search_placeholder')}
       clearLabel={t('commandCenter.workers_search_clear')}
-      aria-label={t('commandCenter.workers_search_label')}
-      inputTestId="crew-search"
-      className="px-3 pt-3"
+      aria-label={label ?? t('commandCenter.workers_search_label')}
+      inputTestId={testId}
+      className={className}
       onKeyDown={e => {
         // Esc clears a typed query; on an empty box it is left to the panel.
         if (e.key === 'Escape' && query) {
@@ -397,7 +404,7 @@ export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: 
   // A chat with messages that was just switched on is in the same gap: it already
   // runs conductor mode while the root stamp has not reached the row.
   if (!root && row && !row.crew_root && (!row.messages
-    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
+    || (!row.created_by && !creatorParent(row.parent) && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
   return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
 }

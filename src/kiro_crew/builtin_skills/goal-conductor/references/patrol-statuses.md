@@ -17,6 +17,11 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    and returns the worker's report beside the verdict, so a read first only
    costs you a turn.
 
+   A wake line with `deliverable new=<n> seq=<a>-<b>` means the worker saved a
+   file or link the person asked for. Read the item, take the `deliverables`
+   rows whose `seq` is in that range, and hand each to the person now, in the
+   place they asked. The worker is still running; do not answer it.
+
    Read the `stale`, `orphaned`, `acceptance_concrete` and
    `report_undelivered` flags every cycle; the full read (no `compact`) is for
    a `done` item's bar. What each flag means and what you do about it, and

@@ -114,3 +114,25 @@ def test_the_default_conductor_roots_the_worker_tree(monkeypatch: pytest.MonkeyP
         key=CHILD, agent="kirocrew-worker", agent_kind="template", mode="", _created_by=ROOT
     )
     assert not crew_mode.slot_is_crew_mode_root(worker)
+
+
+@pytest.mark.parametrize("via", ["", "nest"])
+def test_a_tab_the_owner_nested_under_a_conductor_is_not_its_worker(via: str) -> None:
+    """A ``via: "nest"`` edge is display only: the conductor created nothing, so the tab
+    is no worker of its, and a tab on a conductor template nested that way roots its
+    own tree. The same edge without ``via`` is a creator edge, the control."""
+    edge = {"slot": ROOT, "key": ROOT, **({"via": via} if via else {})}
+    rows = _stamp(
+        [
+            _row(ROOT, crew_mode.DEFAULT_CREW_MODE_AGENT, parent=None),
+            _row(CHILD, PLAIN, parent=dict(edge)),
+            _row("nested-conductor", crew_mode.DEFAULT_CREW_MODE_AGENT, parent=dict(edge)),
+        ],
+        settled=True,
+    )
+    if via:
+        assert crew_mode.WORKER_FIELD not in rows[CHILD]
+        assert rows["nested-conductor"][crew_mode.ROOT_FIELD] is True
+    else:
+        assert rows[CHILD][crew_mode.WORKER_FIELD] == ROOT
+        assert rows["nested-conductor"][crew_mode.ROOT_FIELD] is False

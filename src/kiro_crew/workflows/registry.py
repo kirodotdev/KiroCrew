@@ -915,6 +915,10 @@ class RunRegistry:
     def get(self, run_id: str) -> Optional[RunHandle]:
         return self._runs.get(run_id)
 
+    def handles(self) -> list[RunHandle]:
+        """Every run this registry holds, oldest first (a copy of the list)."""
+        return list(self._runs.values())
+
     def status(self, run_id: str, *, include_events: bool = False) -> Optional[dict]:
         h = self._runs.get(run_id)
         return h.snapshot(include_events=include_events) if h else None

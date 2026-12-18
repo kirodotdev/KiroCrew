@@ -469,7 +469,7 @@ from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
 from kiro_crew.instances import run_marker  # noqa: F401
-from kiro_crew.instances.registry import InstancesRegistry  # noqa: F401
+from kiro_crew.instances.registry import InstanceDisabledError, InstancesRegistry  # noqa: F401
 from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager, TunnelState  # noqa: F401
 from kiro_crew.lesson_events import set_lessons_changed_hook  # noqa: F401
 from kiro_crew.mate_config_migration import migrate_existing_crewmates
@@ -1696,6 +1696,10 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
+        # A background job that ran under the grant that just ended stops too.
+        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
+
+        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

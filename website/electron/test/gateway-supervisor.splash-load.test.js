@@ -79,3 +79,34 @@ for (const [outcome, settle] of [
     assert.deepStrictEqual(window.sent.at(-1), ["loadURL", `${TARGET}/`]);
   });
 }
+
+// The primary boot clears the upgrade cache in this hook, so it runs once the
+// gateway answers and before the dashboard navigation, and a failure in it still
+// lets the dashboard load.
+for (const [outcome, hook] of [
+  ["resolves", async () => {}],
+  ["throws", async () => { throw new Error("clear failed"); }],
+]) {
+  test(`a beforeNavigate hook that ${outcome} runs between the health wait and the navigation`, { timeout: 10_000 }, async () => {
+    const window = splashWindow();
+    const requests = [];
+    const recordingHttp = { get: (url, ...rest) => { requests.push(String(url)); return answeringHttp.get(url, ...rest); } };
+    const built = harness({ mainWindow: window, httpMod: recordingHttp });
+    let seenAtHook = null;
+    const beforeNavigate = async () => {
+      seenAtHook = { requests: [...requests], sent: [...window.sent] };
+      return hook();
+    };
+
+    const connecting = built.supervisor.connect(window, TARGET, { beforeNavigate });
+    for (let i = 0; i < 5; i += 1) await flush();
+    window.loads[0].resolve();
+    await connecting;
+
+    assert.ok(seenAtHook, "the hook ran");
+    assert.ok(seenAtHook.requests.some((url) => url.endsWith("/api/live")), "after the gateway answered");
+    assert.ok(!seenAtHook.sent.some(([channel]) => channel === "loadURL"), "before the dashboard navigation");
+    assert.deepStrictEqual(window.sent.at(-1), ["loadURL", `${TARGET}/`]);
+    assert.strictEqual(built.logs.includes("before navigate: clear failed"), outcome === "throws");
+  });
+}

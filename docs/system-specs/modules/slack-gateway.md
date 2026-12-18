@@ -369,7 +369,7 @@ there; the responsibilities below live in private owners under
 | `slack/gateway_runtime/subagent_wiring.py` | Building the sub-agent manager and the callbacks it reports through (`_init_subagents`): the status and event frames, spawn approval, the orphan notices, and `_subagent_done`, the one consumer every terminal report goes through, which resolves the parent's tab, composes the report, peeks at the wave, then hands the completion to the digest and its delivery route; the manager reads made off the loop, the scale coalescer, the slot a workflow step's spawn answers to |
 | `slack/gateway_runtime/subagent_report.py` | What a sub-agent completion says: `_compose_subagent_completion` (status, detail, announce and card facts, pure apart from redaction) and the wave digest `_subagent_wave_digest`, synchronous from reading the wave's record to the hold-or-flush decision |
 | `slack/gateway_runtime/subagent_injection.py` | Delivering a sub-agent completion into its parent: the tab that shows it (a turn, a queued card, the bell once the tab closed), a channel or session parent with no tab, a cron parent, and the bell; the inline-collected verdict every route asks (`_inline_verdict`), its park and settle at the parent turn's release (`_park_inline`, `_settle_inline`, `_finish_parked`), and the routing a fresh and a parked completion share (`_parent_tab`, `_route_completion`); the cron parent's idle cleanup after its last sub-agent (`_reset_cron_parent_when_idle`), which leaves a session whose permit a cron run's own task holds (`_cron_runs_holding`) to that run's finalizer; the delivery marks a queued or dispatched hand-off owes |
-| `slack/gateway_runtime/runtime_charge.py` | Charging a runtime death only to whoever caused it: the cron gate verdict (`_apply_gate_verdict`) and the success a run records after its delivery returns (`_record_delivered_success`), the cron failure attribution and substitute-streak hand-over (`_cron_failure_attribution`), the indivisible hand-over and charge (`_charge_failure`), and the completion injection's retry (`_inject_with_retry`), whose death arms reset the parent only for its own runtime, and whose every attempt, for a channel, session or `cron:` parent, asks the parent agent's own spec PreToolUse hooks first on each permission request (`channel_spec_hooks.SessionSpecGate`), and hands the tool gate the parent's session key |
+| `slack/gateway_runtime/runtime_charge.py` | Charging a runtime death only to whoever caused it: the cron gate verdict (`_apply_gate_verdict`) and the success a run records after its delivery returns (`_record_delivered_success`), the cron failure attribution and substitute-streak hand-over (`_cron_failure_attribution`), the indivisible hand-over and charge (`_charge_failure`), and the completion injection's retry (`_inject_with_retry`), whose death arms reset the parent only for its own runtime, and whose every attempt, for a channel, session or `cron:` parent, asks the parent agent's own spec PreToolUse hooks first on each permission request (`channel_spec_hooks.SessionSpecGate`), and hands the tool gate the parent's session key and the agent a cron parent's child recorded when it registered |
 
 **One namespace.** `kiro_crew._facade_compose.compose`, called once after the class
 body with `GatewayOrchestrator` as its `host`, rebinds every function an owner defines -- its module functions, the orchestrator
@@ -1254,7 +1254,9 @@ take the hold in `cli.main` after argument parsing.
   waiter waits out the download) and then the hand-off (`helper_pid`: the waiter
   prints that the installer took over and exits 0, matching the record by pid or by
   a write after it began), starts a detached PowerShell helper from an
-  `-EncodedCommand`, and exits before any listener binds. The helper waits for that
+  `-EncodedCommand`, checks after `HELPER_CONFIRM_SECS` (2 s) that the helper's pid is
+  still running (a helper gone by then ends the arm with that error and this start
+  goes on with the version it has), and exits before any listener binds. The helper waits for that
   process and then for every process running from the install directory (300 s
   bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
   Administrators and this account, verifies the copy again (digest, signature,
@@ -1273,7 +1275,10 @@ take the hold in `cli.main` after argument parsing.
   unless the installer outlived its 900 s bound, when the gateway is left stopped.
   An insider feed may name stable's installer, which the publish lane mirrors there. The next start clears
   the arm once the armed version runs, or turns the helper's failure into
-  `pending_apply_error`. `kirocrew update` there verifies now and arms (gateway
+  `pending_apply_error`. `kirocrew update` there repeats the helper's last failure
+  unless it names a version this install runs or has passed, no arm for it is left,
+  and it is not the 900 s timeout (a start the desktop app hosts on that version
+  clears the arm, not the record), verifies now and arms (gateway
   running) or hands off at once (none running), and exits 1 on any refusal; a
   person's `kirocrew stop` installs an armed update and leaves the gateway stopped.
   None of these three (boot hand-off, `kirocrew update`, `kirocrew stop`) runs while

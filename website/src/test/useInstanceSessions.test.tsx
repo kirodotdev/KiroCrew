@@ -230,6 +230,20 @@ describe('useInstanceSessions', () => {
     expect(byKey.get('w2')?.parent).toEqual({ slot: 'mid', key: 'lead' })
   })
 
+  it('forwards a peer nest edge as via nest, and nothing else under that name', async () => {
+    instanceChatSlotsMock.mockResolvedValue([
+      { key: 'lead', title: 'Lead' },
+      { key: 'h1', title: 'Helper', parent: { slot: 'lead', key: 'lead', via: 'nest' } },
+      { key: 'h2', title: 'Other', parent: { slot: 'lead', key: 'lead', via: 'creator' } },
+    ])
+    const { result } = renderInstanceSessions(true, [CONNECTED])
+
+    await waitFor(() => expect(result.current.rows).toHaveLength(3))
+    const byKey = new Map(result.current.rows.map(r => [r.key, r]))
+    expect(byKey.get('h1')?.parent).toEqual({ slot: 'lead', key: 'lead', via: 'nest' })
+    expect(byKey.get('h2')?.parent).toEqual({ slot: 'lead', key: 'lead' })
+  })
+
   it('preserves row identity across unrelated rerenders after query data settles', async () => {
     instanceChatSlotsMock.mockResolvedValue([
       { key: 'chat-1', title: 'stable row', last_turn_ts: '2026-08-31T14:00:00Z' },

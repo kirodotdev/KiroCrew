@@ -46,7 +46,9 @@ APP_WITH_BOTS = "app with Bots"
 ANONYMOUS = "anonymous"
 #: A Bearer this gateway never signed.
 INVALID = "invalid"
-CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID)
+#: The embed page, holding the embed credential the owner signed it in for.
+EMBED = "embed"
+CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID, EMBED)
 
 #: ``Case.json`` when the request has no body.
 NO_BODY: Any = object()
@@ -256,6 +258,18 @@ def _schema_problems(schema: Any, file: str, value: Any, what: str) -> list[str]
     ][:8]
 
 
+def _header_value(schema: Any, text: str) -> Any:
+    """A header's text as its schema's type: every header is text on the wire, so an
+    ``integer`` header is read as the number it spells, when it spells one."""
+    if (
+        isinstance(schema, dict)
+        and schema.get("type") == "integer"
+        and re.fullmatch(r"-?[0-9]+", text)
+    ):
+        return int(text)
+    return text
+
+
 def reply_problems(
     operation: Operation, case: Case, reply: Reply, sent_request_id: str
 ) -> list[str]:
@@ -287,10 +301,11 @@ def reply_problems(
     for name, header in response.get("headers", {}).items():
         if name.lower() in reply.headers:
             described, header_file = _resolved(header, file)
+            schema = described.get("schema", {})
             problems += _schema_problems(
-                described.get("schema", {}),
+                schema,
                 header_file,
-                reply.headers[name.lower()],
+                _header_value(schema, reply.headers[name.lower()]),
                 f"{name} header",
             )
     if reply.headers.get(REQUEST_ID.lower()) != sent_request_id:

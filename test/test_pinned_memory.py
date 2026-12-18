@@ -497,7 +497,7 @@ def _route_call(world, monkeypatch, body, *, blocks_reads=False, restricted=Fals
         "POST",
         "/api/pinned-memory",
         headers={"X-Session-Key": _KEY},
-        app={"state": SimpleNamespace(conversation_log=world.log)},
+        app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
     )
     request["internal_auth"] = True
     response = asyncio.run(route.api_pinned_memory(request))
@@ -747,7 +747,7 @@ class TestRouteSafety:
             "POST",
             "/api/pinned-memory",
             headers={"X-Session-Key": session_key},
-            app={"state": SimpleNamespace(conversation_log=world.log)},
+            app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
         )
         request["internal_auth"] = True
         return request

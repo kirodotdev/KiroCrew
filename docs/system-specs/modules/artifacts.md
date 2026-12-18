@@ -2714,7 +2714,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact, a chat widget and the crewmate Dashboard tab) is built with
   `buildSrcdoc({ aliveReply: true })`, and `useFrameAliveRecovery` re-mints a
   document that does not answer the host's ping after a `load`, at most three
-  times in a row. Their web links go through the host's link bridge, a report's
+  times in a row. An answer from the document that landed resets that count;
+  a late answer from the one a re-mint is replacing does not, so a document
+  that answers just past the deadline is re-minted three times and then left
+  alone. That late answer counts only if the frame loads the old URL again
+  before the new one lands, as after a failed re-mint.
+  Their web links go through the host's link bridge, a report's
   links are inert and no click reaches a thumbnail, so little else moves them:
   a `_self` or relative link, the page's own script, or a link in a
   welcome-brief widget (it has no bridge) to a site the dashboard's `frame-src`
@@ -2750,7 +2755,13 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
-`version` and writes `versions/v{N}.html`. The MCP `artifact_update` path defaults
+`version` and writes `versions/v{N}.html`. A version is a byte copy of
+`current.html`. A linked artifact reads clean (`live_dirty` false) when the file's
+text equals the latest version in either of two forms: its UTF-8 bytes with each
+`os.linesep` the store's text write made turned back into `\n`, so a CRLF file reads
+clean after a Snapshot; or with every `\r\n` and lone `\r` read as `\n`, so a version
+another machine's store wrote, carried in by a restored snapshot, matches an unchanged
+LF file. The MCP `artifact_update` path defaults
 to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
@@ -2796,15 +2807,26 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
-**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
-(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
-`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
-so a success body is the twin's body: every version of an artifact of any kind, in one
-answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
-`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
-store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
-preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
-to `/api` on `owner_only`; off, it reads `/api` alone.
+**The library, the version list and the comments on the Crew API.**
+`dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
+an `/api/*` twin with the request's own query string:
+
+| Owner read | Twin |
+|---|---|
+| `GET /v1/crew/owner/artifacts` | `GET /api/artifacts` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/versions` | `GET /api/artifacts/{slug}/versions` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/comments` | `GET /api/artifacts/{slug}/comments` |
+
+The path's `artifact_id` is the twin's `slug`, so a success body is the twin's body:
+artifacts of every kind with every filter the library sends, every version, and every
+comment with the same redaction and the same fetch-on-view of a published artifact's
+provider comments, each in one answer. They serve the machine owner alone: `owner_route`
+refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
+`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
+page, the command palette and a chat's Artifacts tab), version list
+(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
+back to `/api` on `owner_only`; off, they read `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

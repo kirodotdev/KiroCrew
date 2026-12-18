@@ -69,7 +69,7 @@ the `codex-acp:` row for the adapter Crew actually finds. Crew checks
 `command -v codex-acp` checks only `PATH` and can report a different copy.
 
 If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
-installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
 run `kirocrew doctor` again and verify that the row shows a Linux path.
 
 If the Linux adapter still shows the notice, keep Crew's sandbox enabled

@@ -157,6 +157,10 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # The agent noted for the cron turn streaming on the parent key when this run
+    # registered (``cron_turn_agents``); the report turn into that cron session
+    # is judged as it. "" when no cron turn was noted then.
+    parent_agent: str = field(default="", kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""

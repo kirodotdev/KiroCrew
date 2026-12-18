@@ -114,6 +114,9 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'autonudge_state', 'batch_finished', 'spawn_batch_started',
   // Workflows / misc
   'workflow_result_injected', 'refine',
+  // A chat's background tasks
+  'background_task_update', 'background_tasks_reset', 'background_wake_state',
+  'background_wake_turn', 'background_wake_turn_end',
 ])
 
 /**

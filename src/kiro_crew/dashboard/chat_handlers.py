@@ -110,6 +110,9 @@ from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import (
+    slot_assignment_preflight as _owner_slot_assignment_preflight,
+)
 from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
@@ -118,6 +121,7 @@ from kiro_crew.dashboard.chat_api import slot_effort as _owner_slot_effort
 from kiro_crew.dashboard.chat_api import slot_guards as _owner_slot_guards
 from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
+from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
@@ -312,6 +316,9 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     deny_session_approval_caller,
     finish_approval_change,
 )
+from kiro_crew.dashboard.chat_api.slot_assignment_preflight import (  # noqa: F401
+    _check_new_slot_assignment,
+)
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
     _birth_default_project,
@@ -324,7 +331,6 @@ from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _app_hides_own_mode,
-    _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
     _mate_home_locked_response,
@@ -422,6 +428,12 @@ from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
     api_chat_slot_model,
     api_chat_slots_model,
     switch_slot_model,
+)
+from kiro_crew.dashboard.chat_api.slot_nest_parent import (  # noqa: F401
+    _invalid_parent_response,
+    _nest_parent_refusal,
+    _owner_only_response,
+    _requested_nest_parent,
 )
 from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     _UNSET,
@@ -1606,6 +1618,7 @@ _facade_compose(
         _owner_send_binding,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_assignment_preflight,
         _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
@@ -1614,6 +1627,7 @@ _facade_compose(
         _owner_slot_guards,
         _owner_slot_lifecycle,
         _owner_slot_model,
+        _owner_slot_nest_parent,
         _owner_slot_note,
         _owner_slot_repair,
         _owner_slot_settings,

@@ -22,7 +22,7 @@ const MAIN_SOURCE = readFileSync(path.join(ROOT, "main.js"), "utf8");
 const REGISTRAR_SOURCE = readFileSync(path.join(ROOT, "ipc-registrar.js"), "utf8");
 const GATEWAY_SOURCE = readFileSync(path.join(ROOT, "gateway-supervisor.js"), "utf8");
 
-const BOOT_AWAITS = ["await gateway.start();", "await gateway.connect(mainWindow);"];
+const BOOT_AWAITS = ["await gateway.start();", "await gateway.connect(mainWindow, "];
 const UPDATE_HANDLERS = [
   'ipcMain.handle("update:get-info"',
   'ipcMain.handle("update:check"',

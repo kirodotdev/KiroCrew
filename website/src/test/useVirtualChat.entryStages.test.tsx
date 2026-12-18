@@ -30,6 +30,11 @@ const ESTIMATE = 80
 const OVERSCAN = 5
 const CLIENT = 400
 const ROWS = 30
+/** Rows at and after this index render this tall instead of REAL_H (set by a
+ *  test; Infinity = every row is REAL_H). */
+let tallFrom = Infinity
+const TALL_H = 300
+const rowH = (index: number) => (index >= tallFrom ? TALL_H : REAL_H)
 
 function rect(top: number, height: number): DOMRect {
   return {
@@ -68,7 +73,8 @@ describe('useVirtualChat: opening a session stages the rows above the viewport',
   let nextId = 1
 
   const childHeight = (child: Element): number => {
-    if ((child as HTMLElement).getAttribute('data-index') !== null) return REAL_H
+    const di = (child as HTMLElement).getAttribute('data-index')
+    if (di !== null) return rowH(Number(di))
     const h = (child as HTMLElement).style?.height
     return h ? parseFloat(h) : 0
   }
@@ -93,7 +99,7 @@ describe('useVirtualChat: opening a session stages the rows above the viewport',
     }
     Object.defineProperty(proto, 'offsetHeight', {
       configurable: true,
-      get(this: HTMLElement) { return this.getAttribute('data-index') !== null ? REAL_H : 0 },
+      get(this: HTMLElement) { const di = this.getAttribute('data-index'); return di !== null ? rowH(Number(di)) : 0 },
     })
     restore = () => {
       proto.getBoundingClientRect = origRect
@@ -132,6 +138,7 @@ describe('useVirtualChat: opening a session stages the rows above the viewport',
   })
 
   afterEach(() => {
+    tallFrom = Infinity
     restore?.()
     restore = null
     globalThis.requestAnimationFrame = origRaf
@@ -277,5 +284,20 @@ describe('useVirtualChat: opening a session stages the rows above the viewport',
       expect(blankPx(el), `blank px after frame ${i + 1}`).toBe(0)
     }
     expect(blankPx(el)).toBe(0)
+  })
+
+  it('mounts the rest of the overscan in the first stage when the tail window already holds that stage', () => {
+    // The last two rows fill the viewport, so the tail window the session opens
+    // with already holds more rows above the first visible one than the first
+    // stages allow. Those stages must still mount rows, not wait for the last.
+    tallFrom = ROWS - 2
+    const el = openSession()
+    const target = ROWS - 2 - OVERSCAN
+    let frame = 0
+    for (; frame < 50 && Math.min(...mountedIndexes(el)) > target; frame++) flushOneFrame()
+    expect(Math.min(...mountedIndexes(el))).toBeLessThanOrEqual(target)
+    // A stage is two frames. The open task's own stage mounts it; skipping
+    // that stage left it to the next one.
+    expect(frame).toBeLessThanOrEqual(1)
   })
 })

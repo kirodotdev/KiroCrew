@@ -111,6 +111,10 @@ AX_ERR_ACTION_UNSUPPORTED = -25206
 # on this macOS answers it for ``AXBundleIdentifier`` (see ``apps_macos``).
 AX_ERR_ATTRIBUTE_UNSUPPORTED = -25205
 AX_ERR_NO_VALUE = -25212
+# kAXErrorAPIDisabled. What macOS answers every element request from a process that
+# does not hold the Accessibility grant, and what an element ``macos_ffi_ax`` handed
+# out without the grant answers in its place, so that no request is sent.
+AX_ERR_API_DISABLED = -25211
 
 # The Electron accessibility opt-in, plus its bounded wait. Measured: Obsidian
 # exposed a 13-node stub before the opt-in and 574 nodes after it; a cold-started

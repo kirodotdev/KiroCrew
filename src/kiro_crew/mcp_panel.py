@@ -157,7 +157,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
         if d.get("error"):
             return redact(f"Error: {d['error']}")
-        return redact(_render_fields(d))
+        return redact(_render_fields(d, args.get("names")))
 
     if name == "dashboard_types":
         sk, err = _strict_session_key()
@@ -692,7 +692,33 @@ def _render_preview(preview: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_fields(payload: dict[str, Any]) -> str:
+def _only_named(payload: dict[str, Any], names: list[str]) -> tuple[dict[str, Any], str]:
+    """*payload* cut to the fields *names* lists, and a line naming any the page lacks.
+
+    A mistake row stays when its field is named or it names one as the field to use
+    instead: a refused wrong name is the lesson about the field it should have been.
+    """
+    rows = [row for row in payload.get("fields") or [] if isinstance(row, dict)]
+    on_page = [str(row.get("field")) for row in rows]
+    wanted = set(names)
+    cut = {
+        **payload,
+        "fields": [row for row in rows if row.get("field") in wanted],
+        "mistakes": [
+            row
+            for row in payload.get("mistakes") or []
+            if isinstance(row, dict)
+            and (row.get("field") in wanted or row.get("use_instead") in wanted)
+        ],
+    }
+    unknown = [name for name in names if name not in on_page]
+    if not unknown:
+        return cut, ""
+    missing = ", ".join(f"`{name}`" for name in unknown)
+    return cut, f"Not a field on your page: {missing}. Its fields are: {', '.join(on_page)}."
+
+
+def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> str:
     """The field list and mistake book as the agent reads them.
 
     PROSE rather than the raw JSON, because the reader spends context on this and
@@ -700,7 +726,13 @@ def _render_fields(payload: dict[str, Any]) -> str:
     agent's to write, which are already recorded, and which of its own past guesses
     were wrong. The mistake rows lead with the count, so the one made five times is
     the one read first.
+
+    *names* (the tool's optional argument) keeps only those fields and their mistake
+    rows; without it every field is listed.
     """
+    unknown_line = ""
+    if names:
+        payload, unknown_line = _only_named(payload, names)
     template = payload.get("template")
     lines: list[str] = []
     if not isinstance(template, dict):
@@ -715,6 +747,8 @@ def _render_fields(payload: dict[str, Any]) -> str:
             f"{template.get('version')}, your copy at version "
             f"{payload.get('instance_version')}."
         )
+        if unknown_line:
+            lines.append(unknown_line)
         note = payload.get("upkeep_note")
         if isinstance(note, str) and note:
             lines.append(note)
@@ -786,7 +820,11 @@ def _render_fields(payload: dict[str, Any]) -> str:
             lines.append(f"  {times}: {row.get('code')} on `{field}`{tail}")
     elif isinstance(template, dict):
         lines.append("")
-        lines.append("Your mistake book is empty: no write of yours has been refused.")
+        lines.append(
+            "None of your most-repeated refused writes is to these fields."
+            if names
+            else "Your mistake book is empty: no write of yours has been refused."
+        )
     history = payload.get("history")
     if isinstance(history, list) and history:
         lines.append("")

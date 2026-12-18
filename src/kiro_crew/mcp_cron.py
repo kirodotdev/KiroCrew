@@ -1869,3 +1869,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         _EXTGLOB_RE,
     )
+    from kiro_crew.validation_parts.input_bounds import (  # noqa: F401
+        MAX_CRON_MESSAGE,
+    )

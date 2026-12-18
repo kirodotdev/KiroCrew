@@ -187,6 +187,23 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         if hb is not None:
             hb.cancel()
 
+    # A background job dies with the gateway's engines: its chat says so, saved below.
+    if self.dashboard_state:
+        from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
+        from kiro_crew.dashboard.background_tasks import gateway_stopping, save_interrupted
+
+        gateway_stopping(self.dashboard_state)
+        # Read on the loop, written off it: the next start's job list still shows them.
+        # Not before this start has read the last stop's file: that would erase it.
+        # shortcut: jobs interrupted in that short window are not saved; merge them
+        # into the old file if a stop that early ever matters.
+        if not getattr(self.dashboard_state, "_interrupted_restore_pending", False):
+            interrupted = background_tasks.interrupted_snapshot()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    asyncio.to_thread(save_interrupted, interrupted), timeout=2.0
+                )
+
     # Save all active chat slots to history before shutdown
     if self.dashboard_state:
         from kiro_crew.dashboard.chat import save_all_slots_to_history
@@ -393,6 +410,9 @@ async def _stop_services_and_sessions(
     from kiro_crew.channel_host.boot import stop_channel_host
 
     await stop_channel_host(self)
+    from kiro_crew.channel_host.auto_boot import stop_auto_events
+
+    await stop_auto_events(self)
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a

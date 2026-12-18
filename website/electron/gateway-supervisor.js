@@ -1407,7 +1407,7 @@ function createGatewaySupervisor({
   async function showLoadingThenConnect(
     window,
     targetBackendUrl = BACKEND_URL,
-    { reconnect = false, initialPath = "" } = {},
+    { reconnect = false, initialPath = "", beforeNavigate } = {},
   ) {
     return require("./runtime/gateway/connect-flow").showLoadingThenConnect({
       get appImageBundledCliPath() { return appImageBundledCliPath; },

@@ -2859,6 +2859,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.artifacts-via-crew-api",
+    "label": "Artifacts via Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",
@@ -2947,7 +2959,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   {
     "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
     "label": "Give each bot its own Slack app and full Slack tools",
-    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
     "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
     "tab": "developer",
     "type": "toggle",
@@ -2968,6 +2980,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "developer.jev-api-key",
     "label": "Jev API key",
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
+  },
+  {
+    "id": "developer.kas-background-jobs",
+    "label": "KAS background jobs",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.kas-sub-agents",
@@ -3045,6 +3070,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.mcp-events",
+    "label": "MCP events",
+    "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
+    "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.mcp-events"
+  },
+  {
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
@@ -3068,18 +3106,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
-  },
-  {
-    "id": "developer.pages-read-through-the-crew-api",
-    "label": "Pages read through the Crew API",
-    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",

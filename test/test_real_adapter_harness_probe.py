@@ -19,6 +19,15 @@ Four checks read that record, each against a committed per-harness expectation i
 A fifth check runs the harness again with a spec that mounts nothing (a tool-less
 helper) and asserts which of the harness's own config servers still start.
 
+The smoke checks run a third driver, ``real_adapters/harness_probe/harness_smoke.py``:
+a Zed-style scenario set (turn, tool call, permission denied, cancel mid-tool, close
+then resume, close) on the same setup, one check per supported backend/scenario pair.
+Harnesses whose model cannot use the stub run only resume and close. The checks assert
+behaviour rather than a measurement, so they hold at the pin AND at a newer release:
+the weekly ``harness-smoke-weekly.yml`` runs them at both, pointing the overrides
+below at an install ``real_adapters/install_adapters.py --latest`` made, and
+``KIROCREW_REAL_ADAPTERS_MODULES`` at its ``node_modules``.
+
 Each check first asserts the run matches the expectation EXACTLY, so a harness
 that changes behaviour in either direction goes red here and the expectation is
 re-measured. Where the expectation records a known defect, the check then marks
@@ -41,7 +50,10 @@ from real_adapter_gate import GOOSE_PIN, MANIFEST_DIR, require_real_adapter
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_DIR = MANIFEST_DIR / "harness_probe"
 EXPECTATIONS = json.loads((PROBE_DIR / "expectations.json").read_text(encoding="utf-8"))
-NODE_MODULES = MANIFEST_DIR / "node_modules"
+#: The adapters' install. The weekly smoke points it at a ``--latest`` install.
+NODE_MODULES = Path(
+    os.environ.get("KIROCREW_REAL_ADAPTERS_MODULES") or MANIFEST_DIR / "node_modules"
+)
 ISSUES = EXPECTATIONS["issues"]
 #: Above this, Crew's own tool specs are sent instead of deferred (issue 3).
 CREW_TOOL_BYTES_TARGET = EXPECTATIONS["crew_tool_bytes_target"]
@@ -111,11 +123,50 @@ _ADAPTERS: dict[str, list[tuple[str, Path | None, str, str]]] = {
     ],
 }
 
+#: Where the smoke run's per-harness record is copied, when set (the weekly job).
+SMOKE_OUT_ENV = "HARNESS_SMOKE_OUT"
+#: The scenarios ``harness_smoke.py`` runs, one check each, in its order.
+SMOKE_SCENARIOS = ("turn", "tool_call", "permission", "cancel", "resume", "close")
+#: The harnesses the smoke drives: every one here that ``AcpClient`` spawns itself.
+#: codex runs through ``AcpRuntime``, which the smoke driver does not drive yet.
+SMOKE_BACKENDS = ("claude", "opencode", "goose", "pi", "deepseek", "strands")
+
 #: Harnesses whose default model is not one the stub can stand in for, or that
 #: refuse a turn without a provider key: their session runs, their turn does not.
 _NO_TURN = {"deepseek", "strands"}
+#: Only these backend/scenario pairs are contract checks. Unsupported turn scenarios
+#: remain explicit ``skipped`` records in the weekly report, not accepted test results.
+SMOKE_CASES = tuple(
+    (backend, scenario)
+    for backend in SMOKE_BACKENDS
+    for scenario in SMOKE_SCENARIOS
+    if backend not in _NO_TURN or scenario in ("resume", "close")
+)
+SMOKE_CASE_IDS = tuple(f"{backend}-{scenario}" for backend, scenario in SMOKE_CASES)
 
-_RUNS: dict[tuple[str, bool], dict] = {}
+#: Each run once, kept even when it failed, timed out or wrote no record, so its
+#: checks do not start the harness again; every return from ``_run`` re-asserts
+#: ``ok`` through ``_checked``.
+_RUNS: dict[tuple[str, bool, str], dict] = {}
+
+
+def _checked(backend: str, result: dict) -> dict:
+    """*result*, refused unless its run got through: a failed run backs no check."""
+    assert result.get("ok"), f"{backend}: {result.get('error')}\n{result.get('traceback') or ''}"
+    return result
+
+
+def _tail(stream: str | bytes | None) -> str:
+    """The end of a child's captured *stream*; a timeout hands it over as bytes."""
+    if isinstance(stream, bytes):
+        stream = stream.decode("utf-8", "replace")
+    return (stream or "")[-3000:]
+
+
+def _failed(key: tuple[str, bool, str], error: str) -> dict:
+    """Cache a run that produced no record, then refuse it like any failed run."""
+    _RUNS[key] = {"ok": False, "error": error}
+    return _checked(key[0], _RUNS[key])
 
 
 def _run(
@@ -125,12 +176,16 @@ def _run(
     git_s: float = 60.0,
     run_s: float = 600.0,
     toolless: bool = False,
+    script: str = "drive.py",
 ) -> dict:
     """The one probe run for *backend*, shared by its four checks.
 
-    *toolless* is a second run whose spec mounts nothing (``PROBE_TOOLLESS``)."""
-    if (backend, toolless) in _RUNS:
-        return _RUNS[(backend, toolless)]
+    *toolless* is a second run whose spec mounts nothing (``PROBE_TOOLLESS``).
+    *script* is the file in ``harness_probe/`` that runs, ``drive.py`` unless a
+    check needs its own scenario; each writes ``<root>/out.json``."""
+    key = (backend, toolless, script)
+    if key in _RUNS:
+        return _checked(backend, _RUNS[key])
     entries = {}
     for env, default, what, install in _ADAPTERS[backend]:
         resolved = _entry(env, default)
@@ -138,17 +193,22 @@ def _run(
         entries[env] = resolved
     node = shutil.which("node")
     require_real_adapter(node, what="node", install="install Node 22 or newer")
-    root = tmp_path_factory.mktemp(f"probe-{backend}{'-toolless' if toolless else ''}")
+    root = tmp_path_factory.mktemp(
+        f"probe-{backend}{'-toolless' if toolless else ''}-{Path(script).stem}"
+    )
     home, crew, work = root / "home", root / "crew", root / "work"
     for path in (home, crew, work, root / "tmp"):
         path.mkdir()
     # A git root stops every harness's upward project-config walk inside *root*.
-    subprocess.run(
-        ["git", "-c", "init.defaultBranch=main", "init", "-q", str(work)],
-        check=True,
-        encoding="utf-8",
-        timeout=git_s,
-    )
+    try:
+        subprocess.run(
+            ["git", "-c", "init.defaultBranch=main", "init", "-q", str(work)],
+            check=True,
+            encoding="utf-8",
+            timeout=git_s,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _failed(key, f"git init: {type(exc).__name__}: {exc}")
     if "STRANDS_PROBE_VENV" in entries:
         project = crew / "pi-gate" / "strands"
         project.mkdir(parents=True)
@@ -191,23 +251,33 @@ def _run(
         "PROBE_TOOLLESS": "1" if toolless else "0",
         **entries,
     }
-    completed = subprocess.run(
-        [sys.executable, str(PROBE_DIR / "drive.py"), backend, str(root)],
-        env=env,
-        cwd=str(work),
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=run_s,
-    )
+    # A hung harness costs *run_s* once: the failure is cached like a failed record,
+    # so the harness's other checks fail at once instead of starting it again.
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(PROBE_DIR / script), backend, str(root)],
+            env=env,
+            cwd=str(work),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=run_s,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        output = f"{_tail(getattr(exc, 'stdout', None))}\n{_tail(getattr(exc, 'stderr', None))}"
+        return _failed(key, f"{script}: {type(exc).__name__}: {exc}\n{output}")
     out_file = root / "out.json"
-    assert (
-        out_file.exists()
-    ), f"{backend}: no out.json\n{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+    if not out_file.exists():
+        output = f"{_tail(completed.stdout)}\n{_tail(completed.stderr)}"
+        return _failed(key, f"no {out_file.name}, exit {completed.returncode}\n{output}")
     result = json.loads(out_file.read_text(encoding="utf-8"))
-    assert result.get("ok"), f"{backend}: {result.get('error')}\n{result.get('traceback')}"
-    _RUNS[(backend, toolless)] = result
-    return result
+    _RUNS[key] = result
+    if script == "harness_smoke.py" and os.environ.get(SMOKE_OUT_ENV):
+        # The weekly job's artifact: one record per harness, read by its report step.
+        out_dir = Path(os.environ[SMOKE_OUT_ENV])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / f"{backend}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    return _checked(backend, result)
 
 
 def _expected(backend: str) -> dict:
@@ -299,6 +369,27 @@ def test_crew_tool_specs_on_a_request_stay_under_the_ceiling(backend, tmp_path_f
         pytest.xfail(f"{backend} sends {measured} bytes of Crew tool specs: {ISSUES['tool_specs']}")
 
 
+@pytest.mark.real_adapter
+def test_a_claude_session_that_asked_no_mode_asks_crew_before_an_mcp_call(tmp_path_factory):
+    """With no mode asked and no settings tier naming one, a call of a tool no seeded
+    ask rule names (a mounted MCP server's) reaches ``session/request_permission``.
+
+    claude-agent-acp 0.101.0 and later start such a session in ``auto``, where
+    Claude's own classifier decides that call and Crew is never asked; Crew's seed
+    names ``default`` to prevent that. The shell call before it asks in either mode
+    (the seeded ``Bash`` ask rule), and a reject means it does not run.
+    """
+    run = _run("claude", tmp_path_factory, script="permission_probe.py")
+    assert run["bash_requests"] >= 1, f"claude: the stub model never sent the Bash call: {run}"
+    assert run["permissions"] >= 1, f"claude: the shell call never asked: {run}"
+    assert run["ran"] is False, f"claude: the rejected shell call ran: {run}"
+    assert run["stop_reason"] == "end_turn", run
+    assert run["mcp_requests"] >= 1, f"claude: the stub model never sent the MCP call: {run}"
+    assert (run["mode"], run["seed_mode"]) == ("default", "default"), run
+    assert run["mcp_permissions"] >= 1, f"claude: the MCP call never asked Crew: {run}"
+    assert run["mcp_stop_reason"] == "end_turn", run
+
+
 def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):
     """The probe's mount wait sees only the probe servers, so codex's own
     startup wait is what keeps a slow kirocrew-core's tools on the measured request.
@@ -338,3 +429,21 @@ def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatc
     from kiro_crew.acp.runtime_start import _SESSION_NEW_TIMEOUT
 
     assert drive.CODEX_MCP_STARTUP_AWAIT_MS / 1000 < _SESSION_NEW_TIMEOUT
+
+
+@pytest.mark.real_adapter
+@pytest.mark.parametrize(("backend", "scenario"), SMOKE_CASES, ids=SMOKE_CASE_IDS)
+def test_the_harness_passes_the_smoke_scenario(backend, scenario, tmp_path_factory):
+    """One supported Zed-style scenario on the real harness.
+
+    ``harness_smoke.py`` says what each scenario asserts. A ``skipped`` result for one
+    of these supported pairs is a failure rather than an accepted lane result."""
+    run = _run(backend, tmp_path_factory, script="harness_smoke.py")
+    scenarios = run["scenarios"]
+    assert "error" not in scenarios, f"{backend}: the session failed: {scenarios['error']}"
+    result = scenarios.get(scenario)
+    assert result is not None, f"{backend}: {scenario} did not run: {sorted(scenarios)}"
+    assert result["status"] == "pass", (
+        f"{backend} {run.get('agent_version')}: {scenario} failed: {result['detail']}\n"
+        f"model requests: {run.get('model_requests')}"
+    )

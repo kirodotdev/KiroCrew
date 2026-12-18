@@ -22,6 +22,7 @@ export type AcpBackendInstalled = 'installed' | 'missing' | 'unknown'
 export type StrandsProviderTestCode =
   | 'unknown_entry'
   | 'no_key'
+  | 'header_unusable'
   | 'url_refused'
   | 'redirect'
   | 'auth'

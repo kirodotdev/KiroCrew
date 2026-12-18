@@ -1316,7 +1316,7 @@ def _sent_prompt_texts(handle: AcpSessionHandle) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_the_turn_that_starts_a_sign_in_points_the_model_at_its_card():
+async def test_the_turn_that_starts_a_sign_in_names_its_card_or_its_notice():
     begun: list = []
     handle, _queue = _turn_handle(begun)
     handle._mcp_sign_in_needed = {"remote"}
@@ -1325,7 +1325,7 @@ async def test_the_turn_that_starts_a_sign_in_points_the_model_at_its_card():
     first, *rest = _sent_prompt_texts(handle)
     assert first.startswith(MCP_SIGN_IN_HEADER)
     assert "\nremote\n" in first
-    assert "open that card in the dashboard chat when it shows" in first
+    assert "if a sign-in card appears in the dashboard chat they finish the sign-in there" in first
     assert rest == ["hi"]
     # The next turn starts nothing, so it is told nothing.
     await _user_turn(handle, "what's next?")
@@ -1340,6 +1340,38 @@ async def test_a_refused_sign_in_start_tells_the_model_nothing():
     await _user_turn(handle, "please sign in to remote")
     assert begun == [("s1", "remote")]
     assert _sent_prompt_texts(handle) == ["hi"]
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_whose_link_is_refused_never_promises_a_card(monkeypatch):
+    """The prompt is written before the link arrives, so its block names both outcomes."""
+    from kiro_crew.acp import runtime_host_requests
+
+    async def refuse(server_name, url):
+        return True
+
+    monkeypatch.setattr(runtime_host_requests, "_banner_gate_refuses", refuse)
+    handle, _queue = _turn_handle([])
+    runtime = handle._runtime
+    del runtime.begin_mcp_sign_in
+    monkeypatch.setattr(runtime, "send_response", AsyncMock())
+    refused = AsyncMock()
+    monkeypatch.setattr(runtime, "send_error", refused)
+
+    async def send_and_await(method, params, timeout=0):
+        await runtime._answer_open_external_url(8, {"url": _LIVE_URL})
+        return {"success": False}
+
+    monkeypatch.setattr(runtime, "_send_and_await", send_and_await)
+    handle._mcp_sign_in_needed = {"remote"}
+    await _user_turn(handle, "please sign in to remote")
+    await asyncio.gather(*runtime._answer_tasks)
+    assert refused.await_count == 1
+    first = _sent_prompt_texts(handle)[0]
+    assert first.startswith(MCP_SIGN_IN_HEADER)
+    assert "if a notice says it could not start they follow that notice" in first
+    assert "Never say a card or a notice will appear" in first
+    assert "when it shows" not in first
 
 
 def test_the_sign_in_block_screens_and_fences_the_server_name():
