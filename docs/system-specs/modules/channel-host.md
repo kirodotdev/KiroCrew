@@ -20,11 +20,53 @@ Socket Mode come through `slack-sdk`, which core already pins. Its environment i
 listed in `server.py`'s docstring: `SLACK_ENV_FILE` (an owner-only file holding
 `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, so the gateway config names a path, never a
 token), `CHANNEL_REAL=1` for real Slack (Socket Mode inbound, journaled and fsynced
-before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
-`SLACK_SEED_SINCE_S`. Bot token scopes: `chat:write`, `reactions:write`,
-`files:read`, `files:write` and the `*:history` scopes. Its unit tests are `test/channel_slack/`; the end-to-end runs
+before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`; each message's sender is named from the `user_profile` (a bot's, `bot_profile`) Slack puts on the message, else `users.info`, and its conversation from `conversations.info` (`names.py`: a name a message's profile carried is learned for that id, so its later reactions, clicks and profile-less posts are named with no lookup; cached an hour, a failure or missing scope for a minute, the bot check reusing a successful answer but asking again past a cached failure, and keeping each successful classification for the feed's life, apart from the name TTL; a DM is named by its person, a private channel or group DM only when the token can read it, which the shipped manifest's `channels:read`/`im:read` do not cover; a lookup runs on its own thread; a live Socket Mode event takes only cached names, so its ack never waits, and a backfilled message waits at most 1.5 s; a missing name leaves the ids alone and the cache fills for the next message) into the event's `user_name` and `channel_name`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
+`SLACK_SEED_SINCE_S`. Its bot token scopes and Socket Mode events are owned by
+`website/src/pages/members/slackChannelManifest.ts` (the Bots page's app manifest):
+the four `*:history` scopes, `channels:read`, `im:read`, `users:read`,
+`chat:write`, `reactions:read`, `reactions:write`, `app_mentions:read`, `files:read`
+and `files:write`, and the four `message.*` events, `app_mention` and
+`reaction_added`. `test/channel_slack/test_app_manifest_scopes.py` fails when the
+server calls a Slack method or handles an event those lists do not cover, or when
+they ask for one it does not use. Its unit tests are `test/channel_slack/`; the end-to-end runs
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
+
+`channel-servers/slack-rs/` is a Rust build of the same server: the same
+environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
+and marks, so either can take over the other's state directory. It holds every
+control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
+posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
+off, the workspace check on each envelope, the `users.info` bot check, the
+mention-only backfill rule, the state-directory lock, the exit with its host and
+the `O_NOFOLLOW` state files. Only its text scrub comes from elsewhere: it cannot
+import `kiro_crew`, so it sends each model call's arguments as an `{"args": ...}`
+line to the `CHANNEL_POSTURE_GATE` process it keeps running (`posture --serve`
+answers those with `channel_host/scrub_gate.py`), refuses a call that gets no
+answer, and so needs that gate on fake Slack too; it starts no second Python
+process. Measured on a fake Slack after one scrubbed post: the Rust server about
+5 MB resident plus about 49 MB for that gate, against about 77 MB for the Python
+server; on real Slack the Python server also runs a posture gate (about 48 MB), so
+a bot there costs about 54 MB on the Rust build against about 125 MB.
+`channel-slack-rs.yml` checks the crate's format, lint and tests on every change to
+it, and runs `e2e_fake_slack.py` and `e2e_files.py` against the built binary (they
+run it when `SERVER_COMMAND` holds its argv as a JSON list) on every change to
+either server, the channel host or those scripts.
+
+Each platform wheel (`build-platform-wheels.yml`: Linux x86_64 and aarch64, macOS
+arm64 and x86_64) carries the Rust build at
+`kirocrew_channel_slack/bin/kirocrew-channel-slack`
+(`scripts/kas_platform_wheel.py --channel-slack-bin`), with the license and notice
+texts of every crate it is built from beside it in `THIRD-PARTY-NOTICES.txt`
+(`packaging/slack_rs_notices.py`, which fails the leg when a crate has no license
+file). The Linux legs build it in the
+digest-pinned `manylinux_2_28` image, so it needs no glibc past the 2.28 floor the
+wheel's tag promises, and a gate fails the leg when `objdump -T` shows a later
+`GLIBC_` version. `python -m kirocrew_channel_slack` execs it only when the entry's
+`env` sets `SLACK_RUST_SERVER=1` and it is there and executable; otherwise (the
+default, the pure wheel, Windows, a source checkout) the Python server runs, so an
+entry's `command` is the same everywhere. The build stays opt-in until it has run
+against real Slack on each platform wheel.
 
 ## What the bot sees
 
@@ -137,7 +179,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the piece to remove; the server interface stays.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
-  and calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  (with the event's `channel_name` and `user_name`, when the server sent them, after
+  the ids: `[slack:C1 #general thread:<id>] [msg <id>] W1 (Bolin Chen): <text>`, a
+  conversation id starting with `D` shown as `@<person>`). A name is text its owner
+  can change, so it goes through `display_name`: NFKC-folded, control, format and
+  separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
+  spaces collapsed, cut to 64 characters, so it can neither close the header nor
+  pass for another sender. Names are for memory and addressing; the sender list and
+  every owner or approver check read the ids only. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in
@@ -183,9 +232,10 @@ decision through, rather than on a second relay.
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
   `channels` member), and it passes every string argument through the same
-  `redact_exfiltration_urls_then_credentials` scrub. The Slack server imports that
-  scrub from the package it ships in, and a real Slack server without it does not
-  start.
+  `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
+  that scrub from the package it ships in, the Rust build asks it of its posture
+  gate process and refuses the call when that gate gives no answer, and a real
+  Slack server without it does not start.
 - The bot holds only its action key, and each bot's key file holds only its own
   key. A key file holds no chat credential.
   On one uid the bot's own shell can still read the key file and the server's
@@ -228,6 +278,84 @@ broker stops, cancels the host, which stops every server
 registers that stop with `pre_exec_stops` (`channel-host`), so the in-place restart's
 exec, which skips `_shutdown`, does not leave a server holding its state lock.
 
+## The Bots page
+
+While the preview is on, a Bot's Profile card has a Channels group
+(`website/src/pages/members/BotChannelsSection.tsx`). It adds, edits and removes
+one connection per chat app per Bot, through the one writer for those entries:
+
+| Route | Who | Does |
+|---|---|---|
+| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, and whether the preview is on |
+| `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
+| `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one (its tokens stay in the vault) |
+
+`handlers/bot_channels.py` serves them; `kiro_crew/bot_channels.py` is the catalog
+(`CHANNEL_TYPES`, one row per chat app the package ships a server for, Slack today)
+and builds the entry, which the host's own `parse_server` must accept. For Bot
+`momo` on Slack the entry is `slack-momo`: `command` is the gateway's Python with
+`-P -m kirocrew_channel_slack`, `env` holds `CHANNEL_REAL=1`, `PYTHONPATH` set to
+the folder holding that package (found with `importlib.util.find_spec`, never
+imported, so a gateway run from a source checkout starts it too) and
+`secret://channel-slack-momo-bot_token-<rev>` / `app_token-<rev>` references (the
+server reads the bot's own user id from `auth.test`, so the page does not ask for
+it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`. Each save stores
+the tokens it was given under its own `<rev>` before the entry is written, and the
+entry is built under the config lock, keeping the reference of a token left out.
+A save the config write refuses (a second tab's create, a hand-written entry)
+drops its own names, which nothing else references, and leaves every stored token
+as it was. A written edit or a remove deletes no token: the one it replaces stays
+in the vault, listed under Settings > Secrets for the owner to delete, because a
+running host's servers resolve the references they started with on every respawn
+and a hand-written entry may reference the same name (in any `secret://` form). The
+remove confirmation says so. A read returns only `has_bot_token` /
+`has_app_token`, never a value. The entry carries `managed_by: "bots_page"` and `updated_at`; one
+without that mark is hand-written, listed read-only, and never edited or removed
+from the page. A write from anywhere but the gateway's own machine is refused
+(`403 local_only`), as every channel settings save is. Each row says
+`restart_needed` while the host has no key file for that Bot, or while the entry
+differs from the one the running host started with: the host keeps
+`settings.entry_fingerprint` of each entry in its start-time snapshot
+(`boot.config_applied`). A server's respawn rewrites its key file but runs that
+entry, and a save made while the gateway was starting is not in it, so neither
+the key file's age nor a clock is the test. An entry the `channels` policy denied
+at start (`boot.config_denied`) reads `denied` instead, never `restart_needed`, and
+its row says the organization's policy turned it off. While a row needs a restart, the group asks
+again every 15 s, since nothing announces a key file. A save the config floor
+refuses (`ConfigWriteRefused`, such as a change outside Kiro Crew awaiting
+review) answers 409 with its code and drops this save's tokens. The edit dialog's
+footer holds Remove and Save; the dialog's own close button cancels.
+
+Delivery holds every message while the Bot's chat trusts all tools (Inbound,
+above), and a Bot whose record names no approval mode opens its chat in Trust. So
+the read also says `trust_holds_messages` when the Bot has a connection and its
+chat trusts all tools: the open chat's own grant (`_slot_is_trusted`) when it is
+open, else the mode its record opens it with. The Channels group then shows a
+warning that Slack messages will not reach the Bot until Trust is turned off, with
+a button that opens the Settings page on the same card, where that mode is set.
+The hold itself is not loosened for a Bot's chat.
+
+Before the token fields, the Connect dialog offers **Create the Slack app**: a link
+to Slack's own "Create an app" page (`api.slack.com/apps?new_app=1&manifest_json=…`)
+with the Slack server's manifest (above) filled in under the Bot's name, Socket Mode on, no
+`assistant:write` and no interactivity. It is built in the browser; no route serves it.
+
+A bot entry that names a Bot (`"bot": <name>`, never together with `session`) is
+given to that Bot (`channel_host/bot_grant.py`): at start, `resolve_grants` sets its
+session to the Bot's own chat (its pinned thread, else the derived one; a slug
+bound to another Bot gives none), and `bot_chat_spec` adds the facade to that
+chat's MCP servers after its app servers
+(`bot_chat_app_tools.conductor_session_spec`), under the entry's `channel_type` as
+the alias, so the Bot's tools read `slack/...`; a server of the same name wins.
+The facade is kept out of the app servers that module records and reconciles,
+since a grant changes only at a restart, so an app change never reads it as
+taken away. It is mounted from the running host's start-time grants
+(`boot.host_grants`, built by `grant_facades` from the servers the host runs),
+matched by the Bot's exact name: a grant saved since or denied by the policy has
+no server to answer it, and one removed since still delivers until the restart,
+so a Bot's tools and its inbound messages change together. Only harnesses that
+carry a Bot chat's extra servers (`bot_chat_app_tools.carries_app_tools`) mount it.
+
 ## Settings
 
 The on/off switch is the Feature Preview above (default off); the section has no
@@ -247,7 +375,9 @@ bad entry is skipped with a warning that names the field, never a value.
 ## Tests
 
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
-upload gate command) and `test/test_channel_host_runtime.py` (the CLI, the MCP
-client, the server process loop, boot wiring, delivery lookups);
-`test/channel_slack/` for the Slack server. The `scripts/channel_slack/e2e_*.py`
+upload and posture gate commands, the scrub the posture gate also answers),
+`test/test_channel_host_runtime.py` (the CLI, the MCP client, the server process
+loop, boot wiring, delivery lookups) and `test/test_bot_channels.py` (the Bots page
+catalog, the grant and the routes); `test/channel_slack/` for the Slack server, and
+the crate's own `cargo test` for its Rust build. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.

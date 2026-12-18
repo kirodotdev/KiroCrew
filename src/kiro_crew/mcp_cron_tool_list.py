@@ -24,6 +24,7 @@ from kiro_crew.cron_service.model import (
 from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
+from kiro_crew.validation_parts.input_bounds import MAX_CRON_MESSAGE
 
 # ``auto_pause_after_failures`` description for the ``cron_add`` and ``cron_update``
 # tools. The cap and the default come from the cron model so the copy cannot drift.
@@ -123,7 +124,13 @@ def _list_tools() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Job name"},
-                    "message": {"type": "string", "description": "Message to send to agent"},
+                    "message": {
+                        "type": "string",
+                        "maxLength": MAX_CRON_MESSAGE,
+                        "description": (
+                            f"Message to send to agent. HARD LIMIT: {MAX_CRON_MESSAGE} characters."
+                        ),
+                    },
                     "notify_only": {
                         "type": "boolean",
                         "description": "A reminder: each run delivers message to the user "
@@ -347,7 +354,11 @@ def _list_tools() -> list[dict[str, Any]]:
                 "properties": {
                     "job_id": {"type": "string", "description": "Job ID to update"},
                     "name": {"type": "string", "description": "New job name"},
-                    "message": {"type": "string", "description": "New message"},
+                    "message": {
+                        "type": "string",
+                        "maxLength": MAX_CRON_MESSAGE,
+                        "description": f"New message. HARD LIMIT: {MAX_CRON_MESSAGE} characters.",
+                    },
                     "cron_expr": {"type": "string", "description": "New cron expression"},
                     "every": {"type": "integer", "description": "New interval in seconds (min 60)"},
                     "timeout": {

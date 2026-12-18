@@ -62,7 +62,7 @@ declares more than the free space where it extracts.
 | skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
-| notifications | `notifications.jsonl` |
+| notifications | `notifications.jsonl`, without the notes of Incognito and Temporary chats (notes an earlier version stored still travel) |
 | dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |

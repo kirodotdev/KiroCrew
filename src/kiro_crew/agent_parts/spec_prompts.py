@@ -1128,6 +1128,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
   what you produced (`pr`, `commit`, `branch`, paths) and put any pull-request
   number in `pr`. Stage only the files you name (`git add <path>...`), never
   `git add -A` or `git commit -a`: build output must not ride along.
+- `deliverables` — the moment a file or link the person asked for exists (a
+  screenshot, a video, a report), send a report naming its absolute path or URL
+  in `deliverables`, with any status, `progress` included. That wakes your
+  conductor so it can hand the file over; keep working after it.
 
 """,
     "split_line": """**Run independent parts of your item side by side.** Two parts are

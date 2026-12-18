@@ -534,10 +534,22 @@ every file of both packed apps (a `file` process and a SHA each), and the two
 backend trees are about 100,000 files in each one, against about 270 for
 everything else: that walk took 20 to 43 minutes of a 34 to 60 minute macOS
 build. The `build.afterPack`
-hook `website/electron/scripts/universal-backend-dist.js` renames the x64 pack's
+hook `website/electron/scripts/after-pack.js` first runs
+`universal-backend-dist.js`, which renames the x64 pack's
 `backend-dist/` aside, deletes the arm64 pack's identical copy, and renames the
 x64 copy back into the merged app. The result is the same `backend-dist/` the
 merge started from before.
+
+**Each build's executables get their own LC_UUIDs.** electron-builder only
+renames Electron's prebuilt executables, so they keep Electron's LC_UUIDs, the
+same ones in every other app on that Electron release. macOS Local Network
+privacy finds an app by executable UUID, and with a shared one it can judge Kiro
+Crew's LAN traffic against another app's permission (#54375). The same hook's
+second step, `mac-executable-uuid.js`, rewrites the LC_UUID of every slice of
+the main executable and each helper app's executable, derived from the app id,
+the version and the file's path in the bundle, before any signing. In a slice
+that carries the linker's ad-hoc signature it also updates the hash of the page
+it changed, so the slice still runs. `otool -l` shows the result.
 
 **The universal update zip must stay under 1 GiB.** The Squirrel.Mac inside every
 installed app (Electron 43 and 44.0–44.6) downloads the update zip into one
@@ -1970,11 +1982,15 @@ this snapshot.
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
   so a respawn cannot race `gateway.lock`.
-- After the gateway answers, `upgrade-cache.js` (`clearCacheOnUpgrade`) clears
-  the renderer's HTTP cache, service workers and cache storage once per
-  app+gateway version pair (store key `lastCacheVersion`), then connects the
-  window again. A failed clear leaves the pair unrecorded, so the next launch
-  retries.
+- After the gateway answers and before the dashboard first loads,
+  `upgrade-cache.js` (`clearCacheOnUpgrade`) clears the renderer's HTTP cache,
+  service workers and cache storage once per app+gateway version pair (store key
+  `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
+  so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
+  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
+  answers before a new gateway can serve the dashboard. So after a clear, the
+  hook also waits while `/api/ready` reports the gateway is still starting, for
+  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it

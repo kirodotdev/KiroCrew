@@ -46,7 +46,7 @@ class TestSettings:
         assert spec.bots[0].allow_senders == ("U1",)
 
     def test_a_bot_listing_too_many_ids_is_refused_not_cut(self) -> None:
-        many = [f"U{i}" for i in range(settings._MAX_ALLOW + 1)]
+        many = [f"U{i}" for i in range(settings.MAX_ALLOW_SENDERS + 1)]
         bots = {"momo": {"session": "dashboard:chat-1-a", "allow_senders": many}}
         spec = settings.parse_server("chat", _server(bots=bots))
         assert spec is None or not spec.bots
@@ -857,6 +857,36 @@ class TestConversationPosture:
             {"ok": True, "leaf": ""},
             {"ok": True, "leaf": ""},
         ]
+
+
+class TestScrubGate:
+    def test_the_posture_gate_also_scrubs_args_lines(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew.channel_host import posture_gate, scrub_gate
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        monkeypatch.setattr(posture_gate, "check", lambda member, ids: (True, ""))
+        token = github_classic()
+        out = io.BytesIO()
+        lines = io.BytesIO(
+            json.dumps({"args": {"text": f"key {token}", "n": 3}}).encode()
+            + b"\n"
+            + json.dumps({"ids": {"allowed_team_ids": "T1"}}).encode()
+            + b"\n"
+            + json.dumps({"args": [1]}).encode()
+            + b"\n"
+            + b"x" * (scrub_gate.MAX_REQUEST + 10)
+            + b"\n"
+            + json.dumps({"args": {"text": "plain"}}).encode()
+            + b"\n"
+        )
+        posture_gate.serve("slack", lines, out)
+        got = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert len(got) == 5, "one answer per request, an overlong one included"
+        assert got[0]["ok"] is True and token not in got[0]["args"]["text"]
+        assert got[0]["args"]["n"] == 3
+        assert got[1] == {"ok": True, "leaf": ""}
+        assert got[2] == {"ok": False} and got[3] == {"ok": False}
+        assert got[4] == {"ok": True, "args": {"text": "plain"}}
 
 
 def test_no_two_names_share_a_state_path(tmp_path: Path) -> None:

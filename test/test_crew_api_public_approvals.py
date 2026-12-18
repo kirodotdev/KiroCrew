@@ -392,9 +392,10 @@ async def test_the_spec_says_what_is_served_and_what_is_not(client, operation) -
     await running.release()
 
 
-def test_the_decision_route_is_still_planned() -> None:
+def test_the_decision_route_serves_only_the_embed_page() -> None:
+    # Its handler and cases: crew_api_embed_decision, test_crew_api_embed.py.
     decision = PATHS["/v1/crew/approvals/{approval_id}/decision"]["post"]
-    assert "x-crew-status" not in decision
+    assert (decision["x-crew-status"], decision["x-crew-available-to"]) == ("available", ["embed"])
 
 
 @pytest.mark.parametrize(

@@ -3132,7 +3132,7 @@
       "copied": "Copied!",
       "copyFailed": "Copy failed",
       "copyCommand": "Copy command",
-      "orEditConfigJson": "Alternatively, edit ~/.kiro/crew/config.json directly.",
+      "orEditConfigJson": "Alternatively, edit config.json (in ~/.kiro/crew by default) directly.",
       "openSettingsAriaLabel": "Open {{key}} in Settings → {{tab}}",
       "fileSettingAriaLabel": "File-only setting {{key}}",
       "commandValueLabel": "Value for the command",
@@ -3629,6 +3629,7 @@
       "default_colour": "Default colour",
       "delete": "Delete",
       "delete_connector": "Delete connector",
+      "delete_stroke": "Delete stroke",
       "dismiss": "Dismiss",
       "empty_hint": "Pick a sticky from the dock, or press S, then click the canvas to add one.",
       "add_image": "Add image",
@@ -3744,6 +3745,7 @@
       "tool_diamond": "Diamond",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Hand",
+      "tool_pen": "Pen",
       "tool_rect": "Rectangle",
       "tool_section": "Section",
       "tool_select": "Select",
@@ -4942,7 +4944,9 @@
         "events_count_other": "{{n}} events"
       },
       "unreadMark": {
-        "unread": "Unread"
+        "unread": "Unread",
+        "mark_unread_from_here": "Mark unread from here",
+        "only_in_this_tab": "Only in this tab"
       },
       "pins": {
         "pinned_messages": "Pinned messages",
@@ -5178,7 +5182,11 @@
       "what_can_i_do_for_you": "What can I do for you?",
       "jump_to_new_one": "{{count}} new · Jump to latest",
       "jump_to_new_other": "{{count}} new · Jump to latest",
-      "session_closed_elsewhere": "This chat was closed outside this window."
+      "session_closed_elsewhere": "This chat was closed outside this window.",
+      "external_prefill_body": "This prompt was pre-filled from an external link. Please confirm you have reviewed its contents before submitting.",
+      "external_prefill_close": "Close",
+      "external_prefill_submit": "Submit",
+      "external_prefill_title": "Review this prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Session settings…",
@@ -5837,6 +5845,24 @@
         "key_orphan": "Nothing else uses the API key for “{{id}}”. Delete it from Secrets too?",
         "key_orphan_delete": "Delete key",
         "key_orphan_keep": "Keep it",
+        "headers_label": "Extra headers",
+        "headers_hint": "Sent with every request to the base URL, for relays that need more than the key.",
+        "headers_row": "Headers: {{names}}",
+        "header_name_label": "Header name",
+        "header_value_label": "Header value",
+        "header_saved": "Value saved",
+        "header_missing": "Value missing from Secrets; remove the header and add it again",
+        "header_remove": "Remove header {{name}}",
+        "header_add": "Add header",
+        "header_name_format": "Use letters, digits and dashes, up to 64 characters.",
+        "header_name_reserved": "The key or the client sets this header, so it cannot be added here.",
+        "header_name_taken": "This header is already in the list.",
+        "header_value_empty": "Enter the header's value.",
+        "header_value_format": "One line of printable ASCII, up to 4096 characters, with no space at either end.",
+        "code_header_unusable": "A header value of this provider is missing from Secrets or cannot be sent. Edit the provider and add the header again.",
+        "secrets_orphan": "Nothing else uses the API key or header values for “{{id}}”. Delete them from Secrets too?",
+        "secrets_orphan_delete": "Delete them",
+        "headers_orphan": "Nothing else uses the header values for “{{id}}”. Delete them from Secrets too?",
         "models_desc": "One model id per line.",
         "models_label": "Models",
         "more_actions": "More actions for {{id}}",
@@ -7038,7 +7064,7 @@
         "add_custom": "Add Custom",
         "add_server": "Add Server",
         "apply": "Apply",
-        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to ~/.kiro/crew/mcp.json + provider globals as opted-in.",
+        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to mcp.json (in ~/.kiro/crew by default) + provider globals as opted-in.",
         "applying": "Applying…",
         "clear_search": "Clear search",
         "discard": "Discard",
@@ -9885,7 +9911,8 @@
       "toast_failed": "Could not make the image: {{reason}}",
       "usage_title": "Your {{year}} Wrapped",
       "share_text_plain": "My {{year}} with {{productName}}. Make your own crew: {{url}}",
-      "usage_open": "Open"
+      "usage_open": "Open",
+      "load_failed": "{{productName}} Wrapped couldn't open."
     }
   },
   "settings": {

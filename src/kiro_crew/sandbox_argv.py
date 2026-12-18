@@ -1,8 +1,8 @@
 """Build the namespace-launcher and Seatbelt argv for one spawn.
 
-Gathers the live host a plan is made from, writes the launcher script or profile into
-the run dir, and reclaims stale artifacts there. One of the owners ``kiro_crew.sandbox``
-is carved into: every name here stays readable and patchable as
+Gathers the live host a plan is made from and writes the launcher script or profile into
+the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of the owners
+``kiro_crew.sandbox`` is carved into: every name here stays readable and patchable as
 ``kiro_crew.sandbox.<name>``.
 """
 
@@ -19,14 +19,12 @@ import socket
 import stat
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import (
     platform_compat,
     sandbox_launcher,
-    sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
     supervised_tree,
@@ -115,7 +113,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -652,14 +650,77 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A link whose folder this user owns can be replaced after a chmod. No uid on
     # Windows: there only a writable folder counts.
     owner_uid = platform_compat.effective_uid()
-    # Call-time import, so the facade's census of this module's names is unchanged.
+    # Call-time imports, so the facade's census of this module's names is unchanged.
     from kiro_crew.agent_spec_format import is_agent_spec_name
+    from kiro_crew.sandbox_run_later import (
+        _inside_any,
+        link_folder_walk,
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
+    )
 
     def replaceable(link: str) -> bool:
         return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
 
-    hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
-        _resolved_kiro_hooks_targets(), _resolution_entries, replaceable
+    def through_folder_links(
+        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+    ) -> tuple[list[str], list[str], list[str]]:
+        # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
+        # folder link reaches, sealed whole, each file a link reaches outside them that
+        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
+        # the walked folders are sealed with them and add nothing.
+        folders, linked, dir_links = walked
+        trees = [*folders, *linked]
+        files, file_links, way = _linked_kiro_hook_files(
+            trees, _resolution_entries, replaceable, is_scanned=None
+        )
+        # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+        # and folder on its way outside the sealed trees is guarded, so none can be
+        # re-pointed.
+        dir_way = [
+            entry
+            for link in dir_links
+            for entry in _resolution_entries(link)
+            if entry != link and not _inside_any(entry, trees) and replaceable(entry)
+        ]
+        return (
+            [*linked, *(f for f in files if not _inside_any(f, trees) and keep(f))],
+            [
+                *(link for link in file_links if not _inside_any(link, trees)),
+                *(e for e in dir_way if os.path.islink(e)),
+            ],
+            [
+                *(f for f in way if not _inside_any(f, trees)),
+                *(e for e in dir_way if not os.path.islink(e)),
+            ],
+        )
+
+    # A hook command runs a script by any name under the hooks folder, through a folder
+    # link too (``hooks/lib -> ~/dotfiles/lib``), so the hooks folders take the run-later
+    # walk. A folder a link there reaches is sealed whole, unless it holds a hooks folder
+    # or the crew data home (the home), or the agent could not rename it (``/tmp``).
+    kept_open: list[str] = []
+    for spelling in _resolved_kiro_hooks_targets():
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            kept_open.append(os.path.realpath(spelling))
+    hook_roots = [folder for folder in kept_open if os.path.isdir(folder)]
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        kept_open.append(os.path.realpath(config_dir()))
+
+    def hook_folder_sealable(link: str, folder: str) -> bool:
+        if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
+            return True
+        logger.warning(
+            "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
+            "crew data home, or a shared system folder; nothing in it is sealed",
+            safe_terminal_line(link),
+            safe_terminal_line(folder),
+        )
+        return False
+
+    hook_files, hook_links, hook_way_folders = through_folder_links(
+        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
     )
     spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
         _resolved_kiro_agents_targets(),
@@ -674,13 +735,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # dotfiles manager) is followed by the program that loads it, so the file it reaches
     # is sealed the same way, and a folder link there seals the folder it reaches. Names
     # inside a sealed folder are sealed already and add nothing.
-    from kiro_crew.sandbox_run_later import (
-        run_later_link_folders,
-        run_later_links_in_the_way,
-        writable_by_caller,
-    )
-
-    run_later_folders, run_later_linked, run_later_dir_links = (
+    run_later_walked: tuple[list[str], list[str], list[str]] = (
         ([], [], [])
         if run_later_kept
         else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
@@ -695,55 +750,28 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             home, namespace=namespace, env=os.environ, tier=request.tier
         )
     )
-    sealed_trees = (*run_later_folders, *run_later_linked)
-
-    def _outside_sealed(name: str) -> bool:
-        return not any(
-            name == t or name.startswith(t.rstrip(os.sep) + os.sep) for t in sealed_trees
-        )
-
-    linked_files, linked_links, linked_way = _linked_kiro_hook_files(
-        list(sealed_trees),
-        _resolution_entries,
-        replaceable,
-        is_scanned=None,
+    sealed_trees = [*run_later_walked[0], *run_later_walked[1]]
+    run_later_files, run_later_links, run_later_way = through_folder_links(
+        run_later_walked, writable_by_caller
     )
-    hook_files = [
-        *hook_files,
-        *run_later_linked,
-        *(f for f in linked_files if _outside_sealed(f) and writable_by_caller(f)),
-    ]
-    # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
-    # and folder on its way outside the sealed trees is guarded, so none can be re-pointed.
-    dir_way = [
-        entry
-        for link in run_later_dir_links
-        for entry in _resolution_entries(link)
-        if entry != link
-        and _outside_sealed(entry)
-        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
-    ]
     # The same for a link in the way that reaches out of the home: the link and each link
     # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
     blocker_way = [
         entry
         for link in run_later_blocker_links
         for entry in _resolution_entries(link)
-        if entry != link
-        and _outside_sealed(entry)
-        and _caller_can_rename(entry, -1 if owner_uid is None else owner_uid)
+        if entry != link and not _inside_any(entry, sealed_trees) and replaceable(entry)
     ]
+    hook_files = [*hook_files, *run_later_files]
     hook_links = [
         *hook_links,
-        *(link for link in linked_links if _outside_sealed(link)),
-        *(e for e in dir_way if os.path.islink(e)),
+        *run_later_links,
         *run_later_blocker_links,
         *(e for e in blocker_way if os.path.islink(e)),
     ]
     hook_way_folders = [
         *hook_way_folders,
-        *(f for f in linked_way if _outside_sealed(f)),
-        *(e for e in dir_way if not os.path.islink(e)),
+        *run_later_way,
         *(e for e in blocker_way if not os.path.islink(e)),
     ]
     project_targets = tuple(
@@ -1845,159 +1873,6 @@ def _sandbox_env_unset_args(
     for key in _sandbox_env_scrub_keys(sandbox_level, strip_python_env, forward_ssh_auth_sock):
         unset_args.extend(["-u", key])
     return unset_args
-
-
-def cleanup_stale_sandbox_profiles(*, data_home: Path, legacy_dir: str | None = None) -> int:
-    """Remove orphan sandbox files from runtime artifact directories and legacy /tmp.
-
-    A file is removed when EITHER:
-      - The tagged PID is dead (os.kill probe fails), OR
-      - The file mtime is older than _LAUNCHER_MAX_AGE_SECONDS (the launcher
-        is consumed exactly once at child exec, so old files are garbage
-        regardless of PID liveness — this handles the spawner-PID design
-        where the gateway PID is always alive for current-generation files).
-
-    Also sweeps legacy /tmp/kirocrew_sandbox_*.py files that predate the
-    migration to <config_dir>/run/ — these have no PID segment, so only the
-    age threshold applies — plus the orphaned bind-mount sources the namespace
-    launcher stages on tmpfs (see _cleanup_stale_sandbox_mount_sources).
-
-    Called from the periodic cleanup sweep in session_parts/sweeps.py, offloaded to the
-    maintenance executor (blocking I/O).  Safe to call from sync contexts too.
-
-    *data_home* is the data home every path below is rooted at. The sweep runs on
-    a pool thread, and a pool thread resolves ``config_dir()`` whenever it happens
-    to be scheduled, which, under the test suite, is routinely AFTER the test
-    that queued it has torn down its ``KIROCREW_HOME`` pin, so the sweep then
-    walked (and could stamp or remove under) the operator's real ``~/.kiro/crew``.
-    The caller that knows the home resolves it on ITS thread and passes it in;
-    there is deliberately no default, so no future caller can reopen that path.
-
-    Returns:
-        Number of stale files removed.
-    """
-    now = time.time()
-    if legacy_dir is None:
-        legacy_dir = _LEGACY_LAUNCHER_DIR
-    artifact_dirs = (
-        (str(data_home / "run"), _RUN_DIR_ARTIFACTS),
-        (str(data_home / "pi-gate"), _PI_GATE_DIR_ARTIFACTS),
-    )
-    removed = 0
-
-    # ── Sweep runtime artifact directories (PID + age) ──
-    for artifact_dir, families in artifact_dirs:
-        artifact_fd: int | None = None
-        try:
-            if platform_compat.IS_WINDOWS:
-                # Windows has no os-level pinned-directory primitive, so this
-                # check-then-act arm retains an accepted replacement window.
-                if platform_compat.is_link_or_junction(artifact_dir):
-                    logger.warning(
-                        "Refusing to sweep linked or non-directory artifact directory: %s",
-                        artifact_dir,
-                    )
-                    continue
-                if not os.path.isdir(artifact_dir):
-                    continue
-                entries = os.listdir(artifact_dir)
-            else:
-                try:
-                    artifact_fd = os.open(
-                        artifact_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                    )
-                except OSError as exc:
-                    if exc.errno == errno.ENOENT:
-                        continue
-                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                        logger.warning(
-                            "Refusing to sweep linked or non-directory artifact directory: %s",
-                            artifact_dir,
-                        )
-                        continue
-                    raise
-                with os.scandir(artifact_fd) as iterator:
-                    entries = [entry.name for entry in iterator]
-
-            for entry in entries:
-                prefix = next((p for p in families if entry.startswith(p)), None)
-                if prefix is None:
-                    continue
-                suffix = next((x for x in families[prefix] if entry.endswith(x)), None)
-                if suffix is None:
-                    continue
-                filepath = os.path.join(artifact_dir, entry)
-                # Age check first — handles the spawner-PID design flaw. Not for the
-                # gate artifacts (pi and dsh): those are written once per gateway
-                # process and REUSED by every later spawn of that process, so their
-                # age says nothing, and the PID in their name is the owner's own.
-                try:
-                    if artifact_fd is None:
-                        mtime = os.stat(filepath).st_mtime
-                    else:
-                        mtime = os.stat(entry, dir_fd=artifact_fd, follow_symlinks=False).st_mtime
-                except OSError:
-                    continue
-                if prefix == _SANDBOX_ARTIFACT_PREFIX and (now - mtime) > _LAUNCHER_MAX_AGE_SECONDS:
-                    try:
-                        if artifact_fd is None:
-                            os.remove(filepath)
-                        else:
-                            os.unlink(entry, dir_fd=artifact_fd)
-                        removed += 1
-                    except OSError:
-                        pass
-                    continue
-                # Fresh file — fall back to PID liveness check
-                middle = entry[len(prefix) : -len(suffix)]
-                pid = sandbox_mount_sweep._parse_pid_segment(middle.split("_", 1)[0])
-                if pid is None:
-                    continue
-                # Liveness probe via the shim — NEVER raw os.kill(pid, 0), which
-                # TERMINATES the target process on Windows (see platform_compat).
-                try:
-                    alive = platform_compat.pid_exists(pid)
-                except OverflowError:
-                    alive = False  # absurd pid digits from a corrupt filename — stale
-                if not alive:
-                    try:
-                        if artifact_fd is None:
-                            os.remove(filepath)
-                        else:
-                            os.unlink(entry, dir_fd=artifact_fd)
-                        removed += 1
-                    except OSError:
-                        pass
-        finally:
-            if artifact_fd is not None:
-                os.close(artifact_fd)
-
-    # ── Sweep legacy /tmp/kirocrew_sandbox_*.py (age only, no PID segment) ──
-    if os.path.isdir(legacy_dir):
-        try:
-            with os.scandir(legacy_dir) as it:
-                for dentry in it:
-                    if not dentry.name.startswith(_SANDBOX_ARTIFACT_PREFIX):
-                        continue
-                    if not dentry.name.endswith(_LAUNCHER_SCRIPT_SUFFIX):
-                        continue
-                    try:
-                        mtime = dentry.stat().st_mtime
-                    except OSError:
-                        continue
-                    if (now - mtime) > _LAUNCHER_MAX_AGE_SECONDS:
-                        try:
-                            os.remove(dentry.path)
-                            removed += 1
-                        except OSError:
-                            pass
-        except OSError:
-            pass
-
-    removed += sandbox_mount_sweep._cleanup_stale_sandbox_mount_sources()
-    removed += sandbox_mount_sweep._cleanup_legacy_mount_source_residue(data_home)
-    removed += sandbox_mount_sweep._cleanup_retired_acp_snapshot_dir(data_home)
-    return removed
 
 
 # Absolute paths only: the shim that drops the locators again must not be

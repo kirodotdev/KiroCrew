@@ -1675,7 +1675,7 @@ one scope down:
   reset that cache in their own teardown.
 * `pytest_runtest_setup` also lifts a truststore injection, first
   (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
-  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS calls
+  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
   `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
   truststore's subclass for the rest of the process. Production runs the prelude at each
   entry point before it imports anything that binds the class; a worker runs it when
@@ -2728,7 +2728,12 @@ measures, never above.
   and one git call is several spawns. A test of worktree or git logic runs plain git;
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
-  tested in `test_worktree_create.py`.
+  tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that.
+  MEASURED (Nightly run 49731798209): the removal case, sandboxed and scanned, made 230
+  spawns and took 109 s, 164 s, then 177 s on `Backend Tests (macOS) (7)` over three
+  nights as the removal path grew, and ran past `--timeout=180`; with the scan stubbed it
+  makes 62.
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three
@@ -5414,6 +5419,17 @@ test's timeout, `kiro_crew.testing.wait.default_timeout()`. A literal equal to
 `--timeout` (it was `120` against `--timeout=120`) is never reached: pytest-timeout fires
 first, and the child's own deadline names nothing.
 
+A module-scoped child is still one child PER WORKER without the group: pytest builds a
+module- or session-scoped fixture once in every worker that runs one of its cases.
+MEASURED on Windows `Backend Tests (Windows) (1)`: `test_mirrored_owner_storage.py`'s probe
+child imports every mirroring module and its owners, its ~200 cases were spread over six
+to seven workers, and their concurrent children died of `MemoryError` near the end of the
+shard, erroring every case. On an 8-vCPU Windows box the file alone peaked at ~8.0 GiB of
+commit with eight children and ~1.8 GiB with the group. `test/test_interpreter_child_fixture_group.py`
+refuses a top-level test module whose module-, package- or session-scoped fixture starts a
+`sys.executable` child unless the module, or every case requesting that fixture, carries
+an `xdist_group` mark.
+
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly
 when it expires, is fine as a literal well under the module's timeout: the `RIGHT`
@@ -6318,8 +6334,12 @@ file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
-outside the 800 took more than 30 s in any of them. macOS and release keep pure
-hash ownership.
+outside the 800 took more than 30 s in any of them. The macOS run has no pin
+file made for its own 16 shards: it passes `--file-shard-weights
+scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
+every measured file by the rule a targets list gets (below), with the Linux
+weights standing in until that lane measures its own. Release keeps pure hash
+ownership.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole
@@ -6378,7 +6398,8 @@ job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
 `ci_rewrite_prewarm.pycache_prefix` equal to it.
 
-macOS assigns whole files like the other platforms, in eight shards. The shard
+macOS assigns whole files like the other platforms, in sixteen shards placed from
+the Linux weights (above). The shard
 count is the knob to reach for when the suite grows, not the 60-minute cap,
 because that cap is a spend guard as much as a hang guard on a lane billed at ten
 times Linux: a higher cap bounds a runaway more loosely, while a higher count is
@@ -6431,7 +6452,8 @@ passed review.
 3. **Open the PR.**
 4. **While CI runs, verify the PR head** on the same machine with the same command. A
    flaky fix shows the forced condition green on the head and the same repeats.
-   Re-verify when a later push changes what runs.
+   Re-verify when a later push changes what runs, and move the After line to that
+   head's sha; a push of tests or docs only may keep the older one.
 5. **Clean up** (below) and record the result.
 6. **Write the section**:
 

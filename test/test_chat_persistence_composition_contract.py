@@ -364,6 +364,7 @@ _MOVED: dict[str, str] = {
     "_rehydrate_title_low_signal": "metadata_values",
     "_rehydrate_title_origin": "metadata_values",
     "_rehydrate_title_refresh_mark": "metadata_values",
+    "_restore_created_by": "metadata_values",
     "_restore_dismissed_source_links": "metadata_values",
     "_restored_agent_name": "restore_inputs",
     "_restored_mode": "metadata_values",

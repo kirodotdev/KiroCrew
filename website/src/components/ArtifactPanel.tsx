@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { OverlayPortal } from './overlayRoot'
 import { useQuery } from '@tanstack/react-query'
 import { Component, Copy, ExternalLink, MessageSquare, Loader2, Maximize2, Minimize2 } from 'lucide-react'
@@ -130,6 +130,22 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   useArtifactLiveReload(slug, artifact?.source_path, visible)
   const effectiveKind = artifact?.kind ?? kind
   const effectiveContent = artifact?.content ?? content
+  // The natively-rendered body commits at low priority, so a republish of a
+  // large document does not block typing in the chat beside it: that body is
+  // parsed and laid out whole in one commit, and the panel is read-only, so the
+  // only writer is a republish or a refetch — an artifact read that arrives in
+  // one piece, never a stream. The first render is not deferred (useDeferredValue
+  // returns the current value with no previous one), so opening a tab is
+  // unchanged. Scoped to this surface on purpose: the iframe kinds build their
+  // document from `artifact.content` themselves, and the chat transcript has its
+  // own deferral in `hooks/useSlotDeferredValue`, which this must not reach.
+  // Kind and content are deferred as one value, and a deferred value of
+  // another kind is never shown: the urgent render already picks the body for
+  // the new kind, and old text read as that kind is a false parse error.
+  const currentBody = useMemo(() => ({ kind: effectiveKind, content: effectiveContent }), [effectiveKind, effectiveContent])
+  const deferredBody = useDeferredValue(currentBody)
+  const shownBody = deferredBody.kind === effectiveKind ? deferredBody : currentBody
+  const deferredContent = shownBody.content
   const name = artifact?.name ?? slug
   const usesIframe = effectiveKind === 'widget' || effectiveKind === 'html'
   // Where a selection can become an anchored comment: an iframe body (through
@@ -185,14 +201,17 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   // Code-block threads (source-offset anchors, see codeComments.ts) show no
   // chips here, and the prose overlay must not paint them on a prose copy of
   // the code line: each layer's overlay gets its comments without them.
+  // Read off the DEFERRED content, the same text the body it paints over is
+  // rendering: an overlay anchored against a newer document than the one on
+  // screen resolves its quotes against prose that is not there yet.
   const isMarkdownBody = effectiveKind === 'markdown'
   const faProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', fa.comments) : fa.comments),
-    [isMarkdownBody, effectiveContent, fa.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', fa.comments) : fa.comments),
+    [isMarkdownBody, deferredContent, fa.comments],
   )
   const faFullProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', faFull.comments) : faFull.comments),
-    [isMarkdownBody, effectiveContent, faFull.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', faFull.comments) : faFull.comments),
+    [isMarkdownBody, deferredContent, faFull.comments],
   )
   // The active comment layer for the visible surface.
   const active = fullscreen ? faFull : fa
@@ -390,7 +409,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
       ) : (
         <ArtifactBodyNative
           kind={effectiveKind}
-          content={effectiveContent}
+          content={deferredContent}
           editing={false}
           onChange={() => { /* read-only in the side panel */ }}
           previewRef={bodyPreviewRef}

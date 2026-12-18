@@ -813,3 +813,58 @@ def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -
         return _CONDUCTOR_DELEGATION if own_thread else _CONDUCTOR_ELSEWHERE_DELEGATION
 
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
+
+
+# The two places in ``config/prompt.md`` that are wrong for a KAS chat whose session
+# start stated background jobs on (``background_tasks.contract_jobs_on``): there a
+# long call moves to a job that keeps the chat from being recycled and starts a turn
+# when it ends, and a ``wait`` would hold the turn that end needs. Every other chat
+# keeps both word for word. KAS's own job tools carry their own usage text.
+RUNTIME_PROCESS_RULE = (
+    "- **A process you start ends with your runtime.** Anything you launch from the shell, "
+    "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
+    "is recycled, which can happen between turns while nobody is watching. So never tell "
+    'the user a job "runs by itself in the background". For work that must outlive the '
+    "turn: if it fits a one-shot `cron_add` `command` job's `timeout` (at most 3600 s; set "
+    "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
+    "user the command to start outside Kiro Crew."
+)
+JOBS_RUNTIME_PROCESS_RULE = (
+    "- **A process you start yourself ends with your runtime; a background job does "
+    "not.** Anything you launch from the shell with `nohup`, `&`, `setsid` or `disown` "
+    "stops without notice when your runtime is recycled, which can happen between turns "
+    "while nobody is watching, so never tell the user such a process runs by itself in "
+    "the background. Run a long command as a plain foreground command instead: when the "
+    "turn stops waiting for it, the call moves to a background job, and its result says "
+    "so. While that job runs, this chat is kept busy and is not recycled; when it ends, "
+    "a new turn starts that tells you how it ended. So you may tell the user it runs in "
+    "the background and that you will report its result then. A gateway restart still "
+    "ends it: the job is then `outcome_unknown`, so check its work before you call it "
+    "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
+    "user the command to start there."
+)
+WAIT_UNTIL_PID_SENTENCE = (
+    "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
+    "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
+)
+JOBS_WAIT_SENTENCE = (
+    "Do not `wait` on a build or test of your own: `wait` holds this turn, and a "
+    "background job's end can start its turn only after this one ends. Run it as a "
+    "plain command, let it move to a background job, and end your turn; the turn its "
+    "end starts brings you the result."
+)
+
+
+def background_jobs_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule and ``until_pid`` sentence for jobs.
+
+    Each is replaced once where it appears word for word; a prompt without them
+    (a custom agent, an edited ``prompt.md``) is returned unchanged.
+    """
+    prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
+    return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+
+
+def names_background_jobs_rules(prompt: str) -> bool:
+    """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
+    return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt

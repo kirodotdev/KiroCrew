@@ -6,7 +6,7 @@ title, ``mcp__<server>__<tool>``, so the call reaches the gate with no server. T
 when an operator's ``@server/tool``, ``@server`` or ``Running: @server/*`` rule names
 it. The reading is deny-only: the grant tiers never see it.
 
-claude-agent-acp 0.113.0 titles the call ``<server>: <tool>`` and keeps the
+claude-agent-acp 0.115.0 titles the call ``<server>: <tool>`` and keeps the
 ``mcp__`` name on the ``tool_call`` frame, so the same rules are read against
 that stated name too, under either title.
 """
@@ -121,7 +121,7 @@ def _new_title_frames(
     title="crew-probe: crew_probe_echo", stated="mcp__crew-probe__crew_probe_echo"
 ):
     """The ``tool_call`` frame and the ``session/request_permission`` that
-    claude-agent-acp 0.113.0 sent for one MCP call: the title is
+    claude-agent-acp 0.115.0 sent for one MCP call: the title is
     ``<server>: <tool>``, and ``name`` and ``_meta.claudeCode.toolName`` keep the
     ``mcp__<server>__<tool>`` name. *title* and *stated* replace those two."""
     call = {

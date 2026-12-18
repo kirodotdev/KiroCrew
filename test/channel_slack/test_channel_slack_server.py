@@ -240,6 +240,8 @@ def test_env_file_must_be_owner_only(tmp_path: Path) -> None:
 
 def _feed(tmp_path: Path, channel_messages: bool = True) -> SocketFeed:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j.jsonl", 0)
+    # No Web API until a test gives one: a name lookup then fails and the id stands.
+    feed.web = SimpleNamespace()  # type: ignore[assignment]
     # Most tests read C1 as a channel a full message subscription delivers.
     if channel_messages:
         feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}

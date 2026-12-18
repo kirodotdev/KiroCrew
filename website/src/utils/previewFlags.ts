@@ -252,6 +252,17 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 
 /**
+ * KAS background jobs: in a person's own Kiro Agent chat, a long tool call moves to a
+ * background job, and when the job ends Kiro Agent starts a turn in the chat to say
+ * what happened. Server-only: the gateway reads
+ * `dashboard.feature_previews.kas_background_jobs` at each KAS session start
+ * (`agent_sdk/background_tasks.preview_on`), so nothing in the dashboard reads this
+ * key. Default OFF, and OFF is every chat as before; a change
+ * applies to chats started after it.
+ */
+export const PREVIEW_KAS_BACKGROUND_JOBS = `${PREVIEW_FLAG_PREFIX}kas-background-jobs`
+
+/**
  * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
  * access tokens from this host's own Kiro Crew sign-in, so the pod needs no
  * sign-in of its own. Server-only: the host gateway reads
@@ -361,10 +372,12 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
  * Dashboard pages read through the Crew API: a page this switch covers reads its
  * data from the Crew API's Owner route instead of its `/api/*` route, and falls
  * back to the `/api/*` route when the Owner route refuses the caller
- * (`owner_only`, a Shared Crew teammate). Today it covers an artifact's version
- * list (`api.artifactVersions`). The Owner route serves the same handler, so the
- * page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
- * as it does on `main`.
+ * (`owner_only`, a Shared Crew teammate). Today it covers the artifact library
+ * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`), its
+ * comments (`api.artifactComments`) and a Bot's Goals tab, its record and its goal
+ * and key-result writes (`api.memberGoals`, all but `setSchedules` and `usage`).
+ * Each Owner route serves the same handler, so the page shows and saves the same
+ * thing. Default OFF, and OFF is every page calling `/api/*` as it does on `main`.
  */
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 
@@ -393,6 +406,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CHANNEL_SERVERS,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
+  PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_WORKER_GRILL,

@@ -7,12 +7,16 @@ turn reaches the spawn gate with only the turn's session key, ``cron:...``. The
 gate reads the agent here (``subagent_parts.agent_policy._spawning_agents``), so
 the spawn is judged by the same profile as the turn's other calls.
 
-A note lasts only while its turn streams and is read by key alone. A spawn under a
-``cron:`` key with no noted turn streaming (a person's turn on the job's tab, the
-turn that hands a child's report back) is judged by the surface profile alone.
+A note lasts only while its turn streams and is read by key alone. A child that
+registers while a note is held records it (``SubagentInfo.parent_agent``), and the
+turn that hands its report back to the session is judged as it and notes it while
+it streams, as a scheduled turn does. A spawn under a ``cron:`` key with no noted
+turn streaming (a person's turn on the job's tab) is judged by the surface profile
+alone.
 shortcut: a re-check after the turn has ended (a queued child as the queue
-drains, a child that inherits its agent as it starts in ``run_turn``) reads no
-note and is judged by the surface alone; carry the spawning agent on the queued
+drains, a child that inherits its agent as it starts in ``run_turn``) reads the
+note of whatever turn then streams on the key, usually none, and a drained child
+records the note held when it registers; carry the spawning agent on the queued
 row and the run if that refusal is ever reported.
 
 Notes are written on the event loop only; the spawn gate may read from a worker

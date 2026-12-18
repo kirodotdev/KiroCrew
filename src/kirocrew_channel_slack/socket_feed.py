@@ -38,6 +38,7 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web import WebClient
 
 from kirocrew_channel_slack.files import file_rows
+from kirocrew_channel_slack.names import Names, user_label
 from kirocrew_channel_slack.owner import open_state, read_state
 
 #: Message subtypes that are a person (or bot) saying something new. Edits,
@@ -167,6 +168,13 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "ts": float(ts),
         "files": file_rows(ev.get("files")),
     }
+    # A person's message carries its author's profile, and a bot's its bot profile:
+    # the name needs no lookup (and no users:read scope) then.
+    named = user_label(ev.get("user_profile") or {}) or str(
+        (ev.get("bot_profile") or {}).get("name") or ""
+    )
+    if named:
+        msg["user_name"] = named
     return msg["key"], msg
 
 
@@ -267,8 +275,13 @@ class SocketFeed:
         #: what mentions the bot, as an ``app_mention``-only subscription delivers.
         self.full_types: set[str] = set()
         self.conv_types: dict[str, str] = {}
-        #: user id -> whether Slack says it is a bot, for reaction events, which
-        #: carry no bot marker of their own.
+        #: ``users.info`` and ``conversations.info``, cached: the names a message
+        #: carries, and whether a reaction's author is a bot (a reaction event
+        #: carries no bot marker of its own).
+        self.names = Names(lambda: self.web, log)
+        #: user id -> whether Slack said it is a bot. Kept for the feed's life, apart
+        #: from the name cache: a name's TTL or eviction must not turn a person
+        #: already classified into an unclassified one when Slack then fails.
         self._bot_users: dict[str, bool] = {}
         #: Seconds of history to read, on start, in a conversation the bot is in but
         #: has no mark for. 0 (the default) reads nothing older than this process.
@@ -365,7 +378,8 @@ class SocketFeed:
         elif req.type == "interactive":
             rows = interactive_updates(req.payload)
         for row in rows:
-            new = self.take(*row)
+            # Cached names only: the ack below must not wait on a lookup.
+            new = self.take(row[0], self._with_names(row[1], wait_s=0.0))
             self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
         # Acked only after the journal write: a crash before this line makes Slack retry.
         client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
@@ -458,7 +472,7 @@ class SocketFeed:
             got = message_update({**ev, "channel": conv}, self.bot_user)
             if got is not None and not self._subscribed(conv, got[1]):
                 continue  # the live subscription would not have brought it
-            if got is not None and self.take(*got, via="backfill"):
+            if got is not None and self.take(got[0], self._with_names(got[1]), via="backfill"):
                 added += 1
         self.log("backfill", kind=kind, conversation=conv, added=added)
         found = [
@@ -601,12 +615,30 @@ class SocketFeed:
     def _is_bot_user(self, user: str) -> bool:
         """Whether *user* is a bot (``users.info``, cached); an error answers yes."""
         if user not in self._bot_users:
-            try:
-                info = self.web.users_info(user=user).get("user") or {}
-                self._bot_users[user] = bool(info.get("is_bot")) or user == "USLACKBOT"
-            except SlackApiError:
+            info = self.names.user_info(user)
+            if info is None:
                 return True  # fail closed: a bot not listed by id is never heard
+            self._bot_users[user] = bool(info.get("is_bot")) or user == "USLACKBOT"
         return self._bot_users[user]
+
+    def _with_names(self, msg: dict[str, Any], wait_s: float | None = None) -> dict[str, Any]:
+        """*msg* with the sender's and the conversation's names, when known in time.
+
+        For memory and addressing only: every check reads the ids.
+        """
+        if msg.get("user_name"):
+            # Learned for this id's later events that carry no profile (a reaction,
+            # a click, a post through the API).
+            from kiro_crew.channel_host.deliver import display_name
+
+            self.names.learn(str(msg.get("user") or ""), display_name(msg["user_name"]))
+        user = "" if msg.get("user_name") else str(msg.get("user") or "")
+        who, where = self.names.names(user, str(msg.get("conversation") or ""), wait_s)
+        if who:
+            msg["user_name"] = who
+        if where:
+            msg["conversation_name"] = where
+        return msg
 
     def _keep_gap(self, where: tuple[str, str], oldest: str) -> None:
         with self._lock:

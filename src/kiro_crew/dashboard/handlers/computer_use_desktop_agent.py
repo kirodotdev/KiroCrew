@@ -647,9 +647,12 @@ def read_front_app() -> "FrontApp | None":
     """BLOCKING. The frontmost app that is not Kiro Crew, or ``None``. Never raises.
 
     The app the window list puts first among those whose frontmost probe answers
-    ``True``; when Kiro Crew is the frontmost one, the first other app in window order.
-    ``None`` while Computer Use is off, without a desktop session, when nothing is
-    listed, or when the target policy refuses the app found.
+    ``True``; when Kiro Crew is the frontmost one, or no probe answers, the first other
+    app in window order. Without the Accessibility grant the macOS probe answers
+    unknown and sends no accessibility request (``macos_ffi.AX_NOT_GRANTED``), so the
+    summon never makes macOS show its Accessibility alert and answers from the window
+    list alone. ``None`` while Computer Use is off, without a desktop session, when
+    nothing is listed, or when the target policy refuses the app found.
     """
     try:
         from kiro_crew.computer_use import enable_state, policy, service

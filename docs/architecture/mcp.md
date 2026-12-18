@@ -1436,7 +1436,14 @@ server's launch is re-probed by that pass
 on every `list_servers()` call, because the stored absolute path goes stale after
 an update. The invocation comes from `agent._kirocrew_mcp_invocation`, the one
 source of truth for every install layout. It is cached per server and resolved
-again only when the cached absolute command no longer exists on disk.
+again only when the cached absolute command no longer exists on disk. The
+rewrite is made in memory only, so a stored spec that names another command
+(an edition that writes its own `kirocrew-guide`, say) is rewritten again on
+every listing. The `Re-resolved <server> invocation` line goes through
+`kiro_crew.verdict_log`, keyed by server: INFO the first time in a gateway
+process and whenever the rewrite changes, DEBUG while it repeats. A listing that
+finds nothing to rewrite ends the key, so a rewrite that comes back is said at
+INFO again. Pinned by `test_mcp_discovery_agent_config.py`.
 
 A managed server that keeps running after an update pruned the install it was
 imported from checks for that before each `tools/call`, because anything it
@@ -2802,7 +2809,12 @@ one hop above a venv's `python.exe` redirector) from a daemon thread and ends it
 gone; a parent already gone when the launcher looks ends the launcher before
 any server starts. A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
-starts the server without it. Pinned by `test/test_kas_env_shim.py`.
+starts the server without it. Each launcher then exits with its server's
+status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads
+the low 32 bits back, so a crash code such as `0xC0000005` reaches the parent as
+itself, not as the KAS launcher's parent-gone status 1. Pinned by
+`test/test_kas_env_shim.py` and, for the mapping itself,
+`test/test_mcp_gateway_stub_windows_degrade.py`.
 
 Each of the two records the lookup before it starts anything, with
 `kas_env_shim.windows_child_resolution` (the same scan, plus which entry

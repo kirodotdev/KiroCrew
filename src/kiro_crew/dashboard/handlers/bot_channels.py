@@ -1,0 +1,329 @@
+"""A Bot's channel connections: ``/api/members/{slug}/channels``.
+
+The Bots page's Channels section reads and writes these while the
+``channel_servers`` Feature Preview is on. One writer for what it shows: the PUT and
+DELETE here are the only code that writes a Bots-page entry under
+``channel_servers.servers`` (:mod:`kiro_crew.bot_channels` builds it) and its tokens
+in the vault.
+
+Gates, in order: app tokens are refused; only the owner reads or writes; a write
+must come from the machine running the gateway, as every channel settings panel's
+save does (a remote or tunnelled session cannot plant a chat app token); the
+``member`` named must be the one Bot the slug belongs to. A read never returns a
+token. Every change takes effect after a gateway restart (the host reads its
+entries at start), and the read says per connection whether one is still needed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
+from aiohttp import web
+
+from kiro_crew import bot_channels
+from kiro_crew import members as members_mod
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.origin import is_direct_local_request
+from kiro_crew.members import MemberSlugError
+
+logger = logging.getLogger(__name__)
+
+
+def _refuse(code: str, error: str, status: int = 400) -> web.Response:
+    return web.json_response({"error": error, "code": code}, status=status)
+
+
+async def _gate(request: web.Request, operation: str, *, write: bool) -> web.Response | None:
+    # Through the members facade, which owns the members handler family.
+    from kiro_crew.dashboard.handlers.members import _deny_app_caller
+
+    denied = await _deny_app_caller(request, "members.channels")
+    if denied is not None:
+        return denied
+    denied = await require_owner_dashboard_request(request, operation)
+    if denied is not None:
+        return denied
+    if write and not is_direct_local_request(request):
+        return _refuse(
+            "local_only",
+            "a channel connection is set up on the machine running Kiro Crew",
+            403,
+        )
+    return None
+
+
+def _resolve_bot(cfg: KiroCrewConfig, slug: str, member: object) -> tuple[str, web.Response | None]:
+    """The Bot name *member* names for *slug*, or a refusal."""
+    from kiro_crew.dashboard.handlers.members import _member_names_for_slug
+
+    try:
+        members_mod.validate_slug(slug)
+    except MemberSlugError:
+        return "", _refuse("invalid_member_slug", "invalid member slug")
+    if not members_mod.is_dispatchable_member_name(member):
+        return "", _refuse("missing_member", "member is required")
+    assert isinstance(member, str)
+    names = _member_names_for_slug(cfg, slug)
+    if member not in names:
+        return "", _refuse("unknown_member", "no such Bot", 404)
+    if len(names) > 1:
+        return "", _refuse("ambiguous_member_slug", "two Bots share this slug", 409)
+    return member, None
+
+
+def _preview_on(cfg: KiroCrewConfig) -> bool:
+    from kiro_crew.channel_host.boot import PREVIEW_NAME
+    from kiro_crew.edition_locks import preview_on
+
+    return preview_on(PREVIEW_NAME, cfg)
+
+
+def _chat_trusts_all_tools(state: Any, cfg: KiroCrewConfig, slug: str, bot: str) -> bool:
+    """Whether the Bot's own chat trusts all tools, so the host holds its messages.
+
+    The channel host never delivers into a chat that trusts all tools
+    (``channel_host.deliver``), and a Bot whose record names no approval mode opens
+    its chat in Trust. The live chat answers when it is open; otherwise the record
+    says what the chat opens with. Blocking.
+    """
+    from kiro_crew.channel_host.deliver import _slot_trusted
+    from kiro_crew.config.sections_agent_fields import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+
+    binding = members_mod.read_dm_binding(slug)
+    slots = getattr(state, "_slots", None) or {}
+    slot = slots.get(binding["slot_key"]) if binding and binding.get("member") == bot else None
+    if slot is not None:
+        return _slot_trusted(slot)
+    crew = cfg.agents.get(bot)
+    mode = str(getattr(crew, "approval_mode", "") or "") or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+    return mode == "trust"
+
+
+def _payload(state: Any, cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
+    from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
+    from kiro_crew.config.paths import data_home
+
+    servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
+    connections = bot_channels.connections_for(
+        servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
+    )
+    return {
+        "preview": _preview_on(cfg),
+        "channel_types": sorted(bot_channels.CHANNEL_TYPES),
+        "connections": connections,
+        # Asked only with a connection: with none there is nothing to hold.
+        "trust_holds_messages": bool(connections) and _chat_trusts_all_tools(state, cfg, slug, bot),
+    }
+
+
+async def api_bot_channels_get(request: web.Request) -> web.Response:
+    """GET /api/members/{slug}/channels?member=<name> — the Bot's connections."""
+    denied = await _gate(request, "members.channels.read", write=False)
+    if denied is not None:
+        return denied
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    slug = request.match_info["slug"]
+    bot, refused = _resolve_bot(cfg, slug, request.query.get("member", ""))
+    if refused is not None:
+        return refused
+    return web.json_response(
+        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
+    )
+
+
+def _mutate_entry(
+    server: str,
+    build: Callable[[object], dict[str, Any]] | None,
+    *,
+    creating: bool,
+):
+    """The ``update_config_locked`` mutation that sets (*build*) or drops *server*.
+
+    *build* gets the entry being edited (``None`` on a create) and returns the new
+    one, so a kept token's reference is read under the config lock. Refuses
+    (``ChannelRequestError``) to touch an entry the Bots page did not write, and a
+    create over an existing entry of that name.
+    """
+
+    def mutate(data: dict) -> dict:
+        section = data.get("channel_servers")
+        if not isinstance(section, dict):
+            section = {}
+        servers = section.get("servers")
+        if not isinstance(servers, dict):
+            servers = {}
+        current = servers.get(server)
+        if current is not None and (
+            not isinstance(current, dict) or current.get("managed_by") != bot_channels.MANAGED_BY
+        ):
+            raise bot_channels.ChannelRequestError(
+                "not_managed", "this connection was written by hand; edit it in config.json"
+            )
+        if build is None:
+            if current is None:
+                raise bot_channels.ChannelRequestError("not_found", "no such connection")
+            servers.pop(server)
+        else:
+            if creating != (current is None):
+                raise bot_channels.ChannelRequestError(
+                    "exists" if creating else "not_found",
+                    "this Bot already has this connection" if creating else "no such connection",
+                )
+            servers[server] = build(current)
+        section["servers"] = servers
+        data["channel_servers"] = section
+        return data
+
+    return mutate
+
+
+async def _drop_unpublished(vault: Any, names: set[str]) -> None:
+    """Delete the names this save stored before its write was refused or failed.
+
+    Each is new to this save (its own ``rev``), so no entry, running server or
+    other save references it. One that fails stays, unreferenced, and is logged.
+    """
+    for name in sorted(names):
+        try:
+            await vault.delete(name)
+        except OSError:
+            logger.warning("bot channels: could not drop vault item %s", name)
+
+
+async def _write_config(mutate) -> web.Response | None:
+    from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused, update_config_locked
+    from kiro_crew.dashboard.chat_utils import run_config_write
+
+    try:
+        await run_config_write(update_config_locked, mutate=mutate)
+    except bot_channels.ChannelRequestError as exc:
+        return _refuse(exc.code, str(exc), 409)
+    except ConfigWriteRefused as exc:
+        # Nothing was written (a change made outside Kiro Crew awaits review, say);
+        # the caller then drops the tokens this save stored.
+        return _refuse(exc.code, str(exc), 409)
+    except ConfigReadError:
+        return _refuse("config_corrupt", "config.json could not be read", 500)
+    except OSError:
+        logger.warning("bot channels: config write failed", exc_info=True)
+        return _refuse("config_write_failed", "config.json could not be written", 500)
+    return None
+
+
+async def api_bot_channel_put(request: web.Request) -> web.Response:
+    """PUT /api/members/{slug}/channels/{kind} — add or edit one connection.
+
+    Body ``{"member", "create": bool, "tokens": {<id>: <value>},
+    "allow_senders": [<user id>, ...]}``. The typed tokens go to the vault under
+    this save's own names first, then the entry to ``config.json`` with
+    ``secret://`` references; an edit that leaves a token out keeps the stored one.
+    A refused or failed write drops this save's names. A written one deletes no
+    token: the one it replaces stays in the vault (Settings > Secrets lists it),
+    since a running server resolves its start-time reference on every respawn and
+    a hand-written entry may reference it too.
+    shortcut: a replaced token is left for the owner to delete; upgrade to a
+    cleanup serialized with every config and vault writer once one exists.
+    """
+    import secrets as secrets_mod
+
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.secrets import SecretVault, items
+
+    denied = await _gate(request, "members.channels.write", write=True)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("invalid_json", "invalid JSON body")
+    if not isinstance(body, dict):
+        return _refuse("invalid_json", "invalid JSON body")
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    slug = request.match_info["slug"]
+    bot, refused = _resolve_bot(cfg, slug, body.get("member", ""))
+    if refused is not None:
+        return refused
+    if not _preview_on(cfg):
+        return _refuse("preview_off", "turn on Channel servers in Feature previews first", 409)
+    creating = body.get("create") is True
+    kind = request.match_info["kind"]
+    try:
+        parsed = bot_channels.parse_request(kind, body, creating=creating)
+        server = bot_channels.server_name(kind, slug)
+    except bot_channels.ChannelRequestError as exc:
+        return _refuse(exc.code, str(exc))
+    ct = bot_channels.channel_type(kind)
+    rev = secrets_mod.token_hex(6)
+    now = time.time()
+    fresh = {
+        field.id: bot_channels.vault_name(server, field, rev)
+        for field in ct.secrets
+        if field.id in parsed["tokens"]
+    }
+    vault = SecretVault(data_home())
+    # The vault first: an entry is never published naming a token not stored yet.
+    # These names are new to this save, so storing them changes no running entry.
+    try:
+        for field_id, name in fresh.items():
+            await vault.set_item_with_revision(
+                name, items.ITEM_TYPE_SECRET, {items.FIELD_VALUE: parsed["tokens"][field_id]}
+            )
+    except (OSError, items.ItemError):
+        logger.warning("bot channels: vault write failed for %s", server)
+        await _drop_unpublished(vault, set(fresh.values()))
+        return _refuse("vault_write_failed", "the token could not be saved", 500)
+
+    def build(current: object) -> dict[str, Any]:
+        return bot_channels.build_entry(kind, slug, bot, parsed, now=now, rev=rev, current=current)
+
+    failed = await _write_config(_mutate_entry(server, build, creating=creating))
+    if failed is not None:
+        await _drop_unpublished(vault, set(fresh.values()))
+        return failed
+    logger.info("bot channels: %s %s for Bot slug %s", "added" if creating else "saved", kind, slug)
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    return web.json_response(
+        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
+    )
+
+
+async def api_bot_channel_delete(request: web.Request) -> web.Response:
+    """DELETE /api/members/{slug}/channels/{kind}?member=<name> — remove one connection.
+
+    Drops the entry. Its tokens stay in the vault, as an edit's do (see
+    :func:`api_bot_channel_put`). A running server keeps running until the
+    gateway restarts.
+    """
+    denied = await _gate(request, "members.channels.write", write=True)
+    if denied is not None:
+        return denied
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    slug = request.match_info["slug"]
+    bot, refused = _resolve_bot(cfg, slug, request.query.get("member", ""))
+    if refused is not None:
+        return refused
+    kind = request.match_info["kind"]
+    try:
+        bot_channels.channel_type(kind)
+        server = bot_channels.server_name(kind, slug)
+    except bot_channels.ChannelRequestError as exc:
+        return _refuse(exc.code, str(exc))
+    failed = await _write_config(_mutate_entry(server, None, creating=False))
+    if failed is not None:
+        return failed
+    logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    return web.json_response(
+        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
+    )
+
+
+def register(app: web.Application) -> None:
+    app.router.add_get("/api/members/{slug}/channels", api_bot_channels_get)
+    app.router.add_put("/api/members/{slug}/channels/{kind}", api_bot_channel_put)
+    app.router.add_delete("/api/members/{slug}/channels/{kind}", api_bot_channel_delete)

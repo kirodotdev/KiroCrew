@@ -1,12 +1,12 @@
 ---
 title: Zoom Level scales the whole page in a phone browser, through the viewport meta
-status: draft
-author: Kiro Crew, for the repository owner
+status: in-progress
+author: buluoray
 created: 2026-12-14
-last-audited: 2026-12-14
-audited-at: 4f35540039
-doc-pr: null
-implementation-prs: []
+last-audited: 2026-12-17
+audited-at: 598dd756ac
+doc-pr: 53042
+implementation-prs: [53041]
 tracking-issues: [49712]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,13 @@ superseded-by: []
 
 # RFC: Zoom Level scales the whole page in a phone browser
 
-Status: draft. Acceptance requested from a maintainer (bolichen97 asked for an RFC on
-[#49712](https://github.com/kirodotdev/KiroCrew/issues/49712)). The implementation is
-open beside this document, not stacked on it; it lands only after this is accepted.
+Status: in-progress. Maintainer bolichen97 asked for this RFC on
+[#49712](https://github.com/kirodotdev/KiroCrew/issues/49712) and approved it as a draft in
+[review 6381285368 on #53042](https://github.com/kirodotdev/KiroCrew/pull/53042#pullrequestreview-6381285368)
+("I expect to accept it once the iPhone run in Sign-off item 2 passes"). That run passed
+on 2026-12-17 (Sign-off, below). Acceptance is recorded by bolichen97's approval of the
+PR that adds this line. The implementation is
+[#53041](https://github.com/kirodotdev/KiroCrew/pull/53041), open; nothing is on main yet.
 
 ## Problem
 
@@ -102,9 +106,28 @@ frame (a `100dvh` column with a top bar, a scroller and the message box, plus an
 - **Pinch.** It stays off: `minimum-scale` equals `maximum-scale`, and the gesture
   cancel in `utils/pageZoom.ts` is unchanged. A spread at 150% left the scale at 1.5.
 - **Engines.** The probe ran in Chromium only. The reported case is iOS WebKit, and it
-  has not been run there: the WebKit build on the probe host would not start. Whether
-  WebKit applies a viewport meta changed at run time is the open risk. It is checked
-  by hand on an iPhone before merge (Sign-off item 2).
+  was not run there by the probe: the WebKit build on the probe host would not start.
+  Whether WebKit applies a viewport meta changed at run time was the open risk. The
+  iPhone run of Sign-off item 2 answered it: it does.
+
+## If WebKit ignores the run-time change
+
+#53041 rewrites the meta after the first render, on every load in a touch browser with
+a saved factor above 100% (`useLayoutEffect` in `hooks/useZoom.ts`). If WebKit ignores that, the stepper reads 150% and the page
+stays at 100%, and a reload does not help. The keyboard lift and the chat keyboard
+viewport then divide a scale of 1 by `pageScale()` (1.5), read that as a pinch and
+step aside, so the message box can sit under the keyboard.
+
+The fallback, before any rejected alternative comes back: apply the saved factor
+before the first layout. A short inline script in `website/index.html`, after the
+viewport meta (the head already runs inline scripts; the first sits just after the
+meta), reads `kc-viewport-scale` and writes the meta, only when there is no
+`window.zoomAPI` and the device is touch-first, the same test `useZoom` makes. The
+stepper then saves the factor and asks for a reload to apply it. The follow-up also
+changes `pageScale()` to read the factor the browser shows (`visualViewport.scale` at
+load) instead of the one it asked for, so the keyboard code is right either way. This
+is one follow-up change to #53041, built only if Sign-off item 2 fails. It passed
+(below), so the fallback is not built.
 
 ## Alternatives rejected
 
@@ -129,5 +152,16 @@ frame (a `100dvh` column with a top bar, a scroller and the message box, plus an
 
 1. A maintainer accepts the change on #49712 or on this PR.
 2. One manual run on an iPhone (Safari or the AEA Browser) at 150%: the top bar and the
-   message box stay on screen, the keyboard opens without zooming the page, and 100%
-   brings back the shipped viewport.
+   message box stay on screen, the keyboard opens without zooming the page, a spread
+   (pinch out) at 150% leaves the page at 150%, and 100% brings back the shipped
+   viewport.
+
+Result, 2026-12-17: buluoray ran item 2 on an iPhone (iOS WebKit) against a live
+dashboard built with #53041's head `9d087a7113f0`. Every check passed: at 150% the whole
+page scales, the top bar and the message box stay on screen, the keyboard opens without
+zooming the page, a spread leaves the page at 150%, and 100% brings back the shipped
+page. Once, going back to 100% left the message box drawn blurred and empty; it did not
+come back on later tries. It could not be reproduced on the capture page
+(`website/capture/viewport-scale.html`, Playwright Chromium with Pixel 7 emulation, a
+stand-in message box with a backdrop blur, five 100% -> 150% -> 100% cycles); WebKit
+would not start on the probe host.

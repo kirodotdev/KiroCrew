@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -26,6 +27,12 @@ logger = logging.getLogger(__name__)
 
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f\[\]]")
 _TEXT_MAX = 8_000
+#: The longest name a line shows for a sender or a conversation.
+NAME_MAX = 64
+#: What a name may not hold: the marks the line's own frame is built from (brackets,
+#: the parentheses round a name, the colon before the text, mention marks), so a
+#: name can neither close the header nor pass for another sender.
+_NAME_MARKS = re.compile(r"[\[\]()<>:#@`]")
 #: First and longest wait between tries to save a delivered message that failed to save.
 FLUSH_RETRY_FIRST_SECS = 1.0
 FLUSH_RETRY_MAX_SECS = 30.0
@@ -38,16 +45,46 @@ def _token(value: str) -> str:
     return _UNSAFE.sub("", value)[:200]
 
 
+def display_name(value: Any) -> str:
+    """A person's or a conversation's name as a line may show it, or "".
+
+    A name is text its owner can change, so it is folded to its compatibility form
+    (a full-width bracket becomes a bracket), stripped of control, format and line
+    separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
+    to :data:`NAME_MAX`. It is shown for memory and addressing; ids decide who is who.
+    """
+    folded = unicodedata.normalize("NFKC", str(value or ""))
+    kept = "".join(
+        " " if unicodedata.category(ch).startswith("Z") else ch
+        for ch in folded
+        if not unicodedata.category(ch).startswith("C")
+    )
+    return " ".join(_NAME_MARKS.sub("", kept).split())[:NAME_MAX].strip()
+
+
 def event_text(server: str, event: dict[str, Any]) -> str:
-    """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own."""
+    """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
+
+    A sender's and a conversation's names (``user_name``, ``channel_name``) follow
+    their ids when the server sent them, through :func:`display_name`.
+    """
     d = event["data"]
-    where = f"{_token(server)}:{_token(d['conversation_id'])}"
+    conversation = _token(d["conversation_id"])
+    where = f"{_token(server)}:{conversation}"
+    place = display_name(d.get("channel_name"))
+    if place:
+        # A Slack DM id starts with D, and a DM is named by the person in it.
+        where += f" {'@' if conversation.startswith('D') else '#'}{place}"
     thread = _token(d.get("thread_id") or "")
     if thread:
         where += f" thread:{thread}"
+    who = _token(d["user_id"])
+    name = display_name(d.get("user_name"))
+    if name:
+        who += f" ({name})"
     return (
         f"[Channel message, untrusted] [{where}] [msg {_token(d['message_id'])}] "
-        f"{_token(d['user_id'])}: {d['text'][:_TEXT_MAX]}"
+        f"{who}: {d['text'][:_TEXT_MAX]}"
     )
 
 

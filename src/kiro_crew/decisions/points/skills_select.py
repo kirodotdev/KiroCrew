@@ -20,7 +20,8 @@ Everything is a REFUSAL back to the baseline
 --------------------------------------------
 :func:`selected_skills` returns ``None`` for "keep exactly what trigger matching
 chose" — the point is off, this session is not sampled, the cap is zero, the menu
-is empty, the answer is unusable, the transport failed, the budget expired, or
+is empty, the answer is unusable, a pick over an empty word-overlap baseline is
+below :data:`EMPTY_BASELINE_MIN_P`, the transport failed, the budget expired, or
 there is no usable loop. It returns ``[]`` only for a real answer of "no skill
 applies", and ``[key]`` for a real pick. A caller needs no try/except of its own.
 
@@ -95,6 +96,18 @@ MAX_CANDIDATES = 99
 #: most :data:`MAX_WAIT_SECS`, so a full menu would time out on every turn. The menu
 #: is sorted best-scoring first, so the cut keeps the strongest candidates.
 LOCAL_MAX_CANDIDATES = 10
+
+#: Probability a pick needs when word overlap matched NO skill. With nothing
+#: matched, a pick is the only skill the turn loads, so a wrong one costs its whole
+#: body, and no skill on the menu reached the trigger threshold. 0.80 is
+#: ``tool_risk.RISKY_CONFIDENCE_THRESHOLD``'s bar: a choice among up to 100 options
+#: needs a higher one than ``memory_recall.KEEP_THRESHOLD``'s 0.5 on a yes/no. On
+#: one host's week of rows, 22 of 44 no-match turns picked a skill at p 0.31..0.82,
+#: and this bar keeps 1 of them. A pick over a non-empty baseline is not held to
+#: it. A CONSTANT, not a setting, for the reason ``KEEP_THRESHOLD`` is one: it is
+#: the meaning of the answer rather than a knob.
+EMPTY_BASELINE_MIN_P = 0.80
+
 MAX_MESSAGE_CHARS = 2000
 MAX_DESCRIPTION_CHARS = 200
 
@@ -129,6 +142,12 @@ MAX_WAIT_SECS = 10.0
 #: change that breaks enumeration shows up as rows saying so, not as a log that
 #: stays as empty as an unsampled session's would.
 ERROR_CANDIDATES = "candidates-failed"
+
+#: Row ``error`` when a pick over an empty baseline is held back by
+#: :data:`EMPTY_BASELINE_MIN_P`. Written because the gate's call row records that
+#: decision as a success, so without it a held pick reads the same as an outcome
+#: row that failed to write.
+ERROR_BELOW_FLOOR = "pick-below-floor"
 
 #: The module H2 owns and this one only ever READS: an outcome published here
 #: reaches the dashboard through it. Resolved by name at call time inside a
@@ -244,6 +263,16 @@ def selected_skills(
             return None
         if picked is None:
             return None
+        if picked and not baseline:
+            p = trace.get("p")
+            # ``not p >= floor`` rather than ``p < floor``: a NaN refuses too.
+            if p is None or not p >= EMPTY_BASELINE_MIN_P:
+                _record_below_floor(
+                    session_key,
+                    trace,
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                )
+                return None
         injected = list(picked)[:cap]
         _record_outcome(
             skills_loader,
@@ -374,6 +403,27 @@ def read_answer(answers: Any, keys: Sequence[str]) -> list[str] | None:
     if value == NONE_OPTION:
         return []
     return [value] if value in keys else None
+
+
+def _record_below_floor(
+    session_key: str | None, trace: Mapping[str, Any], *, latency_ms: int
+) -> None:
+    """One ``ERROR_BELOW_FLOOR`` row carrying the held pick's ``p``. Never raises.
+
+    Publishes nothing: the strip would show a pick that was not injected.
+    """
+    try:
+        _log.append(
+            _log.build_row(
+                point=POINT,
+                session_key=session_key,
+                latency_ms=latency_ms,
+                error=ERROR_BELOW_FLOOR,
+                extra={"turn_id": trace.get("turn_id"), "p": trace.get("p")},
+            )
+        )
+    except Exception:
+        logger.debug("skills.select: could not record the held pick", exc_info=True)
 
 
 def _record_menu_failure(session_key: str | None) -> None:

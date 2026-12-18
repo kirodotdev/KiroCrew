@@ -52,7 +52,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections.py` | The facade other specs and tests name for the section DTOs below and for the three domain owners after them: it re-exports every name they define as the same object, and defines nothing of its own. |
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
-| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
+| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -1550,7 +1550,10 @@ left out, since the typed name does not load at all.
 
 `overlay_pins(*key_path)` (`loader_locations`) answers only whether the overlay sets
 a key, and `overlay_entry(*key_path)` adds the value it holds there, read the same
-best-effort way. Neither can say who wrote the entry: a person's own `config set
+best-effort way. Both read through the loader's Windows sharing-violation retry
+(`atomic_write.retry_read_sharing_window`), so a file another process holds open for
+a moment still answers; a hold that outlasts the retry still reads as "not set".
+Neither can say who wrote the entry: a person's own `config set
 --local` and an edition's boot-time seed go through the same writer. So
 `overlay_owners.overlay_pin(*key_path)` also asks the owner a downstream edition
 registered for that key (`register_overlay_owner`, an edition seam described in
@@ -1559,6 +1562,14 @@ and reports `overlay_source` `"user"` or `"policy"`, with the policy's label and
 detail for the latter. The public core registers no owner, so every pin it reports
 is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
+
+The Settings save (`core_config_patch`), `PUT /api/computer-use/config`,
+`PUT /api/decisions/provider` and `PUT /api/dashboard/config` ask `overlay_pins` for
+each key they write and refuse one the overlay sets with
+`409 {"code": "config_overlay_owned", "overlay_override": true}`, writing nothing,
+since the overlay would keep its own value in force. The decision switch does not
+refuse for `timeout_ms`, or for `model` on the `"none"` pick, since neither stops the
+pick taking effect ([decisions](decisions.md)).
 
 ### `config_local_path() -> Path`
 Returns `~/.kiro/crew/config.local.json` (or `$KIROCREW_HOME/config.local.json`).

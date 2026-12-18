@@ -316,7 +316,39 @@ class TestKiroCli:
     def test_a_builder_id_sign_in_counts_in_oss_only(self, store, kiro_cli) -> None:
         kiro_cli(profile_arn=None)
         assert sign_in.resolve(policy=sign_in.OSS).source is sign_in.Source.KIRO_CLI
-        assert _cause() == sign_in.CAUSE_NOT_ELIGIBLE
+        # LTS: kiro-cli's sign-in is only a fallback, and one with no profile cannot
+        # serve, so an empty vault beside it is "no sign-in" that points at Crew's own.
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert exc.value.source is sign_in.Source.KIRO_CLI
+        assert "kiro-cli's own sign-in has no profile" in str(exc.value)
+        assert "kas login --provider idc" in str(exc.value)
+
+    def test_a_builder_id_kiro_cli_beside_an_empty_vault_gets_the_sign_in_screen(
+        self, store, kiro_cli, monkeypatch
+    ) -> None:
+        from kiro_crew import lts_signin_gateway as signin
+        from kiro_crew.platform import enterprise_policy_fetch as epf
+        from kiro_crew.platform.context import PlatformCompositionError
+
+        kiro_cli(profile_arn=None)
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+        monkeypatch.setattr(epf, "_last_failure", ("", ""))
+        # The rules fetch refuses, and the start serves the sign-in screen instead
+        # of exiting: signing in to Kiro Crew is the fix.
+        with pytest.raises(epf.EnterprisePolicyError) as exc:
+            epf.signed_in_identity()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert not signin.signed_in()
+        assert signin.applies(PlatformCompositionError(f"rules not loaded: {exc.value}"))
+
+    def test_a_builder_id_kiro_cli_never_shadows_the_vault(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=None)
+        found = sign_in.resolve(with_token=True)
+        assert (found.source, found.token) == (sign_in.Source.VAULT, "vault-access")
 
     def test_both_present_the_vault_wins(self, vault, kiro_cli) -> None:
         vault()

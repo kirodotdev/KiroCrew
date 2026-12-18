@@ -347,7 +347,7 @@ def test_provider_executable_elevated_windows_gateway_is_not_refused(monkeypatch
     executable.chmod(0o755)
     checked: list[tuple[str, str]] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         checked.append((label, me_sid))
 
     monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
@@ -379,7 +379,7 @@ def _windows_arm_refusing(monkeypatch, refused: pathlib.Path) -> list[pathlib.Pa
     """Run the Windows ACL arm with a stub ACL answer that refuses *refused*."""
     asked: list[pathlib.Path] = []
 
-    def fake_windows_check(path, *, label, me_sid, strict):
+    def fake_windows_check(path, *, label, me_sid, strict, volume_root=False):
         asked.append(pathlib.Path(path))
         if pathlib.Path(path) == refused:
             raise ValueError(f"{label} can be written by a non-trusted account")
