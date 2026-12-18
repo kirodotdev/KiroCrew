@@ -185,7 +185,10 @@ data, and each summary after the first in one pass reads the fold again, so it n
 says data an earlier model call outlived nor spends its floor on it. A result is written only while its definition is still in force,
 read again after the model call under the page's write lock (`instance.write_lock`, the
 lock apply, rollback and adopt hold) together with the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
-reused as a refresh type) never gets the old answer over its own record. The book's
+reused as a refresh type) never gets the old answer over its own record. The same step
+re-hashes the sources, so an answer for data that changed during the call is dropped
+too, and a blank reply writes nothing. With the Crew Dashboard off (`crew_panel_enabled`)
+no run starts and no answer is written. The book's
 read-modify-write holds a file lock beside it as well as a thread lock, since
 `kirocrew agent delete` writes it from another process. Inputs over `MAX_INPUT_CHARS`
 (8000 JSON characters) are never cut: the summary's record says they were not

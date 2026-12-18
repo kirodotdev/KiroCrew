@@ -304,7 +304,9 @@ def test_an_apply_holding_the_page_lock_is_waited_for_and_rechecked(monkeypatch)
     monkeypatch.setattr(instance_store, "try_acquire_lock", try_acquire)
     append = threading.Thread(
         target=lambda: result.append(
-            page_summaries._record_if_current("slot-1", "ada-bot", "ada", SUMMARY, "old answer")
+            page_summaries._record_if_current(
+                "slot-1", "ada-bot", "ada", SUMMARY, "old answer", "any"
+            )
         )
     )
     with instance_store.write_lock("ada-bot"):  # an apply in flight
@@ -367,3 +369,34 @@ def test_a_multi_line_key_in_the_model_reply_is_masked_before_its_lines_are_join
     assert page_summaries._record("s1", "ada-bot", "ada", "ci_summary", text)
     shown = sent[0]["data"]["text"]
     assert shown.startswith("CI is green.") and body not in shown and "\n" not in shown
+
+
+def test_an_answer_for_data_that_changed_during_the_call_is_dropped(wired, monkeypatch) -> None:
+    async def summarize(_state, _summary, inputs, _slot):
+        wired["calls"].append(inputs)
+        wired["latest"]["ci"] = {"data": {"state": "red"}}  # a refresh lands meanwhile
+        return "CI is green."
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    assert _tick() == 0 and "records" not in wired
+
+
+def test_a_blank_reply_replaces_nothing(monkeypatch) -> None:
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    sent: list[Any] = []
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(member_dashboard, "_newest_unit", lambda _slot: "unit-1")
+    monkeypatch.setattr(
+        crew_log_emit, "on_dashboard_custom", lambda *a, **k: sent.append(a) or True
+    )
+    assert page_summaries._record("s1", "ada-bot", "ada", "ci_summary", " \n\t ") is False
+    assert sent == []
+
+
+def test_no_page_data_goes_to_a_model_with_the_crew_dashboard_off(wired, monkeypatch) -> None:
+    from kiro_crew import members
+
+    monkeypatch.setattr(members, "crew_panel_enabled", lambda: False)
+    assert _tick() == 0 and wired["calls"] == []
