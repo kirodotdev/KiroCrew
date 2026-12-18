@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import time
 import types
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 
 import kiro_crew.subagent as subagent
 import kiro_crew.subagent_cost as sc
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.sections import AgentConfig
 
 
@@ -487,6 +489,17 @@ def test_median_is_statistics_median(values: list[float]) -> None:
     """``_median`` gives ``statistics.median``'s value and type, without importing it."""
     got, want = sc._median(iter(values)), statistics.median(values)
     assert got == want and type(got) is type(want)
+
+
+def test_extreme_finite_settled_cost_falls_back_to_legacy_cap(cost_log, monkeypatch):
+    # Stamped now so the samples are inside the settled-sample age window.
+    _seed(cost_log, [{"agent": "a", "settled_gb": 1e308, "ts": time.time()}] * 3)
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 64.0)
+    cfg = KiroCrewConfig()
+    cfg.agent.spawn_min_memory_gb = 0
+    cfg.session.pool_size = 1
+
+    assert subagent.resolve_max_subagents(cfg) == 3
 
 
 @pytest.mark.parametrize("key", ["mem_gb", "settled_gb"])
