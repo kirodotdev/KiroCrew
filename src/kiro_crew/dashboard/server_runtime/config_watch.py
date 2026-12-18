@@ -390,6 +390,12 @@ def _register_config_watch(
         if change.touched("apps"):
             state.push_refresh("config")
 
+    def _push_workspaces(change: ConfigChange) -> None:
+        # Every Bot's Workspace list and Settings' Workspaces card read queries that
+        # never go stale on their own, so a workspace made in another dashboard or
+        # window, or by the CLI, is offered there only after a refresh frame.
+        state.push_refresh("config")
+
     def _push_catalog_config(change: ConfigChange) -> None:
         # The agent catalog lists the crewmates and reads these keys, and no writer
         # of them announces itself (the CLI, $EDITOR, a turn's shell, the dashboard's
@@ -549,6 +555,9 @@ def _register_config_watch(
             name="agent.bot_chat_execution_trust",
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
+        live.subscribe(
+            "workspaces", "default_workspace", callback=_push_workspaces, name="workspaces"
+        ),
         live.subscribe(
             "agents",
             "agent.acp_backend",
