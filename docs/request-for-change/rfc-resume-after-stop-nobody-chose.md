@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Chats cut by a stop nobody chose resume on the next start
 
-- Status: `in-progress`. A maintainer's approval of this document's pull request is the design sign-off for [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098) (`tier:T3`). The change is built in [#53977](https://github.com/kirodotdev/KiroCrew/pull/53977), which is open; nothing of it is on main. Code read at main `35e71a790b` and at `5293911f371d`, a commit of #53977. This document lands on its own because the change moves a default, and the First Principles lane reads that decision off the base branch.
+- Status: `in-progress`. A maintainer's approval of this document's pull request is the design sign-off for [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098) (`tier:T3`). The change is built in [#53977](https://github.com/kirodotdev/KiroCrew/pull/53977), which is open; nothing of it is on main. Code read at main `35e71a790b` and `28f4b0d1bd`, and at `5293911f371d` and `ee6c5cb793`, commits of #53977. This document lands on its own because the change moves a default, and the First Principles lane reads that decision off the base branch.
 - Tracking issue: [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098)
 - Implementation: [#53977](https://github.com/kirodotdev/KiroCrew/pull/53977)
 - Amends: the rule of [#40021](https://github.com/kirodotdev/KiroCrew/pull/40021), whose row for any stop (`kirocrew stop`, `systemctl stop`/`restart`, Ctrl-C, desktop quit) reads "recorded, never resumed on their own".
@@ -33,7 +33,7 @@ Verified at main `35e71a790b`:
 2. The first boot after it resumes them only on another build: `record_resumes` returns `stop_build is None or stop_build != build`. On the same build the boot logs "N chat(s) were cut by the last stop (...). To resume them, run: kirocrew resume" (`log_last_stop`).
 3. `kirocrew stop`, the desktop Quit, Ctrl+C and `POST /api/shutdown` with `user_stop` write the user-stop mark (`mark_user_stop` in `src/kiro_crew/kept_grants.py`). No other exit writes it. The boot reads it once per process (`boot_verdict`).
 4. `kirocrew restart` writes no mark. Its docstring says it "resumes nothing itself: a stop may have been the way to end those turns, so resuming them is the operator's call" (`_restart` in `src/kiro_crew/cli_server_restart.py`).
-5. A `kirocrew restart` of a POSIX gateway a supervisor runs (no terminal on stdin, inside its parent's process group) stops nothing: the gateway restarts itself in place (`restart_in_place` in `src/kiro_crew/cli_restart_in_place.py`, through `POST /api/restart/when-idle`). That is a planned restart: `_restart_gateway` writes `resume-after-restart.json` (`record_running_slots` without `stop`), and the next boot resumes those chats on any build while the record is fresh (`take_intent_ordered`).
+5. A `kirocrew restart` of a POSIX gateway a supervisor runs (no generated service unit launched it, no terminal on stdin, inside its parent's process group) stops nothing: the gateway restarts itself in place (`restart_in_place` in `src/kiro_crew/cli_restart_in_place.py`, through `POST /api/restart/when-idle`). That is a planned restart: `_restart_gateway` writes `resume-after-restart.json` (`record_running_slots` without `stop`), and the next boot resumes those chats on any build while the record is fresh (`take_intent_ordered`).
 
 ## Options
 
@@ -73,12 +73,14 @@ No setting restores today's default. To end turns so that they stay ended, stop 
 
 ## Docs that teach a stop as the way to end turns
 
-These say that a stop keeps the turns it cut ended, or that a start resumes a stop's chats only after an update. #53977 changes each of them:
+These say that a stop keeps the turns or runs it cut ended, or that a start resumes a stop's chats or runs only after an update. #53977 changes each of them, except the last:
 
 - `docs/system-specs/modules/learn-cron-dashboard.md`, "A stop records the chats it cuts, and a boot resumes them only after an update": its graceful shutdown is `kirocrew stop`, a service stop or restart, Ctrl-C or a desktop quit, and "a stop that ends runaway turns keeps them ended unless an update ran in between". The paragraphs after it say `kirocrew restart` resumes nothing, and that a turn whose own command runs `kirocrew stop` or `kirocrew restart` is cut once and then waits for the owner.
 - `docs/system-specs/modules/subagent.md`, "A run a restart cut off continues on its own": a stop's record resumes sub-agent runs only on another build.
 - `docs/system-specs/modules/cli.md`, the `kirocrew restart` and `kirocrew resume` rows, and the same two rows of the bundled `src/kiro_crew/builtin_skills/kirocrew-commands/SKILL.md`: a start resumes a stop's chats on its own only after an update.
-- The module docstring of `src/kiro_crew/dashboard/restart_resume.py` and the docstring of `_restart` in `src/kiro_crew/cli_server_restart.py`.
+- Docstrings and comments: in `src/kiro_crew/dashboard/restart_resume.py`, the module docstring and those of `take_stop_cut_by_update_ordered` and `resume_after_restart`; the module docstring of `src/kiro_crew/subagent_restart_resume.py` ("A stop and start on the same build therefore keeps runaway runs ended"); the docstring of `_restart` in `src/kiro_crew/cli_server_restart.py`; the comment in `_shutdown` in `src/kiro_crew/slack/gateway_runtime/exit_path.py`; and the comment in `_reconcile_orphans_impl` in `src/kiro_crew/subagent_manager/monitoring.py`.
+- Two test files: the module docstring of `test/test_restart_resume_after_update.py`, and the module docstring and one test's docstring in `test/test_shutdown_last_stop_record.py`.
+- `src/kiro_crew/docs/subagents.md`, the user guide: a stop records the sub-agent runs it cuts for the next start only when that start runs another build. #53977 does not change it.
 
 No guide under `docs/guides/` or `src/kiro_crew/docs/` tells an operator to end turns with a service stop or restart. The troubleshooting guide's Emergency Recovery starts with Ctrl+C or `kirocrew stop`, which keep turns ended on the same build under this change too.
 
@@ -88,9 +90,8 @@ The stop record gains two optional fields (`user_stop`, `held`) and the sub-agen
 
 ## Security considerations
 
-- YOLO and chat trust survive every exit the user did not choose ([2026-11-18](../decisions/2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md)). With this change, a host reboot, a service restart or `kirocrew restart` resumes a cut turn with nobody watching, and the turn keeps the YOLO or Trust it had. An operator who restarts the service to stop a runaway YOLO turn gets that turn back once, with YOLO still on. `kirocrew stop`, the desktop Quit and Ctrl+C end the turn and the grants.
+- YOLO and chat trust survive every exit the user did not choose ([2026-11-18](../decisions/2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md)). With this change, a host reboot or a service restart resumes a cut turn with nobody watching, and so does `kirocrew restart`; the turn keeps the YOLO or Trust it had. An operator who restarts the service to stop a runaway YOLO turn gets that turn back once, with YOLO still on. `kirocrew stop`, the desktop Quit and Ctrl+C end the grants, and end the turn on a start of the same build.
 - What bounds it: one decision per stop (`boot_seen`, written before the boot acts; a record it cannot mark resumes nothing), only within 30 minutes of the stop, the loop guard, and one `start_resume_all` run, which resumes only chats still interrupted and idle, at most `RESUME_ALL_MAX_RUNNING` at a time, and refuses a chat with a pending approval, a queued message or running sub-agents. No resumed turn counts as one a person sent, so an operation only a person's turn may run refuses inside it.
-- `resume-after-stop.json` is a data-home file that sandboxed code can write, so it is not what decides a stop the user chose: the user-stop mark lives in `kept-grants/`, which the sandbox masks in every mode, the boot reads the mark itself, and a record's `user_stop` can only hold its chats back.
 
 ## Not decided here
 
