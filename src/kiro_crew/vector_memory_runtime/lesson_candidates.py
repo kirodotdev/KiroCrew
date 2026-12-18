@@ -39,7 +39,6 @@ All state is guarded by the store's ``_db_lock``.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import sys
@@ -49,6 +48,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 
 if TYPE_CHECKING:
@@ -146,11 +146,8 @@ def _parse(store: VectorMemoryStore, row: Any) -> tuple[str, _Entry, bytes | Non
     The same rows ``lesson_rows_in_scope`` and the scan's text guard keep: a value that
     decodes, a usable scope, and some rule text.
     """
-    try:
-        decoded = json.loads(row["value_json"])
-    except (ValueError, TypeError):
-        return None
-    if _lessons._lesson_scope_unusable(decoded):
+    decoded = decode_lesson_value(row["value_json"])
+    if decoded is UNREADABLE or _lessons._lesson_scope_unusable(decoded):
         return None
     text = _lessons._lesson_embed_text(decoded)
     if not text:

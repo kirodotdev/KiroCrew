@@ -981,6 +981,9 @@ components:
               type: integer
             rate_limit_per_minute:
               type: integer
+              description: 'Only for a delegated credential: the requests its grant may make in any 60 seconds
+                across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment,
+                2026-12-18, proposed).'
             max_concurrent_turns:
               type: integer
             max_queued_turns:
@@ -2779,6 +2782,11 @@ components:
           $ref: '#/components/schemas/Quota'
         memory_global:
           type: boolean
+        rate_limit_per_minute:
+          type: integer
+          minimum: 1
+          description: 'The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it
+            with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).'
         created_at:
           $ref: '#/components/schemas/Timestamp'
     CreateBotRequest:

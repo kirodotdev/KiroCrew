@@ -158,7 +158,7 @@
       },
       {
         "category": "mode",
-        "currentValue": "auto",
+        "currentValue": "default",
         "description": "Session permission mode",
         "id": "mode",
         "name": "Mode",
@@ -196,7 +196,7 @@
     "id": 2,
     "modes": {
       "advertised": true,
-      "current": "auto",
+      "current": "default",
       "ids": [
         "default",
         "acceptEdits",
@@ -487,7 +487,7 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      64291,
+      61963,
       10,
       0,
       0

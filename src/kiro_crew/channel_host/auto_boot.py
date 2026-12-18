@@ -110,6 +110,7 @@ def kit_servers(
     agent: str | None = None,
     agent_kind: str = "",
     work_dir: str | None = None,
+    project: str = "",
 ) -> dict[str, dict[str, Any]]:
     """The ``mcpServers`` the session's harness launches. Blocking.
 
@@ -138,6 +139,9 @@ def kit_servers(
             KiroCrewConfig.load(),
             session_key,
             agent or None,
+            # The chat's workspace, as turn admission and slot_effort pass it, so a
+            # project-only agent resolves there instead of falling back to the default.
+            project or None,
             agent_kind=agent_kind,
         )
         spec = _member_kit(bindings)
@@ -179,9 +183,9 @@ def _work_dir(session_key: str, project: str = "") -> str | None:
         return None
 
 
-def bot_sessions(state: Any, configured: list[str]) -> dict[str, tuple[str, str, str]]:
+def bot_sessions(state: Any, configured: list[str]) -> dict[str, tuple[str, str, str, str]]:
     """The open Bot threads, then the configured session keys that have an open slot:
-    each session key with its slot's ``(agent, agent_kind, project)``.
+    each session key with its slot's ``(agent, agent_kind, project, app)``.
 
     shortcut: a session with no open slot gets no shim, so its agent, workspace and
     checkpoint identity are always the slot's; waking a Bot that is not open belongs
@@ -191,26 +195,29 @@ def bot_sessions(state: Any, configured: list[str]) -> dict[str, tuple[str, str,
     from kiro_crew.dashboard.resource_wakes import slot_key_for
     from kiro_crew.members import is_member_session_key
 
-    out: dict[str, tuple[str, str, str]] = {}
+    out: dict[str, tuple[str, str, str, str]] = {}
     slots = list((getattr(state, "_slots", None) or {}).values())
     for slot in slots:
         if is_member_session_key(getattr(slot, "key", "")):
-            out[effective_session_key(slot)] = _slot_agent(slot)
+            out[effective_session_key(slot)] = _slot_binding(slot)
     for key in configured:
         slot = (getattr(state, "_slots", None) or {}).get(slot_key_for(key))
         if slot is None:
             continue
         # One Bot, one key: a configured spelling of an open slot is that slot's
         # effective session key, so it never gets a second shim.
-        out.setdefault(effective_session_key(slot), _slot_agent(slot))
+        out.setdefault(effective_session_key(slot), _slot_binding(slot))
     return out
 
 
-def mcp_server_permitted(session_key: str, agent: str, server: str, *, audit: bool = False) -> bool:
+def mcp_server_permitted(
+    session_key: str, agent: str, server: str, *, audit: bool = False, app: str = ""
+) -> bool:
     """Whether the governance ceiling in force for the session (POLICY ∩ PROFILE)
     permits ``@<server>`` in the ``mcp`` scope, as the PreToolUse gate asks for each
-    of its tools. Fails closed: an unreadable ceiling permits nothing. *audit* writes
-    the decision to the SEL trail (``vet_and_audit``). Blocking."""
+    of its tools, with the chat's agent and *app* (an app-owned chat's own profile).
+    Fails closed: an unreadable ceiling permits nothing. *audit* writes the decision
+    to the SEL trail (``vet_and_audit``). Blocking."""
     from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
     try:
@@ -221,6 +228,7 @@ def mcp_server_permitted(session_key: str, agent: str, server: str, *, audit: bo
                 session_key=session_key,
                 tool_name="auto_events_shim",
                 agent=agent,
+                app=app,
                 log_warning=False,
                 fail_closed=True,
             )
@@ -230,6 +238,7 @@ def mcp_server_permitted(session_key: str, agent: str, server: str, *, audit: bo
                 f"@{server}",
                 session_key=session_key,
                 agent=agent,
+                app=app,
                 log_warning=False,
                 fail_closed=True,
             )
@@ -237,6 +246,37 @@ def mcp_server_permitted(session_key: str, agent: str, server: str, *, audit: bo
         logger.warning("auto events: the mcp ceiling for %r cannot be read; denied", server)
         return False
     return getattr(decision, "permitted", False) is True
+
+
+def _slot_binding(slot: Any) -> tuple[str, str, str, str]:
+    """A slot's ``(agent, agent_kind, project, app)``, as :func:`bot_sessions` gives it."""
+    return (*_slot_agent(slot), _slot_app(slot))
+
+
+def _checkpoint_tag(
+    session_key: str, server: str, sub: Subscription, entry: dict[str, Any], work_dir: str | None
+) -> str:
+    """The checkpoint file stem of one stream, (session, server, subscription, launch
+    entry): two subscriptions never read-modify-write the same file, and an entry
+    pointed at another event stream never resumes from the old stream's cursor."""
+    launch = auto_detect.entry_key({"entry": entry, "cwd": work_dir})
+    identity = json.dumps([session_key, server, sub.digest, launch])
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    return _PLAIN.sub("_", f"{session_key}.{server}")[:80] + f".{digest}"
+
+
+def _slot_bound_as(slot: Any, session_key: str, binding: tuple[str, str, str, str]) -> bool:
+    """Whether *slot* runs on *session_key* with *binding*, as :func:`bot_sessions`
+    keys and reads it: a tab linked to a channel session since is another session."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return effective_session_key(slot) == session_key and _slot_binding(slot) == binding
+
+
+def _slot_app(slot: Any) -> str:
+    """The app an app-owned chat belongs to (``slot._app``), as the tool gate reads it."""
+    app = getattr(slot, "_app", "")
+    return app if isinstance(app, str) else ""
 
 
 def _slot_agent(slot: Any) -> tuple[str, str, str]:
@@ -254,7 +294,14 @@ class AutoEvents:
         self.state_root = state_root
         self.tasks: dict[tuple[str, str, str, str], asyncio.Task[None]] = {}
         self._said: dict[str, str] = {}
-        self._permitted: dict[tuple[str, str], bool] = {}
+        #: The last audited ``(agent, app, answer)`` per (session, server): a chat
+        #: rebound to another agent or app, or back to an earlier one, is audited
+        #: again, so the trail's latest record is always the answer acted on.
+        self._permitted: dict[tuple[str, str], tuple[str, str, bool]] = {}
+        #: The page in progress per checkpoint tag: a shim replaced on the same
+        #: stream (a rebind that keeps the entry and dir) takes over the held page
+        #: and the events already taken. Kept only while a pass still wants the tag.
+        self._pages: dict[str, Any] = {}
 
     def _say(self, key: str, line: str, *args: Any) -> None:
         """Log *line* at INFO once while it stays the same for *key*."""
@@ -271,34 +318,38 @@ class AutoEvents:
         sub: Subscription,
         work_dir: str | None = None,
         agent: str = "",
+        project: str = "",
+        app: str = "",
+        agent_kind: str = "",
     ) -> Any:
         from kiro_crew.channel_host.deliver import deliver_to_session, mcp_event_text
         from kiro_crew.channel_host.mcp_stdio import McpStdioClient
-        from kiro_crew.channel_host.shim import SPEC_CURSOR, CursorStore, SpecEventsShim
+        from kiro_crew.channel_host.shim import SPEC_CURSOR, CursorStore, SpecEventsShim, SpecPage
 
-        # One checkpoint file per (session, server, subscription, launch entry): two
-        # subscriptions never read-modify-write the same file, and an entry pointed
-        # at another event stream never resumes from the old stream's cursor.
-        launch = auto_detect.entry_key({"entry": entry, "cwd": work_dir})
-        identity = json.dumps([session_key, server, sub.digest, launch])
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-        tag = _PLAIN.sub("_", f"{session_key}.{server}")[:80] + f".{digest}"
+        tag = _checkpoint_tag(session_key, server, sub, entry, work_dir)
         folder = self.state_root / AUTO_DIRNAME
         cursors = CursorStore(folder / f"{tag}.json", pattern=SPEC_CURSOR, default="")
 
+        binding = (agent, agent_kind, project, app)
+
         async def take(event: dict[str, Any]) -> bool:
             # Each event asks the ``mcp`` ceiling again before it can start a turn,
-            # under the agent the chat has now: a server denied since the last pass, or
-            # a chat rebound to another agent, holds its events (the next pass stops or
-            # replaces the shim) instead of waking the Bot.
-            state = self.orch.dashboard_state
-            now = bot_sessions(state, [session_key]).get(session_key) if state else None
-            if now is not None and now[0] != agent:
+            # under the binding the chat has now: a server denied since the last pass,
+            # or a chat whose agent, agent kind, workspace or app changed, holds its
+            # events (the next pass stops or replaces the shim) instead of waking it.
+            if not self._bound_as(session_key, binding):
                 return False
-            if not await asyncio.to_thread(mcp_server_permitted, session_key, agent, server):
+            permitted = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
+            if not await asyncio.to_thread(permitted):
                 return False
+            # The session and binding the ceiling judged are the ones the turn starts
+            # under: the resolved slot is asked again with no wait before it starts.
             return await deliver_to_session(
-                lambda: self.orch.dashboard_state, session_key, mcp_event_text(server, event)
+                lambda: self.orch.dashboard_state,
+                session_key,
+                mcp_event_text(server, event),
+                admit=lambda slot: _slot_bound_as(slot, session_key, binding),
+                hold_under_grants=True,
             )
 
         return SpecEventsShim(
@@ -309,19 +360,29 @@ class AutoEvents:
             sub.arguments,
             cursors,
             take,
+            page=self._pages.setdefault(tag, SpecPage()),
         )
 
-    async def _permitted_now(self, session_key: str, agent: str, server: str) -> bool:
+    def _bound_as(self, session_key: str, binding: tuple[str, str, str, str]) -> bool:
+        """Whether the chat is open and still has *binding* (agent, agent kind,
+        workspace, app); a closed chat has none."""
+        state = getattr(self.orch, "dashboard_state", None)
+        now = bot_sessions(state, [session_key]).get(session_key) if state else None
+        return now == binding
+
+    async def _permitted_now(
+        self, session_key: str, agent: str, server: str, app: str = ""
+    ) -> bool:
         """Whether the ``mcp`` ceiling permits *server* for the session now; on a deny,
         its running shims are stopped at once. Audited when the answer is new or
-        changes, not on every pass, and the audited answer is the one acted on: a
-        ceiling edited between the two reads is judged by the record the trail keeps."""
-        allowed = await asyncio.to_thread(mcp_server_permitted, session_key, agent, server)
-        if self._permitted.get((session_key, server)) != allowed:
-            allowed = await asyncio.to_thread(
-                functools.partial(mcp_server_permitted, session_key, agent, server, audit=True)
-            )
-            self._permitted[(session_key, server)] = allowed
+        changes for this agent and app, not on every pass, and the audited answer is
+        the one acted on: a ceiling edited between the two reads is judged by the
+        record the trail keeps."""
+        ask = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
+        allowed = await asyncio.to_thread(ask)
+        if self._permitted.get((session_key, server)) != (agent, app, allowed):
+            allowed = await asyncio.to_thread(functools.partial(ask, audit=True))
+            self._permitted[(session_key, server)] = (agent, app, allowed)
         if allowed:
             return True
         for key in [k for k in self.tasks if k[:2] == (session_key, server)]:
@@ -344,8 +405,9 @@ class AutoEvents:
         # pass wait: a revoked server stops before an unrelated handshake.
         for session_key, server in sorted({k[:2] for k in self.tasks}):
             if session_key in sessions:
-                await self._permitted_now(session_key, sessions[session_key][0], server)
-        for session_key, (agent, agent_kind, project) in sessions.items():
+                bound = sessions[session_key]
+                await self._permitted_now(session_key, bound[0], server, bound[3])
+        for session_key, (agent, agent_kind, project, app) in sessions.items():
             harness = await asyncio.to_thread(
                 auto_detect.session_harness_events, state, session_key
             )
@@ -367,14 +429,20 @@ class AutoEvents:
                     work_dir,
                 )
                 continue
-            kit = await asyncio.to_thread(kit_servers, session_key, agent, agent_kind, work_dir)
+            kit = await asyncio.to_thread(
+                kit_servers, session_key, agent, agent_kind, work_dir, project
+            )
             for server, entry in kit.items():
                 subs = self.subscriptions.get(server, ())
                 if not subs:
                     continue
                 # Asked on every pass, so a server the ceiling denies later loses its
                 # shim (``reconcile`` stops each shim it does not want).
-                if not await self._permitted_now(session_key, agent, server):
+                if not await self._permitted_now(session_key, agent, server, app):
+                    continue
+                # After the waits: nothing is probed for a chat that closed or whose
+                # binding changed since this pass read it (the next pass reads it anew).
+                if not self._bound_as(session_key, (agent, agent_kind, project, app)):
                     continue
                 try:
                     found = await auto_detect.probe_server_events(
@@ -383,10 +451,19 @@ class AutoEvents:
                 except Exception:  # noqa: BLE001 - one bad entry skips only itself
                     logger.exception("auto events: probing %r failed", server)
                     continue
-                # The agent is part of the task identity: a chat rebound to another agent
-                # gets a new shim, checked under that agent (its checkpoint stays the
-                # stream's, keyed by the entry and dir only).
-                launch = auto_detect.entry_key({"entry": entry, "cwd": work_dir, "agent": agent})
+                # The binding is part of the task identity: a chat rebound to another
+                # agent, workspace or app gets a new shim, checked under it (its
+                # checkpoint stays the stream's, keyed by the entry and dir only).
+                launch = auto_detect.entry_key(
+                    {
+                        "entry": entry,
+                        "cwd": work_dir,
+                        "agent": agent,
+                        "agent_kind": agent_kind,
+                        "project": project,
+                        "app": app,
+                    }
+                )
                 if found.failed:
                     # A probe that could not connect says nothing about the server: a
                     # shim already polling the same launch keeps running (its kit
@@ -395,7 +472,7 @@ class AutoEvents:
                         key = (session_key, server, sub.digest, launch)
                         running = self.tasks.get(key)
                         if running is not None and not running.done():
-                            wanted[key] = (entry, sub, work_dir, agent)
+                            wanted[key] = (entry, sub, work_dir, (agent, agent_kind, project, app))
                     continue
                 if not auto_detect.wants_shim(True, harness, found):
                     continue
@@ -416,7 +493,7 @@ class AutoEvents:
                     # The launch entry is part of the identity: a changed entry
                     # replaces the shim, whose connection holds the old one.
                     key = (session_key, server, sub.digest, launch)
-                    wanted[key] = (entry, sub, work_dir, agent)
+                    wanted[key] = (entry, sub, work_dir, (agent, agent_kind, project, app))
         return wanted
 
     async def reconcile(self) -> None:
@@ -429,16 +506,26 @@ class AutoEvents:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             logger.info("auto events: stopped the shim for %s on %s", key[0], key[1])
-        for key, (entry, sub, work_dir, agent) in wanted.items():
+        for key, (entry, sub, work_dir, binding) in wanted.items():
             if key in self.tasks:
                 continue
+            agent, agent_kind, project, app = binding
             # Asked again right before the connection opens: the pass may have waited
-            # on probes since this server's check.
-            if not await self._permitted_now(key[0], agent, key[1]):
+            # on probes since this server's check, and the chat's binding may have
+            # changed since its snapshot (the next pass then wants the new one).
+            if not await self._permitted_now(key[0], agent, key[1], app):
                 continue
-            shim = self._shim(key[0], key[1], entry, sub, work_dir, agent)
+            # After the last wait: the chat must be open with the binding judged.
+            if not self._bound_as(key[0], binding):
+                continue
+            shim = self._shim(key[0], key[1], entry, sub, work_dir, agent, project, app, agent_kind)
             self.tasks[key] = asyncio.create_task(shim.run(), name=f"auto-events-{key[1]}")
             logger.info("auto events: shim on for %s: server %r event %r", key[0], key[1], sub.name)
+        wanted_tags = {
+            _checkpoint_tag(key[0], key[1], sub, entry, work_dir)
+            for key, (entry, sub, work_dir, _) in wanted.items()
+        }
+        self._pages = {tag: page for tag, page in self._pages.items() if tag in wanted_tags}
 
     async def run(self) -> None:
         try:

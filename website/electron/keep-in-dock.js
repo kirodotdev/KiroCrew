@@ -11,8 +11,8 @@
 // once it has: Regular, with its Dock tile shown.
 //
 // Electron's `app` and the platform are passed in, so this file loads in plain
-// Node. The desktop window host (app-window-host.js) and the desktop agent's
-// panel (runtime/desktop-agent/panel-window.js) share it.
+// Node. The desktop window host (app-window-host.js) uses it. The desktop
+// agent's panel passes `skipTransformProcessType` instead, so it never needs it.
 
 /**
  * Make the app Regular and show its Dock tile, on macOS only. Never throws: no

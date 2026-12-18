@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import (
     _PROMISE_ONLY_CONTINUE_MSG,
@@ -122,6 +122,17 @@ def _correct_leak_on_next_turn(slot: _ChatSlot) -> None:
         logger.warning(
             "Leak correction for slot %s not queued: its context queue is full", slot.key
         )
+
+
+def _yolo_counts(state: Any, slot: _ChatSlot) -> bool:
+    """Whether a live YOLO counts for *slot*'s promise-only downgrade.
+
+    A chat's own YOLO counts only for its own chat; the gateway grant, as
+    before, for every chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    return chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or bool(state.yolo_reaches(slot))
 
 
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
@@ -450,7 +461,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # recovery instead of being overridden by the announced action.
         no_pending_steers=(not getattr(slot, "_pending_steers", None)),
     ):
-        if state.is_yolo_active() or _slot_is_trusted(slot):
+        if state.is_yolo_active() and _yolo_counts(state, slot) or _slot_is_trusted(slot):
             # auto-approve downgrade: with no human
             # approval between an injected continuation and the tool it triggers,
             # a terminal-promise detector false-accept could auto-dispatch an

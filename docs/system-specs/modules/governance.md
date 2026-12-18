@@ -410,7 +410,9 @@ every wheel apply checks the pin again under the update lock before downloading
   (user config sits under the enterprise ceiling): the update button shows
   even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
-  for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
+  for the same reason. Below the floor, a policy provider's scheduled check that
+  does not complete logs the compliance warning with its error and publishes no
+  verdict. For the mandatory verdict (`UpdatePins.meets_min_version`)
   a prerelease, nightly or post stamp, on the floor or on the running build,
   reads as its release in either spelling (`0.12.3rc2`, `0.12.3.dev5`,
   `0.12.3.post1` and `0.12.3-insider.2` all as `0.12.3`), with no channel
@@ -491,7 +493,12 @@ every wheel apply checks the pin again under the update lock before downloading
   contact the feed, so the provider is the one lane that finds and applies
   updates. On Windows (`_shell_exec_args` returns `None`, `can_apply` false) the
   provider runs nothing and the Electron updater continues as the working update
-  path.
+  path. There every provider check, check command or not, reports
+  `check_status: deferred` with `unavailable_reason: commands_unsupported`
+  rather than a failed check, the scheduled check logs it once per gateway run
+  (below `min_version`, the compliance warning on every check), and
+  `kirocrew update` prints that reason and exits 1 without falling back to the
+  built-in updater.
 - **`platform_commands`** — per-platform overrides of those two commands, keyed
   `{sys.platform}-{machine}` (`linux-x86_64`, `darwin-arm64`, `win32-x86_64`;
   an unrecognised machine keeps its raw lowercased name). A matching entry
@@ -706,7 +713,15 @@ in an oss build). One fetch is the Kiro control plane's
   policy is treated the same way. KAS's consent block names no capability, so it
   holds any KAS request: one for another tool (a skill load's `disclose_context`, a
   power or context tool) that carries it reaches the card the same way; the
-  `unattended_web_tools` record covers the two web terms only. A rule on a meta-capability
+  `unattended_web_tools` record covers the two web terms only. The approval paths
+  read it through `kiro_crew.person_ask`, which also holds a Kiro Agent workflow plan
+  handoff for a person, in every build, past every rule that is not an approval
+  mode: a YOLO, an `auto` mode or a Trust, whoever set it, answers it as it answers
+  any other request (`person_ask.held_past_trust`), with two exceptions: the
+  dashboard chat turn asks for a plan like any other request, and a workflow step's gate holds it in the
+  router. The webhook turn, the eval runner and task decomposition read
+  `kiro_crew.web_ask_rule` directly; no plan reaches them, because Kiro Crew starts only a
+  dashboard chat with Kiro Agent's workflow tools. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An
@@ -3002,7 +3017,9 @@ through to `governance_permits` unchanged (a degraded evaluation returns a
 denying Decision instead of raising); exceptions from evaluation propagate
 to the caller so each site keeps its documented degrade posture; SEL write
 failures never raise (best-effort audit must not block or unblock the
-send). **A new governed caller MUST use this seam** — hand-rolling
+send). A decision made with an `app` records it in the row's metadata
+(`metadata.app`, as `governance_degraded` rows carry it), so an app-owned
+chat's rows name the profile that decided. **A new governed caller MUST use this seam** — hand-rolling
 `governance_permits` + SEL at a new outbound-messaging chokepoint (e.g. a
 future notification delivery-routing fanout) reissues the
 record-shape/fail-closed drift this seam exists to prevent.
@@ -4170,7 +4187,7 @@ seam. A policy pins the seam off MACHINE-WIDE with one object -- every surface, 
 {"version": 1, "capabilities": {"decisions": {"enabled": false}}}
 ```
 
-**Which models, points and endpoints — three lists.** The row carries inner `models` (`identifier`), `points` (`identifier`) and `endpoints` (`host`) rulesets (RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix rows "Decision models", "Decision kinds" and "Decision endpoints"). `decide` asks `capability.targets_denied` once the lane and model are known and after the scrub (`scrub_reason`), so a model id the scrub refuses never reaches the SEL row: `points:<point>` always, and for the Jev lane, the one that sends to a decision provider, `models:<model id>` and `endpoints:<host>` for every reading of the provider endpoint's host (`governance_parts.matching.url_policy_hosts`: the host as the standard library, `urllib3` and `yarl` each read it, plain and with the host part percent-decoded, lower-cased, without a root dot or an IPv6 zone; an IP literal in canonical form; a non-ASCII name only in the forms the clients send (Python's `idna` codec for `urllib`, UTS #46 `xn--` for `urllib3` and `yarl`). A URL with no such reading is asked as `""`, which matches no entry: as for `network.egress`, an allow list is the hard bound, entries name ASCII hosts without a root dot and IPs in canonical form (an exact entry in any other form, or a glob with a character no reading holds, fails the policy load, `archetypes._refuse_unmatchable_host_entries`; an IP glob in a non-canonical numeric spelling is a known gap, #23734), and a deny list refuses the spellings it can name). The judge's LLM lane sends to the session's own model provider through the session runner, which picks the served model itself, so it is asked about its point only; `models` and `endpoints` do not bind it. Each item is evaluated and audited, never short-circuited; a refusal returns `None` and writes no decision row, like the capability refusal. The lists bind local presets too, as `capabilities.decisions` already does. A policy without these rulesets permits.
+**Which models, points and endpoints — three lists.** The row carries inner `models` (`identifier`), `points` (`identifier`) and `endpoints` (`host`) rulesets (RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix rows "Decision models", "Decision kinds" and "Decision endpoints"). `decide` asks `capability.targets_denied` once the lane and model are known and after the scrub (`scrub_reason`), so a model id the scrub refuses never reaches the SEL row: `points:<point>` always, and for the Jev lane, the one that sends to a decision provider, `models:<model id>` and `endpoints:<host>` for every reading of the provider endpoint's host (`governance_parts.matching.url_policy_hosts`: the host as the standard library, `urllib3` and `yarl` each read it, plain and with the host part percent-decoded, lower-cased, without a root dot or an IPv6 zone; an IP literal in canonical form; a non-ASCII name only in the forms the clients send (Python's `idna` codec for `urllib`, UTS #46 `xn--` for `urllib3` and `yarl`). A URL with no such reading is asked as `""`, which matches no entry: as for `network.egress`, an allow list is the hard bound, entries name ASCII hosts without a root dot and IPs in canonical form (an exact entry in any other form, or a glob with a character no reading holds, fails the policy load, `archetypes._refuse_unmatchable_host_entries`; an IP glob in a non-canonical numeric spelling is a known gap, #23734), and a deny list refuses the spellings it can name). The judge's LLM lane sends to the session's own model provider through the session runner, which picks the served model itself, so it is asked about its point only; `models` and `endpoints` do not bind it. Each item is evaluated and audited, never short-circuited (a check whose items all permit records them in one row, a denial in one row per item: [decisions](decisions.md), "Every evaluation is on record"); a refusal returns `None` and writes no decision row, like the capability refusal. The lists bind local presets too, as `capabilities.decisions` already does. A policy without these rulesets permits.
 
 ```json
 {"version": 1, "capabilities": {"decisions": {"scopes": {"models": {"mode": "allow", "allow": ["jev-latest"]}, "points": {"mode": "deny", "deny": ["tool.risk"]}}}}}

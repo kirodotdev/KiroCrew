@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::files::file_rows;
+use crate::names::{LOOKUP_WAIT, Names, user_label};
 use crate::obj;
 use crate::owner::{atomic_write, open_append, open_state, read_state};
 use crate::slack::Slack;
@@ -217,7 +218,7 @@ pub fn message_update(ev: &Value, bot_user: &str) -> Option<(String, Value)> {
         if u.is_empty() { s(ev.get("bot_id")) } else { u }
     };
     let key = format!("message:{channel}:{ts}");
-    let msg = json!({
+    let mut msg = json!({
         "kind": "message",
         "key": key,
         "message_id": ts,
@@ -232,6 +233,23 @@ pub fn message_update(ev: &Value, bot_user: &str) -> Option<(String, Value)> {
         "ts": ts.parse::<f64>().unwrap_or(0.0),
         "files": file_rows(ev.get("files")),
     });
+    // A person's message carries its author's profile, and a bot's its bot profile:
+    // the name needs no lookup (and no users:read scope) then.
+    let named = match ev.get("user_profile") {
+        Some(p) => user_label(p),
+        None => String::new(),
+    };
+    let named = if named.is_empty() {
+        ev.pointer("/bot_profile/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        named
+    };
+    if !named.is_empty() {
+        msg["user_name"] = json!(named);
+    }
     Some((key, msg))
 }
 
@@ -452,8 +470,13 @@ pub struct SocketFeed {
     team_id: String,
     j: Mutex<Journal>,
     seed_since_s: f64,
-    /// user id -> whether Slack says it is a bot, for reaction events, which carry
-    /// no bot marker of their own.
+    /// `users.info` and `conversations.info`, cached: the names a message carries,
+    /// and whether a reaction's author is a bot (a reaction event carries no bot
+    /// marker of its own).
+    names: Names,
+    /// user id -> whether Slack said it is a bot. Kept for the feed's life, apart
+    /// from the name cache: a name's TTL or eviction must not turn a person already
+    /// classified into an unclassified one when Slack then fails.
     bot_users: Mutex<HashMap<String, bool>>,
     /// (channel, thread) -> the title this server last set (Slack echoes our rename).
     pub own_titles: Mutex<HashMap<Where, String>>,
@@ -517,6 +540,7 @@ impl SocketFeed {
             .iter()
             .filter_map(|r| r["update_id"].as_i64())
             .fold(start_seq, i64::max);
+        let names = Names::new(web.clone());
         Ok(SocketFeed {
             app_token,
             web,
@@ -526,6 +550,7 @@ impl SocketFeed {
             team_id,
             j: Mutex::new(j),
             seed_since_s,
+            names,
             bot_users: Mutex::new(HashMap::new()),
             own_titles: Mutex::new(HashMap::new()),
             arrived: Notify::new(),
@@ -629,17 +654,48 @@ impl SocketFeed {
 
     /// Whether *user* is a bot (`users.info`, cached); an error answers yes.
     async fn is_bot_user(&self, user: &str) -> bool {
-        if let Some(b) = self.bot_users.lock().unwrap().get(user) {
-            return *b;
+        if let Some(bot) = self.bot_users.lock().unwrap().get(user) {
+            return *bot;
         }
-        match self.web.call("users.info", obj! {"user" => user}).await {
-            Ok(r) => {
-                let bot = truthy(r.pointer("/user/is_bot")) || user == "USLACKBOT";
+        match self.names.user_info(user).await {
+            Some(info) => {
+                let bot = truthy(info.get("is_bot")) || user == "USLACKBOT";
                 self.bot_users.lock().unwrap().insert(user.into(), bot);
                 bot
             }
-            Err(_) => true, // fail closed: a bot not listed by id is never heard
+            None => true, // fail closed: a bot not listed by id is never heard
         }
+    }
+
+    /// *msg* with the sender's and the conversation's names, when known in time.
+    ///
+    /// For memory and addressing only: every check reads the ids.
+    async fn with_names(&self, mut msg: Value, wait: Duration) -> Value {
+        let named = msg.get("user_name").is_some();
+        if named {
+            // Learned for this id's later events that carry no profile (a
+            // reaction, a click, a post through the API).
+            let name = crate::util::display_name(msg.get("user_name"));
+            self.names.learn(&s(msg.get("user")), &name);
+        }
+        let user = if named {
+            String::new()
+        } else {
+            s(msg.get("user"))
+        };
+        let (who, place) = self
+            .names
+            .names(&user, &s(msg.get("conversation")), wait)
+            .await;
+        if let Some(o) = msg.as_object_mut() {
+            if !who.is_empty() {
+                o.insert("user_name".into(), json!(who));
+            }
+            if !place.is_empty() {
+                o.insert("conversation_name".into(), json!(place));
+            }
+        }
+        msg
     }
 
     /// Journal one envelope's rows; false when the journal write failed.
@@ -670,6 +726,8 @@ impl SocketFeed {
         }
         for (key, msg) in rows {
             let k = msg["kind"].clone();
+            // Cached names only: the ack after the journal write must not wait.
+            let msg = self.with_names(msg, Duration::ZERO).await;
             match self.take(&key, msg, "socket") {
                 Ok(new) => log(
                     "socket_event",
@@ -864,6 +922,7 @@ impl SocketFeed {
             if !self.subscribed(conv, &m) {
                 continue; // the live subscription would not have brought it
             }
+            let m = self.with_names(m, LOOKUP_WAIT).await;
             match self.take(&k, m, "backfill") {
                 Ok(true) => added += 1,
                 Ok(false) => {}
@@ -1288,6 +1347,27 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_named_from_the_profile_it_carries() {
+        let ev = json!({"type": "message", "channel": "C1", "ts": "1.0", "user": "W1",
+                        "user_profile": {"real_name": "Bolin Chen", "display_name": "bolin"}});
+        assert_eq!(
+            message_update(&ev, "UB").unwrap().1["user_name"],
+            "Bolin Chen"
+        );
+        let bot = json!({"type": "message", "channel": "C1", "ts": "2.0", "bot_id": "B1",
+                         "bot_profile": {"name": "helper"}});
+        assert_eq!(message_update(&bot, "UB").unwrap().1["user_name"], "helper");
+        let bare = json!({"type": "message", "channel": "C1", "ts": "3.0", "user": "W1"});
+        assert!(
+            message_update(&bare, "UB")
+                .unwrap()
+                .1
+                .get("user_name")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_bot_post_is_marked_as_a_bot() {
         let ev =
             json!({"type": "message", "channel": "C1", "ts": "1.0", "bot_id": "B1", "text": "x"});
@@ -1410,6 +1490,137 @@ mod tests {
         let rows = feed.rows_from(1);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["message"]["is_bot"], true);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A reaction carries no profile: a person seen earlier with one is named
+    /// from it, and one never seen keeps the id alone (the test app has no
+    /// users:read, so users.info fails).
+    #[tokio::test]
+    async fn a_reaction_is_named_only_from_a_person_seen_before() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let router = axum::Router::new().route(
+            "/api/{method}",
+            axum::routing::post(|| async {
+                (
+                    [("content-type", "application/json")],
+                    r#"{"ok":false,"error":"missing_scope"}"#,
+                )
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("learned");
+        let feed = feed_at(&d, &base, "T1");
+        let said = json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+            {"type": "message", "channel": "C1", "ts": "1.0", "user": "W1", "text": "hi",
+             "user_profile": {"real_name": "Bolin Chen"}}}});
+        assert!(feed.on_request(&said).await);
+        for (n, who) in [(2, "W1"), (3, "W2")] {
+            let react = json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+                {"type": "reaction_added", "user": who, "reaction": "eyes",
+                 "event_ts": format!("{n}.0"),
+                 "item": {"type": "message", "channel": "C1", "ts": "1.0"}}}});
+            assert!(feed.on_request(&react).await);
+        }
+        let rows = feed.rows_from(1);
+        let names: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    s(r["message"].get("user")),
+                    s(r["message"].get("user_name")),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("W1".to_string(), "Bolin Chen".to_string()),
+                ("W1".to_string(), "Bolin Chen".to_string()),
+                ("W2".to_string(), String::new()),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A person classified once stays a person when the name cache forgets them
+    /// and Slack then fails: the bot check does not ride on the name TTL.
+    #[tokio::test]
+    async fn a_known_person_stays_a_person_past_the_name_cache() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let on = up.clone();
+        let router = axum::Router::new().route(
+            "/api/users.info",
+            axum::routing::post(move || {
+                let on = on.clone();
+                async move {
+                    let body = if on.load(std::sync::atomic::Ordering::SeqCst) {
+                        r#"{"ok":true,"user":{"id":"W1","is_bot":false}}"#
+                    } else {
+                        r#"{"ok":false,"error":"ratelimited"}"#
+                    };
+                    ([("content-type", "application/json")], body)
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("known-person");
+        let feed = feed_at(&d, &base, "T1");
+        assert!(!feed.is_bot_user("W1").await);
+        feed.names.forget_users();
+        up.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!feed.is_bot_user("W1").await, "still the person Slack said");
+        assert!(
+            feed.is_bot_user("W2").await,
+            "an unclassified id still fails closed"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A live event is journaled (and acked) with cached names only; its lookups
+    /// fill the cache for the next event.
+    #[tokio::test]
+    async fn a_live_event_never_waits_and_the_next_one_is_named() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/api/users.info",
+                axum::routing::post(|| async {
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":true,"user":{"id":"W1","real_name":"Bolin Chen"}}"#,
+                    )
+                }),
+            )
+            .route(
+                "/api/conversations.info",
+                axum::routing::post(|| async {
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":true,"channel":{"id":"C1","name":"general"}}"#,
+                    )
+                }),
+            );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("live-names");
+        let feed = feed_at(&d, &base, "T1");
+        let said = |ts: &str| {
+            json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+                {"type": "message", "channel": "C1", "ts": ts, "user": "W1", "text": "hi"}}})
+        };
+        assert!(feed.on_request(&said("1.0")).await);
+        // The lookups the first event started, waited out here (not by the feed).
+        feed.names.names("W1", "C1", Duration::from_secs(5)).await;
+        assert!(feed.on_request(&said("2.0")).await);
+        let rows = feed.rows_from(1);
+        assert!(rows[0]["message"].get("user_name").is_none());
+        assert!(rows[0]["message"].get("conversation_name").is_none());
+        assert_eq!(rows[1]["message"]["user_name"], "Bolin Chen");
+        assert_eq!(rows[1]["message"]["conversation_name"], "general");
         let _ = std::fs::remove_dir_all(d);
     }
 

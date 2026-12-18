@@ -13,6 +13,26 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _reset_sel_clean_text_memo():
+    """Start each test with an empty SEL clean-string memo.
+
+    ``sel_clean_text`` keys on the text alone, so a string one test's redaction
+    pass found clean would skip a later test's patched pass over the same string.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.sel_clean_text")
+        if module is not None:
+            module._clean.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_search_shown_text_memo():
     """Start each test with an empty redaction memo for chat search.
 

@@ -181,7 +181,8 @@ class CronJob:
     # Which kind of failure ``last_error`` is, never read from its text: from the
     # error's own transport tags, "throttle" or "capacity" (the model was
     # unavailable on the backend); "never_started" when the job callback returned
-    # with ``run_never_started`` set; "" for any other failure and for a success.
+    # with ``run_never_started`` set ("host_sign_in_held" for an expired host
+    # sign-in); "" for any other failure and for a success.
     last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
@@ -448,6 +449,11 @@ class CronJob:
     env: dict[str, str] = field(default_factory=dict)  # per-job environment variables
     timeout_secs: int = _JOB_TIMEOUT_SECS
     strict_schedule: bool = False  # when True, skip jitter and fire exactly on schedule
+    # Whether a scheduled agent run waits while the host's own sign-in has
+    # expired (cron_fire._awaits_host_sign_in). True, the default and every
+    # existing job, waits; the agent that creates the job sets it False when
+    # the job calls no tool that needs that sign-in, and a person can change it.
+    wait_for_host_sign_in: bool = True
     script: str = ""  # Script file "<config_dir>/crons/x.py:func"; bypasses LLM dispatch
     command: str = ""  # Shell command for direct execution; bypasses LLM dispatch
     timeout: int = (

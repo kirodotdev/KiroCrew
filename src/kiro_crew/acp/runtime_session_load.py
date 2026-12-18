@@ -333,7 +333,7 @@ async def load_session(
     # step, nothing to unwind, no shared coroutine that could grow a failure mode
     # later. A membership read is the sanctioned form of that comparison.
     mirrored = None
-    # The KAS crewmate worker's stub names, set beside its one overlay lookup.
+    # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
     member_withheld = False
     if member_session_key:

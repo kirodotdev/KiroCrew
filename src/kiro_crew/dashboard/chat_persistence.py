@@ -136,6 +136,7 @@ from kiro_crew.history import (  # noqa: F401
     ROWS_ONLY_OWNED_META_KEYS,
     SLOT_OWNED_META_KEYS,
     ConversationLog,
+    HistoryLockBusy,
     HistoryLockTimeout,
     _archive_lines,
     carry_provenance,

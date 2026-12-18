@@ -82,6 +82,7 @@ from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -386,9 +387,9 @@ async def steer_or_queue(
         # The ceiling FIRST, off the loop: it reads the keystone as well as the
         # config, and at the shipped default of 0 there is nothing for the walk
         # and the redaction to contribute.
-        budget = await asyncio.to_thread(turn_budget)
+        budget = await off_loop(turn_budget)
         if budget > 0:
-            running_message, activity = await asyncio.to_thread(running_turn_excerpts, rows, budget)
+            running_message, activity = await off_loop(running_turn_excerpts, rows, budget)
         else:
             running_message, activity = "", ""
         state = build_state(text, running_message=running_message, activity=activity)

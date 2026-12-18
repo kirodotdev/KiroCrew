@@ -226,7 +226,7 @@ def test_the_owner_is_told_what_recall_reads_before_answering(store) -> None:
     shown = store.request(str(view["request_id"]))
     assert shown["requested_entitlements"] == list(BOTH)
     assert shown["scope_notices"] == {SCOPE: terms.NOTICE}
-    for words in ("Global memory", "private memory", "switch is off", "does not yet limit"):
+    for words in ("Global memory", "private memory", "switch is off", "search at most 600 times"):
         assert words in terms.NOTICE
     # A row holding a credential, also inside a link, is withheld; ordinary links are kept.
     assert "holds a credential, including one inside a link, is withheld whole" in terms.NOTICE

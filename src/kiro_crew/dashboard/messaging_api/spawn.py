@@ -1336,7 +1336,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     agent = str(body.get("agent", "") or "")
     model = str(body.get("model", "") or "")
     try:
-        max_turns = max(0, min(body_int(body.get("max_turns", 0) or 0), 1000))
+        max_turns = max(0, body_int(body.get("max_turns", 0) or 0))
     except (TypeError, ValueError):
         max_turns = 0
     # The run's own cwd, resolved OFF the event loop: a continuation has to run

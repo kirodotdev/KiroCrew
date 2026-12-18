@@ -800,6 +800,42 @@ _ON_WINDOWS = os.name == "nt"
 _WIN_LOCAL_NS_RE = re.compile(r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?=[A-Za-z]:(?:[\\/]|$))")
 
 
+#: A namespace prefix whose remainder is neither a drive nor ``UNC``: a volume GUID,
+#: ``GLOBALROOT`` or another device root, as ``hook_runtime.windows_paths.is_unc_shape`` reads it.
+_WIN_DEVICE_NS_RE = re.compile(
+    r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?![A-Za-z]:(?:[\\/]|$)|UNC(?:[\\/]|$))", re.IGNORECASE
+)
+
+
+def _is_device_namespace(path: str) -> bool:
+    r"""Whether Windows reads *path* through a device root the floors cannot fold to a drive.
+
+    Such a spelling can name a protected local file, and resolving it would open a handle
+    on agent-chosen text, so the floors refuse it as written. A drive spelling whose ``..``
+    climbs past the drive counts too: Windows folds it up to the device prefix
+    (``\\.\C:\..\GLOBALROOT\...``). ``False`` off Windows.
+    """
+    return _ON_WINDOWS and any(
+        _WIN_DEVICE_NS_RE.match(p) or _climbs_past_drive(p) for p in _expanded_spellings(path)
+    )
+
+
+def _climbs_past_drive(path: str) -> bool:
+    """Whether a namespace-prefixed drive *path* has a ``..`` that climbs above its drive."""
+    prefix = _WIN_LOCAL_NS_RE.match(path)
+    if not prefix:
+        return False
+    depth = 0
+    for part in re.split(r"[\\/]", path[prefix.end() + 2 :]):  # the names after ``C:``
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif part not in ("", "."):
+            depth += 1
+    return False
+
+
 _WIN_DEFAULT_STREAM_RE = re.compile(
     r"(?:::\$DATA|::\$INDEX_ALLOCATION|:\$I30:\$INDEX_ALLOCATION)$", re.IGNORECASE
 )

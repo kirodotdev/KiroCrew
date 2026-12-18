@@ -335,13 +335,48 @@ class TestDeliver:
         assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
 
     @pytest.mark.asyncio
-    async def test_a_session_the_dashboard_yolo_grant_reaches_takes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("grant", ["yolo", "trust"])
+    @pytest.mark.parametrize("hold", [False, True])
+    async def test_a_live_grant_holds_an_mcp_event_but_never_a_chat_message(
+        self, monkeypatch: pytest.MonkeyPatch, grant: str, hold: bool
     ) -> None:
         from kiro_crew.dashboard import session_deliver
 
+        calls: list[Any] = []
+
+        async def fake_deliver(state: Any, slot: Any, text: str, origin: Any, **kw: Any) -> str:
+            calls.append(origin)
+            return session_deliver.DELIVERED_TURN
+
+        monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
+        slot = SimpleNamespace(
+            running=False, is_closing=False, key="dashboard:chat-1-a", _trust=grant == "trust"
+        )
+        monkeypatch.setattr(deliver, "_resolve_slot", _returning(slot))
+        from kiro_crew.safety_override import SafetyOverride
+
+        # The live YOLO here is the dashboard's gateway grant.
+        monkeypatch.setattr(SafetyOverride, "is_active", lambda _self: grant == "yolo")
+        state = _state(is_yolo_active=lambda: grant == "yolo")
+        took = await deliver.deliver_to_session(
+            lambda: state, "dashboard:chat-1-a", "hi", hold_under_grants=hold
+        )
+        # A chat message starts its turn under either grant, untrusted; an MCP
+        # event's wake (``hold_under_grants``) waits.
+        assert took is not hold
+        assert [(o.steer, o.untrusted) for o in calls] == ([] if hold else [(False, True)])
+
+    @pytest.mark.asyncio
+    async def test_another_chats_own_yolo_holds_nothing_here(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_yolo, session_deliver
+
+        delivered: list[str] = []
+
         async def fake_deliver(*args: Any, **kw: Any) -> str:
-            raise AssertionError("a held message is never delivered")
+            delivered.append("x")
+            return session_deliver.DELIVERED_TURN
 
         monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
         monkeypatch.setattr(
@@ -349,26 +384,14 @@ class TestDeliver:
             "_resolve_slot",
             _returning(SimpleNamespace(running=False, is_closing=False, key="dashboard:chat-1-a")),
         )
-        # Held even when the grant does not reach this slot now: that answer can change
-        # while the turn runs.
+        # One other chat holds its own YOLO: any YOLO is live, none of it is this session's.
+        monkeypatch.setattr(chat_yolo, "live", lambda session: session == "dashboard:chat-9-z")
         state = _state(is_yolo_active=lambda: True, yolo_reaches=lambda slot: False)
-        assert not await deliver.deliver_to_session(lambda: state, "dashboard:chat-1-a", "hi")
-
-    @pytest.mark.asyncio
-    async def test_a_session_that_trusts_all_tools_takes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew.dashboard import session_deliver
-
-        async def fake_deliver(*args: Any, **kw: Any) -> str:
-            raise AssertionError("a held message is never delivered")
-
-        monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
-        slot = SimpleNamespace(
-            running=False, is_closing=False, key="dashboard:chat-1-a", _trust=True
+        assert deliver._yolo_holds(SimpleNamespace(key="chat-1-a")) is False
+        await deliver.deliver_to_session(
+            lambda: state, "dashboard:chat-1-a", "hi", hold_under_grants=True
         )
-        monkeypatch.setattr(deliver, "_resolve_slot", _returning(slot))
-        assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
+        assert delivered == ["x"]
 
     @pytest.mark.asyncio
     async def test_a_closed_session_takes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:

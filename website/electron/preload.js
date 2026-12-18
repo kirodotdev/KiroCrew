@@ -408,28 +408,43 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
   });
 }
 
-// The desktop agent (runtime/desktop-agent/): its settings, the panel's
-// shortcut and tray Stop, the panel's state, mic claim and size, and the stop
-// every other dashboard document hears when the panel starts listening.
-// The main process decides from the sender and the gateway's owner; `offered`
-// in `getConfig()` is false where it cannot work. A shortcut press that lands
-// before the page subscribes is kept, once, for its first subscriber. macOS
-// only; absent in plain browsers and in windows on another machine's gateway.
+// The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
+// app, the panel's shortcut, Ask app summon and tray Stop, the panel's state,
+// mic claim and size, and the stop every other dashboard document hears when
+// the panel starts listening. The main process decides from the sender and the
+// gateway's owner; `offered` in `getConfig()` is false where it cannot work. A
+// shortcut press or summon that lands before the page subscribes is kept, once,
+// for its first subscriber. macOS only; absent in plain browsers and in windows
+// on another machine's gateway.
 if (!REMOTE_GATEWAY && process.platform === "darwin") {
   const subscribe = (channel, cb) => {
     const handler = () => cb();
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.removeListener(channel, handler);
   };
-  const shortcutListeners = new Set();
-  let shortcutPending = false;
-  ipcRenderer.on("desktop-agent:shortcut", () => {
-    if (shortcutListeners.size === 0) {
-      shortcutPending = true;
-      return;
-    }
-    for (const cb of [...shortcutListeners]) cb();
-  });
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for the first one. */
+  const keptForFirstSubscriber = (channel) => {
+    const listeners = new Set();
+    let pending = false;
+    ipcRenderer.on(channel, () => {
+      if (listeners.size === 0) {
+        pending = true;
+        return;
+      }
+      for (const cb of [...listeners]) cb();
+    });
+    return (cb) => {
+      const listener = () => cb();
+      listeners.add(listener);
+      if (pending) {
+        pending = false;
+        queueMicrotask(listener);
+      }
+      return () => listeners.delete(listener);
+    };
+  };
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut");
+  const onSummon = keptForFirstSubscriber("desktop-agent:summon");
   contextBridge.exposeInMainWorld("desktopAgentAPI", {
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
@@ -440,15 +455,10 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       }
       return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
     },
-    onShortcut: (cb) => {
-      const listener = () => cb();
-      shortcutListeners.add(listener);
-      if (shortcutPending) {
-        shortcutPending = false;
-        queueMicrotask(listener);
-      }
-      return () => shortcutListeners.delete(listener);
-    },
+    // Starts the Ask app nested in this app; answers whether it opened.
+    openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
+    onShortcut: (cb) => onShortcut(cb),
+    onSummon: (cb) => onSummon(cb),
     // What the panel is doing; the main process answers true once it has
     // applied it. The panel asks for a run only after that answer.
     reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {

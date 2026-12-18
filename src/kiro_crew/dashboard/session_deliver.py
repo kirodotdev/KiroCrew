@@ -86,6 +86,9 @@ class Origin:
     #: Dashboard card's does, taking no YOLO or Trust grant, and a queue entry
     #: carries the card mark so its drain does the same.
     untrusted: bool = False
+    #: A peer's delivery that starts a turn now or is not delivered: it never joins
+    #: the queue, ahead of or behind anything, so no later drain starts it.
+    start_only: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -101,6 +104,7 @@ def peer(
     entry: object = None,
     at_head: bool = False,
     untrusted: bool = False,
+    start_only: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -110,6 +114,8 @@ def peer(
     peer's session key, read only to link the turn the text starts to the sender's.
     *at_head* (``steer=False`` only) queues the entry at the head of the queue.
     *untrusted* (``steer=False`` only) runs the text as an untrusted turn.
+    *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
+    :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     """
     return Origin(
         ORIGIN_PEER,
@@ -120,6 +126,7 @@ def peer(
         entry=entry,
         at_head=at_head,
         untrusted=untrusted,
+        start_only=start_only,
     )
 
 
@@ -520,6 +527,12 @@ async def _deliver_peer(
         else:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
 
+    if origin.start_only:
+        from kiro_crew import crew_pause
+
+        # Checked with no await before the run arm below, which then cannot queue.
+        if slot.running or crew_pause.holds_slot(slot):
+            return NOT_DELIVERED
     ids_before = {item["id"] for item in slot._queue}
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
     with trace_steps.sending(origin.sender) as sender_meta:
@@ -536,7 +549,7 @@ async def _deliver_peer(
             relay_meta=relay_meta,
             author=author,
             at_head=origin.at_head,
-            behind_waiting=True,
+            behind_waiting=not origin.start_only,
         )
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)

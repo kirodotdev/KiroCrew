@@ -944,6 +944,30 @@ def test_a_reply_cut_off_mid_body_is_a_typed_refusal(env):
     assert crew._record(env.state) == {}
 
 
+@pytest.mark.parametrize(
+    "status, code", [(500, "crew_peer_server_fault"), (403, "proxy_content_type_refused")]
+)
+def test_a_non_json_close_reply_is_a_server_fault_only_on_a_5xx(env, status, code):
+    """A crew close route that closed and then raised answers aiohttp's plain 500: the
+    close may have landed, so the hub names that apart and keeps its record."""
+    target = _create(env)
+    env.peer.content_type = "text/plain"
+    env.peer.reply("DELETE", f"api/chat/slots/{target}", status, "Internal Server Error")
+    answer, body = _call(env, "close", crew="lab", target=target)
+    assert (answer, body["code"]) == (502, code)
+    assert crew.dispatched_by(env.state, env.caller.key, INSTANCE, target)
+
+
+def test_a_headroom_read_that_raised_refuses_the_create_before_it_is_sent(env):
+    """A crew whose headroom route raised is refused before any create is sent: nothing
+    opened, so the tool must not say one may have."""
+    env.peer.content_type = "text/plain"
+    env.peer.reply("GET", "api/chat/headroom", 500, "Internal Server Error")
+    status, body = _call(env, "create", crew="lab", requires={"tags": ["gpu"]})
+    assert (status, body["code"]) == (503, "crew_requirements_unmet")
+    assert [c["path"] for c in env.peer.calls] == ["api/chat/headroom"]
+
+
 def test_a_failed_rename_keeps_the_created_key(env):
     env.peer.reply("POST", "api/chat/slots", 200, {"key": "chat-77"})
     env.peer.reply("PATCH", "api/chat/slots/chat-77/title", 500, {"error": "no"})

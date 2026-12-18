@@ -87,16 +87,19 @@ def project_mcp_targets(folder: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
-def _sealable(path: str) -> bool:
-    """Whether *path* is a regular file or a missing one: the two the seal can hold."""
+def _sealable(path: str, *, seal: str = "project MCP seal") -> bool:
+    """Whether *path* is a regular file or a missing one: the two the seal can hold.
+
+    A skipped *path* is logged under *seal*, the name of the seal that asked.
+    """
     try:
         info = os.stat(path)
     except FileNotFoundError:
         return True
     except OSError as exc:
-        logger.info("project MCP seal: skipping %s (%s)", path, exc.strerror or exc)
+        logger.info("%s: skipping %s (%s)", seal, path, exc.strerror or exc)
         return False
     if stat.S_ISREG(info.st_mode):
         return True
-    logger.info("project MCP seal: skipping %s (not a regular file)", path)
+    logger.info("%s: skipping %s (not a regular file)", seal, path)
     return False

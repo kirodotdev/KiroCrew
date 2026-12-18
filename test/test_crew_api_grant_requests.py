@@ -618,6 +618,7 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "memory_global": False,
         "status": "active",
         "pause": None,
+        "rate_limit_per_minute": 600,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }
