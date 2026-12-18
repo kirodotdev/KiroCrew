@@ -14,7 +14,8 @@ The provider is faked end-to-end so tests stay hermetic — no network.
 """
 from __future__ import annotations
 
-from pathlib import Path
+import sys
+from pathlib import Path, WindowsPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -161,6 +162,42 @@ class TestDiscoverInstall:
             assert resp.status == 200
             installed = skills_dir / "fakeprov" / "fake-skill" / "SKILL.md"
             assert installed.read_bytes() == skill_md.encode("utf-8")
+        finally:
+            await client.close()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="network path spellings are Windows-only")
+    async def test_install_skips_a_network_path_before_resolving_it(
+        self, fake_home, reset_registry, monkeypatch
+    ):
+        """A bundle entry spelled as a network path is skipped before resolve() sees
+        it: resolving it would be a filesystem call on a host the bundle named."""
+        from kiro_crew.dashboard.handlers import discover as discover_mod
+
+        host = "host.invalid"
+        resolved: list[str] = []
+
+        class SpyPath(WindowsPath):
+            def resolve(self, strict=False):
+                resolved.append(str(self))
+                # Never reach the bundle's host, even on a build without the fix.
+                return self if host in str(self) else super().resolve(strict)
+
+        network = [f"\\\\{host}\\share\\x.md", f"\\\\?\\UNC\\{host}\\s\\y.md"]
+        skill_md = "---\nname: fake-skill\ndescription: A fake skill\n---\n# Fake"
+        provider = FakeProvider(bundle=[("SKILL.md", skill_md), *((p, "# x") for p in network)])
+        client, skills_dir = await self._client(fake_home, provider)
+        root = discover_mod._skills_dir()
+        monkeypatch.setattr(discover_mod, "_skills_dir", lambda: SpyPath(root))
+        try:
+            resp = await client.post(
+                "/api/skills/-/discover/install",
+                json={"provider": "fakeprov", "skill_id": "fake-skill"},
+            )
+            assert resp.status == 200
+            assert (await resp.json())["file_count"] == 1
+            assert (skills_dir / "fakeprov" / "fake-skill" / "SKILL.md").is_file()
+            assert resolved, "the spy must see the install's own resolve() calls"
+            assert [p for p in resolved if host in p] == []
         finally:
             await client.close()
 
