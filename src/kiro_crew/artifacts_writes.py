@@ -764,7 +764,7 @@ def update(
             art.version_kinds = {
                 k: v
                 for k, v in art.version_kinds.items()
-                if k.isascii() and k.isdigit() and int(k) > cutoff
+                if k.isascii() and k.isdigit() and len(k) <= 12 and int(k) > cutoff
             }
         self._write_meta(art)
         if self._is_live_pointer(art):
