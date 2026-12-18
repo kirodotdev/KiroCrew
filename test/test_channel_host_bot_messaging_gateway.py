@@ -49,7 +49,9 @@ async def test_the_gateway_runs_bot_messaging_and_delivers_to_the_channel_s_sess
     got: list[tuple[str, str]] = []
     opened: list[tuple[str, str]] = []
 
-    async def harness(get_state: Any, session_key: str, text: str) -> bool:
+    async def harness(
+        get_state: Any, session_key: str, text: str, *, hold_under_grants: bool
+    ) -> bool:
         got.append((session_key, text))
         return True
 
@@ -136,7 +138,9 @@ async def test_a_closed_channel_session_is_replaced_and_the_message_still_arrive
     opened: list[str] = []
     closed: set[str] = set()
 
-    async def harness(get_state: Any, session_key: str, text: str) -> bool:
+    async def harness(
+        get_state: Any, session_key: str, text: str, *, hold_under_grants: bool
+    ) -> bool:
         got.append((session_key, text))
         return True
 

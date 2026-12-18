@@ -140,7 +140,8 @@ describe('Bot messaging channel pane', () => {
     const box = await typeInBox('hello')
     await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
     expect(await screen.findByTestId('bot-messaging-send-error')).toHaveTextContent('Not sent. Your message is still in the box.')
-    expect(box.value).toBe('hello')
+    // The text comes back through the kept draft, a render after the notice.
+    await waitFor(() => expect(box.value).toBe('hello'))
     post.mockResolvedValueOnce(msg({}))
     await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
     await waitFor(() => expect(box.value).toBe(''))
