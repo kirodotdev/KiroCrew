@@ -320,7 +320,7 @@ async def test_the_feed_counts_the_notes_the_budget_trimmed(tmp_path) -> None:
     )
     client.approve_tool.assert_called_once()
     texts = [str(c.args) for c in state.broadcast_ws.call_args_list]
-    assert any("sent to the model (1 of 2 cut or left out" in t for t in texts), texts
+    assert any("submitted to the model (1 of 2 cut or left out" in t for t in texts), texts
 
 
 @pytest.mark.asyncio
@@ -475,3 +475,30 @@ async def test_cron_heartbeat_and_linked_slack_turns_get_the_note(tmp_path, run_
     client.approve_tool.assert_called_once()
     (steer,) = _hook_notes_steered(client)
     assert _NOTE in steer.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steer, feed",
+    [
+        (AsyncMock(return_value=True), "PreToolUse hook note submitted to the model"),
+        (AsyncMock(return_value=False), "PreToolUse hook note could not be sent to the model"),
+        (AsyncMock(side_effect=OSError("pipe closed")), "could not be sent to the model"),
+    ],
+    ids=["submitted", "write_refused", "pipe_closed"],
+)
+async def test_the_feed_tells_a_failed_steer_from_an_engine_that_takes_none(steer, feed) -> None:
+    """On an engine that takes a steer, a failed write is never reported as an engine
+    that takes no note, and a written note is reported as submitted, not as read."""
+    client = SimpleNamespace(supports_refusal_steer=True, steer=steer)
+    state = MagicMock()
+    turn = SimpleNamespace(
+        client=client,
+        state=state,
+        slot=SimpleNamespace(key="chat-1-test"),
+        _pre_tool_hook_notes=[("size-check", _NOTE)],
+    )
+    await chat_runner._steer_pre_tool_hook_notes(turn)
+    texts = [c.args[1]["text"] for c in state.broadcast_ws.call_args_list]
+    assert texts and feed in texts[0], texts
+    assert "takes no mid-turn note" not in texts[0]
