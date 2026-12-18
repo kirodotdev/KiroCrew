@@ -62,6 +62,8 @@ NOW = "now"
 AT_TURN_END = "at_turn_end"
 AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
+#: The refusal when the item changed between the grant's read and its ``decide``.
+ITEM_CHANGED = "item_changed"
 
 #: The attribute on the gateway state holding ``{slot key: [notices owed at the reload]}``.
 _OWED_NOTICES = "_work_grant_owed_notices"
@@ -308,9 +310,26 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
         )
     failure: web.Response | None = None
+
+    async def unchanged() -> web.Response | None:
+        # Under the board lock: a decide or an ask written since the read is never replaced.
+        now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
+        seen = (item.decision, item.decided_at, item.ask)
+        if now is not None and (now.decision, now.decided_at, now.ask) == seen:
+            return None
+        return routes._refuse_409(
+            ITEM_CHANGED,
+            f"Nothing was granted: item {item_id!r} changed while granting; read it and retry.",
+        )
+
     try:
         recorded = await grant_routes.record_decision(
-            state, key, item_id, _decision(added, item.decision or ""), operation=OPERATION
+            state,
+            key,
+            item_id,
+            _decision(added, item.decision or ""),
+            operation=OPERATION,
+            before_write=unchanged,
         )
         if recorded.status != 200:
             failure = recorded

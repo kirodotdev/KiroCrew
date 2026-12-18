@@ -38,6 +38,7 @@ _ACCEPT = {"kind": "human_approval"}
 WORKER = "kirocrew-worker"
 #: The route's own backend reader, before the autouse fixture replaces it.
 _REAL_SLOT_BACKEND = grant._slot_backend
+_REAL_GRANT_RECORD = grant._grant_record
 
 
 def _spec() -> dict:
@@ -977,3 +978,98 @@ async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
 
     assert fabric_work_ledger_grant.holds_open_item(WORKER_KEY)
     assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)
+
+
+# ── a write that lands while the grant is off the loop ───────────────
+
+
+def _in_the_gap(monkeypatch, write) -> None:
+    """Run *write* after the grant read the item and before its ``decide``."""
+    real = grant._grant_record
+
+    def gapped(*a: Any, **k: Any):
+        out = real(*a, **k)
+        write()
+        return out
+
+    monkeypatch.setattr(grant, "_grant_record", gapped)
+
+
+async def test_a_decide_in_the_gap_is_not_overwritten(records, delivered, monkeypatch):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
+    _in_the_gap(
+        monkeypatch,
+        lambda: wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D1"),
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert "Nothing was granted" in json.dumps(body) and "retry" in json.dumps(body)
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == "D1"
+    # Nothing of the grant took effect: the record, the selection, no notice owed.
+    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
+    assert delivered == []
+
+    monkeypatch.setattr(grant, "_grant_record", _REAL_GRANT_RECORD)
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and body["servers_added"] == ["puppeteer"], body
+    assert "Earlier decision: D1" in wl.read_work_item(CONDUCTOR, item_id).decision
+
+
+async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkeypatch):
+    item_id = _open_item()
+    _in_the_gap(monkeypatch, lambda: wl.apply_ask_record(CONDUCTOR, item_id, what="Pick one"))
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert wl.read_work_item(CONDUCTOR, item_id).ask is not None
+    assert _granted(records) == () and delivered == []
+
+
+async def test_two_grants_in_parallel_lose_neither_decision(records, delivered, monkeypatch):
+    import asyncio
+    import threading
+
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
+    b_done = threading.Event()
+    real = grant._grant_record
+
+    def ordered(session_key, slot, names, granter):
+        # A reads first and waits here until B has written its decide.
+        if names == ["puppeteer"]:
+            assert b_done.wait(10)
+        return real(session_key, slot, names, granter)
+
+    monkeypatch.setattr(grant, "_grant_record", ordered)
+
+    async def b_then_signal():
+        out = await _grant({"item_id": item_id, "servers": ["slack"]})
+        b_done.set()
+        return out
+
+    a, b = await asyncio.gather(
+        _grant({"item_id": item_id, "servers": ["puppeteer"]}), b_then_signal()
+    )
+
+    assert b[0] == 200 and b[1]["servers_added"] == ["slack"], b
+    assert a[0] == 409 and a[1]["code"] == grant.ITEM_CHANGED, a
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    assert decision.startswith(grant.granted_text(["slack"]))
+    assert "Earlier decision: D0" in decision
+    assert _granted(records) == ("slack",)
+
+
+async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200, body
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    assert decision == grant.granted_text(["puppeteer"]) + "\n\nEarlier decision: D0"

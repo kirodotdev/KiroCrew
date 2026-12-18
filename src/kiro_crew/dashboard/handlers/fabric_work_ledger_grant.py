@@ -8,6 +8,8 @@ through that facade, at call time, so a patch through the facade reaches them.
 
 from __future__ import annotations
 
+from typing import Any
+
 from aiohttp import web
 
 from kiro_crew import session_ledger, work_ledger
@@ -38,7 +40,7 @@ def holds_open_item(slot_key: str) -> bool:
 
 
 async def record_decision(
-    state: DashboardState, key: str, item_id: str, decision: str, *, operation: str
+    state: DashboardState, key: str, item_id: str, decision: str, *, operation: str, **extra: Any
 ) -> web.Response:
     """Write a ``decide`` of *decision*, cut to the field's bound, on *key*'s own item.
 
@@ -46,7 +48,7 @@ async def record_decision(
     :func:`_record_conductor_write`, the one commit-and-record path every conductor
     write takes (the board lock and the crew-log entry the ledger is rebuilt from), as
     the ``session_send`` hand-back writes its ``decide``. A 200 when written; any other
-    response is the refusal, and nothing is written then.
+    response is the refusal, and nothing is written then. *extra* (``before_write``) passes on.
     """
     unit, refusal = routes._acting_unit(state, key, operation, item_id)
     if refusal is not None:
@@ -63,5 +65,5 @@ async def record_decision(
     except crew_log_emit.WorkFieldError as exc:
         return routes._refuse_400("invalid_value", str(exc), "decision")
     return await routes._record_conductor_write(
-        state, key, unit, "decide", cleaned, operation=operation
+        state, key, unit, "decide", cleaned, operation=operation, **extra
     )
