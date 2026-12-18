@@ -42,6 +42,7 @@ Security model (all LLM-influenceable inputs re-validated at serve time):
 - Dotfiles (and thus ``.kirocrew-deploy.json`` style manifests / VCS dirs)
   are never served.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -72,11 +73,13 @@ logger = logging.getLogger(__name__)
 # Route prefix for the token-gated static channel (auth-middleware bypass).
 APP_PREVIEW_PREFIX = "/artifact-app/"
 
-_CORS_OK_TYPES = frozenset({
-    "application/javascript",
-    "text/javascript",
-    "application/wasm",
-})
+_CORS_OK_TYPES = frozenset(
+    {
+        "application/javascript",
+        "text/javascript",
+        "application/wasm",
+    }
+)
 # Mirror the ArtifactStore slug grammar EXACTLY (strict
 # lowercase). A looser pattern ([A-Za-z0-9_-]) would admit slugs
 # like "A" past this gate that the store's own validator then rejects by
@@ -150,7 +153,7 @@ def _probe_url_allowed(url: str) -> bool:
         return False
     if parsed.scheme != "https" or parsed.username or parsed.password:
         return False
-    return bool(parsed.hostname and _CF_HOST_RE.match(parsed.hostname))
+    return bool(parsed.hostname and _CF_HOST_RE.fullmatch(parsed.hostname))
 
 
 async def _remote_framable(url: str) -> bool:
@@ -175,7 +178,12 @@ async def _remote_framable(url: str) -> bool:
                         if d.lower().startswith("frame-ancestors"):
                             fa = d.lower()
                             break
-                    framable = not fa or "localhost" in fa or "127.0.0.1" in fa or "kirocrew.localhost" in fa
+                    framable = (
+                        not fa
+                        or "localhost" in fa
+                        or "127.0.0.1" in fa
+                        or "kirocrew.localhost" in fa
+                    )
     except Exception:  # noqa: BLE001 — network failure = not framable
         framable = False
     if len(_FRAMABLE_CACHE) >= _FRAMABLE_CACHE_MAX:
@@ -201,7 +209,7 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     slug = request.match_info.get("slug", "")
-    if not _SLUG_RE.match(slug):
+    if not _SLUG_RE.fullmatch(slug):
         return web.json_response({"error": "invalid slug"}, status=400)
     if not is_direct_local_request(request):
         _audit("webapp_preview.mint", "denied_remote", slug)
@@ -214,6 +222,7 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
         if wr is None or not (wr / "index.html").is_file():
             return None
         return wr
+
     webroot = await asyncio.to_thread(_resolve) if _PLATFORM_SUPPORTED else None
     if webroot is None:
         # One shape for every miss (absent artifact / no app_dir / outside
@@ -222,17 +231,21 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
         # its status hero.
         _audit("webapp_preview.mint", "denied", slug)
         public_url = await asyncio.to_thread(_public_url_for, slug)
-        return web.json_response({
-            "available": False,
-            "remote_framable": await _remote_framable(public_url),
-        })
+        return web.json_response(
+            {
+                "available": False,
+                "remote_framable": await _remote_framable(public_url),
+            }
+        )
     _audit("webapp_preview.mint", "allowed", slug)
     token = _signer.mint(slug, str(webroot), request.remote or "")
-    return web.json_response({
-        "available": True,
-        "base": f"{APP_PREVIEW_PREFIX}{slug}/{token}/",
-        "expires_in": _TOKEN_TTL_SECS,
-    })
+    return web.json_response(
+        {
+            "available": True,
+            "base": f"{APP_PREVIEW_PREFIX}{slug}/{token}/",
+            "expires_in": _TOKEN_TTL_SECS,
+        }
+    )
 
 
 async def serve_artifact_app_file(request: web.Request) -> web.Response:
@@ -245,13 +258,12 @@ async def serve_artifact_app_file(request: web.Request) -> web.Response:
     slug = request.match_info.get("slug", "")
     token = request.match_info.get("token", "")
     rel = request.match_info.get("path", "")
-    if not _SLUG_RE.match(slug) or not _PLATFORM_SUPPORTED:
+    if not _SLUG_RE.fullmatch(slug) or not _PLATFORM_SUPPORTED:
         raise web.HTTPNotFound()
     # The whole resolve→validate→read pipeline is blocking
     # filesystem I/O — run it in a worker thread and keep the event loop
     # free (a slow disk or large file must never freeze the gateway).
-    body, ctype = await asyncio.to_thread(
-        _resolve_and_read, slug, token, rel, request.remote or "")
+    body, ctype = await asyncio.to_thread(_resolve_and_read, slug, token, rel, request.remote or "")
     if body is None or ctype is None:
         # This route bypasses session auth (the path token IS the
         # credential), so every authorization decision must leave an SEL

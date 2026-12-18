@@ -620,7 +620,7 @@ def _outbound(text: str) -> str:
 
 
 def _slot_ok(slot: object) -> bool:
-    return isinstance(slot, str) and bool(_PEER_SLOT_RE.match(slot)) and bool(slot.strip("."))
+    return isinstance(slot, str) and bool(_PEER_SLOT_RE.fullmatch(slot)) and bool(slot.strip("."))
 
 
 def _record(state: "DashboardState") -> dict[str, set[tuple[str, str]]]:
