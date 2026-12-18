@@ -10,13 +10,12 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const Module = require("node:module");
 
 const { trayMenuTemplate, createCloseHideWiring } = require("../close-hide-notice");
 const { createPermissionRequestHandler } = require("../permission-handler");
 const { desktopAgentTrayItems } = require("../runtime/desktop-agent/tray-items");
 const { harness: registrarHarness } = require("./ipc-registrar-test-helpers");
-const { BOUNDED } = require("./desktop-agent-test-helpers");
+const { BOUNDED, loadPreload } = require("./desktop-agent-test-helpers");
 
 const ROOT = path.join(__dirname, "..");
 // Line endings normalized: a checkout with core.autocrlf reads "\r\n".
@@ -205,56 +204,10 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 // --- the preload bridge -------------------------------------------------------
 
-const PRELOAD = path.join(ROOT, "preload.js");
 const API_METHODS = [
   "getConfig", "setConfig", "onShortcut", "reportState", "hidePanel",
   "getMicStatus", "askMic", "onShellStop", "onStopOtherVoice", "claimMic", "setPanelSize",
 ];
-
-function loadPreload(options = {}) {
-  // `remote` is what the shell answers the preload's remote check; given as
-  // undefined, the check goes unanswered.
-  const remote = "remote" in options ? options.remote : false;
-  const platform = options.platform || "darwin";
-  const exposed = {};
-  const calls = [];
-  const on = new Map();
-  const fakeElectron = {
-    contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
-    ipcRenderer: {
-      send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
-      invoke: (channel, ...args) => {
-        calls.push(["invoke", channel, ...args]);
-        return Promise.resolve(`answer:${channel}`);
-      },
-      on: (channel, fn) => {
-        if (!on.has(channel)) on.set(channel, new Set());
-        on.get(channel).add(fn);
-      },
-      removeListener: (channel, fn) => on.get(channel)?.delete(fn),
-    },
-    webUtils: { getPathForFile: () => "" },
-  };
-  const emit = (channel) => {
-    for (const fn of [...(on.get(channel) || [])]) fn({ sender: "ipc" }, "payload");
-  };
-  const origLoad = Module._load;
-  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
-  Module._load = function (request, ...rest) {
-    if (request === "electron") return fakeElectron;
-    return origLoad.call(this, request, ...rest);
-  };
-  try {
-    delete require.cache[require.resolve(PRELOAD)];
-    require(PRELOAD);
-  } finally {
-    Module._load = origLoad;
-    Object.defineProperty(process, "platform", realPlatform);
-  }
-  return { api: exposed.desktopAgentAPI, calls, emit, listening: (channel) => (on.get(channel) || new Set()).size };
-}
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
   const { api } = loadPreload();

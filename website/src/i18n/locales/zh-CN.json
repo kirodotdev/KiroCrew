@@ -16883,7 +16883,8 @@
         "grant_asked": "macOS 正在询问。",
         "grant_already_granted": "已经允许。",
         "grant_already_asked": "已经询问过。在系统设置中开启。",
-        "grant_not_owner": "{{productName}} 不是由桌面应用启动的。点按“打开系统设置”。",
+        "grant_not_owner": "点按“打开系统设置”，然后为启动了 {{productName}} 的应用打开此权限。",
+        "grant_not_owner_named": "点按“打开系统设置”，然后为 {{app}} 打开此权限。",
         "grant_no_click": "再点按一次“{{button}}”。",
         "grant_unsupported": "桌面应用无法询问 macOS。点按“打开系统设置”。",
         "set_up_action": "设置 Computer Use",
@@ -22574,8 +22575,6 @@
       "mic_click_again": "请再次点击“允许”",
       "mic_unavailable": "此 Mac 上不可用",
       "mic_denied": "在系统设置中开启麦克风",
-      "step_accessibility": "让 macOS 允许 {{productName}} 控制应用",
-      "check_failed": "无法运行检查",
       "step_computer_use": "允许 {{productName}} 在应用中点击和输入",
       "step_computer_use_hint": "随时可以停止，在它使用的应用中点击或输入即可暂停",
       "step_shortcut": "快捷键",
@@ -22585,6 +22584,23 @@
       "speak_replies": "朗读回复",
       "save_failed": "无法保存，请重试。",
       "state_failed": "无法加载下方的开关"
+    },
+    "permissions": {
+      "title": "权限",
+      "accessibility": "辅助功能",
+      "screen_recording": "屏幕录制",
+      "restart_app": "重启 {{productName}}",
+      "restart_failed": "无法重启 {{productName}}。请退出后重新打开。",
+      "read_failed": "无法检查权限",
+      "accessibility_hint": "让 {{productName}} 替你点按和输入。",
+      "screen_recording_hint": "让 {{productName}} 看到你的屏幕。"
+    },
+    "guide": {
+      "heading_accessibility": "开启辅助功能",
+      "heading_screen_recording": "开启屏幕录制",
+      "drag_accessibility": "将 {{productName}} 拖到上方的列表中",
+      "drag_screen_recording": "将 {{productName}} 拖到上方的列表中",
+      "tile_failed": "无法加载要拖动的图标"
     }
   }
 }

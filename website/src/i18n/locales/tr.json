@@ -18859,7 +18859,8 @@
         "grant_asked": "macOS şu anda soruyor.",
         "grant_already_granted": "Zaten izin verildi.",
         "grant_already_asked": "Zaten soruldu. Sistem Ayarları'ndan açın.",
-        "grant_not_owner": "{{productName}} masaüstü uygulamasının dışında başlatıldı. “Sistem Ayarları'nı aç” düğmesine tıklayın.",
+        "grant_not_owner": "“Sistem Ayarları'nı aç” düğmesine tıklayın, ardından {{productName}} uygulamasını başlatan uygulamayı etkinleştirin.",
+        "grant_not_owner_named": "“Sistem Ayarları'nı aç” düğmesine tıklayın, ardından {{app}} uygulamasını etkinleştirin.",
         "grant_no_click": "“{{button}}” düğmesine yeniden tıklayın.",
         "grant_unsupported": "Masaüstü uygulaması macOS'e soramıyor. “Sistem Ayarları'nı aç” düğmesine tıklayın.",
         "perm_unknown": "Denetlenemedi",
@@ -23101,8 +23102,6 @@
       "mic_click_again": "İzin ver'e yeniden tıklayın",
       "mic_unavailable": "Bu Mac'te kullanılamıyor",
       "mic_denied": "Sistem Ayarları'ndan mikrofonu açın",
-      "step_accessibility": "macOS, {{productName}} için uygulama denetimine izin versin",
-      "check_failed": "Denetim çalıştırılamadı",
       "step_computer_use": "{{productName}} uygulamalarınızda tıklayıp yazsın",
       "step_computer_use_hint": "İstediğiniz zaman durdurun ya da kullandığı uygulamada tıklayarak veya yazarak duraklatın",
       "step_shortcut": "Kısayol",
@@ -23112,6 +23111,23 @@
       "speak_replies": "Yanıtları sesli oku",
       "save_failed": "Kaydedilemedi. Yeniden deneyin.",
       "state_failed": "Aşağıdaki ayarlar yüklenemedi"
+    },
+    "permissions": {
+      "title": "İzinler",
+      "accessibility": "Erişilebilirlik",
+      "screen_recording": "Ekran Kaydı",
+      "restart_app": "{{productName}} uygulamasını yeniden başlat",
+      "restart_failed": "{{productName}} yeniden başlatılamadı. Uygulamadan çıkıp yeniden açın.",
+      "read_failed": "İzinler denetlenemedi",
+      "accessibility_hint": "{{productName}} uygulamasının sizin yerinize tıklamasını ve yazmasını sağlar.",
+      "screen_recording_hint": "{{productName}} uygulamasının ekranınızı görmesini sağlar."
+    },
+    "guide": {
+      "heading_accessibility": "Erişilebilirlik iznini açın",
+      "heading_screen_recording": "Ekran Kaydı iznini açın",
+      "drag_accessibility": "{{productName}} uygulamasını yukarıdaki listeye sürükleyin",
+      "drag_screen_recording": "{{productName}} uygulamasını yukarıdaki listeye sürükleyin",
+      "tile_failed": "Sürüklenecek simge yüklenemedi"
     }
   }
 }

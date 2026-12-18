@@ -17769,7 +17769,8 @@
         "grant_asked": "macOS lo sta chiedendo ora.",
         "grant_already_granted": "Già consentito.",
         "grant_already_asked": "Già chiesto. Attivalo in Impostazioni di Sistema.",
-        "grant_not_owner": "{{productName}} è stato avviato fuori dall’app desktop. Fai clic su «Apri Impostazioni di Sistema».",
+        "grant_not_owner": "Fai clic su «Apri Impostazioni di Sistema», poi attiva l’app che ha avviato {{productName}}.",
+        "grant_not_owner_named": "Fai clic su «Apri Impostazioni di Sistema», poi attiva {{app}}.",
         "grant_no_click": "Fai di nuovo clic su «{{button}}».",
         "grant_unsupported": "L’app desktop non può chiederlo a macOS. Fai clic su «Apri Impostazioni di Sistema».",
         "set_up_action": "Configura Computer Use",
@@ -23628,8 +23629,6 @@
       "mic_click_again": "Fai di nuovo clic su Consenti",
       "mic_unavailable": "Non disponibile su questo Mac",
       "mic_denied": "Attiva il microfono in Impostazioni di Sistema",
-      "step_accessibility": "Lascia che macOS dia a {{productName}} il controllo delle app",
-      "check_failed": "Impossibile eseguire il controllo",
       "step_computer_use": "Lascia che {{productName}} clicchi e scriva nelle tue app",
       "step_computer_use_hint": "Fermalo quando vuoi, oppure clicca o scrivi nell’app che usa per metterlo in pausa",
       "step_shortcut": "Scorciatoia",
@@ -23639,6 +23638,23 @@
       "speak_replies": "Leggi ad alta voce le risposte",
       "save_failed": "Impossibile salvare. Riprova.",
       "state_failed": "Impossibile caricare gli interruttori qui sotto"
+    },
+    "permissions": {
+      "title": "Autorizzazioni",
+      "accessibility": "Accessibilità",
+      "screen_recording": "Registrazione dello schermo",
+      "restart_app": "Riavvia {{productName}}",
+      "restart_failed": "Impossibile riavviare {{productName}}. Chiudilo e riaprilo.",
+      "read_failed": "Impossibile controllare le autorizzazioni",
+      "accessibility_hint": "Permette a {{productName}} di fare clic e digitare per te.",
+      "screen_recording_hint": "Permette a {{productName}} di vedere il tuo schermo."
+    },
+    "guide": {
+      "heading_accessibility": "Attiva Accessibilità",
+      "heading_screen_recording": "Attiva Registrazione dello schermo",
+      "drag_accessibility": "Trascina {{productName}} nell’elenco qui sopra",
+      "drag_screen_recording": "Trascina {{productName}} nell’elenco qui sopra",
+      "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
   }
 }

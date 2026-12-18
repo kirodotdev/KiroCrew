@@ -20,6 +20,8 @@ const {
   createPanelWindow, panelBounds, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_PATH, PANEL_TITLE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
+const { EXTERNAL_URLS } = require("../external-scheme");
+const { PANE_URLS } = require("../computer-use-grant");
 const {
   createRunStopper, runNotGoing, REQUEST_TIMEOUT_MS, STATE_PATH, STOP_PATH,
 } = require("../runtime/desktop-agent/run-stop");
@@ -214,7 +216,7 @@ test("the page cannot change the panel's title", BOUNDED, async () => {
   assert.equal(prevented, true);
 });
 
-test("the panel stays on the dashboard's origin and opens web links outside it", BOUNDED, async () => {
+test("the panel stays on the dashboard's origin and opens web links and the two Privacy panes outside it", BOUNDED, async () => {
   const opened = [];
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
   const panel = createPanelWindow({
@@ -243,10 +245,23 @@ test("the panel stays on the dashboard's origin and opens web links outside it",
     assert.equal(navigate(name, "not a url"), true, name);
   }
   assert.equal(navigate("will-attach-webview", `${BACKEND_URL}/chat`), true);
-  for (const url of ["https://example.com/a", "http://example.com/b", "file:///etc/hosts", "javascript:alert(1)", ""]) {
+  const offPane = "x-apple.systempreferences:com.apple.preference.sharing?Services_RemoteLogin";
+  for (const url of [
+    "https://example.com/a",
+    "http://example.com/b",
+    ...EXTERNAL_URLS,
+    "file:///etc/hosts",
+    "javascript:alert(1)",
+    offPane,
+    `${EXTERNAL_URLS[0]}&x`,
+    "vscode://file/etc/hosts",
+    "",
+  ]) {
     assert.deepEqual(wc.windowOpenHandler({ url }), { action: "deny" }, url);
   }
-  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b"]);
+  // The two Privacy panes the Permissions card opens, byte for byte, and no other custom scheme.
+  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b", ...EXTERNAL_URLS]);
+  assert.deepEqual(EXTERNAL_URLS, [PANE_URLS.accessibility, PANE_URLS.screen_recording]);
   // No token: the bare load, no sign-in request.
   assert.equal(await wc.loaded, `${BACKEND_URL}${PANEL_PATH}`);
   assert.deepEqual(wc.fetches, []);

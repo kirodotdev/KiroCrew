@@ -18212,7 +18212,8 @@
         "grant_asked": "macOS сейчас спрашивает.",
         "grant_already_granted": "Уже разрешено.",
         "grant_already_asked": "Уже спрашивали. Включи это в Системных настройках.",
-        "grant_not_owner": "{{productName}} запущен не из приложения для компьютера. Нажми «Открыть Системные настройки».",
+        "grant_not_owner": "Нажми «Открыть Системные настройки» и включи там приложение, которое запустило {{productName}}.",
+        "grant_not_owner_named": "Нажми «Открыть Системные настройки» и включи там {{app}}.",
         "grant_no_click": "Нажми «{{button}}» ещё раз.",
         "grant_unsupported": "Приложение для компьютера не может спросить macOS. Нажми «Открыть Системные настройки».",
         "set_up_action": "Настроить Computer Use",
@@ -24155,8 +24156,6 @@
       "mic_click_again": "Нажми «Разрешить» ещё раз",
       "mic_unavailable": "Недоступно на этом Mac",
       "mic_denied": "Включи микрофон в Системных настройках",
-      "step_accessibility": "Разрешить macOS дать {{productName}} управление приложениями",
-      "check_failed": "Не удалось запустить проверку",
       "step_computer_use": "Разрешить {{productName}} кликать и печатать в приложениях",
       "step_computer_use_hint": "Его можно остановить в любой момент, а клик или ввод в приложении, с которым он работает, ставит его на паузу",
       "step_shortcut": "Сочетание клавиш",
@@ -24166,6 +24165,23 @@
       "speak_replies": "Озвучивать ответы",
       "save_failed": "Не удалось сохранить. Попробуй ещё раз.",
       "state_failed": "Не удалось загрузить переключатели ниже"
+    },
+    "permissions": {
+      "title": "Разрешения",
+      "accessibility": "Универсальный доступ",
+      "screen_recording": "Запись экрана",
+      "restart_app": "Перезапустить {{productName}}",
+      "restart_failed": "Не удалось перезапустить {{productName}}. Закрой приложение и открой снова.",
+      "read_failed": "Не удалось проверить разрешения",
+      "accessibility_hint": "Позволяет {{productName}} нажимать и печатать за тебя.",
+      "screen_recording_hint": "Позволяет {{productName}} видеть твой экран."
+    },
+    "guide": {
+      "heading_accessibility": "Включить универсальный доступ",
+      "heading_screen_recording": "Включить запись экрана",
+      "drag_accessibility": "Перетащи {{productName}} в список выше",
+      "drag_screen_recording": "Перетащи {{productName}} в список выше",
+      "tile_failed": "Не удалось загрузить значок для перетаскивания"
     }
   }
 }

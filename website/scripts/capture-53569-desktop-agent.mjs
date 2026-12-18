@@ -4,18 +4,31 @@
  * The panel (`/desktop-agent`) on its transparent window, in light and dark,
  * shot at the size the window takes (the frame the page reports through
  * `setPanelSize`) over a desktop backdrop, once the surface has reached that
- * size: the input pill in typing and in voice mode, listening, the mark a
+ * size: the input pill in typing and in voice mode, the pill with the
+ * Permissions card under the field while a grant is missing, listening, the mark a
  * live run collapses to (the ghost, the chip with Stop, the newest step's
  * caption), the mark paused, the opened island with its steps, an approval and
  * a question that open it by themselves, that question locked from the
  * person's Stop while the stop is on its way, a security-rule override card, a
  * streamed reply, the island's header once the run is over (with New), the
  * mark a run ends with (done with its reply, stopped, not done with a refused
- * step), the voice setup link, and each error line the panel shows. Then, in light and
+ * step), the voice setup link, each error line the panel shows, and the
+ * Permissions card's failed read with Retry. Then, in light and
  * dark, Settings > Shortcuts with the Ask Kiro Crew row and the setup card
  * under Settings > Computer Use: Turn on, the shortcut step Off and on with
  * Turn on shortcut, the Allow and Click Allow again microphone states, the
- * Accessibility step (Let macOS give Kiro Crew control of apps), a refused shortcut, the screenshots switch with its tip, and its notices.
+ * Permissions card (Allow on each grant, then Allowed; the info tip on a
+ * grant's name; its failed read with Retry; Screen Recording keeping Allowed
+ * beside Restart Kiro Crew, with its restart line,
+ * and that restart refused, with its error line; a row after a refused ask, offering Open System Settings with its answer line), a refused
+ * shortcut, the screenshots switch with its tip, and its notices.
+ * Then the permission guide (`/desktop-agent/guide?grant=<word>`) on its own, in
+ * light and dark, at its window's size over the backdrop, as the guide window
+ * shows it: for each grant, the heading naming the grant, the tile with its
+ * icon and the caption saying where it goes (the list above), and the close button
+ * (`permission-guide-<grant>-<theme>.png`); and a failed tile read, with its
+ * error line, Ask the agent in the neutral link colour and Retry
+ * (`permission-guide-error-<theme>.png`).
  * Last, a video of one run on the one surface: the pill, a send that folds it
  * to the mark, the mark opened to the island and closed again, an approval
  * that opens it by itself, and the mark the finished run leaves
@@ -29,7 +42,8 @@
  * Usage: npm run build && node scripts/capture-53569-desktop-agent.mjs [outDir]
  */
 import { chromium } from 'playwright'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -50,6 +64,10 @@ const BACKDROP = {
 }
 /** Backdrop shown beside and under the window in each shot. */
 const PAD = 24
+/** The permission guide window's own size, read from main's placement rules. */
+const { GUIDE_SIZE } = createRequire(import.meta.url)('../electron/runtime/permission-guide/placement.js')
+/** The icon the app ships: the tile's icon when main reads no thumbnail. */
+const SHIPPED_ICON = `data:image/png;base64,${readFileSync(new URL('../electron/icon.png', import.meta.url)).toString('base64')}`
 const stamp = new Date().toISOString()
 const epoch = Math.floor(Date.now() / 1000)
 
@@ -130,14 +148,33 @@ function installBridge(page, bridge) {
       onStopOtherVoice: () => () => {},
       claimMic: () => {},
     }
+    // The permissions card's readings and asks, as the shell's grant bridge answers them.
+    window.computerUseGrantAPI = {
+      ask: async () => cfg.askAnswer || 'asked',
+      // A refused read rejects, as `invoke` does with no handler.
+      state: async () => {
+        if (cfg.grantsFail) throw new Error('No handler registered for computer-use:grant-state')
+        return cfg.grants
+      },
+      onChanged: () => () => {},
+    }
+    // The app's quit and reopen, as the shell's update bridge answers it, for a
+    // frame that presses Restart.
+    if (cfg.relaunchAnswer) window.updateAPI = { relaunch: async () => cfg.relaunchAnswer }
   }, bridge)
 }
+
+/** Both grants allowed: the panel scenes show the states they exist for, not the card. */
+const GRANTED = { accessibility: 'granted', screen_recording: 'granted' }
+/** Neither grant allowed: the Settings card's first run. */
+const MISSING = { accessibility: 'missing', screen_recording: 'missing' }
 
 const BRIDGE = {
   config: { enabled: false, hotkey: '', suggested: 'Alt+Space', offered: true },
   setConfigAnswer: { ok: true, error: '' },
   mic: 'granted',
   askMic: { granted: true, error: '' },
+  grants: GRANTED,
 }
 
 function assert(label, ok, detail = '') {
@@ -177,6 +214,17 @@ async function surfaceSettled(page) {
   await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-leaving"]')?.childElementCount === 0, null, { timeout: 10_000 })
 }
 
+/** The desktop a transparent window floats over, painted under its page. */
+function paintBackdrop(page, theme) {
+  return page.addInitScript(bg => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent = `html, html body { background: ${bg} !important; min-height: 100vh; }`
+      document.head.appendChild(style)
+    })
+  }, BACKDROP[theme])
+}
+
 /**
  * The panel page for *scene*. `routes` answers paths beyond the boot set
  * first. `ctl.setState` answers the State with *next* from now on and pushes
@@ -205,13 +253,7 @@ async function openPanel(context, base, theme, scene) {
       return false
     },
   })
-  await page.addInitScript(bg => {
-    addEventListener('DOMContentLoaded', () => {
-      const style = document.createElement('style')
-      style.textContent = `html, html body { background: ${bg} !important; min-height: 100vh; }`
-      document.head.appendChild(style)
-    })
-  }, BACKDROP[theme])
+  await paintBackdrop(page, theme)
   const ctl = {
     sockets,
     setState: next => {
@@ -309,6 +351,47 @@ const PANEL_SCENES = [
       assert('the field shows', await page.getByTestId('desktop-agent-field').isVisible())
       assert('one row', (await page.getByTestId('desktop-agent-island').boundingBox()).height <= 56)
       await switchOffers(page, 'Switch to voice', 'mic')
+    },
+  },
+  {
+    // A grant the agent still needs: the card sits in the island under the field.
+    name: 'panel-permissions',
+    state: agentState(),
+    input: 'typing',
+    view0: 'pill',
+    bridge: { grants: { accessibility: 'missing', screen_recording: 'granted' } },
+    act: async page => { await page.getByTestId('desktop-agent-island').getByTestId('permissions-card').waitFor({ timeout: 10_000 }) },
+    check: async page => {
+      const island = page.getByTestId('desktop-agent-island')
+      const card = island.getByTestId('permissions-card')
+      assert('the card is in the island', (await card.count()) === 1)
+      assert('Accessibility asks Allow', (await island.getByTestId('permissions-allow-accessibility').innerText()) === 'Allow')
+      assert('Screen Recording reads allowed', (await island.getByTestId('permissions-row-screen_recording').getAttribute('data-view')) === 'on')
+      const field = await page.getByTestId('desktop-agent-field').boundingBox()
+      const box = await island.boundingBox()
+      const cardBox = await card.boundingBox()
+      assert('the whole card shows', cardBox.y >= field.y + field.height && cardBox.y + cardBox.height <= box.y + box.height, JSON.stringify({ box, cardBox }))
+      assert('the island grows by the card only', box.height > 56 && box.height <= 56 + cardBox.height + 8, JSON.stringify({ box, cardBox }))
+    },
+  },
+  {
+    // The grant read failed: the card says so in place of its rows, with Retry.
+    name: 'panel-permissions-read-error',
+    state: agentState(),
+    input: 'typing',
+    view0: 'pill',
+    bridge: { grantsFail: true },
+    act: async page => { await page.getByTestId('desktop-agent-island').getByTestId('permissions-read-error').waitFor({ timeout: 10_000 }) },
+    check: async page => {
+      const card = page.getByTestId('desktop-agent-island').getByTestId('permissions-card')
+      assert('the card shows its failed read', (await card.getAttribute('data-state')) === 'error')
+      assert('it says the check failed', (await card.getByTestId('permissions-read-error').innerText()).trim() === 'Could not check permissions')
+      assert('Retry beside it', await card.getByTestId('permissions-retry').isVisible())
+      assert('no rows', (await card.getByTestId('permissions-row-accessibility').count()) === 0)
+      assert('no hand-off: the field holds the request', !(await card.innerText()).includes('Ask the agent'))
+      const box = await page.getByTestId('desktop-agent-island').boundingBox()
+      const cardBox = await card.boundingBox()
+      assert('the whole card shows', cardBox.y + cardBox.height <= box.y + box.height, JSON.stringify({ box, cardBox }))
     },
   },
   {
@@ -673,7 +756,8 @@ const cuSetup = enabled => ({
 async function settingsFrame(context, base, theme, frame) {
   const page = await context.newPage()
   logPageProblems(page)
-  await installBridge(page, { ...BRIDGE, ...frame.bridge })
+  // The Settings card asks for both grants unless a frame says otherwise.
+  await installBridge(page, { ...BRIDGE, grants: MISSING, ...frame.bridge })
   const config = cuConfig(frame.config)
   await stubDashboardApi(page, {
     theme,
@@ -708,6 +792,10 @@ async function settingsFrame(context, base, theme, frame) {
 const cardStep = (page, id) => page.getByTestId(id)
 const isDone = async (page, id) => (await cardStep(page, id).getAttribute('data-done')) === 'true'
 
+/** Each grant's row name on the Permissions card, and its info tip's one line. */
+const GRANT_NAME = { accessibility: 'Accessibility', screen_recording: 'Screen Recording' }
+const GRANT_HINT = { accessibility: 'Lets Kiro Crew click and type for you.', screen_recording: 'Lets Kiro Crew see your screen.' }
+
 const SETTINGS_FRAMES = [
   {
     name: 'settings-shortcuts-ask-row', tab: 'shortcuts',
@@ -740,9 +828,13 @@ const SETTINGS_FRAMES = [
       assert('shortcut Off', (await page.getByTestId('desktop-agent-shortcut-off').innerText()) === 'Off')
       assert('shortcut: Turn on shortcut', (await page.getByTestId('desktop-agent-shortcut-turn-on').innerText()) === 'Turn on shortcut')
       assert('mic Allow', (await page.getByTestId('desktop-agent-ask-mic').innerText()).includes('Allow'))
-      assert('accessibility step open', !(await isDone(page, 'desktop-agent-step-accessibility')))
-      const access = await page.getByTestId('desktop-agent-step-accessibility').innerText()
-      assert('the accessibility step says what it grants', access.includes('Let macOS give Kiro Crew control of apps'), access)
+      for (const grant of ['accessibility', 'screen_recording']) {
+        assert(`${grant} asks Allow`, (await page.getByTestId(`permissions-allow-${grant}`).innerText()) === 'Allow')
+        const row = (await page.getByTestId(`permissions-row-${grant}`).innerText()).split('\n').map(t => t.trim()).filter(Boolean).join('|')
+        assert(`${grant}: its name and Allow, and no paragraph`, row === `${GRANT_NAME[grant]}|Allow`, row)
+        const tip = await page.getByTestId(`permissions-hint-${grant}`).getByRole('button', { name: 'More information' }).getAttribute('title')
+        assert(`${grant}: an info tip on its name`, tip === GRANT_HINT[grant], tip)
+      }
       assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots from Ask Kiro Crew requests'))
     },
   },
@@ -760,6 +852,17 @@ const SETTINGS_FRAMES = [
     },
   },
   {
+    name: 'setup-card-permissions-tip', tab: 'computer-use',
+    act: async page => {
+      await page.getByTestId('permissions-hint-screen_recording').getByRole('button').hover()
+      await page.getByRole('tooltip').first().waitFor({ timeout: 5_000 })
+    },
+    check: async page => {
+      const tip = (await page.getByRole('tooltip').first().innerText()).trim()
+      assert('the tip says what Screen Recording lets the app do', tip === GRANT_HINT.screen_recording, tip)
+    },
+  },
+  {
     name: 'setup-card-mic-click-again', tab: 'computer-use',
     bridge: { mic: 'not-determined', askMic: { granted: false, error: 'no_recent_input' } },
     act: async page => {
@@ -770,6 +873,75 @@ const SETTINGS_FRAMES = [
       const line = await page.getByTestId('desktop-agent-mic-error').innerText()
       assert('Click Allow again', line.includes('Allow again'), line)
       assert('no hand-off', !line.includes('Ask the agent'))
+    },
+  },
+  {
+    name: 'setup-card-permissions-read-error', tab: 'computer-use',
+    bridge: { grantsFail: true },
+    act: async page => { await page.getByTestId('permissions-read-error').waitFor({ timeout: 10_000 }) },
+    check: async page => {
+      const card = page.getByTestId('permissions-card')
+      assert('the card shows its failed read', (await card.getAttribute('data-state')) === 'error')
+      assert('it says the check failed', (await card.getByTestId('permissions-read-error').innerText()).trim() === 'Could not check permissions')
+      assert('Retry beside it', await card.getByTestId('permissions-retry').isVisible())
+      assert('no rows', (await card.getByTestId('permissions-row-accessibility').count()) === 0)
+      assert('no hand-off: the limit fields hold drafts', !(await card.innerText()).includes('Ask the agent'))
+    },
+  },
+  {
+    name: 'setup-card-permissions-restart', tab: 'computer-use',
+    bridge: { grants: { accessibility: 'granted', screen_recording: 'restart' } },
+    act: async page => { await page.getByTestId('permissions-restart-screen_recording').waitFor({ timeout: 10_000 }) },
+    check: async page => {
+      assert('Accessibility allowed', (await page.getByTestId('permissions-row-accessibility').getAttribute('data-view')) === 'on')
+      const restart = page.getByTestId('permissions-restart-screen_recording')
+      assert('Screen Recording offers Restart Kiro Crew', (await restart.innerText()).trim() === 'Restart Kiro Crew')
+      // The info tip on the name, and the restart: the row's two buttons.
+      assert('that button is the row\'s one action, and it is enabled', (await page.getByTestId('permissions-row-screen_recording').locator('button').count()) === 2 && await restart.isEnabled())
+      const on = page.getByTestId('permissions-on-screen_recording')
+      assert('Allowed stays beside it', (await on.innerText()).trim() === 'Allowed')
+      const [onBox, restartBox] = [await on.boundingBox(), await restart.boundingBox()]
+      assert('Allowed sits just before the button, on its line', onBox.x + onBox.width <= restartBox.x && restartBox.x - (onBox.x + onBox.width) < 16 && Math.abs((onBox.y + onBox.height / 2) - (restartBox.y + restartBox.height / 2)) < 4, JSON.stringify({ onBox, restartBox }))
+      const cost = (await page.getByTestId('permissions-restart-cost-screen_recording').innerText()).trim()
+      assert('the restart line says what it costs', cost === 'Your open chats restart. Your messages stay.', cost)
+      assert('no error line', (await page.getByTestId('permissions-restart-error-screen_recording').count()) === 0)
+    },
+  },
+  {
+    name: 'setup-card-permissions-restart-failed', tab: 'computer-use',
+    bridge: { grants: { accessibility: 'granted', screen_recording: 'restart' }, relaunchAnswer: { ok: false, error: 'relaunch is only available from the local dashboard' } },
+    act: async page => {
+      await page.getByTestId('permissions-restart-screen_recording').click()
+      await page.getByTestId('permissions-restart-error-screen_recording').waitFor({ timeout: 5_000 })
+      // Off the button, so the shot shows it at rest rather than hovered.
+      await page.mouse.move(0, 0)
+    },
+    check: async page => {
+      const line = (await page.getByTestId('permissions-restart-error-screen_recording').innerText()).trim()
+      assert('the error line says to quit and open it again', line === 'Could not restart Kiro Crew. Quit it and open it again.', line)
+      assert('no hand-off: the limit fields hold drafts', !line.includes('Ask the agent'))
+      assert('the button can try again', await page.getByTestId('permissions-restart-screen_recording').isEnabled())
+      const cost = (await page.getByTestId('permissions-restart-cost-screen_recording').innerText()).trim()
+      assert('the restart line stays', cost === 'Your open chats restart. Your messages stay.', cost)
+    },
+  },
+  {
+    name: 'setup-card-permissions-refused-ask', tab: 'computer-use',
+    bridge: { askAnswer: 'not_owner', grants: { accessibility: 'missing', screen_recording: 'granted' } },
+    act: async page => {
+      await page.getByTestId('permissions-allow-accessibility').click()
+      await page.getByTestId('permissions-open-accessibility').waitFor({ timeout: 5_000 })
+    },
+    check: async page => {
+      const open = (await page.getByTestId('permissions-open-accessibility').innerText()).trim()
+      assert('the row offers Open System Settings', open === 'Open System Settings', open)
+      assert('Allow is gone', (await page.getByTestId('permissions-allow-accessibility').count()) === 0)
+      const line = page.getByTestId('permissions-answer-accessibility')
+      assert('the answer is the refusal', (await line.getAttribute('data-answer')) === 'not_owner')
+      const text = (await line.innerText()).trim()
+      assert('its line names that button, then the app that holds the grant', text.startsWith('Click Open System Settings, then') && text.includes('the app that started Kiro Crew'), text)
+      assert('an error line', (await line.getByRole('alert').count()) === 1)
+      assert('no hand-off on the card', !text.includes('Ask the agent'))
     },
   },
   {
@@ -785,28 +957,17 @@ const SETTINGS_FRAMES = [
   },
   {
     name: 'setup-card-all-done', tab: 'computer-use',
-    bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true } },
+    bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true }, grants: GRANTED },
     config: { enabled: true, permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'app', name: 'Kiro Crew' } } },
     check: async page => {
-      for (const id of ['desktop-agent-step-computer-use', 'desktop-agent-step-mic', 'desktop-agent-step-accessibility']) {
+      for (const id of ['desktop-agent-step-computer-use', 'desktop-agent-step-mic']) {
         assert(`${id} done`, await isDone(page, id))
+      }
+      for (const grant of ['accessibility', 'screen_recording']) {
+        assert(`${grant} allowed`, (await page.getByTestId(`permissions-row-${grant}`).getAttribute('data-view')) === 'on')
       }
       assert('shortcut checked, not Off', (await page.getByTestId('desktop-agent-shortcut-off').count()) === 0)
       assert('shortcut on', (await page.getByTestId('desktop-agent-shortcut-row').getAttribute('data-enabled')) === 'true')
-    },
-  },
-  {
-    name: 'setup-card-check-failed', tab: 'computer-use',
-    state: { screenshots: true },
-    config: { enabled: true, desktop_agent_screenshots: true, permissions: { accessibility: 'granted', screen_recording: 'unknown', responsible: { kind: 'app', name: 'Kiro Crew' } } },
-    routes: (path, route, method) => (path === '/api/computer-use/setup' && method === 'POST'
-      ? json(route, { error: 'down' }, 500).then(() => true) : false),
-    act: async page => {
-      await page.getByTestId('desktop-agent-run-check').click()
-      await page.getByTestId('desktop-agent-check-error').waitFor({ timeout: 5_000 })
-    },
-    check: async page => {
-      assert('no hand-off', !(await page.getByTestId('desktop-agent-check-error').innerText()).includes('Ask the agent'))
     },
   },
   {
@@ -832,6 +993,152 @@ const SETTINGS_FRAMES = [
       assert('no hand-off', !(await page.getByTestId('desktop-agent-speak-error').innerText()).includes('Ask the agent'))
     },
   },
+]
+
+/** The relative luminance of a CSS colour, resolved by the page's own canvas. */
+function luminanceOf(locator) {
+  return locator.evaluate(el => {
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.fillStyle = getComputedStyle(el).backgroundColor
+    ctx.fillRect(0, 0, 1, 1)
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+    const lin = c => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  })
+}
+
+/** Each grant's heading and its tile's caption, as the guide shows them. */
+const GUIDE_TEXT = {
+  accessibility: { heading: 'Turn on Accessibility', caption: 'Drag Kiro Crew into the list above' },
+  screen_recording: { heading: 'Turn on Screen Recording', caption: 'Drag Kiro Crew into the list above' },
+}
+
+/** Every translated catalog (`<lang>.json`), English apart: the English frames
+ *  above read it. Not `en.manual.json`, and not the pseudo-locale, a stretch
+ *  test rather than a language a person reads. */
+const LOCALES_DIR = new URL('../src/i18n/locales/', import.meta.url)
+const GUIDE_LOCALES = readdirSync(LOCALES_DIR)
+  .filter(f => f.split('.').length === 2 && f.endsWith('.json'))
+  .map(f => f.slice(0, -'.json'.length))
+  .filter(lang => lang !== 'en' && lang !== 'en-XA')
+  .sort()
+
+/** The heading, caption and close button name `lang`'s catalog gives the guide. */
+function catalogGuideText(lang, grant) {
+  const catalog = JSON.parse(readFileSync(new URL(`${lang}.json`, LOCALES_DIR), 'utf8'))
+  const guide = catalog.desktopAgent.guide
+  // The catalog names the app by `{{productName}}`, which the page fills in.
+  return { heading: guide[`heading_${grant}`], caption: guide[`drag_${grant}`].replaceAll('{{productName}}', 'Kiro Crew'), close: catalog.app.close }
+}
+
+/**
+ * The permission guide (`/desktop-agent/guide?grant=<grant>`) on its own, in a
+ * viewport the size of its window, over the backdrop the transparent window
+ * shows around its corners. Its bridge answers the tile as main does, with the
+ * shipped icon, or with null, as main answers when it could not read the tile
+ * (`failed`). `name` is the file's name before the theme; a frame without one
+ * is checked and not shot. In `lang`, the guide reads that catalog's strings,
+ * and its caption keeps to the two lines the window is sized for.
+ */
+async function guideFrame(browser, base, theme, { grant, failed = false, name, lang = 'en' }) {
+  const context = await browser.newContext({ viewport: { ...GUIDE_SIZE }, deviceScaleFactor: 2 })
+  const page = await context.newPage()
+  logPageProblems(page)
+  await page.addInitScript(({ icon, failed }) => {
+    window.__guideFixture = { handoffs: [] }
+    window.permissionGuideAPI = {
+      tile: async () => (failed ? null : { name: 'Kiro Crew', icon }),
+      drag: () => {},
+      close: () => {},
+      handoff: async prompts => { window.__guideFixture.handoffs.push(prompts); return true },
+      onHandoff: () => () => {},
+    }
+  }, { icon: SHIPPED_ICON, failed })
+  await stubDashboardApi(page, { theme, localStorageEntries: { 'mc-privacy-notice-v1': '1', 'mc-lang': lang } })
+  await paintBackdrop(page, theme)
+  await page.goto(`${base}/desktop-agent/guide?grant=${grant}`, { waitUntil: 'domcontentloaded' })
+  const text = lang === 'en' ? { ...GUIDE_TEXT[grant], close: 'Close' } : catalogGuideText(lang, grant)
+  const guide = page.getByTestId('permission-guide')
+  const surface = guide.locator(':scope > div')
+  const tile = page.getByTestId('permission-guide-tile')
+  if (failed) {
+    await page.getByTestId('permission-guide-error').waitFor({ timeout: 20_000 })
+  } else {
+    await tile.waitFor({ timeout: 20_000 })
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[data-testid="permission-guide-tile"] img')
+      return Boolean(img && img.complete && img.naturalWidth > 0)
+    }, null, { timeout: 10_000 })
+  }
+  await page.waitForTimeout(200)
+  assert(`${lang}: the heading names the grant`, (await page.getByTestId('permission-guide-heading').innerText()) === text.heading)
+  assert(`${lang}: the close button is named ${text.close}`, (await page.getByRole('button', { name: text.close }).count()) === 1)
+  const box = await guide.boundingBox()
+  assert('the guide fills its window', box.width === GUIDE_SIZE.width && box.height === GUIDE_SIZE.height, JSON.stringify(box))
+  // The surface's content box: a part inside it keeps the surface's padding clear.
+  const inner = await surface.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    const cs = getComputedStyle(el)
+    const px = v => parseFloat(v) || 0
+    return {
+      x: r.x + px(cs.borderLeftWidth) + px(cs.paddingLeft),
+      y: r.y + px(cs.borderTopWidth) + px(cs.paddingTop),
+      width: r.width - px(cs.borderLeftWidth) - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.borderRightWidth),
+      height: r.height - px(cs.borderTopWidth) - px(cs.paddingTop) - px(cs.paddingBottom) - px(cs.borderBottomWidth),
+    }
+  })
+  const within = b => b.y >= inner.y - 0.5 && b.x >= inner.x - 0.5 && b.y + b.height <= inner.y + inner.height + 0.5 && b.x + b.width <= inner.x + inner.width + 0.5
+  if (failed) {
+    const notice = page.getByTestId('permission-guide-error')
+    assert('the error line says what failed', (await notice.innerText()).includes('Could not load the icon to drag'), await notice.innerText())
+    const ask = page.getByRole('button', { name: 'Ask the agent' })
+    const retry = page.getByTestId('permission-guide-retry')
+    assert('Ask the agent and Retry', (await ask.count()) === 1 && (await retry.innerText()).trim() === 'Retry')
+    const [lineInk, askInk] = [await notice.evaluate(el => getComputedStyle(el).color), await ask.evaluate(el => getComputedStyle(el).color)]
+    assert('Ask the agent is not in the error line\'s colour', lineInk !== askInk, JSON.stringify({ lineInk, askInk }))
+    for (const [label, part] of [['error line', notice], ['Ask the agent', ask], ['Retry', retry]]) {
+      const partBox = await part.boundingBox()
+      assert(`the whole ${label} shows`, within(partBox), JSON.stringify({ inner, partBox }))
+    }
+    assert('no tile', (await tile.count()) === 0)
+  } else {
+    assert(`${lang}: the tile names the app and says where it goes`, (await tile.innerText()).split('\n').map(t => t.trim()).join('|') === `Kiro Crew|${text.caption}`, await tile.innerText())
+    assert('no error line', (await page.getByTestId('permission-guide-error').count()) === 0)
+    const lines = await tile.locator('div.text-muted').evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)))
+    assert(`${lang}: the caption takes at most two lines`, lines <= 2, `${lines} lines: ${text.caption}`)
+    const tileBox = await tile.boundingBox()
+    assert(`${lang}: the whole tile shows`, within(tileBox), JSON.stringify({ inner, tileBox }))
+    const gripBox = await tile.getByTestId('permission-guide-grip').boundingBox()
+    assert('a grip at the tile\'s leading edge', gripBox && gripBox.x - tileBox.x < 12, JSON.stringify({ gripBox, tileBox }))
+    const upBox = await page.getByTestId('permission-guide-up').boundingBox()
+    const headingBox = await page.getByTestId('permission-guide-heading').boundingBox()
+    assert('an arrow up before the heading', upBox && upBox.x + upBox.width <= headingBox.x && within(upBox), JSON.stringify({ upBox, headingBox }))
+  }
+  const lum = await luminanceOf(surface)
+  assert(`the surface follows the ${theme} theme`, theme === 'dark' ? lum < 0.2 : lum > 0.6, String(lum))
+  if (!name) {
+    await context.close()
+    return
+  }
+  const file = `${OUT}/${name}-${theme}.png`
+  await page.screenshot({ path: file })
+  results.push(file)
+  if (failed) {
+    // Shot first: the hand-off goes to the main window and this one stays as it was.
+    await page.getByRole('button', { name: 'Ask the agent' }).click()
+    await page.waitForFunction(() => window.__guideFixture.handoffs.length === 1, null, { timeout: 5_000 })
+    const sent = await page.evaluate(() => window.__guideFixture.handoffs[0])
+    assert('the prompt goes to the main window', Array.isArray(sent) && sent.length === 1 && sent[0].includes('Could not load the icon to drag'), JSON.stringify(sent))
+    assert('nothing loads here', new URL(page.url()).pathname === '/desktop-agent/guide', page.url())
+    assert('the guide stays as it was', (await page.getByTestId('permission-guide-error').count()) === 1)
+  }
+  await context.close()
+}
+
+const GUIDE_FRAMES = [
+  { grant: 'accessibility', name: 'permission-guide-accessibility' },
+  { grant: 'screen_recording', name: 'permission-guide-screen_recording' },
+  { grant: 'accessibility', failed: true, name: 'permission-guide-error' },
 ]
 
 /** ffmpeg, for the video's trim and its .mp4. */
@@ -949,6 +1256,12 @@ async function main() {
     const settings = await browser.newContext({ viewport: SETTINGS, deviceScaleFactor: 2 })
     for (const theme of ['light', 'dark']) {
       for (const frame of SETTINGS_FRAMES) await settingsFrame(settings, base, theme, frame)
+    }
+    for (const theme of ['light', 'dark']) {
+      for (const frame of GUIDE_FRAMES) await guideFrame(browser, base, theme, frame)
+    }
+    for (const lang of GUIDE_LOCALES) {
+      for (const grant of ['accessibility', 'screen_recording']) await guideFrame(browser, base, 'light', { grant, lang })
     }
     await transitionsVideo(browser, base)
   } finally {
