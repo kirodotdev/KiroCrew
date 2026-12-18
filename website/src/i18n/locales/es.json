@@ -4575,7 +4575,9 @@
       "switch_agent_later_in_settings": "Puedes cambiar de agente en cualquier momento en Ajustes > Harness del agente.",
       "remote_only_question": "¿Tus Crews se ejecutan en otro equipo?",
       "remote_only_skip": "Conectarse a un Crew en otra máquina",
-      "remote_only_failed": "No se pudo abrir el formulario de conexión. Vuelve a intentarlo."
+      "remote_only_failed": "No se pudo abrir el formulario de conexión. Vuelve a intentarlo.",
+      "ask_the_owner_to_finish_setup": "Pide al propietario de {{productName}} que termine la configuración en este gateway. Este panel se abrirá en cuanto el gateway esté listo.",
+      "set_up_kiro_agent": "Configurar {{name}}"
     },
     "linkPreview": {
       "copied": "Copiado",

@@ -4405,7 +4405,9 @@
       "switch_agent_later_in_settings": "エージェントは「設定 > エージェントハーネス」でいつでも切り替えられます。",
       "remote_only_question": "クルーは別のコンピューターで動いていますか？",
       "remote_only_skip": "別のマシンのクルーに接続",
-      "remote_only_failed": "接続フォームを開けませんでした。もう一度お試しください。"
+      "remote_only_failed": "接続フォームを開けませんでした。もう一度お試しください。",
+      "ask_the_owner_to_finish_setup": "{{productName}} の所有者に、このゲートウェイでセットアップを完了するよう依頼してください。ゲートウェイの準備ができたら、ダッシュボードが開きます。",
+      "set_up_kiro_agent": "{{name}} をセットアップ"
     },
     "linkPreview": {
       "copied": "コピー済み",

@@ -4575,7 +4575,9 @@
       "switch_agent_later_in_settings": "Puoi cambiare agente in qualsiasi momento in Impostazioni > Harness dell’agente.",
       "remote_only_question": "Le tue Crew girano su un altro computer?",
       "remote_only_skip": "Connettiti a una Crew su un'altra macchina",
-      "remote_only_failed": "Impossibile aprire il modulo di connessione. Riprova."
+      "remote_only_failed": "Impossibile aprire il modulo di connessione. Riprova.",
+      "ask_the_owner_to_finish_setup": "Chiedi al proprietario di {{productName}} di completare la configurazione su questo gateway. Questa dashboard si aprirà non appena il gateway sarà pronto.",
+      "set_up_kiro_agent": "Configura {{name}}"
     },
     "linkPreview": {
       "copied": "Copiato",

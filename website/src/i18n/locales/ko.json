@@ -4405,7 +4405,9 @@
       "switch_agent_later_in_settings": "설정 > 에이전트 하네스에서 언제든지 에이전트를 전환할 수 있습니다.",
       "remote_only_question": "크루가 다른 컴퓨터에서 실행되나요?",
       "remote_only_skip": "다른 머신의 크루에 연결",
-      "remote_only_failed": "연결 양식을 열 수 없습니다. 다시 시도하세요."
+      "remote_only_failed": "연결 양식을 열 수 없습니다. 다시 시도하세요.",
+      "ask_the_owner_to_finish_setup": "{{productName}} 소유자에게 이 게이트웨이에서 설정을 마치도록 요청하세요. 게이트웨이가 준비되는 즉시 이 대시보드가 열립니다.",
+      "set_up_kiro_agent": "{{name}} 설정"
     },
     "linkPreview": {
       "copied": "복사됨",
