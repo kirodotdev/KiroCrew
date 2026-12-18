@@ -10,7 +10,7 @@ In Kiro Crew 0.17.0, a new approval card shows the whole command and lets you tr
 
 - **New approval card**: a pending tool approval is a card above the composer with the whole command, Reject, Trust and Allow once, and Trust sets how long a grant lasts.
 - **Start chats in Trust**: Settings > Chat > Approval Mode for New Chats has a Trust choice, and the YOLO card on Settings > Security has Turn on and Turn off.
-- **Irreversible cloud commands**: in Normal and Trust, a cloud CLI command that cannot be undone, such as a bucket delete, waits for you. Settings > Security > Irreversible cloud commands lists what you always allow.
+- **Irreversible cloud commands**: in a chat you attend in Normal or Trust, a cloud CLI command that cannot be undone, such as a bucket delete, waits for you. Scheduled and other unattended runs keep their own approval policy and log the command. Settings > Security > Irreversible cloud commands lists what you always allow.
 
 ### Denied commands ship off
 
