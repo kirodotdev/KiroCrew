@@ -14485,7 +14485,7 @@
       },
       "audience": {
         "all_sources": "Tutte le fonti",
-        "global": "Globale",
+        "global": "Globale (tutti i Bot)",
         "show_documents_for": "Mostra documenti per",
         "bots_failed": "Impossibile caricare i Bot.",
         "for_bot": "Per {{name}}",

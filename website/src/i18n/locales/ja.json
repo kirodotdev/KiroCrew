@@ -13789,7 +13789,7 @@
       },
       "audience": {
         "all_sources": "すべてのソース",
-        "global": "グローバル",
+        "global": "グローバル（すべての Bot）",
         "show_documents_for": "表示する文書",
         "bots_failed": "Bot の一覧を読み込めませんでした。",
         "for_bot": "{{name}} 用",

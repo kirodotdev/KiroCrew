@@ -581,6 +581,46 @@ def test_a_bundle_cannot_file_one_audiences_documents_under_another(library, tmp
         target._close_all_for_tests()
 
 
+@pytest.mark.parametrize(
+    "uri", ["agent://bot/member-b", "upload://bot/member-b/notes.md"], ids=["auto-added", "upload"]
+)
+@pytest.mark.parametrize("planted", [None, "member-a"], ids=["global", "other bot"])
+def test_a_bundle_cannot_plant_a_row_at_another_bots_own_uri(library, tmp_path, uri, planted):
+    from kiro_crew.knowledge.store import KnowledgeBundleError
+
+    store, _ids, _ = library
+    bundle = store.export_all()
+    bundle["sources"].append({
+        "id": "planted", "name": "Auto-added", "source_type": "agent", "uri": uri,
+        "audience": planted, "created_at": "2026-01-01T00:00:00",
+    })
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        with pytest.raises(KnowledgeBundleError, match="bot's own source"):
+            target.import_bundle(bundle)
+        assert target.db.execute("SELECT COUNT(*) FROM sources WHERE uri = ?", (uri,)).fetchone()[0] == 0
+    finally:
+        target._close_all_for_tests()
+
+
+def test_a_bundle_keeps_a_bots_own_row_for_that_bot(library, tmp_path):
+    store, _ids, _ = library
+    bundle = store.export_all()
+    bundle["sources"].append({
+        "id": "own", "name": "Auto-added", "source_type": "agent", "uri": "agent://bot/member-b",
+        "audience": "member-b", "created_at": "2026-01-01T00:00:00",
+    })
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        target.import_bundle(bundle)
+        row = target.db.execute(
+            "SELECT audience FROM sources WHERE uri = 'agent://bot/member-b'"
+        ).fetchone()
+        assert row is not None and row["audience"] == "member-b"
+    finally:
+        target._close_all_for_tests()
+
+
 def test_the_crew_api_searches_global_only_for_an_app_credential(library):
     from kiro_crew.dashboard.handlers import knowledge_agent_context
 

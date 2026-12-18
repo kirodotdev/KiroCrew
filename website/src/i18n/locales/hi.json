@@ -14137,7 +14137,7 @@
       },
       "audience": {
         "all_sources": "सभी स्रोत",
-        "global": "वैश्विक",
+        "global": "वैश्विक (सभी Bot)",
         "show_documents_for": "किसके दस्तावेज़ दिखाएँ",
         "bots_failed": "Bot सूची लोड नहीं हो सकी।",
         "for_bot": "{{name}} के लिए",

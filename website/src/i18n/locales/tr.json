@@ -14930,7 +14930,7 @@
       },
       "audience": {
         "all_sources": "Tüm kaynaklar",
-        "global": "Genel",
+        "global": "Genel (tüm Bot'lar)",
         "show_documents_for": "Belgeleri gösterilecek",
         "bots_failed": "Bot'lar yüklenemedi.",
         "for_bot": "{{name}} için",

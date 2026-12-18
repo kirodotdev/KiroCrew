@@ -7749,7 +7749,7 @@
       },
       "audience": {
         "all_sources": "All sources",
-        "global": "Global",
+        "global": "Global (every bot)",
         "show_documents_for": "Show documents for",
         "bots_failed": "Couldn't load the bots.",
         "for_bot": "For {{name}}",

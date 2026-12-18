@@ -13789,7 +13789,7 @@
       },
       "audience": {
         "all_sources": "모든 소스",
-        "global": "전체",
+        "global": "전체 (모든 Bot)",
         "show_documents_for": "표시할 문서",
         "bots_failed": "Bot 목록을 불러오지 못했습니다.",
         "for_bot": "{{name}} 전용",

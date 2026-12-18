@@ -13789,7 +13789,7 @@
       },
       "audience": {
         "all_sources": "全部来源",
-        "global": "全局",
+        "global": "全局（所有 Bot）",
         "show_documents_for": "显示谁的文档",
         "bots_failed": "无法加载 Bot 列表。",
         "for_bot": "给 {{name}}",

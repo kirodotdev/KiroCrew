@@ -67,6 +67,26 @@ describe('KnowledgePage — the audience picker shows where it filters', () => {
     expect(picker()).toBeInTheDocument()
   })
 
+  it('sits under the tab bar, inside the tab panel, so hiding it never moves the tabs', async () => {
+    await openTab(/List View/)
+    const tablist = screen.getByRole('tablist')
+    const panel = screen.getByRole('tabpanel')
+    const shown = picker()!
+    expect(panel).toContainElement(shown)
+    expect(tablist.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // What renders above the tab bar is the same with and without the picker.
+    const above = (el: Element) => {
+      const out: string[] = []
+      for (let n = el.previousElementSibling; n; n = n.previousElementSibling) out.push(n.outerHTML)
+      return out.join('')
+    }
+    const before = above(tablist.parentElement!)
+    await userEvent.click(screen.getByRole('tab', { name: /Graph View/ }))
+    expect(await screen.findByText('graph-body')).toBeInTheDocument()
+    expect(picker()).not.toBeInTheDocument()
+    expect(above(screen.getByRole('tablist').parentElement!)).toBe(before)
+  })
+
   it('is hidden on Graph, which reads every source', async () => {
     await openTab(/Graph View/)
     expect(await screen.findByText('graph-body')).toBeInTheDocument()

@@ -14833,7 +14833,7 @@
       },
       "audience": {
         "all_sources": "Все источники",
-        "global": "Глобально",
+        "global": "Глобально (все Bot)",
         "show_documents_for": "Показать документы для",
         "bots_failed": "Не удалось загрузить список Bot.",
         "for_bot": "Для {{name}}",

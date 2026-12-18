@@ -14137,7 +14137,7 @@
       },
       "audience": {
         "all_sources": "সব উৎস",
-        "global": "গ্লোবাল",
+        "global": "গ্লোবাল (সব Bot)",
         "show_documents_for": "যার নথি দেখাবে",
         "bots_failed": "Bot তালিকা লোড করা যায়নি।",
         "for_bot": "{{name}}-এর জন্য",

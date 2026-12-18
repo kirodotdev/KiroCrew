@@ -735,26 +735,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         </Modal>
       )}
 
-      {/* Whose documents: every source, the Global ones, or one bot's own.
-          Shown only on the tabs it filters (List, its search, and Sources);
-          the Graph and Settings read every source, so a picker there would
-          claim a filter that is not applied. */}
-      {/* Wraps on a narrow screen, so the label and the picker never overflow. */}
-      {audienceFilters && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 md:px-6 pb-2 min-w-0">
-          <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
-          <AudiencePicker value={audience} bots={audienceBots}
-            onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
-        </div>
-      )}
-      {audienceFilters && audienceBotsError ? (
-        <div className="px-4 md:px-6 pb-2">
-          <ErrorNotice askAgent testId="knowledge-audience-bots-error"
-            title={i18nT('pages.knowledge.audience.bots_failed')}
-            message={errMessage(audienceBotsError)} />
-        </div>
-      ) : null}
-
       {/* Tabs — horizontally scrollable on narrow viewports so the active
           underline never spills past the container. A WAI-ARIA tablist on
           the shared roving-tab keyboard model, so the selected tab is
@@ -792,6 +772,25 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
       <div id={TAB_PANEL_ID} role="tabpanel" aria-labelledby={tabId(tab)}
         className={`flex-1 px-4 md:px-6 py-4 min-h-0 ${tab === 'graph' ? 'flex flex-col' : 'overflow-y-auto'}`} ref={listContainerRef}>
+        {/* Whose documents: every source, the Global ones, or one bot's own.
+            Shown only on the tabs it filters (List, its search, and Sources):
+            the Graph and Settings read every source. It sits inside the panel,
+            under the tab bar, so showing or hiding it never moves the tabs. */}
+        {/* Wraps on a narrow screen, so the label and the picker never overflow. */}
+        {audienceFilters && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-3 min-w-0">
+            <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
+            <AudiencePicker value={audience} bots={audienceBots}
+              onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
+          </div>
+        )}
+        {audienceFilters && audienceBotsError ? (
+          <div className="pb-3">
+            <ErrorNotice askAgent testId="knowledge-audience-bots-error"
+              title={i18nT('pages.knowledge.audience.bots_failed')}
+              message={errMessage(audienceBotsError)} />
+          </div>
+        ) : null}
         <EmbeddingStatus />
         {isEmpty && tab === 'list' ? (
           <>

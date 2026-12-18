@@ -74,7 +74,7 @@ describe('Add Source — its own For choice', () => {
 
   it('saves a Global source with no bot when Global is picked', async () => {
     await openAdd('ada')
-    await pickFor('Global')
+    await pickFor('Global (every bot)')
     const body = await addFolder('/home/u/all')
     expect(body).not.toHaveProperty('audience_bot')
   })
