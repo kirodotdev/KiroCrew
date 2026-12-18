@@ -1,6 +1,6 @@
 """The overnight update: once a night, restart onto a waiting update and resume what it cut.
 
-``overnight_update`` (on by default) has the update coordinator wake each night
+``overnight_update`` (off by default; a person turns it on) has the update coordinator wake each night
 just after 00:00 in the person's time zone (the configured ``timezone`` when it
 loads, else the host's), run its normal update check, and, when a newer version
 is waiting for a restart, restart onto it.

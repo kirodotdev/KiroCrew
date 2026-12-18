@@ -16135,7 +16135,7 @@
         "channel_publishes_older_version": "{{channel}} 通道当前发布的是 v{{version}}，比你正在运行的版本更旧，因此不会提示更新。<link>下载 v{{version}}</link> 即可切换到该通道。",
         "switch_to_version": "切换到 v{{version}}",
         "arm_status_poll_failing": "无法从网关刷新审批状态。",
-        "auto_update_setting_unavailable": "无法加载自动更新设置。加载完成前，开关显示默认值：开启。",
+        "auto_update_setting_unavailable": "无法加载自动更新设置。加载完成前，开关显示默认值：关闭。",
         "auto_update_refresh_failed": "无法刷新自动更新设置，因此显示的是上次读取的值。",
         "auto_update_save_answer_shown": "无法加载自动更新设置，因此开关显示的是你上次保存时返回的值。",
         "auto_update_save_failed": "无法保存自动更新设置。",

@@ -4476,7 +4476,7 @@ class KiroCrewConfig:
     hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
     auto_update: bool = True       # retired: read by nothing; an old false does not carry over
-    overnight_update: bool = True  # build beside, restart onto it after local midnight
+    overnight_update: bool = False # opt-in: build beside, restart onto it after local midnight
     snapshot_dir: str = ""         # snapshot output dir (default ~/.kiro/crew/snapshots)
     slack_channels: dict[str, ChannelConfig]  # per-channel config keyed by channel ID
     slack_dm_activation: str = "always"       # activation mode for DMs (D-prefix channels)
@@ -5008,7 +5008,7 @@ read by more than one enforcement mechanism, and `0` means
 | `max_total_memory_mb` | — | slice `MemoryMax` (all trees together) | — |
 | `max_total_processes` | — | slice `TasksMax`; unset = host-sized default (`host_task_sizing.size_slice_tasks`) | — |
 | `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 90; `0` = emit none | — |
-| `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used, else `95`; never inside a pod | — |
+| `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used; a save of any other value is refused, and one written into the file by hand is ignored with a warning (runs `95`); never inside a pod | — |
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
 
 With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
@@ -6136,8 +6136,13 @@ declares `exclusive_min=0` instead, since a declared side is inclusive
 (`_declared_exclusive_mins`): its rule and `allSettings` record carry
 `exclusive_min` in place of `min`, and a save at or
 below it, or above the rule's `max`, is refused as `must be more than 0.0 and at
-most ...`. Another number the loader clamps to a narrower range than
-`10**12` (`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
+most ...`. An integer whose off switch lies below its range declares it as
+`off_value` beside `min` and `max` (`_declared_off_values`;
+`resource_limits.slice_reclaim_trigger_pct`: `0`, then `50..99`): its rule and
+`allSettings` record carry it, a save of it is kept and its loader keeps it, and
+any other value outside the range is refused as `must be between 50 and 99, or 0`.
+Another number the loader clamps to a narrower range than `10**12`
+(`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
 save outside the loader's range reads back clamped.
 `_SENTINEL_FLOORS` lowers the floor for an integer whose loader takes a negative
 value as a mode although its default is not negative (`-1` for

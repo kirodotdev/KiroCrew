@@ -672,7 +672,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
      | The row admits it, the route is in `APP_SERVED_ROUTES`, the grant is paused (`LocalCredential.paused`) and the route is not in `PAUSED_SERVED_ROUTES` | `403 grant_paused` | `grant_paused` |
-     | The row admits it, the route is in `APP_SERVED_ROUTES` and not in `OWN_LIMIT_ROUTES` (the Bot wake, which keeps its own limits), and the grant's requests let in during the last 60 seconds already number `REQUESTS_PER_MINUTE` (600) | `429 rate_limited` with `Retry-After` and `retry_after`, the seconds until the oldest of them is 60 seconds old | `rate_limited` |
+     | The row admits it, the route is in `APP_SERVED_ROUTES` and not in `OWN_LIMIT_ROUTES` (the Bot wake, which keeps its own limits), and the grant's requests let in during the last 60 seconds already number its `request_limit` (`REQUESTS_PER_MINUTE`, 600, or the lower number the owner set) | `429 rate_limited` with `Retry-After` and `retry_after`, the seconds until fewer than that number of them are under 60 seconds old | `rate_limited` |
      | The row admits it and the route is in `APP_SERVED_ROUTES` | The request goes to the handler | none; the row's `outcome` is `allowed` |
 
      Only an `owner_only` answer carries `X-Auth-Required: true`: signing in again
@@ -690,8 +690,13 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      Each request let in is counted for its grant (`crew_api_auth._spend_request`), once:
      `recheck_app_credential`, which judges the same request again after a body read, is
      not counted again. The counts are in memory, so a restart clears them; the owner's
-     requests never reach this check. `GET /v1/crew/capabilities` reports the number to
-     an app as `limits.rate_limit_per_minute`. `test_crew_api_request_limit.py` holds it.
+     requests never reach this check. The owner lowers one grant's number with
+     `rate_limit_per_minute` on `PATCH /v1/crew/owner/grants/{grant_id}`, from 1 to 600;
+     local authorization keeps it on the grant's record, and `verify` puts it on the
+     credential, so it holds from the next request. `GET /v1/crew/capabilities` reports the
+     grant's number to an app as `limits.rate_limit_per_minute`, and `GET /v1/crew/grant`
+     and `GET /v1/crew/owner/grants` as `rate_limit_per_minute`.
+     `test_crew_api_request_limit.py` holds it.
 
      `crew_api_auth.APP_SERVED_ROUTES` lists the routes that serve an app credential,
      by their key in the table. It holds `POST /v1/responses`

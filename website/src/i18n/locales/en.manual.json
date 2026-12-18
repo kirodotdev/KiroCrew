@@ -9111,7 +9111,7 @@
         "channel_publishes_older_version": "The {{channel}} channel currently publishes v{{version}}, which is older than the build you are running, so it has no update to offer. <link>Download v{{version}}</link> to move onto that channel.",
         "switch_to_version": "Switch to v{{version}}",
         "arm_status_poll_failing": "Couldn't refresh the approval status from the gateway.",
-        "auto_update_setting_unavailable": "Couldn't load the automatic updates setting. Until it loads, the switch shows the default: on.",
+        "auto_update_setting_unavailable": "Couldn't load the automatic updates setting. Until it loads, the switch shows the default: off.",
         "auto_update_refresh_failed": "Couldn't refresh the automatic updates setting, so this shows the last value read.",
         "auto_update_save_answer_shown": "Couldn't load the automatic updates setting, so the switch shows the value your last save returned.",
         "auto_update_save_failed": "Couldn't save the automatic updates setting.",

@@ -16566,7 +16566,7 @@
         "channel_publishes_older_version": "Der Kanal {{channel}} veröffentlicht derzeit v{{version}} – älter als der laufende Build, daher gibt es kein Update. <link>Lade v{{version}} herunter</link>, um auf diesen Kanal zu wechseln.",
         "switch_to_version": "Zu v{{version}} wechseln",
         "arm_status_poll_failing": "Der Freigabestatus konnte nicht vom Gateway aktualisiert werden.",
-        "auto_update_setting_unavailable": "Die Einstellung für automatische Aktualisierungen konnte nicht geladen werden. Bis sie geladen ist, zeigt der Schalter den Standardwert: ein.",
+        "auto_update_setting_unavailable": "Die Einstellung für automatische Aktualisierungen konnte nicht geladen werden. Bis sie geladen ist, zeigt der Schalter den Standardwert: aus.",
         "auto_update_refresh_failed": "Die Einstellung für automatische Aktualisierungen konnte nicht aktualisiert werden, daher wird der zuletzt gelesene Wert angezeigt.",
         "auto_update_save_answer_shown": "Die Einstellung für automatische Aktualisierungen konnte nicht geladen werden, daher zeigt der Schalter den Wert, den dein letztes Speichern zurückgegeben hat.",
         "auto_update_save_failed": "Die Einstellung für automatische Aktualisierungen konnte nicht gespeichert werden.",

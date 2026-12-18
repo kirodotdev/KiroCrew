@@ -16997,7 +16997,7 @@
         "channel_publishes_older_version": "O canal {{channel}} publica atualmente a v{{version}}, mais antiga que a build que você está executando, então não há atualização a oferecer. <link>Baixe a v{{version}}</link> para passar para esse canal.",
         "switch_to_version": "Mudar para a v{{version}}",
         "arm_status_poll_failing": "Não foi possível atualizar o status de aprovação a partir do gateway.",
-        "auto_update_setting_unavailable": "Não foi possível carregar a configuração de atualizações automáticas. Até carregar, o interruptor mostra o valor padrão: ativado.",
+        "auto_update_setting_unavailable": "Não foi possível carregar a configuração de atualizações automáticas. Até carregar, o interruptor mostra o valor padrão: desativado.",
         "auto_update_refresh_failed": "Não foi possível atualizar a configuração de atualizações automáticas, então isto mostra o último valor lido.",
         "auto_update_save_answer_shown": "Não foi possível carregar a configuração de atualizações automáticas, então o botão mostra o valor retornado pelo seu último salvamento.",
         "auto_update_save_failed": "Não foi possível salvar a configuração de atualizações automáticas.",

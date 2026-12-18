@@ -611,6 +611,29 @@ def test_the_record_publishes_the_exclusive_bound_the_save_enforces(path) -> Non
     assert record["exclusive_min"] == 0.0 and "min" not in record, record
 
 
+_RECLAIM_TRIGGER = "resource_limits.slice_reclaim_trigger_pct"
+
+
+async def test_the_reclaim_trigger_saves_its_off_switch_and_refuses_below_its_range(
+    tmp_config,
+) -> None:
+    """It runs ``0`` as off and 50..99 as written; 1..49 saved and read back as written
+    while the reclaim ran 95 (kirodotdev/KiroCrew#55125). Its bounds are checked by
+    ``test_each_declared_bound_is_the_last_value_its_loader_keeps``."""
+    for value in (1, 30):
+        assert _loaded(_RECLAIM_TRIGGER, value) is None
+        await _assert_refused(tmp_config, _RECLAIM_TRIGGER, value)
+        assert settings_value_error(_RECLAIM_TRIGGER, value) == "must be between 50 and 99, or 0"
+    for raw, runs in ((0, 0), (0.0, 0), (False, None), (0.5, None), (49.5, None), (50.5, 50)):
+        assert _loaded(_RECLAIM_TRIGGER, raw) == runs, raw
+    assert settings_value_error(_RECLAIM_TRIGGER, 0) is None
+    status, body = await _send({"path": _RECLAIM_TRIGGER, "value": 0})
+    assert status == 200, body
+    assert _stored(tmp_config)["resource_limits"]["slice_reclaim_trigger_pct"] == 0
+    record = all_settings.descriptor(_BY_PATH[_RECLAIM_TRIGGER])
+    assert record is not None and (record["min"], record["max"], record["off_value"]) == (50, 99, 0)
+
+
 @pytest.mark.parametrize(
     ("path", "value", "reason"),
     [

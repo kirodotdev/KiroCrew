@@ -16149,7 +16149,7 @@
       "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "connections_ui",

@@ -690,10 +690,10 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "Bot, the child gets a copy of your profile's worker model "
                         "(or your own model when none is set), made at creation, so a "
                         "later profile change does not reach it; otherwise it uses the "
-                        "agent's or the global default. A well-formed id the account "
-                        "cannot serve is accepted here but withheld at the session's "
-                        "first turn: the turn succeeds on the account's default model, "
-                        "and the only signal is a notice in that session's transcript. "
+                        "agent's or the global default. An id the harness does not "
+                        "serve is refused (model_rejected); a profile copy is dropped. "
+                        "One the account cannot run may still be withheld at the first "
+                        "turn: it runs the default model, with a transcript notice. "
                         "The person can still change it later."
                     ),
                 },

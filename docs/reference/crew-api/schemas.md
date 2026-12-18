@@ -1007,6 +1007,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `pause` | object or null | no | Only when paused. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `last_used_at` | integer or null | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed). |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
@@ -1107,6 +1108,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `memory_global` | boolean | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed). |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 
 ## GrantStatus
@@ -1656,7 +1658,7 @@ Changing content creates a new version.
 
 ## UpdateGrantRequest
 
-Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1665,6 +1667,7 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 | `quota` | object | no |  |
 | `monitor` | object | no |  |
 | `notify_per_hour` | integer (at least 0) | no |  |
+| `rate_limit_per_minute` | integer (1 to 600) | no | The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed). |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no | The new full list; it may only drop entitlements the grant holds. Naming one the grant does not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it unlocks: the app's next call that needs it is 403 entitlement_required (proposed amendment, 2026-12-07). |
 | `bots` | object | no | Bots can be removed only with mode selected; changing the mode needs a new consent. |
 
