@@ -68,6 +68,9 @@ ITEM_CHANGED = "item_changed"
 ASKED_TEXT = (
     "Nothing was granted: item {item_id!r} has an open ask; record its decision, then grant."
 )
+#: A clear's tries. Under a close's or bind's board lock a grant writes this record at
+#: most twice: the put-back of the one that just left the lock, the write of the next.
+_CLEAR_TRIES = 3
 #: One lock per (conductor, item); weak values, so an idle key keeps nothing.
 _ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 #: One per worker session, taken after its item's: always in that order, so no cycle.
@@ -346,7 +349,12 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 if now is not None and _premises(now) == _premises(item) and now.ask:
                     # A decide clears an ask (``work_ledger_writes``): the person's comes first.
                     return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
-                if now is not None and _premises(now) == _premises(item):
+                # And the commit point: a close's or bind's clear that ran since took them.
+                from kiro_crew.execution_context import read_session_execution
+
+                rec = await asyncio.to_thread(read_session_execution, session_key)
+                kept = rec is not None and set(added) <= set(rec.mcp_granted)
+                if now is not None and _premises(now) == _premises(item) and kept:
                     return None
                 return routes._refuse_409(
                     ITEM_CHANGED,
@@ -453,10 +461,7 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
     try:
-        try:
-            _clear(record_key, None)
-        except Exception:  # noqa: BLE001 - the write lost: once more on a fresh read
-            _clear(record_key, None)
+        _clear(record_key, None)
         logger.warning("grant on %s dropped at revive", record_key)
         return True
     except Exception as exc:  # noqa: BLE001 - see the docstring
@@ -469,15 +474,21 @@ def _clear(session_key: str, slot: Any) -> str | None:
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.worker_mcp_selection import selection_of
 
-    execution = read_session_execution(session_key)
-    # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
-    if execution is None or not execution.mcp_granted or selection_of(execution) is None:
-        return None
-    bind_session_execution(
-        session_key,
-        replace(execution, mcp_granted=()),
-        replace_existing=True,
-        expected=execution,
-        vouch=False,
-    )
+    for tries_left in reversed(range(_CLEAR_TRIES)):
+        execution = read_session_execution(session_key)
+        # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
+        if execution is None or not execution.mcp_granted or selection_of(execution) is None:
+            return None
+        try:
+            bind_session_execution(
+                session_key,
+                replace(execution, mcp_granted=()),
+                replace_existing=True,
+                expected=execution,
+                vouch=False,
+            )
+            break
+        except Exception:  # noqa: BLE001 - another writer won: again on a fresh read
+            if not tries_left:
+                raise
     return _slot_backend(slot, execution)[0] if slot is not None else None
