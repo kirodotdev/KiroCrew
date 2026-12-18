@@ -232,6 +232,21 @@ describe('McpLoadingBar: the list', () => {
     expect(scroller.className).not.toContain('mask-image')
   })
 
+  it.each([
+    ['a reset clears the report', null],
+    ['every server it waited for fails', report({ failed: ['b'], states: { failed: ['b'] } })],
+  ])('starts closed for the next session in the slot after %s', async (_why, between) => {
+    const user = userEvent.setup()
+    const { update } = renderBar([slot('slot-1', report({ states: { connecting: ['b'] } }))])
+    await user.click(pill()!)
+    expect(pill()).toHaveAttribute('aria-expanded', 'true')
+    update(between)
+    expect(pill()).toBeNull()
+    update(report({ states: { connecting: ['c'] } }))
+    expect(pill()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('mcp-loading-list')).toBeNull()
+  })
+
   it('starts closed in another session', async () => {
     const user = userEvent.setup()
     const { show } = renderBar([

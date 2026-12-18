@@ -105,11 +105,13 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
     if (finished !== null) setFinished(null)
   } else if (shownSlot !== null) {
     setShownSlot(null)
+    // A ring that stops loading always closes its list, so the next session in
+    // this slot (after a reset, or when every server failed) starts closed.
+    setOpenSlot(null)
     // Only a ring that was on screen for this slot finishes; a cleared report
     // (a reset) or a switch to another slot just ends it.
     if (shownSlot === slot && report !== null && ready.length > 0) {
       setFinished({ slot, total: ready.length })
-      setOpenSlot(null)
     }
   }
   if (finished !== null && (finished.slot !== slot || report === null)) setFinished(null)
