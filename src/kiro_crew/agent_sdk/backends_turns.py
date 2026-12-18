@@ -154,11 +154,13 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # steer except the ones a model cycle had already started on, which claude keeps
 # (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
-# advertised it. A LIVE capture against claude-agent-acp 0.115.0, driven through
+# advertised it. A LIVE capture against claude-agent-acp 0.117.1, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
 # while a Bash call ran was held until the call completed, then sent and answered
-# ``injected``; the model's next request carried the tool result and then the steered
-# text, and the turn ended ``end_turn``.
+# ``injected``; the model's next request carried the tool result alone, Claude Code
+# then answered the steered text in a model cycle of its own, and the turn ended
+# ``end_turn``. On 0.115.0 the request after the tool carried the tool result and
+# then the steered text.
 #
 # pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
@@ -337,12 +339,12 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # ``contextUsagePercentage`` read 21.99 -> 30.40 -> 38.82, and the next ordinary
 # turn read 30.47. The one metadata frame right after ``completed`` read 81.03.
 #
-# claude is a member on a LIVE capture against claude-agent-acp 0.115.0:
+# claude is a member on a LIVE capture against claude-agent-acp 0.117.1:
 # ``test/fixtures/acp_frames/claude/compact-live.jsonl``. After two ordinary turns
-# (``used`` 31244), the ``/compact`` turn is one ``tool_call`` stamped
+# (``used`` 30656), the ``/compact`` turn is one ``tool_call`` stamped
 # ``_meta.claudeCode.toolName: compact``, completed inside the same
-# ``session/prompt`` with ``rawOutput`` ``preTokens`` 31244 -> ``postTokens`` 2656,
-# then ``end_turn`` with no status frame. The next ordinary turn read 13053.
+# ``session/prompt`` with ``rawOutput`` ``preTokens`` 30656 -> ``postTokens`` 2670,
+# then ``end_turn`` with no status frame. The next ordinary turn read 12638.
 #
 # copilot is a member on a LIVE drive against Copilot CLI 1.0.100. Over three large
 # turns its ``usage_update.used`` climbed 22058 -> 30579 -> 39041. A ``/compact``
@@ -651,7 +653,7 @@ ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 # Task* task list as a legacy ``plan`` (``content``, ``status``, ``priority``
 # entries, the whole list each time, an empty list when it is gone) to a client
 # that declares no ``clientCapabilities.plan``, which Crew does not (claude-agent-acp
-# 0.115.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
+# 0.117.1 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
 # checklist tools on (``acp.harness.claude.CLAUDE_TODO_TOOLS_ENV``). The shapes are
 # pinned by ``test/fixtures/acp_frames/claude/plan-checklist.jsonl`` (TodoWrite) and
 # ``plan-checklist-tasks.jsonl`` (the Task* tools). codex is the second member:
@@ -672,7 +674,7 @@ ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
 # by the name the session advertised for it. A ``notice`` read between prompts
 # starts an agent-started turn, as an ``agent_message_chunk`` does
 # (``client_transport._starts_agent_turn``), and a native child's reaches its card
-# as the child's text. claude is the member: claude-agent-acp 0.115.0 sends a client
+# as the child's text. claude is the member: claude-agent-acp 0.117.1 sends a client
 # with the capability its advisories (a hook's informational message, a model
 # fallback, an MCP server that did not start, Auto mode falling back) as ``notice``
 # updates and a client without it each advisory as a blockquote
@@ -708,7 +710,7 @@ ACP_BACKENDS_RAW_SDK_TASKS = frozenset({ACP_BACKEND_CLAUDE})
 # (``acp.read_path_arg``, ``AcpEvent.read_path_arg``), the dashboard keeps the mark on
 # the call's tool row (``meta.read_path_arg``), and the row's thumbnail strip previews
 # the file when its name is an image's, as it previews kiro-cli's image-mode read.
-# claude is a member: claude-agent-acp 0.115.0 reports Claude Code's Read as kind
+# claude is a member: claude-agent-acp 0.117.1 reports Claude Code's Read as kind
 # ``read`` with ``rawInput`` ``{file_path, offset?, limit?}``
 # (``tool-calls/reporters/read.js`` ``ReadReporter.toolUse``), the kind on the first
 # ``tool_call`` and the arguments on the ``tool_call_update`` after it; its other
@@ -784,7 +786,7 @@ ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
 # Backends whose ``tool_call`` can be the call's whole report, so a ``tool_call`` that
 # already carries a terminal status is read as the call's result too, by ``AcpClient``
 # and by the shared ``parse_session_update`` (``settles_on_arrival``).
-# claude-agent-acp 0.101.0, 0.113.0 and 0.115.0 (the Real Adapter Contract pin) send a
+# claude-agent-acp 0.101.0, 0.113.0, 0.115.0 and 0.117.1 (the Real Adapter Contract pin) send a
 # sub-agent launch that fails (an unknown agent type, a denied launch) and a ``SendMessage`` they
 # do not deliver to a child as one such ``tool_call`` and send no ``tool_call_update``
 # for it (``unexposedControlFallback`` in their ``native-subagents.js``). pi and KAS stay out:
@@ -803,9 +805,9 @@ ACP_BACKENDS_SETTLED_TOOL_CALL = frozenset({ACP_BACKEND_CLAUDE})
 # API's compaction block as ``compaction_summary_chunk`` updates ``{compactionId,
 # content: {type: "text", text}}`` and sends Claude Code's PostCompact summary on the
 # first ``completed`` ``compaction_update`` as ``summary: [{type: "text", text}]``,
-# leaving it out when the chunks carried that same text (0.115.0
-# ``context-compaction.js`` ``heartbeat`` 231-243, ``recordSummary`` 264-280,
-# ``finish`` 281-313). Both are standard ACP frames; the shapes are pinned by
+# leaving it out when the chunks carried that same text (0.117.1
+# ``context-compaction.js`` ``heartbeat`` 233-245, ``recordSummary`` 266-282,
+# ``finish`` 283-315). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/compaction-summary.jsonl``. codex stays out: its
 # native compaction runs on ``AcpRuntime`` and no capture shows it carrying a
 # summary. So does every harness that does not report compaction this way.
@@ -1044,14 +1046,15 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # then fail the prompt with a JSON-RPC error, so the failure reaches the client
 # twice: once as reply text, once as the error.
 #
-# claude-agent-acp is the member (0.115.0, live captures
+# claude-agent-acp is the member (0.115.0 and 0.117.1, live captures on 0.117.1
 # ``acp_frames/claude/credential-expired-live.jsonl`` and
 # ``credential-unloadable-live.jsonl``). For a client that did not declare
 # JetBrains AIR's ``sessionFailure`` capability it forwards Claude Code's
 # synthetic API-error assistant message as one chunk under a messageId of its
 # own, and 2 ms later rejects the prompt: a Bedrock token Bedrock calls expired
 # (``errorKind`` ``authentication_failed``) as a bare ``-32000 Authentication
-# required`` with no ``data``, a cloud credential that cannot load as ``-32603``
+# required`` with no ``data`` on 0.115.0 and as ``-32603`` with
+# ``data.errorKind: authentication_failed`` on 0.117.1, a cloud credential that cannot load as ``-32603``
 # with ``data.errorKind: cloud_credential_error``. Crew cannot take the typed
 # path instead, for the reason ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
 # gives. Membership lets ``AcpClient.stream_events`` hold the first chunk of each

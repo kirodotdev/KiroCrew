@@ -547,8 +547,8 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 115, 0),
-            max_version=(0, 116, 0),
+            min_version=(0, 117, 1),
+            max_version=(0, 118, 0),
             fixtures=(
                 "claude/tools-allowlist-default-live.jsonl",
                 "claude/tools-allowlist-user-files-live.jsonl",

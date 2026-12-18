@@ -1925,7 +1925,7 @@ process that rewrites the file in between is not caught.
 Claude Code runs a subagent for its Agent (Task) tool inside the session's own
 process. `AcpClient` declares `clientCapabilities.subagents` on this backend
 (`client_native_children.CLAUDE_CLIENT_CAPABILITIES`), so claude-agent-acp
-(measured on 0.94.0, 0.107.0, 0.113.0 and 0.115.0) sends the child form. From 0.113.0 the turn
+(measured on 0.94.0, 0.107.0, 0.113.0, 0.115.0 and 0.117.1) sends the child form. From 0.113.0 the turn
 that starts a child does not wait for it: Claude Code starts the child in the
 background, the prompt's answer comes first, and the child's frames and its end
 arrive after, read as an agent-started turn
@@ -2233,7 +2233,7 @@ compacted.`. Saved rows that lead with U+2705 still draw the card. The messaging
 
 ### A call reported in one frame
 
-claude-agent-acp 0.101.0, 0.113.0 and 0.115.0 report a sub-agent launch that fails (an
+claude-agent-acp 0.101.0, 0.113.0, 0.115.0 and 0.117.1 report a sub-agent launch that fails (an
 unknown agent type, or a launch the permission mode refused) and a `SendMessage`
 they do not deliver to a child as one `tool_call` that already carries its final
 status, with no `tool_call_update` after it (`unexposedControlFallback` in their
@@ -2474,7 +2474,7 @@ it), or the session is stopped before its first prompt; it is not mode-pinned,
 because it has nothing a mode could approve. This is why claude is in
 `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` although its routing is not enforced, and why the
 knowledge pool runs on claude instead of falling back to kiro-cli. Measured on
-claude-agent-acp 0.115.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
+claude-agent-acp 0.117.1, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
 (a project allow rule for Bash, Write and WebFetch in force; no `tool_call`, no
 permission request, nothing on disk).
 
@@ -2513,7 +2513,7 @@ to its not-started state, so both callers take their kill-and-respawn fallback. 
 context crosses either reset.
 
 Membership rests on a live capture (`acp_frames/claude/new-conversation-live.jsonl`,
-claude-agent-acp 0.115.0): two `session/new` on one process, then `session/close` for
+claude-agent-acp 0.117.1): two `session/new` on one process, then `session/close` for
 the first answered `{}`, after which the first id answered `Resource not found` and the
 second still answered. Each session runs its own Claude Code process under the
 adapter, and the closed one's had exited. Every other backend on its own `AcpClient`
@@ -2661,7 +2661,7 @@ clears the adapter's flag layer, which hands effort back to the CLI's own per-mo
 resolution. That is what a cold start with no slot level runs, so `clear_effort`
 writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
 dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.115.0 session, each read
+is the evidence: `high` and then `default` written on one 0.117.1 session, each read
 back. A session that did not advertise `default`, or refused the write, keeps the
 reset, with the slot's level put back first. So does a session with an inherited
 level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
