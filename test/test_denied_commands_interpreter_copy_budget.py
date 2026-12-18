@@ -314,6 +314,16 @@ class TestPastTheBudgetNothingIsRead:
         assert _denied_by(f"n='{_NAME}'; t='{_TOK}'; run([n, t])") in _INTERPRETER_RULES
         assert _REFUSAL in (is_denied(command) or "")
 
+    def test_the_refusal_audits_the_command_as_submitted(self, monkeypatch):
+        seen: "list[tuple[str, str]]" = []
+        monkeypatch.setattr(
+            deny_gate, "_emit_deny_event", lambda _, pattern, seg, **__: seen.append((pattern, seg))
+        )
+        # Upper case survives into the audit, where case-sensitive redaction reads it.
+        command = "KEY='SG.AbCdEf'; " + _at_budget(1)
+        assert _REFUSAL in (is_denied(command) or "")
+        assert seen == [(_REFUSAL, command)]
+
     def test_no_override_waives_the_refusal(self):
         command = _at_budget(1)
         reason = is_denied(command)

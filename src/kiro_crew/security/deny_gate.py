@@ -485,9 +485,9 @@ def _inline_interpreter_bindings(text: str) -> str:
 
 
 # The most characters the bindings may ADD to the copy ``_inline_interpreter_bindings``
-# builds: 32 times ``MAX_SCANNABLE_COMMAND_CHARS`` (maintainer decision on #41564:
-# 8 x 20 KiB refused a long ``gh pr create --body='...'`` that names ``crew``, whose
-# ``body`` words add about 180,000).  Every use of a bound name becomes its literal,
+# builds: 32 times ``MAX_SCANNABLE_COMMAND_CHARS``, so a long
+# ``gh pr create --body='...'`` that names ``crew``, whose ``body`` words add about
+# 180,000, is read and not refused.  Every use of a bound name becomes its literal,
 # a use inside the literal included, so one long literal whose name recurs grows the
 # copy by uses times length: a 10 KiB command built a copy of 18 million characters,
 # and both interpreter rows then read all of it on the event loop.  A command whose
@@ -991,7 +991,9 @@ def is_denied(
         # Measured before the copy is built.  Never waived: past the budget neither
         # interpreter row, both self-guard rules, can read the copy in bounded time.
         if _inlined_growth(collapsed) > _INTERP_COPY_CHAR_BUDGET:
-            _emit_deny_event(tool_name, _INTERP_COPY_REFUSAL, lower)
+            # The raw input, not ``lower``: a lower-cased credential escapes the
+            # case-sensitive redaction patterns the audit write applies.
+            _emit_deny_event(tool_name, _INTERP_COPY_REFUSAL, tool_name)
             return _reason(_INTERP_COPY_REFUSAL, _INTERP_COPY_NOTE)
         joined = _inline_interpreter_bindings(collapsed)
     if joined != lower:
