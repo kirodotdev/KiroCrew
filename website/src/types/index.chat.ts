@@ -728,6 +728,8 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
 export interface SubagentToolCallRecord {
   tool_call_id?: string
   tool?: string
+  /** The call's ACP kind (`read`, `execute`, ...), on a read row only. */
+  tool_kind?: string
   input?: string
   output?: string
   status?: string
@@ -791,8 +793,9 @@ export interface SubagentActivity {
   /** `id` is the call's `tool_call_id` when the frame carried one. A managed run's
    *  finished call also carries what its `subagent_tool_result` frame, or the
    *  run's status read, said: its redacted, bounded input and result, its
-   *  terminal status and how long it ran. */
-  toolCalls?: { tool: string; id?: string; input?: string; output?: string; status?: string; durationMs?: number }[]
+   *  terminal status and how long it ran. `kind` is the call's ACP kind, which
+   *  the collapsed row derives its label from (`SubagentToolCalls`). */
+  toolCalls?: { tool: string; id?: string; kind?: string; input?: string; output?: string; status?: string; durationMs?: number }[]
   stalled?: boolean       // reaper flagged this subagent as idle/stalled
   /** Seconds of no stream activity measured when the reaper raised `stalled`
    *  (the `idle_secs` the backend already sends with `subagent_stalled`).

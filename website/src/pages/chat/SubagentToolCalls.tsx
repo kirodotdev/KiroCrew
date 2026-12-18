@@ -1,7 +1,9 @@
 /**
  * A Subagents card's "Tool calls" list, one row per call, the newest followed.
  *
- * Each row opens in place and wraps its full title. On a managed run's card an
+ * A collapsed row shows the label the main chat's tool row gives the same call
+ * when it has no purpose (`rowLabel`); its hover text is the full title. Each row
+ * opens in place and wraps its full title. On a managed run's card an
  * opened, finished row also shows the call's input and result (`ToolDetails`),
  * its duration, and a status other than `completed`, which also marks the
  * collapsed row. Those arrive on the call's `subagent_tool_result` frame; a row
@@ -16,12 +18,16 @@ import { api } from '../../api/client'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
+import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
+import { useLanguage } from '../../i18n/LanguageProvider'
 import { useAppDispatch } from '../../store'
 import { fillSubagentToolCalls } from '../../store/chatSlice'
 import type { SubagentActivity, SubagentToolCallRecord } from '../../types'
 import { fmtDateFields, fmtElapsed } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
 import { toolRailColor } from '../../utils/toolRailColor'
 import { ToolDetails } from './ToolDetails'
 
@@ -36,6 +42,20 @@ function statusLabel(status: string): string {
   if (status === 'cancelled' || status === 'canceled') return i18nT('components.logEntry.cancelled')
   if (status === 'refused') return i18nT('pages.chat.noticeCard.blocked')
   return i18nT('pages.chat.engineSubagentRecord.end_failed')
+}
+
+/** The label the main chat's tool row (`ToolCallLine`) gives this call when it
+ *  has no purpose: the title derived from the call's own title, kind and input,
+ *  picked under the "simplified tool names" setting, and for a shell command no
+ *  template fits, its digest when that names two or more things. No project
+ *  directory is passed, so a path reads as its parent and file. `title` keeps any
+ *  `Running: ` prefix: without a kind it is the only sign of a shell call. */
+function rowLabel(c: ToolCall, title: string, simplified: boolean, uiLang: string): string {
+  const derived = deriveToolCallTitle({ title, kind: c.kind, rawInput: c.input })
+  const label = pickToolLabel({ simplified, rawLabel: title, derivedTitle: derived.title, uiLang })
+  if (!simplified || derived.derived || derived.kind !== 'execute') return label
+  const digest = deriveShellSummary(derived.rawTitle, { bareCommand: true })
+  return digest && (digest.includes(', ') || digest.includes(' → ')) ? digest : label
 }
 
 function fmtTime(ts: number) {
@@ -68,6 +88,8 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
   const calls = a.toolCalls ?? []
   const dispatch = useAppDispatch()
   const reduceMotion = useReducedMotion()
+  const simplified = useSimplifiedToolNames()
+  const uiLang = useLanguage().resolved
   // Follow the newest call the way the output body does: stay pinned to the
   // bottom unless the user scrolled up to read an earlier one, or opened one.
   const listRef = useRef<HTMLOListElement>(null)
@@ -147,6 +169,7 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
           const label = tool.replace(RUNNING_PREFIX, '')
           const key = keys[i]
           const isOpen = open.has(key)
+          const shown = isOpen ? label : rowLabel(c, tool, simplified, uiLang).replace(RUNNING_PREFIX, '')
           const notCompleted = didNotComplete(c)
           const hasPayload = !!(c.input || c.output)
           const callId = c.id
@@ -164,7 +187,7 @@ export function SubagentToolCalls({ a, slot, isRunning }: { a: SubagentActivity;
                   ? <LoaderIcon className="lucide-inline animate-spin" aria-hidden="true" />
                   : notCompleted
                     ? <span role="img" aria-label={statusLabel(c.status ?? '')} className="text-danger"><AlertCircle className="lucide-inline" aria-hidden="true" /></span>
-                    : <Wrench className="lucide-inline" aria-hidden="true" />} {label}
+                    : <Wrench className="lucide-inline" aria-hidden="true" />} {shown}
               </Clickable>
               <AnimatePresence initial={false}>
                 {isOpen && hasDetail && (
