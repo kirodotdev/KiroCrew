@@ -1144,8 +1144,8 @@ On Linux, Kiro Crew isolates the agent by entering a **user namespace** and then
 a **mount namespace**, over-mounting credential paths with empty directories so
 the agent cannot read them. Which paths depends on the tier: the default
 `agent.sandbox: "auto"` runs the **standard** tier, which hides `~/.gnupg`,
-`~/.docker`, `~/.azure`, `~/.config/gcloud` and Kiro Crew's own secret vault but
-deliberately leaves `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
+`~/.docker`, `~/.azure`, `~/.config/gcloud`, Kiro Crew's own secret vault and
+the desktop app's cookie jar but deliberately leaves `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
 `credential_process`, git-over-SSH and `kubectl` keep working inside the agent.
 `agent.sandbox: "strict"` additionally hides `~/.aws` (including the
 `sso/cache` grant store remote-MCP OAuth uses), `~/.ssh` (except

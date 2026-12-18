@@ -105,9 +105,10 @@ much of your home directory that sandbox hides from the agent's subprocesses.
 | `off` | Skip the Kiro Crew OS-level sandbox |
 
 **What the default leaves visible, and why.** The standard tier hides
-`~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, the crew secret vault
-and the governance cache. It deliberately does **not** hide `~/.aws`, `~/.ssh`
-or `~/.kube`: the `aws` CLI, boto3 and `credential_process`, git-over-SSH and
+`~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, the crew secret vault,
+the governance cache and the desktop app's cookie jar. It deliberately does
+**not** hide `~/.aws`, `~/.ssh` or `~/.kube`: the `aws` CLI, boto3 and
+`credential_process`, git-over-SSH and
 `kubectl` all read those directories, and an agent that cannot reach them
 cannot debug or deploy the way you would. Kiro Crew's file tools still refuse to
 open paths under them, and the AWS/SSH environment-variable, SDK and

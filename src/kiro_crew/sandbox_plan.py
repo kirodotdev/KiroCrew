@@ -173,7 +173,8 @@ class PlanHost:
     unlink_exempt_dirs: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home ceilings, sealed read-only.
     crew_readonly_targets: tuple[str, ...] = ()
-    #: ``$HOME``-relative crew-home leaves the sandbox hides.
+    #: ``$HOME``-relative crew-home leaves the sandbox hides, and the desktop app's cookie
+    #: jars; Seatbelt write-seals each.
     crew_hidden_dirs: tuple[str, ...] = ()
     #: Masked trees whose namespace stand-in is sealed read-only, private windows
     #: included (:attr:`Mask.seal_around_windows`), as absolute paths in every spelling
