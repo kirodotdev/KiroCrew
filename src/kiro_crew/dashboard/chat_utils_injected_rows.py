@@ -482,10 +482,6 @@ WORKFLOW_FOLLOWUP_KIND = "workflow_followup"
 #: drains as an ``inject`` row (``injectKind: heartbeat``), never the person's bubble.
 HEARTBEAT_PROMPT_KIND = "heartbeat_prompt"
 
-#: Entry meta key marking a retry of the gateway's heartbeat prompt (``_queue_recovery``):
-#: the retry is still a heartbeat turn, so it gets no PreToolUse hook note (``pre_tool_gate``).
-HEARTBEAT_PROMPT_META_KEY = "heartbeat_prompt"
-
 #: The gateway prompts ``_ChatSlot.enqueue_or_run_prompt`` can carry, each mapped
 #: to the ``injectKind`` of the row it writes on the run arm and drains to when
 #: queued, so both arms draw the same row.
