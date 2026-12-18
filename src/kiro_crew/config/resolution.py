@@ -269,6 +269,7 @@ _logged_extra_key_sets: set[bytes] = set()
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
     recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
+    recognized -= _unserved_fabric_names()
     return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
 
 
@@ -431,6 +432,7 @@ def _misspelling_hints(prefix: str, keys: dict, obj: object) -> list[str]:
     if obj is None or not is_dataclass(obj):
         return []
     names = [f.name for f in fields(obj) if not f.name.startswith("_")]
+    names = [n for n in names if n not in _unserved_fabric_names()]
     hints: list[str] = []
     for key in sorted(keys):
         match = difflib.get_close_matches(key, names, n=1, cutoff=_MISSPELLING_CUTOFF)
@@ -502,27 +504,30 @@ _FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
-def drop_fabric_fields(emitted: dict, cfg: object) -> None:
-    """With the runtime fabric off, *emitted* without the fabric's keys at their
-    default, as main wrote it. A value that differs from the default was stored, and
-    main kept a stored key it did not know (:func:`restore_extra_section_keys`).
+def _unserved_fabric_names() -> frozenset[str]:
+    """Off, the fabric's field names, which main captured as unknown keys. On, none."""
+    from kiro_crew.config.schema import served
 
-    shortcut: a stored value equal to the default is dropped, where main kept it;
-    the answer read back is the same.
-    """
-    import dataclasses
+    return frozenset(k for s, k in _FABRIC_FIELDS if not served(f"{s}.{k}"))
 
-    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if runtime_fabric_on():
-        return
+def hold_fabric_keys(data: dict, held: dict | None = None) -> dict:
+    """Off, take the stored fabric keys out of *data*; with *held*, put them back as stored."""
+    taken: dict = {}
+    for s, k in _FABRIC_FIELDS:
+        if isinstance(data.get(s), dict) and k in _unserved_fabric_names() and k in data[s]:
+            taken[(s, k)] = data[s].pop(k)
+        if held and (s, k) in held:
+            data[s][k] = held[(s, k)]
+    return taken
+
+
+def drop_fabric_fields(emitted: dict) -> None:
+    """With the runtime fabric off, *emitted* without the fabric's keys from the model:
+    :func:`restore_extra_section_keys` then fills back the stored ones, as main did."""
     for section, key in _FABRIC_FIELDS:
-        block, obj = emitted.get(section), getattr(cfg, section, None)
-        found = [f for f in dataclasses.fields(obj) if f.name == key] if obj else []
-        if not isinstance(block, dict) or not found or found[0].default is dataclasses.MISSING:
-            continue
-        if block.get(key) == found[0].default:
-            block.pop(key, None)
+        if isinstance(emitted.get(section), dict) and key in _unserved_fabric_names():
+            emitted[section].pop(key, None)
 
 
 def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
