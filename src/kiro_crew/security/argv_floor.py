@@ -604,6 +604,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _has_self_importing_inline_program,
     )
     from kiro_crew.security.self_kill_windows import _windows_self_kill  # noqa: F401
+    from kiro_crew.security.self_mint_twin import twinned  # noqa: F401
     from kiro_crew.security.shell_commands import (  # noqa: F401
         _double_quoted_substitution_bodies,
         _double_quoted_substitution_spans,
