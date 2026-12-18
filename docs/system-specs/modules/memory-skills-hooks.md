@@ -9539,7 +9539,16 @@ or shows another skill, or a read that fails, leaves it as it was. An install wh
 download hashes differently answers 409 `bundle_changed` and writes nothing; the modal
 opens that skill, when it is still in the results, and reads its preview again. A
 request without the field installs as before, and the install's success audit event
-carries the digest of the files it fetched.
+carries the digest of the files it fetched. The download keeps one entry per path, the
+first, which is the one the preview and `skill_fetch` show: `fetch_skill_bundle` reads
+each path with the platform's separators (on Windows a backslash too) and its empty and
+`.` segments dropped, and skips a later entry for a path it already holds. A skills.sh
+install, after the other files, writes the first exact `SKILL.md` entry's text, or else
+the first exact `AGENTS.md` entry's, which is the text the preview shows, into
+`SKILL.md`, so another entry the disk reads as `SKILL.md` (another case on macOS or
+Windows, or a trailing dot on Windows) cannot replace it; the file keeps the spelling its
+first write gave it. Another provider's install (a GitHub repository's) copies
+`AGENTS.md` into `SKILL.md` only when no file opens as `SKILL.md`.
 
 **A bundle is complete or it is refused**, which is one rule covering every way a
 file could be left out: a failed fetch, a body that is not UTF-8, a per-file or
