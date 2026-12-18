@@ -2349,6 +2349,7 @@
                 "type": "integer"
               },
               "rate_limit_per_minute": {
+                "description": "Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).",
                 "type": "integer"
               }
             },
@@ -2396,7 +2397,7 @@
         "type": "object"
       },
       "ChatItemList": {
-        "description": "One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.",
+        "description": "One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.",
         "properties": {
           "data": {
             "items": {
@@ -4175,6 +4176,11 @@
               }
             ]
           },
+          "rate_limit_per_minute": {
+            "description": "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).",
+            "minimum": 1,
+            "type": "integer"
+          },
           "scopes": {
             "items": {
               "type": "string"
@@ -4413,7 +4419,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).",
+            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).",
             "type": "object"
           },
           "status": {
@@ -4620,6 +4626,11 @@
           },
           "quota": {
             "$ref": "#/components/schemas/Quota"
+          },
+          "rate_limit_per_minute": {
+            "description": "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).",
+            "minimum": 1,
+            "type": "integer"
           },
           "scopes": {
             "items": {
@@ -5046,6 +5057,9 @@
             "description": "Summary.",
             "type": "string"
           },
+          "crew": {
+            "$ref": "#/components/schemas/McpCallItemCrew"
+          },
           "error": {
             "type": [
               "string",
@@ -5078,6 +5092,26 @@
           "server_label",
           "name"
         ],
+        "type": "object"
+      },
+      "McpCallItemCrew": {
+        "description": "Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.",
+        "properties": {
+          "tool_call_id": {
+            "description": "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "McpTool": {
@@ -5169,6 +5203,9 @@
             },
             "type": "array"
           },
+          "crew": {
+            "$ref": "#/components/schemas/MessageItemCrew"
+          },
           "id": {
             "pattern": "^msg_",
             "type": "string"
@@ -5200,6 +5237,19 @@
           "content",
           "status"
         ],
+        "type": "object"
+      },
+      "MessageItemCrew": {
+        "description": "Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.",
+        "properties": {
+          "ts": {
+            "description": "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "Metadata": {
@@ -6269,7 +6319,7 @@
       },
       "UpdateGrantRequest": {
         "additionalProperties": false,
-        "description": "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.",
+        "description": "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).",
         "minProperties": 1,
         "properties": {
           "bots": {
@@ -6328,6 +6378,12 @@
               }
             },
             "type": "object"
+          },
+          "rate_limit_per_minute": {
+            "description": "The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).",
+            "maximum": 600,
+            "minimum": 1,
+            "type": "integer"
           },
           "status": {
             "const": "paused",
@@ -9248,7 +9304,7 @@
     },
     "/v1/crew/chats/{chat_id}/items": {
       "get": {
-        "description": "Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284).",
+        "description": "Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting.",
         "operationId": "listChatItems",
         "parameters": [
           {
@@ -9973,6 +10029,9 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "503": {
             "$ref": "#/components/responses/InstanceUnavailableNoQuota"
           }
@@ -10164,7 +10223,7 @@
     },
     "/v1/crew/knowledge/search": {
       "post": {
-        "description": "Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can cause that spend on every call; the consent text for knowledge:read says so.",
+        "description": "Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.",
         "operationId": "searchKnowledge",
         "parameters": [
           {
@@ -12490,7 +12549,7 @@
         "x-crew-tier": "owner"
       },
       "patch": {
-        "description": "Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part.\n\nPause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces \"a turn in flight finishes its reserved part\" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.\n\nEntitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.",
+        "description": "Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part.\n\nPause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces \"a turn in flight finishes its reserved part\" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.\n\nEntitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.\n\nRequest limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the grant's requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. It holds from the grant's next request, for every kind of grant, an installed App's included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and, for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it.",
         "operationId": "updateOwnerGrant",
         "parameters": [
           {

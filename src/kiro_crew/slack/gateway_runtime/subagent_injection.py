@@ -1468,10 +1468,21 @@ async def _finish_subagent_cron_or_notify(
                     )
                 else:
                     msg = announce
-                cron_response = await asyncio.wait_for(
-                    self._inject_with_retry(info, client, msg, parent_key, "cron"),
-                    timeout=INJECTION_TIMEOUT,
-                )
+                from kiro_crew.agent_sdk import background_settle as _settle
+
+                # Registered while the report holds the kept session, so Kiro Crew's own
+                # job limits reach a job its turn starts; the run is over, so that job is
+                # stopped and named after the reply, and the run's end asks again.
+                _settle.admit(parent_key)
+                try:
+                    _settle.track(parent_key, client)
+                    cron_response = await asyncio.wait_for(
+                        self._inject_with_retry(info, client, msg, parent_key, "cron"),
+                        timeout=INJECTION_TIMEOUT,
+                    )
+                    cron_response = await _settle.stop_after_run(client, cron_response or "")
+                finally:
+                    _settle.release(parent_key)
         except asyncio.TimeoutError:
             logger.error(
                 "Subagent %s: cron injection timed out after %.0fs",

@@ -172,6 +172,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     JAIL_MODE_AUTO,
     JAIL_MODE_OFF,
     JAIL_MODE_ON,
+    KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MACHINE,
     KAS_AUTH_MODES,
@@ -299,6 +300,8 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     DEFAULT_APPROVAL_MODES,
     EXTERNAL_TERMINAL_APPS,
     FEATURE_PREVIEW_FLAGS,
+    FEATURE_PREVIEW_REQUIRES,
+    LEGACY_FEATURE_PREVIEW_ALIASES,
     LEGACY_VERBOSITY_ALIASES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
@@ -441,7 +444,6 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
@@ -597,13 +599,13 @@ from kiro_crew.config.service_sections import (  # noqa: F401
 )
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
+from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS as _DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX as _SUBAGENT_TIMEOUT_MAX
+from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
-from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS as _SUBAGENT_TIMEOUT_SECS
 from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX

@@ -369,6 +369,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         if self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual":
             return False
+        # The job's own choice (CronJob.wait_for_host_sign_in): one that calls no
+        # tool needing the sign-in starts, as before the hold.
+        if job.wait_for_host_sign_in is False:
+            return False
         # Retained for the whole await, as at the fire-time gate: a wake deadline
         # that cancels it must not consume a one-shot that never dispatched. A
         # probe that raised (a broken composition) is a failed run instead.
@@ -384,6 +388,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         if expired is None:
             return False
         _defer_cron_before_dispatch(job, expired.remedy)
+        job.last_error_kind = "host_sign_in_held"
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
         # pass that opened the wait writes a history row (it told its owner, or

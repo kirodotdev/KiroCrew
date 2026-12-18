@@ -16,6 +16,12 @@ export interface CronJob {
    *  time, so any consumer attributing a job to a crew must read this first. */
   agent_sequence?: string[]
   strict_schedule?: boolean
+  /** Sent only by an edition with a host sign-in: whether a run waits while it has expired. */
+  wait_for_host_sign_in?: boolean
+  /** Sent only by such an edition: the last run was held for the sign-in, so it never reads as failed. */
+  host_sign_in_held?: boolean
+  /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
+  host_sign_in_waiting?: boolean
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean

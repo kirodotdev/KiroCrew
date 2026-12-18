@@ -567,6 +567,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "standard ACP: session/cancel naming a subagents-form child that granted cancel"
     ),
     "ACP_BACKENDS_TOOL_TITLE_REFINEMENT": "standard ACP: a tool_call_update's title",
+    "ACP_BACKENDS_SETTLED_TOOL_CALL": "standard ACP: a tool_call's own terminal status",
     "ACP_BACKENDS_COMPACTION_SUMMARY": (
         "standard ACP: compaction_summary_chunk and a completed compaction_update's summary"
     ),

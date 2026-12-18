@@ -16,6 +16,7 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
+    DRAINS_ALONE_META,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
         note_coding_cadence,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
@@ -257,6 +259,11 @@ def _queue_recovery(
         # is the person's: the retry of an API request reads only its last user
         # message for `$skill` and skill triggers, as the first attempt did.
         _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and _router_sent(turn):
+        # A retry of a reconnect or observe marker the workflow router sent is still
+        # the router's, so on a chat now on another harness the router answers it
+        # instead of the model getting its text.
+        _recovery_meta[DRAINS_ALONE_META] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.

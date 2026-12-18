@@ -1062,6 +1062,11 @@ class AdaptiveController:
         now = self._clock()
         last = self._samples[-1] if self._samples else None
         snapshot = self._policy.snapshot()
+        if not self._enabled:
+            # Off, the user's max is the cap in force, and a disabled tick never
+            # refreshes the policy's ceiling: a live agent.max_subagents edit
+            # reaches only the manager, so read it there.
+            snapshot["exec_ceiling"] = max(1, int(self._manager.user_max_concurrent))
         cut = snapshot.get("last_cut")
         if isinstance(cut, dict):
             # The policy stamps a cut with the SAMPLE clock (this controller's

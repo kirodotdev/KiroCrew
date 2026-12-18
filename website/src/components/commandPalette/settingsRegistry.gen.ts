@@ -106,17 +106,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Max Concurrent Subagents"
   },
   {
-    "id": "agent.max-turns-per-subagent",
-    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
-    "tab": "agent",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "agent.subagent_max_turns",
-    "settingId": "agent.max-turns-per-subagent",
-    "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
-  },
-  {
     "id": "agent.model-strands",
     "label": "Model (Strands)",
     "labelKey": "pages.developer.strandsSetup.model_label",
@@ -1230,19 +1219,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "sessions"
     },
     "configKey": "dashboard.folder_suggestions_auto_apply"
-  },
-  {
-    "id": "chat.approval-mode-for-new-chats",
-    "label": "Approval Mode for New Chats",
-    "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-    "tab": "chat",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.default_approval_mode"
   },
   {
     "id": "chat.auto-compact-threshold",
@@ -2862,7 +2838,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.artifacts-via-crew-api",
     "label": "Artifacts via Crew API",
     "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2959,7 +2935,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   {
     "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
     "label": "Give each bot its own Slack app and full Slack tools",
-    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
     "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
     "tab": "developer",
     "type": "toggle",
@@ -3068,6 +3044,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.mcp-events",
+    "label": "MCP events",
+    "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
+    "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.mcp-events"
   },
   {
     "id": "developer.mcp-sign-in-by-kiro-crew",
@@ -3454,7 +3443,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.font-family",
     "label": "Font Family",
     "labelKey": "pages.settings.displayPanel.font_family",
-    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
     "tab": "display",
     "type": "buttonGroup",
     "occurrence": 1,

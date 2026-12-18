@@ -612,6 +612,15 @@ custom-rules:
           under test: `r.name == <module>.logger.name`, plus the subject's own
           id in the message when earlier tests use the same logger
           (testing-conventions § Leaked async objects, K25).
+      22. A test that patches a process-wide function (`monkeypatch.setattr(
+          module, "leave", wrapper)`) and sets an `Event` or appends to a list
+          in the wrapper for EVERY call, then waits on it as proof that its own
+          subject got there. A worker an earlier test left running (a hung
+          capture released at teardown) calls the same function, fires the
+          signal for the wrong subject, and the test reads its own state too
+          early (`assert 34 not in {34: [...]}`, run 50338807016). Fire the
+          signal only for the subject's own key or id (testing-conventions §
+          Leaked async objects).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1219,7 +1228,21 @@ custom-rules:
         non-owner, a turn neither the owner sent nor one of the chat's
         background turns, a card turn (`_no_auto_approve`), a sub-agent's
         request under Trust, an app-, cron-, channel- or Slack-bound slot, or
-        a Trust the owner did not set.
+        a Trust the owner did not set. One exception, by
+        docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:
+        on a Bot connected to Slack through a channel server, a message the
+        Bot's own server proved live, from a sender whose id is written in
+        the Bot's `allow_senders`, starts a turn whose tool calls follow the
+        chat's approval settings as a message typed in the dashboard does
+        (the chat's Trust, the Trust a Bot with no mode set opens in
+        included; a live YOLO grant; the always-allow patterns the owner
+        already saved). Still findings there: a deny-rule override card, a
+        confirm-only MCP ask or Approve-for-me answered on such a turn; a new
+        "Always allow" saved by anything but the owner's own click in the
+        dashboard; a grant for a sender heard only through "*", an app's
+        post, a message not proven live or an MCP event wake; and any Slack
+        turn that is trusted while the YOLO grant armed by the gateway's
+        `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
         `deny_exception` / `auto_approved` audit rows.

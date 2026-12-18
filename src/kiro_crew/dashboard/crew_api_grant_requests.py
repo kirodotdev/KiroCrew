@@ -22,6 +22,7 @@ from aiohttp import web
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_auth import request_limit
 from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
 from kiro_crew.dashboard.crew_api_memory_terms import SWITCH as MEMORY_GLOBAL_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
@@ -205,6 +206,9 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "status": view["status"],
         # Who paused it and when, null unless it is paused.
         "pause": view["pause"],
+        # Its requests a minute: REQUESTS_PER_MINUTE, or fewer when the owner lowered it.
+        # A view without the key reads as never lowered.
+        la.RATE_LIMIT: request_limit(view.get(la.RATE_LIMIT)),
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
     }

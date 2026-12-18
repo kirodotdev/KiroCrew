@@ -223,7 +223,7 @@ A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` i
 kirocrew cron add "train" "" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
 ```
 
-It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
+It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. Native Windows refuses a command cron, so there the job is a one-shot [script cron](#script-and-command-crons) whose function starts the process, and the agent is told so. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
 
 ## Approval Mode
 
@@ -377,6 +377,16 @@ Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", 
 Via Dashboard: toggle "Strict schedule" when creating or editing a job.
 
 The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+
+### Waiting for the host sign-in
+
+On an edition whose tools sign in with this computer's own credential, a scheduled agent job waits while that sign-in has expired, and its owner is told how to sign in again. Each job decides this with `wait_for_host_sign_in` (default `true`, and every job made before the field existed waits):
+
+- An agent creating a job that calls no tool needing that sign-in sets it to `false`: `cron_add(name="news-digest", message="...", cron_expr="0 8 * * *", wait_for_host_sign_in=false)`. The run then starts whatever the sign-in says; a tool that needs it fails inside the run.
+- `cron_update(job_id=..., wait_for_host_sign_in=false)` changes an existing job. A held run's notice names the field, and `cron_list` shows `wait_for_host_sign_in=false` on a job that has it.
+- On the Schedule page, the job form has the switch, and a held job's row offers Never wait for sign-in.
+
+The field is offered only on such an edition; elsewhere no run waits for a host sign-in.
 
 ## Managing Jobs
 

@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.context")
 
 # Per-message lessons (``memory.inject_lessons_per_turn``): at most this many
-# lessons and characters on one follow-up message. Every block stays in the
+# lessons and characters on one message. Every block stays in the
 # conversation, so the bound is per message; `_ShownLessons` keeps a lesson from
 # being sent again.
 _TURN_LESSONS_MAX = 3
@@ -97,7 +97,7 @@ def turn_lessons_block(
     execution_context: Any,
     context_groups: frozenset[str] | None,
 ) -> str:
-    """The ``memory.inject_lessons_per_turn`` block for one follow-up message, or ``""``.
+    """The ``memory.inject_lessons_per_turn`` block for one message, or ``""``.
 
     Reads the same store the session-start lessons block reads -- a private
     member's own prepared store, otherwise the workspace's vector store --
@@ -181,7 +181,7 @@ def turn_lessons_block(
     from kiro_crew import injection_receipts
 
     # A shadow turn records even when nothing matches, so the report can count
-    # the follow-up turns checked as well as the lessons chosen.
+    # the turns checked as well as the lessons chosen.
     if shadow:
         injection_receipts.record_stage(
             injection_receipts.INJECT_LESSONS_PER_TURN,

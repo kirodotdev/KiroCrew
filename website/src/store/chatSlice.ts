@@ -16,6 +16,7 @@ import { streamFlush, type StreamFlushPayload } from './streamFlush'
 import { jsonEqual } from '../utils/structuralEqual'
 import { whenScrollQuiet } from '../lib/scrollQuiet'
 import { withDeadline } from '../lib/withDeadline'
+import { asFrontRead } from '../api/readGate'
 import { nextActiveAfterClose } from '../lib/sessionTabs'
 import { api } from '../api/client'
 import { abortPendingSends, settleCancelledSends } from '../chat-core/transport/sendTurn'
@@ -34,7 +35,6 @@ import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
-import { olderPageDeadlines } from '../lib/olderPageDeadlines'
 import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
 import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
@@ -896,9 +896,11 @@ export const loadOlderMessages = createAsyncThunk(
         && window.matchMedia('(max-width: 640px)').matches
       const walkLimit = isNarrow ? OLDER_PAGE_LIMIT : OLDER_WALK_PAGE_LIMIT
       // Bounded: a read that never answers is a failed page, not one still loading.
-      // A reconnect sends the read again and starts the count over.
+      // The person is waiting on it, so it goes ahead of the background re-reads
+      // at the read gate. Its one deadline covers the wait in line and the request,
+      // and a reconnect that sends the read again does not move it.
       const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, controller.signal,
-        signal => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal), olderPageDeadlines)
+        signal => asFrontRead(() => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal)))
       // LANDING BUFFER: the fetch overlaps the reader's gesture, but the
       // MUTATION must not -- splicing rows mid-glide races the pre-paint
       // anchor machinery against the gesture's own pixel-addressed window
@@ -948,7 +950,7 @@ export const loadOlderSlotMessages = createAsyncThunk(
     const before = state.slotPaneNextBefore?.[safeKey(slot)] ?? 0
     try {
       // The same bound as the active walk: a stuck read leaves the pane's bar loading for good.
-      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal), olderPageDeadlines)
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => asFrontRead(() => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal)))
       return { slot, before, nextBefore: d.next_before || 0, messages: filterMessages(d.messages || []), hasMore: d.has_more || false }
     } catch {
       return rejectWithValue({ slot })
@@ -1071,6 +1073,9 @@ const chatSlice = createSlice({
   reducers: {
     setCloseRefused(state, action: PayloadAction<ChatState['closeRefused']>) {
       state.closeRefused = action.payload
+    },
+    clearCrewItemsOverlay(state) {
+      delete state.crewItemsOverlay
     },
     ...runStateReducers,
     ...slotCacheReducers,
@@ -1278,11 +1283,11 @@ const chatSlice = createSlice({
 })
 
 export const {
-  setCloseRefused,
-  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
+  setCloseRefused, clearCrewItemsOverlay,
+  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, noteDisplacedQuestion, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
   removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, retireRecoveredNotice, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
   sseContextUsage, setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio,
-  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
+  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentToolResult, fillSubagentToolCalls, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
   sseSubagentBatchUpdate, sseSubagentBatchChunks, selectSubagent, clearTerminalSubagents,
   setAutomations, sseAutomation, removeAutomation,
   sseSubagentSnapshot, sseToolActivity, sseToolResult, markToolReturned, sseActivityEvent,
@@ -1465,7 +1470,8 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, string | un
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, fetchSlotDetail, normalizeQueueEntries, normalizeSlotDetail, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { CREW_ITEMS_GRACE_MS, crewItemsRows, drawFromItems, getCrewItemsPreviewGeneration } from './chat/crewApiItems'
 export { hydrateQueuedBubbles } from './chat/queue'
 export { deduplicateByMid, endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {

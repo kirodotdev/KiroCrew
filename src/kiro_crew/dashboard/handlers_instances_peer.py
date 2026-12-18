@@ -187,7 +187,7 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
             return "", "empty path segment"
         if not seg.strip("."):
             return "", "path traversal"
-        if not _PROXY_SEGMENT_RE.match(seg):
+        if not _PROXY_SEGMENT_RE.fullmatch(seg):
             return "", "illegal character in path segment"
     for prefix in _PROXY_ALLOWED_PREFIXES:
         # A malformed row must fail CLOSED: an empty row would prefix-match

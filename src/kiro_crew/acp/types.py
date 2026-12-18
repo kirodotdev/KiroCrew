@@ -644,6 +644,7 @@ def rejection_reason_meta(reason: str) -> dict[str, Any] | None:
 # stays importable from here.
 from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for importers
     _STOP_REASON_ERROR_PREFIX,
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_FAILED,
     STOP_CLASS_RECOVERING,
@@ -969,6 +970,10 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: True on the completion Kiro Crew synthesizes after the harness's
+    #: "Tool uses were interrupted" marker: the turn was interrupted, it did not
+    #: end the way a model ends a turn, whatever ``stop_reason`` says.
+    tool_interrupted: bool = False
     #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
     stale_idle_secs: float | None = None
     request_id: str | int = ""

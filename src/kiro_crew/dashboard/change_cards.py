@@ -1205,7 +1205,7 @@ def _coerce_int(value: object) -> object:
         return value
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 12:
         return int(value)
     return value
 

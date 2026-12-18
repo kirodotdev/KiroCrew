@@ -687,7 +687,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # 5s-capped, read-only query. Reads only stdout (the ageing config) to
         # decide whether a tmpfiles rule ages the temp dir.
         "doctor_checks/resources.py::_tmpfiles_ages",
-        "cli_server.py::_logs_cmd",
+        "cli_server_service.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
         # Foreground last-resort restart (a cutover on a host with no drivable
         # service manager): a detached `kirocrew restart --port <marker port>`,
@@ -755,9 +755,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "cloud/source.py::_tracked_tree_is_dirty",
         "cloud/source.py::_use_git_archive",
         # Release-tag probe before a packaged install's cloud launch: `<trusted
-        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>`, a fixed
-        # argv with no shell. The binary comes from
-        # `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
+        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>` (on Windows
+        # with `-c http.sslBackend=schannel` first), a fixed argv with no shell.
+        # The binary comes from `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
         # `release_channel.release_refs` from this build's own `__version__`
         # through a `\d+\.\d+\.\d+` regex, and `repo` is the template's public
         # URL or a caller argument `ec2.deploy` charset-validates -- neither is

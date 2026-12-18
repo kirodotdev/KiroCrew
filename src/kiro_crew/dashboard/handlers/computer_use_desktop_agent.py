@@ -1,7 +1,8 @@
 """``/api/computer-use/desktop-agent``: the owner's desktop agent panel, on macOS.
 
 The desktop agent is a chat the owner starts from a small panel over the app they are
-using. The panel reads and moves its state through seven routes:
+using. The panel reads and moves its state through seven routes, and the macOS app's
+permission guide reads one more:
 
 * ``GET  /api/computer-use/desktop-agent`` (``desktop_agent.read``): the ``State``;
 * ``POST .../summon`` (``desktop_agent.summon``): read the frontmost app that is not
@@ -18,7 +19,10 @@ using. The panel reads and moves its state through seven routes:
   through the slot stop path;
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
   panel, so the hold's takeover check does not read it as the person taking the
-  target app back. It takes no body and answers ``{"ok": true}``.
+  target app back. It takes no body and answers ``{"ok": true}``;
+* ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
+  window frame for the permission guide, in
+  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`.
 
 Every route answers only the machine owner's own dashboard session: the Computer Use
 shim's internal credential is refused, then an app token, then anyone the owner gate
@@ -647,9 +651,12 @@ def read_front_app() -> "FrontApp | None":
     """BLOCKING. The frontmost app that is not Kiro Crew, or ``None``. Never raises.
 
     The app the window list puts first among those whose frontmost probe answers
-    ``True``; when Kiro Crew is the frontmost one, the first other app in window order.
-    ``None`` while Computer Use is off, without a desktop session, when nothing is
-    listed, or when the target policy refuses the app found.
+    ``True``; when Kiro Crew is the frontmost one, or no probe answers, the first other
+    app in window order. Without the Accessibility grant the macOS probe answers
+    unknown and sends no accessibility request (``macos_ffi.AX_NOT_GRANTED``), so the
+    summon never makes macOS show its Accessibility alert and answers from the window
+    list alone. ``None`` while Computer Use is off, without a desktop session, when
+    nothing is listed, or when the target policy refuses the app found.
     """
     try:
         from kiro_crew.computer_use import enable_state, policy, service

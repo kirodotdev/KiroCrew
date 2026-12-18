@@ -460,8 +460,14 @@ def disable_yolo(self: DashboardState) -> None:
 
 
 def is_yolo_active(self: DashboardState) -> bool:
-    """Return whether safety override is active (delegates to safety_override module)."""
-    return safety_override().is_active()
+    """Whether any YOLO is live: the gateway grant, or one chat's own (``chat_yolo``).
+
+    Callers AND it with :func:`yolo_reaches`, which says whether the live grant
+    reaches a given slot, so a per-chat YOLO answers only its own chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    return safety_override().is_active() or chat_yolo.any_live()
 
 
 def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
@@ -470,8 +476,13 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
-    ``is_yolo_active``.
+    ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
+    only (``effective_mode.chat_yolo_reaches``).
     """
+    if not safety_override().has_grant():
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        return chat_yolo_reaches(slot, channel_origin=channel_origin)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""

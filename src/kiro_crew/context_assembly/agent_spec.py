@@ -1341,6 +1341,19 @@ def _render_contract(
     # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
     if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
         agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # A worker or conductor with jobs on: how a job it starts meets its reports.
+    # A custom agent with no prompt of its own gets the rule alone.
+    if background_jobs():
+        from kiro_crew.agent_sdk.background_tasks import chat_kind
+
+        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
+        if role_rule:
+            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        agent_prompt = _sections.windows_cron_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

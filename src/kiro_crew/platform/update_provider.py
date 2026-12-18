@@ -260,6 +260,16 @@ def _current_platform_key() -> str:
     return f"{sys.platform}-{normalized}"
 
 
+#: ``CommandProvider.check()``'s error on a platform that refuses every update
+#: command. Nothing ran, so callers report a deferral, not a failed check.
+ERR_REFUSED_ON_PLATFORM = "update commands do not run on Windows"
+
+
+def commands_refused_here() -> bool:
+    """True on Windows, where every update command is refused (:func:`_shell_exec_args`)."""
+    return sys.platform == "win32"
+
+
 def _shell_exec_args(command: str) -> list[str] | None:
     """Return the argv for running *command* in the platform's shell, or None.
 
@@ -287,7 +297,7 @@ def _shell_exec_args(command: str) -> list[str] | None:
     must not rely on a lookup an agent can influence, so the Windows lane stays
     closed until it has a trusted lookup and a trusted working directory.
     """
-    if sys.platform == "win32":
+    if commands_refused_here():
         return None
     shell = trusted_system_bin("sh")
     return [shell, "-c", command] if shell else None
@@ -441,10 +451,14 @@ class CommandProvider:
         """Run check_command. Exit 0 + non-empty stdout version = available."""
         cmd = self._resolve_command("check_command")
         if not cmd:
-            return UpdateCheckResult(error="no check_command configured")
+            refused = commands_refused_here()
+            reason = ERR_REFUSED_ON_PLATFORM if refused else "no check_command configured"
+            return UpdateCheckResult(error=reason)
 
         argv = _shell_exec_args(cmd)
         if argv is None:
+            if commands_refused_here():
+                return UpdateCheckResult(error=ERR_REFUSED_ON_PLATFORM)
             return UpdateCheckResult(error="no trusted shell found")
         env = _trusted_path_env()
         if env is None:
@@ -511,7 +525,9 @@ class CommandProvider:
 
         argv = _shell_exec_args(cmd)
         if argv is None:
-            logger.error("CommandProvider.apply: no trusted shell found — refusing to run")
+            refused = commands_refused_here()
+            reason = ERR_REFUSED_ON_PLATFORM if refused else "no trusted shell found"
+            logger.error("CommandProvider.apply: %s — refusing to run", reason)
             return False
         env = _trusted_path_env()
         if env is None:
@@ -666,10 +682,12 @@ def resolve_provider() -> CommandProvider | None:
 
 
 __all__ = [
+    "ERR_REFUSED_ON_PLATFORM",
     "UpdateCheckResult",
     "UpdateProvider",
     "CommandProvider",
     "apply_policy_update",
+    "commands_refused_here",
     "resolve_provider",
     "_current_platform_key",
     "_kill_and_reap",

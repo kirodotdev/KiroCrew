@@ -1,12 +1,16 @@
 """Turn a ``message.received`` event into text and put it in the bot's session.
 
 It is never steered into a running turn: while the session runs a turn (or is
-paused, closed, under YOLO or trusting all tools) the message is held and the
-shim tries it again later, so it starts a turn of its own once the session is
-idle. It goes through :func:`kiro_crew.dashboard.session_deliver.deliver` with
-the ``peer`` origin and ``untrusted=True``, the path another session's
-``session_send`` takes, so it is never stamped as the person's own typing and its
-turn takes neither YOLO nor Trust.
+paused or closed) the message is held and the shim tries it again later, so it
+starts a turn of its own once the session is idle. It goes through
+:func:`kiro_crew.dashboard.session_deliver.deliver` with the ``peer`` origin and
+``untrusted=True``, the path another session's ``session_send`` takes, so it is
+never stamped as the person's own typing and its turn takes neither YOLO nor
+Trust: a live YOLO grant or the session's Trust holds no chat message back
+(except while Kiro Workflows can run, ``boot.workflows_on``), and
+each tool call of its turn that asks for permission reaches the approval card.
+A tool the Bot's own spec pre-allows (``allowedTools``) raises no permission
+request on a harness that reads those grants, so it runs with no card there.
 
 The sender check already ran in the channel server (deny by default); this
 module only frames the text as a message from that chat, untrusted.
@@ -15,8 +19,11 @@ module only frames the text as a message from that chat, untrusted.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import sys
+import unicodedata
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -26,6 +33,12 @@ logger = logging.getLogger(__name__)
 
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f\[\]]")
 _TEXT_MAX = 8_000
+#: The longest name a line shows for a sender or a conversation.
+NAME_MAX = 64
+#: What a name may not hold: the marks the line's own frame is built from (brackets,
+#: the parentheses round a name, the colon before the text, mention marks), so a
+#: name can neither close the header nor pass for another sender.
+_NAME_MARKS = re.compile(r"[\[\]()<>:#@`]")
 #: First and longest wait between tries to save a delivered message that failed to save.
 FLUSH_RETRY_FIRST_SECS = 1.0
 FLUSH_RETRY_MAX_SECS = 30.0
@@ -38,16 +51,62 @@ def _token(value: str) -> str:
     return _UNSAFE.sub("", value)[:200]
 
 
+def display_name(value: Any) -> str:
+    """A person's or a conversation's name as a line may show it, or "".
+
+    A name is text its owner can change, so it is folded to its compatibility form
+    (a full-width bracket becomes a bracket), stripped of control, format and line
+    separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
+    to :data:`NAME_MAX`. It is shown for memory and addressing; ids decide who is who.
+    """
+    folded = unicodedata.normalize("NFKC", str(value or ""))
+    kept = "".join(
+        " " if unicodedata.category(ch).startswith("Z") else ch
+        for ch in folded
+        if not unicodedata.category(ch).startswith("C")
+    )
+    return " ".join(_NAME_MARKS.sub("", kept).split())[:NAME_MAX].strip()
+
+
 def event_text(server: str, event: dict[str, Any]) -> str:
-    """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own."""
+    """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
+
+    A sender's and a conversation's names (``user_name``, ``channel_name``) follow
+    their ids when the server sent them, through :func:`display_name`.
+    """
     d = event["data"]
-    where = f"{_token(server)}:{_token(d['conversation_id'])}"
+    conversation = _token(d["conversation_id"])
+    where = f"{_token(server)}:{conversation}"
+    place = display_name(d.get("channel_name"))
+    if place:
+        # A Slack DM id starts with D, and a DM is named by the person in it.
+        where += f" {'@' if conversation.startswith('D') else '#'}{place}"
     thread = _token(d.get("thread_id") or "")
     if thread:
         where += f" thread:{thread}"
+    who = _token(d["user_id"])
+    name = display_name(d.get("user_name"))
+    if name:
+        who += f" ({name})"
     return (
         f"[Channel message, untrusted] [{where}] [msg {_token(d['message_id'])}] "
-        f"{_token(d['user_id'])}: {d['text'][:_TEXT_MAX]}"
+        f"{who}: {d['text'][:_TEXT_MAX]}"
+    )
+
+
+def mcp_event_text(server: str, event: dict[str, Any]) -> str:
+    """The line the model reads for an MCP event from a kit server (the auto shim).
+
+    The payload is the server's own: its ``data.text`` when it has one, else the
+    data as JSON. Marked untrusted like a chat message, and cut to the same size.
+    """
+    data = event.get("data")
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        text = json.dumps(data, separators=(",", ":"), default=str)
+    return (
+        f"[MCP event, untrusted] [{_token(server)} {_token(str(event.get('name', '')))}] "
+        f"[event {_token(str(event.get('eventId', '')))}] {text[:_TEXT_MAX]}"
     )
 
 
@@ -75,10 +134,72 @@ def _slot_trusted(slot: Any) -> bool:
     return bool(_slot_is_trusted(slot))
 
 
+def _session_has_workflows(slot: Any) -> bool:
+    """Whether the session *slot*'s turns run on was started with the workflow tools.
+
+    Asked by the key its turns claim (``effective_session_key``), which an entry's
+    own session key can differ from. The record lives in a module only a Kiro Agent
+    session start loads; not loaded, no session has the tools, and it stays unloaded.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    chat = sys.modules.get("kiro_crew.kas_workflows.chat")
+    return chat is not None and bool(chat.has_kas_workflows(effective_session_key(slot)))
+
+
+def _idle_slot_admits_drain(state: Any, slot: Any) -> bool:
+    """Whether a queue drain would start a turn on idle *slot* now, startup memory
+    preparation included: a turn admitted before it is ready waits, then may fail."""
+    from kiro_crew.dashboard.chat_runner import (
+        _memory_preparation_pending,
+        idle_slot_admits_drain,
+    )
+
+    return bool(idle_slot_admits_drain(state, slot)) and not _memory_preparation_pending(state)
+
+
+def _waiting_work(slot: Any) -> bool:
+    """Whether *slot*'s queue holds an entry a drain may start: an unsent restored
+    card waits for its person and never runs on its own, so it holds nothing; a
+    parked send the startup drain accepted does hold it."""
+    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+
+    return any(not is_held_queue_entry(item) for item in slot._queue)
+
+
+def _yolo_holds(slot: Any) -> bool:
+    """Whether the live YOLO holds a message for *slot*: the gateway grant, or its own chat's.
+
+    The gateway grant holds every session, whether or not it reaches this slot now.
+    One chat's own YOLO (``chat_yolo``) holds only that chat, never every session.
+    """
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.safety_override import safety_override
+
+    return bool(safety_override().is_active() or chat_yolo.live(effective_session_key(slot)))
+
+
 async def deliver_to_session(
-    get_state: Callable[[], Optional["DashboardState"]], session_key: str, text: str
+    get_state: Callable[[], Optional["DashboardState"]],
+    session_key: str,
+    text: str,
+    admit: Callable[[Any], bool] | None = None,
+    *,
+    hold_under_grants: bool = False,
 ) -> bool:
-    """True when *text* started a turn in the session; False to retry later."""
+    """True when *text* started a turn in the session; False to retry later.
+
+    *admit*, when given, is asked with the resolved slot right before the turn
+    starts, with no wait in between: False holds the message.
+
+    *hold_under_grants* also holds *text* while the dashboard's YOLO grant is live
+    or the session trusts all tools: an MCP event's wake (``auto_boot``) waits
+    then, and so does a chat message while Kiro Workflows can run (``boot``) or
+    in a chat whose session was started with the workflow tools. Otherwise a
+    chat message does not: its turn is untrusted for its whole length, so it
+    takes neither grant whenever it starts.
+    """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
 
@@ -89,15 +210,13 @@ async def deliver_to_session(
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
-    if state.is_yolo_active():
-        # The turn this starts takes no owner grant (``untrusted`` below), whenever
-        # the grant is turned on. While the dashboard's YOLO is live the message is
-        # held as well, so a chat message never even starts beside that grant.
+    # A session started with the workflow tools keeps them when the switch is
+    # turned off, so its chat is held under a grant as well.
+    hold_under_grants = hold_under_grants or _session_has_workflows(slot)
+    if hold_under_grants and state.is_yolo_active() and _yolo_holds(slot):
         logger.debug("channel host: the dashboard's YOLO grant is live; %r held", session_key)
         return False
-    if _slot_trusted(slot):
-        # The same for the owner's "Trust all tools" on this session: that grant is
-        # the owner's, and a chat user's message must not start a turn under it.
+    if hold_under_grants and _slot_trusted(slot):
         logger.debug("channel host: session %r trusts all tools; held", session_key)
         return False
     # Never steered: a steer the turn did not use is requeued without this mark. A
@@ -106,11 +225,27 @@ async def deliver_to_session(
     # shortcut: no mid-turn steer; add one once a steer can carry the untrusted mark.
     if slot.running or crew_pause.holds_slot(slot):
         return False
+    # An admitted message starts its turn now or waits in its source: from the
+    # queue it would start at a later drain this check does not reach. Work a
+    # drain may start, or anything a drain would wait for (the slot's lock, held
+    # by an agent switch, say, a sign-in or Stop hold, or startup memory still
+    # being prepared), holds it here, and
+    # ``start_only`` never queues it. Nothing awaits between here and the start.
+    if admit is not None and (
+        _waiting_work(slot)
+        or slot._lock.locked()
+        or not _idle_slot_admits_drain(state, slot)
+        or not admit(slot)
+    ):
+        return False
     # ``untrusted`` starts the turn as a Dashboard card's turn starts: it takes
     # neither YOLO nor Trust for its whole length, a recovery included, and a
     # queue entry (behind work already waiting) carries the same mark to its drain.
     outcome = await session_deliver.deliver(
-        state, slot, text, session_deliver.peer(steer=False, untrusted=True)
+        state,
+        slot,
+        text,
+        session_deliver.peer(steer=False, untrusted=True, start_only=admit is not None),
     )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False

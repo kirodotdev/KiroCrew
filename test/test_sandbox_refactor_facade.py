@@ -180,7 +180,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
         _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
-        _CC_EXPOSE_FILES _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
+        _CC_EXPOSE_FILES _UNLINK_EXEMPT_DIRS _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
         _CGROUP_AGENTS_SLICE
@@ -209,7 +209,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
-        _linked_kiro_hook_files
+        _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -357,7 +357,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb
         _slice_limits_from_config _SLICE_LIMITS_APPLIED ensure_agents_slice_limits
         _slice_limits_unit _slice_limits_dir _fill_unset_parent_limits
-        _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _read_cgroup_counters
+        _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _agents_slice_expected_cgroup_dir
+        _read_cgroup_counters
         read_cgroup_int _SLICE_THROTTLE_PROBE_SEEN _SLICE_THROTTLE_EDGE_AT
         _SLICE_THROTTLE_EDGE_HOLD_SECS agents_slice_throttling _SLICE_OOM_SEEN
         check_agents_slice_pressure _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT

@@ -338,6 +338,9 @@ export type Capabilities = {
         max_concurrent_turns?: number;
         max_input_bytes?: number;
         max_queued_turns?: number;
+        /**
+         * Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+         */
         rate_limit_per_minute?: number;
     };
     quota?: Quota;
@@ -363,7 +366,7 @@ export type ChatInstance = {
 };
 
 /**
- * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+ * One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
  */
 export type ChatItemList = {
     data: Array<MessageItem | McpCallItem>;
@@ -899,6 +902,10 @@ export type Grant = {
     quota?: Quota & {
         consented_at?: Timestamp;
     };
+    /**
+     * The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     scopes: Array<string>;
     status: GrantStatus;
     usage_7d?: Array<{
@@ -1013,7 +1020,7 @@ export type GrantRequest = {
      */
     sample_titles?: Array<string>;
     /**
-     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).
+     * What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).
      */
     scope_notices?: {
         [key: string]: string;
@@ -1101,6 +1108,10 @@ export type GrantSelf = {
         reason?: string;
     } | null;
     quota?: Quota;
+    /**
+     * The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     scopes: Array<string>;
     /**
      * After a revocation the token stops working and this object cannot be read (401 token_revoked).
@@ -1255,6 +1266,7 @@ export type McpCallItem = {
      * Summary.
      */
     arguments?: string;
+    crew?: McpCallItemCrew;
     error?: string | null;
     id: string;
     name: string;
@@ -1264,6 +1276,20 @@ export type McpCallItem = {
     output?: string | null;
     server_label: string;
     type: 'mcp_call';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type McpCallItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
+     */
+    tool_call_id?: string | null;
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
@@ -1290,6 +1316,7 @@ export type MessageInput = {
 
 export type MessageItem = {
     content: Array<OutputText | InputText>;
+    crew?: MessageItemCrew;
     id: string;
     /**
      * Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item.
@@ -1297,6 +1324,16 @@ export type MessageItem = {
     role: 'user' | 'assistant' | 'developer' | 'system';
     status: 'in_progress' | 'completed' | 'incomplete';
     type: 'message';
+};
+
+/**
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ */
+export type MessageItemCrew = {
+    /**
+     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+     */
+    ts?: string | null;
 };
 
 /**
@@ -1764,7 +1801,7 @@ export type UpdateConversationRequest = {
 };
 
 /**
- * Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+ * Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
  */
 export type UpdateGrantRequest = {
     /**
@@ -1790,6 +1827,10 @@ export type UpdateGrantRequest = {
         max_turn_tokens?: number;
         max_turn_tool_calls?: number;
     };
+    /**
+     * The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     /**
      * The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
      */
@@ -3720,6 +3761,10 @@ export type RunGithubCommandErrors = {
      * 413: payload_too_large. For embed-credential endpoints: no quota headers.
      */
     413: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
      */
