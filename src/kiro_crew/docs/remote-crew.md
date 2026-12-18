@@ -729,7 +729,7 @@ over a normal link.
 | `instances.connect_timeout_secs` | SSH 15s, SSM 25s | How long to wait for a tunnel to start accepting connections. Raise it for a host behind a jump host or `ProxyCommand`. |
 | `instances.mint_timeout_secs` | SSH 30s, SSM 90s | How long to wait for the remote to mint a token. |
 | `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. A crew that the hub reconnects at startup gets the same number of tries. |
-| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. |
+| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. Must be more than 0: `kirocrew config set` and Settings refuse 0 or less and write nothing. |
 | `instances.probe_failure_threshold` | `3` | How many failed health probes tear down a tunnel that has stopped forwarding. |
 
 ```bash
