@@ -113,3 +113,63 @@ async def test_the_wire_reinject_branch_is_unchanged(monkeypatch):
     assert out == grant.AT_TURN_END
     assert slot.queued == ["[Automation notice] Granted A"]
     assert not hasattr(state, OWED)
+
+
+def _raise_on_next_reload(monkeypatch):
+    """Make main's reload_if_idle catch an exception and answer GONE, once."""
+    from kiro_crew.dashboard import chat_utils
+
+    real = chat_utils.effective_session_key
+    calls = {"n": 0}
+
+    def boom(slot):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("probe")
+        return real(slot)
+
+    monkeypatch.setattr(chat_utils, "effective_session_key", boom)
+
+
+async def test_a_failed_second_grant_keeps_the_first_owed(monkeypatch):
+    state, slot = _world(monkeypatch)
+    await _give(state, slot, "Granted A")
+    _raise_on_next_reload(monkeypatch)
+    assert await _give(state, slot, "Granted B") == grant.NOT_DELIVERED
+
+    _land(state, slot)
+
+    assert slot.queued == ["[Automation notice] Granted A"]
+
+
+async def test_a_failed_grant_with_nothing_owed_keeps_nothing(monkeypatch):
+    state, slot = _world(monkeypatch)
+    _raise_on_next_reload(monkeypatch)
+    assert await _give(state, slot, "Granted B") == grant.NOT_DELIVERED
+
+    assert not getattr(state, OWED).get(KEY)
+    assert slot.queued == []
+
+
+async def test_a_failed_grant_that_repeats_an_owed_text_keeps_it_owed(monkeypatch):
+    state, slot = _world(monkeypatch)
+    await _give(state, slot, "Granted A")
+    _raise_on_next_reload(monkeypatch)
+    assert await _give(state, slot, "Granted A") == grant.NOT_DELIVERED
+
+    _land(state, slot)
+
+    assert slot.queued == ["[Automation notice] Granted A"]
+
+
+async def test_a_grant_to_a_slot_already_replaced_keeps_and_tells_nothing(monkeypatch):
+    state, slot = _world(monkeypatch)
+    await _give(state, slot, "Granted A")
+    replaced = SimpleNamespace(key=KEY, queued=[], _queue=[])
+    replaced.queue_append = lambda text, kind=None: replaced.queued.append(text)
+    state._slots[KEY] = replaced
+
+    assert await _give(state, slot, "Granted B") == grant.NOT_DELIVERED
+
+    assert KEY not in getattr(state, OWED)
+    assert slot.queued == [] and replaced.queued == []

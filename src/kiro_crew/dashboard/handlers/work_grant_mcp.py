@@ -204,9 +204,7 @@ async def deliver(
             _tell(state, slot, notice)
         return delivery
 
-    # The reload holder keeps one callback per slot, so a second call while the worker is
-    # busy replaces the first. The notices still owed live here instead, and whichever
-    # callback survives tells every one of them once. A withdrawal drops them unsaid.
+    # Owed notices live here (the reload holder keeps one callback per slot), told once.
     key = getattr(slot, "key", "")
     pending = getattr(state, _OWED_NOTICES, None)
     if not isinstance(pending, dict):
@@ -216,7 +214,8 @@ async def deliver(
     for gone in [k for k in pending if isinstance(slots, dict) and k not in slots]:
         del pending[gone]
     owed = pending.pop(key, []) if not notice else pending.setdefault(key, [])
-    if notice and notice not in owed:
+    added = bool(notice) and notice not in owed
+    if added:
         owed.append(notice)
 
     def on_reloaded() -> None:
@@ -226,8 +225,11 @@ async def deliver(
     outcome = await reload_mod.reload_if_idle(
         state, slot, notice=reload_row, on_reloaded=on_reloaded
     )
-    if outcome == reload_mod.GONE:
+    # GONE drops only this call's notice, unless the slot itself is gone or replaced.
+    if outcome == reload_mod.GONE and getattr(state, "_slots", {}).get(key) is not slot:
         pending.pop(key, None)
+    elif outcome == reload_mod.GONE and added and notice in owed:
+        owed.remove(notice)
     return {
         reload_mod.RELOADED: NOW,
         reload_mod.BUSY: AT_TURN_END,
