@@ -543,3 +543,35 @@ def test_a_job_deleted_during_the_reschedule_is_added_again(monkeypatch, tmp_pat
     counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert counts["kept"] == 0 and counts["added"] == 1
     assert [j.schedule.every_secs for j in store.jobs] == [1800]
+
+
+def test_a_page_record_that_cannot_be_read_refuses_the_job_and_raises_nothing(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    real_applied = page_refresh.applied_refresh
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    monkeypatch.setattr(page_refresh, "applied_refresh", real_applied)  # over a damaged record
+
+    def damaged(_slug):
+        raise instance_store.InstanceError("instance.json is not an object")
+
+    monkeypatch.setattr(instance_store, "read", damaged)
+    assert page_refresh.run_refusal(job) == page_refresh.RETIRED_ERROR
+    crons = _Crons([_Job(job.id, managed_by=job.managed_by, script=job.script)])
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
+
+
+def test_a_refresh_check_that_raises_skips_the_job(monkeypatch) -> None:
+    def broken(_job):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(page_refresh, "run_refusal", broken)
+    own = page_refresh.managed_key("ada-bot", "ci")
+    crons = _Crons([_Job("a1", managed_by=own)])
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0

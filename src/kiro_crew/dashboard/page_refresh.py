@@ -98,7 +98,13 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     for job in jobs:
         if not is_refresh_job(job, slug, member):
             continue
-        refusal = await asyncio.to_thread(run_refusal, job)
+        try:
+            refusal = await asyncio.to_thread(run_refusal, job)
+        except Exception:
+            logger.warning(
+                "page refresh for %s: job %s was not checked", slug, job.id, exc_info=True
+            )
+            continue
         if refusal:
             # The fire-time gate refuses it too; skipped here so a press says nothing ran.
             logger.warning("page refresh for %s: job %s is refused: %s", slug, job.id, refusal)
@@ -325,7 +331,11 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
     from kiro_crew.artifact_store.dashboard_package import parse_package
     from kiro_crew.dashboard_templates import instance as instance_store
 
-    record = instance_store.read(slug)
+    try:
+        record = instance_store.read(slug)
+    except (instance_store.InstanceError, OSError) as exc:
+        # A record that cannot be read (damaged, or not an object) decides nothing.
+        raise PageUnreadable(f"{slug}'s page record cannot be read: {exc}") from None
     if not record.package_slug or not record.package_digest:
         return record.instance_version, None
     pinned = instance_store.pinned_package(record)
