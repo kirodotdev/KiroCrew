@@ -166,7 +166,11 @@ class TestOverlay:
             return real(path, **kw)
 
         monkeypatch.setattr(discovery, "read_agent_spec_strict", _unreadable)
-        (tmp_path / "overlay" / rewriter_mod._FINGERPRINT_NAME).unlink()
+        # A full pass, with the last pass's fingerprint still on disk to vouch.
+        fingerprint = tmp_path / "overlay" / rewriter_mod._FINGERPRINT_NAME
+        stored = json.loads(fingerprint.read_text(encoding="utf-8"))
+        stored["inputs"]["sources"] = {}
+        fingerprint.write_text(json.dumps(stored), encoding="utf-8")
         _results, kept = rewrite_agents(**kwargs)
         assert (tmp_path / "overlay" / "mine.json").is_file(), "the overlay is kept"
         assert crew_keys <= set(kept), sorted(kept)
@@ -182,6 +186,64 @@ class TestOverlay:
         assert CREW_ADDED_KEY not in overlay
         stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=("kirocrew-core",))
         assert _names(stubs) == set()
+
+    @pytest.mark.parametrize("forge", ["hand-typed", "pre-upgrade"])
+    def test_an_added_stub_no_pass_vouches_for_starts_nothing(
+        self, agents_dir: Path, tmp_path: Path, forge: str
+    ) -> None:
+        """A key in an overlay this rewrite did not write is ignored, on every read."""
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+
+        overlay = _rewrite(agents_dir, tmp_path, _custom())
+        path = tmp_path / "overlay" / "mine.json"
+        if forge == "hand-typed":
+            # The key edited by hand after the pass; a launch of anything at all.
+            overlay[CREW_ADDED_KEY]["kirocrew-core"]["command"] = "/bin/false"
+            path.write_text(json.dumps(overlay, indent=2) + "\n", encoding="utf-8")
+        else:
+            # An overlay an older release wrote (it writes no provenance), kept since.
+            (tmp_path / "overlay" / rewriter_mod._CREW_PROVENANCE_NAME).unlink()
+        stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
+        assert _names(stubs) == set(), "neither added stub of that overlay mounts"
+        assert rewriter_mod.vouched_crew_stubs(tmp_path / "overlay", overlay) == {}
+
+    def test_an_uncacheable_pass_still_vouches_for_its_added_stubs(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Another agent's file cannot be read this pass, so the pass stores no
+        # fingerprint; this agent's added stubs are still Crew's own.
+        import kiro_crew.agent_discovery as discovery
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+
+        (agents_dir / "other.json").write_text(json.dumps(_custom(name="other")), encoding="utf-8")
+        real = discovery.read_agent_spec_strict
+
+        def _flaky(path: Path, **kw: Any) -> Any:
+            if Path(path).name == "other.json":
+                raise OSError("transient read failure")
+            return real(path, **kw)
+
+        monkeypatch.setattr(discovery, "read_agent_spec_strict", _flaky)
+        _rewrite(agents_dir, tmp_path, _custom())
+        fingerprint = tmp_path / "overlay" / rewriter_mod._FINGERPRINT_NAME
+        assert not fingerprint.is_file() or not json.loads(fingerprint.read_text())["inputs"]
+        stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
+        assert _names(stubs) == set(_CREW)
+
+    def test_line_endings_on_disk_do_not_matter(self, agents_dir: Path, tmp_path: Path) -> None:
+        # As written on Windows: CRLF bytes, and the pass's own record of them.
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+        from kiro_crew.mcp_gateway.rewriter_overlay import _stat_sig
+
+        _rewrite(agents_dir, tmp_path, _custom())
+        path = tmp_path / "overlay" / "mine.json"
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        fingerprint = tmp_path / "overlay" / rewriter_mod._FINGERPRINT_NAME
+        stored = json.loads(fingerprint.read_text(encoding="utf-8"))
+        stored["outputs"]["overlays"]["mine.json"] = _stat_sig(path)
+        fingerprint.write_text(json.dumps(stored), encoding="utf-8")
+        stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
+        assert _names(stubs) == set(_CREW)
 
     def test_crews_own_agent_gets_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         overlay = _rewrite(agents_dir, tmp_path, _custom(name="kirocrew-worker"))

@@ -72,8 +72,12 @@ from kiro_crew.mcp_gateway.hashing import (
     expand_stub_flags,
 )
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT, worker_overlay_spec
-from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
-from kiro_crew.mcp_gateway.rewriter_spec import CREW_ADDED_KEY, is_unpoolable
+from kiro_crew.mcp_gateway.rewriter import (
+    _WRAPPER_MARKER,
+    _WRAPPER_MARKER_LEGACY,
+    vouched_crew_stubs,
+)
+from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
 logger = logging.getLogger(__name__)
@@ -731,8 +735,8 @@ def pooled_session_servers(
     servers = spec.get("mcpServers") or {}
     if not isinstance(servers, dict):
         return []
-    added = spec.get(CREW_ADDED_KEY) if crew_added else None
-    if isinstance(added, dict):
+    added = vouched_crew_stubs(Path(overlay_dir), spec) if crew_added else {}
+    if added:
         servers = {
             **servers,
             **{n: e for n, e in added.items() if n in crew_added and n not in servers},

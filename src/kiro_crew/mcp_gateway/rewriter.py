@@ -27,6 +27,7 @@ command — falls through to the full rewrite.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib as _importlib
 import json
 import logging
@@ -130,7 +131,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # ``--granted-tools``.
 # 21: a custom agent's overlay stubs the servers Crew adds to it at spawn, under
 # ``CREW_ADDED_KEY``.
-_FINGERPRINT_SCHEMA = 21
+# 22: a source file's ``CREW_ADDED_KEY`` is dropped; each pass records the maps it
+# wrote in ``_CREW_PROVENANCE_NAME``.
+_FINGERPRINT_SCHEMA = 22
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -297,6 +300,58 @@ def _load_fingerprint(path: Path) -> dict[str, Any] | None:
     return data
 
 
+#: Beside the overlays: ``{agent name: digest of its CREW_ADDED_KEY map}``, written
+#: by every pass (cacheable or not) and by no older release. No ``.json`` suffix,
+#: so the stale-overlay prune does not take it for an overlay.
+_CREW_PROVENANCE_NAME = ".crew-added-stubs"
+
+_LOGGED_UNVOUCHED: set[tuple[str, str]] = set()
+
+
+def _crew_digest(stubs: Mapping[str, Any]) -> str:
+    """A digest of *stubs* that does not depend on how the overlay file is laid out."""
+    return hashlib.sha256(json.dumps(stubs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _load_crew_provenance(overlay_dir: Path) -> dict[str, str]:
+    """The stored ``{agent: digest}`` map, or ``{}`` when absent or unreadable."""
+    try:
+        data = json.loads((Path(overlay_dir) / _CREW_PROVENANCE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def vouched_crew_stubs(overlay_dir: Path, spec: Any) -> dict[str, Any]:
+    """*spec*'s ``CREW_ADDED_KEY`` stubs, only when Crew's own rewrite wrote them.
+
+    *spec* is a parsed overlay. Each pass records the digest of every agent's
+    Crew-added map in :data:`_CREW_PROVENANCE_NAME`; a release older than this
+    one copied unknown source keys into overlays unchanged and never wrote that
+    file. So a map whose digest is not recorded for this agent (copied from an
+    agent file, kept from an older pass, edited by hand) is ignored and logged,
+    and the session launches those servers from its spec, as with no stub.
+    """
+    crew = spec.get(CREW_ADDED_KEY) if isinstance(spec, dict) else None
+    if not isinstance(crew, dict) or not crew:
+        return {}
+    name = str(spec.get("name") or "")
+    digest = _crew_digest(crew)
+    if _load_crew_provenance(overlay_dir).get(name) == digest:
+        return crew
+    if (name, digest) not in _LOGGED_UNVOUCHED:
+        _LOGGED_UNVOUCHED.add((name, digest))
+        logger.warning(
+            "mcp-gateway: ignoring %s in the overlay of %r: Crew's rewrite did not "
+            "write it; the session launches those servers itself",
+            CREW_ADDED_KEY,
+            name,
+        )
+    return {}
+
+
 def _cached_rewrite_result(
     stored: dict[str, Any],
     *,
@@ -427,6 +482,7 @@ def _cached_rewrite_result(
             )
             # In the full pass's order: the declared servers, then Crew's added ones.
             crew = spec.get(CREW_ADDED_KEY) if isinstance(spec, dict) else None
+            # Served from the cache: the stored fingerprint already vouches for this file.
             crew = crew if isinstance(crew, dict) else {}
             wrapped += len(crew)
             if wrapped:
@@ -830,6 +886,9 @@ def rewrite_agents(
         )
 
     written: set[str] = set()
+    # This pass's Crew-added maps, and the last pass's for the overlays it keeps.
+    crew_provenance: dict[str, str] = {}
+    prior_provenance = _load_crew_provenance(overlay_dir)
     # The ``name`` of every agent overlay this pass published: a crewmate whose
     # stub identity equals one gets no overlay (``mate_overlays``).
     agent_identities: set[str] = set()
@@ -1137,6 +1196,7 @@ def rewrite_agents(
             new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
             if crew_stubs:
                 new_spec[CREW_ADDED_KEY] = crew_stubs
+                crew_provenance[str(new_spec.get("name") or "")] = _crew_digest(crew_stubs)
                 wrapped += len(crew_stubs)
                 _collect_target_env(crew_stubs, target_env, target_key_owners)
             target = overlay_dir / overlay_name
@@ -1354,10 +1414,18 @@ def rewrite_agents(
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
         if isinstance(kept_spec, dict):
-            for key in ("mcpServers", CREW_ADDED_KEY):
-                servers = kept_spec.get(key, {})
-                if isinstance(servers, dict):
-                    _collect_target_env(servers, target_env, target_key_owners)
+            servers = kept_spec.get("mcpServers", {})
+            if isinstance(servers, dict):
+                _collect_target_env(servers, target_env, target_key_owners)
+            kept_crew = kept_spec.get(CREW_ADDED_KEY)
+            kept_name = str(kept_spec.get("name") or "")
+            if (
+                isinstance(kept_crew, dict)
+                and kept_crew
+                and (prior_provenance.get(kept_name) == _crew_digest(kept_crew))
+            ):
+                crew_provenance[kept_name] = prior_provenance[kept_name]
+                _collect_target_env(kept_crew, target_env, target_key_owners)
 
     # Prune stale env sidecars (server removed / renamed / flipped
     # non-poolable) so old credential files don't accumulate on disk.
@@ -1480,6 +1548,15 @@ def rewrite_agents(
                 which=notes.which_results,
             )
 
+    try:
+        atomic_write(
+            overlay_dir / _CREW_PROVENANCE_NAME,
+            json.dumps(crew_provenance, sort_keys=True) + "\n",
+            restrict_to_owner=True,
+        )
+    except OSError as exc:
+        # Unvouched is the safe side: those sessions launch the servers themselves.
+        logger.warning("failed to write %s: %s", _CREW_PROVENANCE_NAME, exc)
     return results, target_env
 
 
