@@ -1314,6 +1314,10 @@ and a failed clear (`drop_grants`, called from the record route; never for an it
 to a peer's slot, whose key can equal a local worker's); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
+Limit: a bind's `drop_grants` runs after the bind is recorded and takes neither grant
+lock. So when one conductor binds an item and grants on that same item at the same
+moment, the drop can clear the grant after it was written; the grant still answers 200
+and its reply lists a server the worker then does not have. Granting again repairs it.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
