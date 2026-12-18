@@ -39,8 +39,13 @@ PINNED = "/home/u/.local/bin/kiro-cli"
 
 @pytest.fixture(autouse=True)
 def _posix_step(_floor_monkeypatch):
-    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    """The notice text here is the POSIX spelling; the Windows one has its own test.
+
+    The fixture paths are literal POSIX or Windows spellings, so they are taken as
+    already real: resolving one on the other OS would prefix a drive or the cwd.
+    """
     _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+    _floor_monkeypatch.setattr(kas_version_floors, "_real_path", lambda path: path)
 
 
 def _header(path: Path) -> dict:
@@ -65,7 +70,7 @@ def test_the_captures_are_the_measured_engines():
 def test_the_old_capture_names_the_binary_and_the_step_that_updates_it():
     issue = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
     assert issue == (
-        "This chat runs without its agent's own prompt: "
+        "This kiro-cli does not apply an agent's own prompt: "
         f"kiro-cli 2.32.0 at {PINNED} is older than 2.33.1. "
         "To update that copy, run this, then restart Kiro Crew:\n"
         f"{PINNED} update"
@@ -99,12 +104,74 @@ def test_on_windows_the_step_runs_from_powershell_and_cmd():
     [
         ("/opt/homebrew/Caskroom/kiro-cli/3.0.0/kiro-cli", "brew upgrade --cask kiro-cli"),
         ("/home/u/.toolbox/tools/kiro-cli/3.0.0/kiro-cli", "toolbox update kiro-cli"),
-        (r"C:\Users\u\.toolbox\tools\kiro-cli\3.0.0\kiro-cli.exe", "toolbox update kiro-cli"),
+        (r"C:\Users\u\AppData\Local\Toolbox\bin\kiro-cli.exe", "toolbox update kiro-cli"),
+        (
+            r"C:\Users\u\AppData\Local\Toolbox\tools\kiro-cli\3.0.0\kiro-cli.exe",
+            "toolbox update kiro-cli",
+        ),
     ],
 )
 def test_a_managed_install_is_updated_by_its_manager(binary, command):
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=binary.startswith("C:"))
     assert step.splitlines()[-1] == command
+
+
+def test_a_windows_toolbox_under_a_moved_local_app_data_is_found(monkeypatch):
+    """``env._windows_toolbox_root`` names the root when LOCALAPPDATA is not the default."""
+    from kiro_crew import env
+
+    monkeypatch.setattr(env, "_windows_toolbox_root", lambda _home, _pin: r"D:\Data\Toolbox")
+    binary = r"D:\Data\Toolbox\bin\kiro-cli.exe"
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=True)
+    assert step.splitlines()[-1] == "toolbox update kiro-cli"
+
+
+@pytest.mark.parametrize(
+    "binary",
+    [
+        r"C:\Users\u\AppData\Local\Kiro-Cli\kiro-cli.exe",
+        r"C:\Program Files\Kiro-Cli\kiro-cli.exe",
+    ],
+)
+def test_a_windows_install_outside_toolbox_updates_itself(binary):
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=True)
+    assert step.splitlines()[-1] == (f"powershell.exe -NoProfile -Command \"& '{binary}' update\"")
+
+
+@pytest.mark.parametrize("binary", ["/usr/bin/kiro-cli", "/usr/lib/kiro-cli/bin/kiro-cli"])
+def test_a_linux_package_is_updated_by_its_package_manager(binary):
+    """A .deb or RPM install is root's and the package's: no self-update, no sudo."""
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
+    assert step == (
+        "To update that copy, upgrade its kiro-cli package (dnf, or a new .deb "
+        "with dpkg), then restart Kiro Crew."
+    )
+    assert "sudo" not in step
+
+
+def test_a_container_copy_in_usr_local_bin_updates_itself():
+    """``/usr/local/bin`` is where the installer and container images put kiro-cli."""
+    step = kas_version_floors.kiro_cli_update_step("/usr/local/bin/kiro-cli", {}, windows=False)
+    assert step.splitlines()[-1] == "/usr/local/bin/kiro-cli update"
+
+
+def test_a_posix_toolbox_folder_name_is_not_a_windows_toolbox_on_posix():
+    """``AppData/Local/Toolbox`` means Toolbox only on Windows."""
+    binary = "/home/u/AppData/Local/Toolbox/kiro-cli"
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
+    assert step.splitlines()[-1] == f"{binary} update"
+
+
+def test_an_app_in_the_users_own_applications_is_not_the_casks(tmp_path, monkeypatch):
+    """A cask installs into /Applications; a copy in ~/Applications updates itself."""
+    binary = "/Users/u/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
+    brew = tmp_path / "bin" / "brew"
+    brew.parent.mkdir()
+    brew.write_text("", encoding="utf-8")
+    (tmp_path / "Caskroom" / "kiro-cli").mkdir(parents=True)
+    monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: str(brew))
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
+    assert step.splitlines()[-1] == f"{shlex.quote(binary)} update"
 
 
 def test_a_cask_app_in_applications_is_updated_by_homebrew(tmp_path, monkeypatch):
@@ -175,7 +242,38 @@ async def test_the_agent_prompt_notice_reads_the_spawned_binary_not_the_pin(monk
     _relay(monkeypatch, tmp_path, OLD)
     monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: NEW)
     await harness.resolve_spawn(_ctx(tmp_path))
-    assert "kiro-cli 2.32.0 at " in harness.agent_prompt_notice
+    assert f"kiro-cli 2.32.0 at {tmp_path / 'kiro-cli'} " in harness.agent_prompt_notice
+    # The notice and the first-message fallback read the same version.
+    assert not harness.agent_prompt_applied
+    assert not harness.session_head_sent
+
+
+@pytest.mark.asyncio
+async def test_a_new_spawned_kiro_cli_applies_the_prompt_whatever_the_pin_reads(
+    monkeypatch, tmp_path
+):
+    """An old pin beside a newer spawned kiro-cli: the running one decides."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (3, 11, 1))
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: OLD)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.agent_prompt_notice == ""
+    assert harness.agent_prompt_applied
+    assert harness.session_head_sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pin", "applied"), [(NEW, True), (OLD, False), (None, False)])
+async def test_an_unknown_spawned_version_is_judged_by_the_pin(monkeypatch, tmp_path, pin, applied):
+    """No version read yet for the running kiro-cli (a cold PATH probe): no notice,
+    and the pin decides, so a prompt the engine applies is not sent twice."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: pin)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.agent_prompt_notice == ""
+    assert harness.agent_prompt_applied is applied
+    assert harness.session_head_sent is applied
 
 
 def _bundle(monkeypatch, tmp_path, version="0.66.33"):

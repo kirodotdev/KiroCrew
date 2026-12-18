@@ -303,7 +303,10 @@ endpoint and the authorizer.
 
 `NudgeLoop.next_due_ts`, `notify_user_input`, and `notify_turn_complete` make
 dashboard-loop cadence deadline-preserving: user activity cancels a pending
-timer but does not move its deadline, and a delivered nudge begins its next
+timer but does not move its deadline, and neither it nor a settings update that keeps
+the watched subject drops a wake the loop still owes (a pause, a removal, or a retarget
+to another subject, which `update` discards with the old subject's wake claim and
+briefs, does), and a delivered nudge begins its next
 full interval when that nudge turn ends. This prevents active conversation
 from postponing monitoring forever while avoiding a nudge racing a user turn;
 `test_autonudge_deadline.py::test_user_turn_resumes_remaining_time_not_full_interval`
@@ -342,8 +345,11 @@ the same words. Any other kind keeps the generic setup sentence: an Azure DevOps
 stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
-measures a configured wall-clock
-budget from the persisted creation time. `_timer` checks it before a fire and
+measures a configured budget of awake
+time from the persisted creation time: the time spent is read once per process and then
+advanced on `platform_compat.awake_now()` (`runtime_elapsed`), so a host sleep while the
+gateway runs spends none of it; after a restart the first read counts wall-clock time
+since `created_ts` again, a sleep before that restart included. `_timer` checks it before a fire and
 `_run_fire_cycle` checks it after a delivered turn, so a running turn is not
 cancelled but an expired loop is not re-armed. `test_autonudge_budget.py` pins budget
 persistence across restart and the post-delivery check.

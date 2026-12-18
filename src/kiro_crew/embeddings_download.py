@@ -56,7 +56,7 @@ async def _run_download_on_daemon_thread(fn: "Callable[[], tuple[bool, str]]") -
     ``ThreadPoolExecutor`` use non-daemon threads that are joined at interpreter
     exit — an in-flight 610MB download would hang a Ctrl-C or a finished
     one-shot CLI for up to the HTTP timeout. A daemon thread is abandoned at
-    exit instead (the orphaned staging file is unlinked on the next attempt).
+    exit instead (a later sweep removes its orphaned HTTPS staging file).
     Cancelling the awaiting task detaches from — but does not interrupt — the
     thread; the manager's asyncio lock prevents a second concurrent download.
     """
@@ -158,6 +158,20 @@ class ModelDownloadManager:
 
     def model_ready(self) -> bool:
         return model_file_present(self._target)
+
+    def remove_stale_staging(self) -> None:
+        """Remove what HTTPS transfers that ended mid-way left beside the model.
+
+        The staging name carries the writing process's pid (:meth:`_download_via_https`),
+        so no later transfer reuses it and a process that ends mid-transfer leaves it.
+        """
+        prefix, suffix = f".{self._target.name}.http.", ".tmp"
+
+        def _is_staging(name: str) -> bool:
+            pid = name.removeprefix(prefix).removesuffix(suffix)
+            return name == f"{prefix}{pid}{suffix}" and pid.isascii() and pid.isdigit()
+
+        asset_downloader.sweep_stale_staging(self._target.parent, _is_staging)
 
     async def ensure_model(self, attempts: int = 1) -> bool:
         """Download the model if absent. Returns True when the file is in place.
@@ -319,6 +333,7 @@ class ModelDownloadManager:
                 "attempt": self.status.get("attempt", 0),
             }
 
+        self.remove_stale_staging()
         return asset_downloader.download_to(
             self._target,
             url,
@@ -391,6 +406,12 @@ def start_background_model_download() -> "asyncio.Task[bool] | None":
     mgr = model_download_manager()
     if mgr.model_ready():
         mgr.status = {"step": "ready", "error": "", "attempt": 0}
+        # No download follows, and a retry soon after a cut-off one kept its young file.
+        # This runs on the loop at gateway boot, so the sweep's filesystem calls go to a
+        # daemon thread: a slow data home stalls neither the loop nor an exit.
+        threading.Thread(
+            target=mgr.remove_stale_staging, name="kc-model-staging-sweep", daemon=True
+        ).start()
         return None
     if os.environ.get(_SKIP_DOWNLOAD_ENV) == "1":
         return None

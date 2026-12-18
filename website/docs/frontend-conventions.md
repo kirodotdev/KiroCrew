@@ -815,6 +815,12 @@ machine (`canPickFolderNatively`); a plain click is unchanged. A line number tak
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
 
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
+
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty

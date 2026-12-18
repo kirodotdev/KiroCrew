@@ -852,13 +852,14 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         status = _status(row, activity)
         facts = items.get(key, NO_LEDGER)
         item, line = facts.item, facts.line
+        looping = status == STATUS_IDLE and _looping(key)
         workers.append(
             {
                 "key": key,
                 "title": str(row.get("title") or ""),
                 "agent": str(row.get("agent") or ""),
                 "status": status,
-                "group": _group(status, facts.progress, status == STATUS_IDLE and _looping(key)),
+                "group": _group(status, facts.progress, looping, bool(row.get("interrupted"))),
                 "last_activity": _last_activity(row),
                 "created_at": born.get(key, 0),
                 "ledger_item": item,
@@ -1179,8 +1180,12 @@ def _lane_model(row: Mapping[str, Any]) -> dict[str, str]:
     return {"model": default, "model_source": MODEL_DEFAULT}
 
 
-def _lane_head(row: Mapping[str, Any], role: str) -> dict[str, Any]:
-    status = _status(row)
+def _lane_head(state: Any, row: Mapping[str, Any], role: str) -> dict[str, Any]:
+    # The status the Workers list reads (``api_crew_workers``): a session's
+    # background work, such as a running workflow, counts as working.
+    get_slot = getattr(state, "get_slot", None)
+    live_slot = get_slot(str(row.get("key"))) if callable(get_slot) else None
+    status = _status(row, session_activity(state, live_slot) if live_slot is not None else ())
     return {
         "key": str(row.get("key")),
         "title": str(row.get("title") or ""),
@@ -1225,8 +1230,8 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
         if not _closed_root_kind(state, root):
             return _not_root()
         root_closed = True
-    heads = [] if root_row is None else [_lane_head(root_row, "conductor")]
-    heads.extend(_lane_head(row, "worker") for row in _tree_workers(rows, root))
+    heads = [] if root_row is None else [_lane_head(state, root_row, "conductor")]
+    heads.extend(_lane_head(state, row, "worker") for row in _tree_workers(rows, root))
     windows: list[list[dict[str, Any]]] = []
     for head in heads:
         slot = state.get_slot(head["key"])
@@ -1257,6 +1262,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
     items = await asyncio.to_thread(
         _crew_ledger_items, root, [*(str(lane["key"]) for lane in lanes), *closed]
     )
+    interrupted = {str(row.get("key")) for row in rows if row.get("interrupted")}
     for lane in lanes:
         lane["group"] = _group(
             lane["status"],
@@ -1264,6 +1270,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
             lane["role"] == "worker"
             and lane["status"] == STATUS_IDLE
             and _looping(str(lane["key"])),
+            lane["role"] == "worker" and lane["key"] in interrupted,
         )
 
     def closed_lanes(keys: list[str], role: str) -> list[dict[str, Any]]:

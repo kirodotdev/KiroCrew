@@ -713,8 +713,13 @@ def release_tag_exists(ref: str, repo: str = "") -> Optional[bool]:
             return github_tag_probe.public_tag_exists(ref, _REF_PROBE_TIMEOUT_SECONDS)
         logger.warning("no trusted git on this machine; cannot probe %s for tag %s", repo, ref)
         return False
+    # Git for Windows selects Schannel in the system gitconfig hardened_git_env
+    # masks; without it git checks revocation strictly and a TLS-inspecting proxy
+    # fails this probe. The key picks a TLS library and names no program.
+    tls = ["-c", "http.sslBackend=schannel"] if platform_compat.IS_WINDOWS else []
     argv = [
         git,
+        *tls,
         "ls-remote",
         "--exit-code",
         "--tags",

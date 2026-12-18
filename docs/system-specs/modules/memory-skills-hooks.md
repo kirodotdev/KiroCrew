@@ -1835,7 +1835,27 @@ terminated and, if it survives the grace, killed, and joined before anything els
 the child cannot start, exits non-zero, exits without a result or times out, the parent
 runs the full pass in process and logs one WARNING that names the reason. A busy write lock is not a failure: the child
 leaves no marker and exits 0, exactly as the in-process pass does, and the next start
-repeats the pass. Warnings the pass itself logs (rows skipped for lack of an id) are sent
+repeats the pass. One hand-edited row cannot fail the open of the whole store. A row
+with no id is skipped and left untouched. A row with a BLOB in any other column but
+`embedding` (`memory_record_metadata.binary_columns`) was edited by hand: JSON, the
+content hash and the model prompt have no form for bytes and no text stands for them
+faithfully, so the pass leaves that row out of the journal and does not change it. Its
+metadata stays as it was, and a repair of the row is noted and journalled like any
+edit. Each pass that meets such rows logs one WARNING per relation naming each row's
+key and columns (the first 20, then a count), never a value. The other paths that
+read whole rows leave it out by the same rule: the lesson reads built on
+`vector_memory_runtime.lessons._lesson_rows_sql` and `count_lessons` (rendering, the
+population checks, the dashboard, CLI and Slack lists, the write and delete scans),
+the consolidation snapshot (`_semantic_snapshot_in_pages`) and the Records list
+(`memory_edit._rows`). A write that names the row's key fails in `sync_record` and
+rolls back, so the row stays as stored until a person rewrites the column as text or
+deletes the row. A value nested past the interpreter's limit is journalled with its
+stored text searched for email addresses, and a restore of that version answers
+`memory_revision_unreadable`. Every lesson read decodes `value_json` through
+`lesson_value_decode.decode_lesson_value`, which answers `UNREADABLE` for a BLOB, for
+text that is not JSON and for a value nested past that limit, and each path skips that
+row and keeps the others.
+Warnings the pass itself logs (rows skipped for lack of an id) are sent
 back over the pipe, the first 50 plus a count of the rest, and logged by the parent. `limit_v1_accepted_history` always runs in the
 parent, after the child has finished. `kirocrew doctor --reconcile-memory` runs its full
 pass in the doctor process. Reconcile skips rows whose content hash is unchanged, and the history
@@ -6303,7 +6323,7 @@ alignment requires readiness.
 - **Salvage fast-path** (`_salvage_legacy_ollama_blob`): before downloading, checks the legacy Ollama blob store (`~/.ollama/models/blobs/sha256-<digest>`, honoring `$OLLAMA_MODELS`) — Ollama stores layer blobs content-addressed and the Ollama-era GGUF is byte-identical, so migrating users skip the 610MB re-download entirely. The copy is sha256-verified like a real download; any failure falls through to the normal download
 - Downloads `qwen3-embedding-0.6b.gguf` (Q8_0 quantized, 610MB) over plain HTTPS from the public Kiro Crew CDN — URL resolution order: `KIROCREW_EMBED_MODEL_URL` env var, then the `memory.embed_model_url` config knob, then the built-in `_DEFAULT_MODEL_URL` CDN constant. No git, no cloud SDK. Streaming sha256 is computed while downloading and byte-level progress (`bytes_downloaded`/`bytes_total`) is written to `status` every ~16MB for the dashboard's determinate progress bar
 - sha256-verifies the file (`06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439` — the trust anchor for every source: a tampered CDN object or mirror can only fail verification); files under `_GGUF_MIN_BYTES` (1MB) are rejected as truncated
-- Installs persistently to `~/.kiro/crew/models/qwen3-embedding-0.6b.gguf` — atomic install: stages into a per-process unique file in the TARGET directory (same filesystem) then `os.replace`, so two concurrent processes (gateway + one-shot CLI) can never interleave writes into a shared staging file
+- Installs persistently to `~/.kiro/crew/models/qwen3-embedding-0.6b.gguf` — atomic install: stages into a per-process unique file in the TARGET directory (same filesystem) then `os.replace`, so two concurrent processes (gateway + one-shot CLI) can never interleave writes into a shared staging file. A process that ends mid-transfer never removes its `.<model>.http.<pid>.tmp`, and no later transfer reuses the name, so `remove_stale_staging` (`asset_downloader.sweep_stale_staging`: a regular file six hours without a write whose lock it can take, which `download_to` holds on its staging file) runs before each HTTPS transfer and at a startup that finds the model in place, since a retry soon after a cut-off transfer keeps its young file and no download follows
 - **Daemon-thread download** (`_run_download_on_daemon_thread`): the blocking HTTPS transfer runs on a daemon thread (deliberately NOT `run_in_executor` — executor threads are joined at interpreter exit), so Ctrl-C or a finished one-shot CLI is never pinned by an in-flight 610MB transfer
 - **Retry ladder**: background startup task = up to 6 attempts with exponential backoff (60s base, 30min cap, may span hours); every gateway restart retries; dashboard Enable/Retry click = `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts for fast feedback. `kirocrew run` (one-shot CLI) never kicks downloads — only the long-lived gateway does
 - Escape hatch: `KIROCREW_SKIP_MODEL_DOWNLOAD=1` skips the download entirely (tests/CI must never trigger a 610MB download; tests additionally pin `OLLAMA_MODELS` to a tmp dir so the salvage path can't fire)
@@ -11139,7 +11159,9 @@ Kiro Crew maps no letter itself; with none mapped the share is passed as before.
 
 **A failed hook is logged once, by `fire()`.** A hook command whose exit is
 neither 0 nor 2 logs one WARNING, `Hook <name> (<event>) failed: <failure_detail>`;
-exit 0 and exit 2 log the INFO `Hook <name> (<event>): <status> in Nms (exit=N)`.
+exit 2 logs the INFO `Hook <name> (<event>): <status> in Nms (exit=N)`, and exit 0
+logs the same line at DEBUG, because a PostToolUse hook exits 0 after every tool call
+it matches.
 The SessionLaneChanged runner (`_run_one_lane_hook`), which calls
 `run_script_hook` without `fire()`, logs the same WARNING. Callers decide what
 the failure blocks, allows or injects and do not log it again: the spec-hook

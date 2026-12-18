@@ -216,7 +216,12 @@ async def _send_claim_frame(socket_path: str, frame: dict) -> bool:
         resp = json.loads(raw.decode("utf-8")) if raw else {}
         kind = resp.get("type") if isinstance(resp, dict) else None
         if kind == "claimed":
-            logger.info(
+            # The per-turn reclaim() re-sends a binding gatewayd already holds,
+            # so most acks retarget nothing (updated=0). Those go to DEBUG, so
+            # a steady session writes no INFO line per turn; gatewayd logs its
+            # own retargets and skips.
+            logger.log(
+                logging.INFO if resp.get("updated") else logging.DEBUG,
                 "claim-push acknowledged: pid=%d session_key=%s updated=%s",
                 pid,
                 session_key,
