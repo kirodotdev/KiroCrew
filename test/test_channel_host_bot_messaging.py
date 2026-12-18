@@ -1895,9 +1895,35 @@ def test_no_sender_can_forge_the_owner_lead(tmp_path: Path) -> None:
 
 
 def test_the_owner_post_digest_covers_what_the_event_carries() -> None:
-    from kirocrew_channel_bot_messaging.feed import PREVIEW_MAX
+    from kirocrew_channel_bot_messaging.feed import PREVIEW_MAX, preview
 
     assert bot_messaging.EVENT_TEXT_MAX == PREVIEW_MAX
+    for text in ("short", "a " * 300, "word " * 99 + "crossing" * 9, "x" * 600, "ab" * 250):
+        assert bot_messaging._preview(text) == preview(text)
+
+
+def test_a_token_across_the_preview_cut_reaches_the_bot_scrubbed() -> None:
+    from kiro_crew.testing.synthetic_credentials import github_classic
+    from kirocrew_channel_bot_messaging.feed import PREVIEW_MAX, preview
+
+    token = github_classic()
+    # The token starts 10 characters before the cut: a plain slice keeps a part
+    # the scrubber cannot recognise as a token.
+    text = "x " * ((PREVIEW_MAX - 10) // 2) + token + " and the rest"
+    event = {
+        "data": {
+            "kind": "message",
+            "conversation_id": "c",
+            "message_id": "1",
+            "user_id": "rusty",
+            "sender_kind": "bot",
+            "text": preview(text),
+            "truncated": "true",
+        }
+    }
+    line = bot_messaging.event_text("bot-messaging", event)
+    assert token[:10] not in line
+    assert line.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
 
 
 def test_no_bot_takes_the_owner_s_id(monkeypatch: pytest.MonkeyPatch) -> None:

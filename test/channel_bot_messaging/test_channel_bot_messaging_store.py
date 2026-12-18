@@ -158,7 +158,7 @@ def test_two_processes_can_open_and_write_the_same_file(store: Store, tmp_path: 
 def test_feed_events_follow_sep_3415_and_skip_the_bot_itself(store: Store) -> None:
     s = store
     mine = _post(s, "momo")
-    theirs = _post(s, "zezhen", "x" * (PREVIEW_MAX + 10))
+    theirs = _post(s, "zezhen", "word " * (PREVIEW_MAX // 5 + 2))
     s.append("c1", "reaction.added", "zezhen", {"message_id": mine, "emoji": "tada"})
     feed = Feed(s, "acct")
     evs, last = feed.visible("momo", 0, TYPED_NAMES, False)

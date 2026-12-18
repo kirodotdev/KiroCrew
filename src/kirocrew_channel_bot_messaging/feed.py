@@ -54,6 +54,19 @@ PREVIEW_MAX = 500
 TICK_S = 0.25
 
 
+def preview(text: str) -> str:
+    """*text* cut to :data:`PREVIEW_MAX` at the end of a whole word.
+
+    The host scrubs credentials from what an event carries, and a scrubber finds
+    a token only whole, so the cut never splits one: a word that crosses the
+    limit is left out, and a first word that does is too (the preview is empty).
+    """
+    if len(text) <= PREVIEW_MAX:
+        return text
+    cut = text[:PREVIEW_MAX]
+    return cut if text[PREVIEW_MAX].isspace() else re.sub(r"\S+\Z", "", cut)
+
+
 #: The Stop presses the host's shim asks for while a message is held. Bot
 #: messaging has no Stop button, so the poll answers none rather than an error
 #: that would end the shim's connection.
@@ -122,7 +135,7 @@ class Feed:
                 message_id=str(row.seq),
                 thread_id=str(d.get("thread") or ""),
                 sender_kind=self.store.member_kind(row.channel, row.by, row.seq) or "",
-                text=text[:PREVIEW_MAX],
+                text=preview(text),
                 truncated="true" if len(text) > PREVIEW_MAX else "false",
                 is_mention="true" if mentioned else "false",
             )

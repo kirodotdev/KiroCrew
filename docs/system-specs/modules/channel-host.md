@@ -136,7 +136,9 @@ longer its parent.
   `remove_member`, `post_as_person`, `react_as_person`, `set_listen_mode`,
   `mark_read`, `list_channels`, `list_messages`, `channel_status` and
   `chat_status`. `create_channel` takes the first members too and writes the
-  channel and its roster in one transaction (`Store.append_all`), and
+  channel and its roster in one transaction (`Store.append_all`), `add_member`
+  of a member already in as that kind succeeds and writes nothing (decided inside
+  the write, so two tabs adding one Bot both succeed), and
   `post_as_person` answers with the committed message, so the Crew API needs no
   second read after either. Its state (key files, cursors, queue, store, routes) lives in its own folder,
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
@@ -145,7 +147,9 @@ longer its parent.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, with a short preview, not the whole
-  text; a message cut short (`truncated`) reaches the Bot's turn with the host's
+  text, cut at the end of a whole word (`feed.preview`, mirrored by the host's
+  `bot_messaging._preview` for the owner-post digest) so the host's credential
+  scrub never meets half a token; a message cut short (`truncated`) reaches the Bot's turn with the host's
   note to read the rest with `read_history` (`bot_messaging.TRUNCATED_NOTE`). A Bot set to hear mentions only gets a `message.posted` only when it names
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.

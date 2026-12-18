@@ -178,10 +178,20 @@ EVENT_TEXT_MAX = 500
 OWNER_POSTS_MAX = 2_000
 
 
+def _preview(text: str) -> str:
+    """The text a message's event carries (``kirocrew_channel_bot_messaging.feed.preview``,
+    which a test pins this to): cut at :data:`EVENT_TEXT_MAX`, at the end of a whole
+    word, so the scrub in :func:`event_text` never meets half a token."""
+    if len(text) <= EVENT_TEXT_MAX:
+        return text
+    cut = text[:EVENT_TEXT_MAX]
+    return cut if text[EVENT_TEXT_MAX].isspace() else re.sub(r"\S+\Z", "", cut)
+
+
 def _post_key(conversation: str, text: str) -> tuple[str, str]:
     import hashlib
 
-    digest = hashlib.sha256(text[:EVENT_TEXT_MAX].encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(_preview(text).encode("utf-8")).hexdigest()
     return conversation, digest
 
 
