@@ -526,6 +526,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _push_model_config_option = _client_claude_mode_seams._push_model_config_option
     ensure_ready = _client_claude_mode_seams.ensure_ready
     _initialize_session = _client_claude_mode_seams._initialize_session
+    _wait_for_response = _client_claude_mode_seams._wait_for_response
     _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
     _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed

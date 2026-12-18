@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable
 
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_model_selection as _client_model_selection
@@ -37,7 +37,7 @@ from kiro_crew.acp import client_transport as _client_transport
 from kiro_crew.acp.client_timeouts import _DRAIN_DURATION, _DRAIN_IDLE_EXIT, _READ_TIMEOUT
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.transport_errors import AcpError
-from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.acp.types import METHOD_SESSION_LOAD, JsonRpcMessage
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -215,8 +215,8 @@ async def _initialize_session(self: ClaudeAcpClient, *, new_session_only: bool =
     """``client_start._initialize_session``, which records a stdin settings refusal.
 
     claude-agent-acp starts Claude Code for ``session/load`` as for ``session/new``
-    (both reach its ``createSession``), so a refused load falls through to a
-    ``session/new`` that is refused the same way and raised here. Recorded on this
+    (both reach its ``createSession``), so a load is refused the same way, and that
+    refusal is raised from the load itself (:func:`_classify_load_refusal`). Recorded on this
     session at once (:func:`_start_again_with_settings_in_flag`), so the start's own
     second attempt, on a fresh process, already names the flag. The resume id and the fork request
     the attempt consumed are put back, so that attempt loads the chat's session
@@ -228,9 +228,51 @@ async def _initialize_session(self: ClaudeAcpClient, *, new_session_only: bool =
     resume_sid, fork_request = self._resume_session_id, self._fork_request
     try:
         await _client_start._initialize_session(self, new_session_only=new_session_only)
+    except _RetriedLoadRefusal as retried:
+        self._resume_session_id, self._fork_request = resume_sid, fork_request
+        raise retried.refusal from None
     except AcpError as exc:
         if _start_again_with_settings_in_flag(self, exc) or _project_rules_retry_due(self, exc):
             self._resume_session_id, self._fork_request = resume_sid, fork_request
+        raise
+
+
+class _RetriedLoadRefusal(Exception):
+    """A refused ``session/load`` this client's next start retries, carried past the
+    shared start's fresh-session fallback, which catches only ``AcpError``."""
+
+    def __init__(self, refusal: AcpError) -> None:
+        super().__init__(str(refusal))
+        self.refusal = refusal
+
+
+async def _wait_for_response(
+    self: ClaudeAcpClient, req_id: int, timeout: float = 50.0, **kwargs: Any
+) -> dict:
+    """``client_transport._wait_for_response``, through :func:`_classify_load_refusal`."""
+    answer = _client_transport._wait_for_response(self, req_id, timeout, **kwargs)
+    return await _classify_load_refusal(self, answer, kwargs.get("method", ""))
+
+
+async def _classify_load_refusal(
+    client: ClaudeAcpClient, answer: Awaitable[dict], method: str
+) -> dict:
+    """*answer*, with a refused load the next start retries raised as
+    :class:`_RetriedLoadRefusal`.
+
+    A launcher that adds its own ``--settings`` to ``--resume`` starts only refuses the
+    load over stdin and accepts a ``session/new``, so the shared start's fallback would
+    start a fresh session. A refusal :func:`_initialize_session` puts the resume back
+    for skips that fallback, and the start's next attempt loads the same session. Any
+    other answer, and any other failed load, is returned or raised as it is.
+    """
+    try:
+        return await answer
+    except AcpError as exc:
+        if method == METHOD_SESSION_LOAD and (
+            _start_again_with_settings_in_flag(client, exc) or _project_rules_retry_due(client, exc)
+        ):
+            raise _RetriedLoadRefusal(exc) from exc
         raise
 
 
