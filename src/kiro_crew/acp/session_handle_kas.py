@@ -16,8 +16,8 @@ Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen`
 ``kas_crew_answered_paths``, ``kas_crew_answered_read_paths``, ``kas_projected_agent``,
 ``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``, ``_stale_eligible``.
 
-Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
-``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
+Instance fields read: ``_bound_cwd``, ``_cancelled``, ``_crew_agent``, ``_engine_fallback``,
+``_listed_hooks``, ``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
 ``kas_registered_agents``, ``last_prompt_stats``.
 """
 
