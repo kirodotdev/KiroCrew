@@ -1,15 +1,44 @@
-"""``python -m kirocrew_channel_slack``: serve on loopback until stopped."""
+"""``python -m kirocrew_channel_slack``: serve on loopback until stopped.
+
+A platform wheel carries the Rust build of this server at ``bin/kirocrew-channel-slack``
+beside this file (``scripts/kas_platform_wheel.py``). When an entry's ``env`` sets
+``SLACK_RUST_SERVER=1`` and the binary is there, this process becomes it: the same
+environment, tools, queue and state files, in a few MB instead of about 70. Otherwise
+(the default, the pure wheel, Windows, a source checkout) the Python server below runs.
+"""
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from kirocrew_channel_slack.owner import exit_with_parent, hold_state_dir
-from kirocrew_channel_slack.server import create_server
+
+#: Where a platform wheel puts the Rust build, relative to this package.
+BUNDLED_BINARY = Path(__file__).resolve().parent / "bin" / "kirocrew-channel-slack"
+
+
+def bundled_binary() -> Path | None:
+    """The Rust build to run in place of this server, or None to run Python."""
+    # shortcut: opt-in until the bundled build has run against real Slack on each
+    # platform wheel (macOS and manylinux); make it the default once it has.
+    if os.name != "posix" or os.environ.get("SLACK_RUST_SERVER") != "1":
+        return None
+    if BUNDLED_BINARY.is_file() and os.access(BUNDLED_BINARY, os.X_OK):
+        return BUNDLED_BINARY
+    return None
 
 
 def main() -> None:
+    binary = bundled_binary()
+    if binary is not None:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(binary, [str(binary)])  # never returns on success
+
+    from kirocrew_channel_slack.server import create_server
+
     port = int(os.environ.get("CHANNEL_PORT", "0"))
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")

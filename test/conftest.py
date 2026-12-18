@@ -280,6 +280,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     in_process_path_resolution,
     interpreter_root,
     isolate_mcp_host_paths,
+    keep_interpreter_signals,
     make_escaping_link,
     named_cron_caller,
     opened,
@@ -436,13 +437,16 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_browser_windows,
 )
-from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
+from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_channel_host_start,
+)
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fake_computer_use_display_hold,
+    _fresh_accessibility_child_reading,
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,

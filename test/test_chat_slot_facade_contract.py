@@ -141,6 +141,7 @@ _TO_DICT_KEYS = (
     "origin",
     "created_by",
     "lineage_minted",
+    "nest_parent",
     "attribution",
     "participants",
     "participants_dropped",

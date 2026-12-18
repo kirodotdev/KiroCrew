@@ -294,7 +294,7 @@ def _app() -> web.Application:
 def _route_cfg(preview: bool = True) -> KiroCrewConfig:
     cfg = KiroCrewConfig.load()
     cfg.agents = {MOMO: KiroCrewAgentConfig(kiro_agent="kirocrew", description="Momo")}
-    cfg.dashboard.feature_previews = {"channel_servers": preview}
+    cfg.dashboard.feature_previews = {"slack_v2": preview, "mcp_events": True}
     return cfg
 
 

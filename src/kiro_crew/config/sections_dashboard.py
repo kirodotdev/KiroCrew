@@ -37,6 +37,20 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
 # ``yolo`` is process-wide, never one chat's start mode.
 DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
 
+# Feature previews that run only while each preview they name is on too. The
+# stored switches are never changed for it: a dependent whose prerequisite is off
+# stays saved and reads as off (``edition_locks.preview_on``) until the person
+# turns the prerequisite on. ``PREVIEW_REQUIRES`` in
+# ``website/src/utils/previewFlags.ts`` is the dashboard's copy, and
+# test_feature_previews_config.py pins the two equal.
+#: A renamed Feature Preview: a config that saved the old name reads as the new one
+#: (``loader_builders._feature_previews``), so the person's switch survives.
+LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
+
+FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
+    "slack_v2": ("mcp_events",),
+}
+
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
 # that keeps the ``vscode-remote`` authority, so the row's link is
@@ -68,9 +82,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "artifact_deploy",
     "bot_chat_app_tools",
     "bridge_approvals",
-    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
-    # (channel_servers.servers) at gateway start only while it is on.
-    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
@@ -98,12 +109,20 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: the base of every native MCP integration. At gateway
+    # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
+    # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
+    # only while it is on.
+    "mcp_events",
     # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
+    # (channel_servers.servers) at gateway start only while it and mcp_events are on.
+    "slack_v2",
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",

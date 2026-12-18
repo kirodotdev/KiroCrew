@@ -72,6 +72,7 @@ from typing import Any
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp.kas_permissions import (
+    APPROVED_MCP_SERVER_PREFIX,
     CREW_ANSWERED_BUILTINS_KEY,
     CREW_ANSWERED_COMMANDS_KEY,
     CREW_ANSWERED_HOOK_HELD_KEY,
@@ -1325,7 +1326,9 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
 
     *active* is the answer recorded for the agent the session runs
     (``kas_auto_approved``), then each entry's of the registered batch
-    (``unprompted_capabilities``), each once and none empty. Never their union:
+    (``unprompted_capabilities``), each once and none empty. An answer that only
+    names servers (``mcp-server:``) lets KAS decide nothing, so it counts as empty.
+    Never their union:
     an ``mcp-held:`` pattern, or the servers an entry's ``mcp`` grant is confined
     to, says nothing about another entry's grant. KAS keeps the whole batch for
     the session's life, and a registered target's calls run under its own entry
@@ -1338,7 +1341,11 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
         active,
         *(unprompted_capabilities(a.get("permissions")) for a in entries if isinstance(a, dict)),
     ):
-        if part and part not in parts:
+        decides = any(
+            not (isinstance(e, str) and e.startswith(APPROVED_MCP_SERVER_PREFIX))
+            for e in part or ()
+        )
+        if decides and part not in parts:
             parts.append(part)
     return parts
 

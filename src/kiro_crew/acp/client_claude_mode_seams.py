@@ -16,9 +16,9 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_confirmed_mode``, ``_claude_mode_restore_due``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_claude_move_stop_process``,
 ``_claude_move_stop_task``, ``_claude_policy_deny_due``, ``_claude_policy_stop_is_policy``,
-``_claude_policy_stop_process``, ``_claude_start_response``.
+``_claude_policy_stop_process``, ``_claude_reported_mode``, ``_claude_start_response``.
 
-Instance fields read: ``_buffer``.
+Instance fields read: ``_buffer``, ``_session_id``.
 """
 
 from __future__ import annotations
@@ -139,7 +139,11 @@ async def _read_message(
     *,
     check_cancel: bool = True,
 ) -> JsonRpcMessage | None:
-    """Read one frame, following its mode report only when it first leaves stdout."""
+    """Read one frame, handling its mode report only when it first leaves stdout.
+
+    A session that follows its requested mode follows the report; any other session
+    only records it in ``_claude_reported_mode`` for the unasked-call audit.
+    """
     replayed = bool(self._buffer)
     msg = await _client_transport._read_message(self, timeout=timeout, check_cancel=check_cancel)
     if msg is not None and not replayed and self._follows_requested_mode:
@@ -149,6 +153,10 @@ async def _read_message(
             # of a mode the session may not hold. Shield the stop because its process
             # teardown cancels the idle reader that may be awaiting it.
             await asyncio.shield(stop)
+    elif msg is not None and not replayed:
+        reported = _client_claude_mode._reported_mode(msg, getattr(self, "_session_id", None))
+        if reported is not None:
+            self._claude_reported_mode = reported
     return msg
 
 

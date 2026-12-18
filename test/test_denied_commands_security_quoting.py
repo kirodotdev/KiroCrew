@@ -1549,6 +1549,122 @@ class TestWindowsRespellings:
         # the floor keeps reading a quoted ``~`` as a literal name for rm (the row is separate)
         assert rm_floor._rm_wipe_targets('rm -rf "~"') == set()
 
+    #: Windows only: PowerShell's and cmd's own names for the profile folder are home.
+    _WINDOWS_PROFILE_WIPES = (
+        r"Remove-Item -Recurse -Force $env:USERPROFILE",
+        r'Remove-Item -Recurse -Force "$env:USERPROFILE"',
+        r"Remove-Item -Recurse -Force ${env:UserProfile}",
+        r"Remove-Item -Recurse -Force $ENV:userprofile\ ",
+        r"Remove-Item -Recurse -Force $env:USERPROFILE\*",
+        r"ri -Recurse -Force $env:USERPROFILE/*",
+        r"Remove-Item -Recurse -Path:$env:HOME",
+        r"rmdir -Recurse ${env:home}\ ",
+        r"Remove-Item -Recurse -Force $env:HOMEDRIVE$env:HOMEPATH",
+        r"Remove-Item -Recurse -Force ${env:HomeDrive}${env:HomePath}\*",
+        r"rd /s /q %USERPROFILE%",
+        r'rmdir /S /Q "%UserProfile%"',
+        r"rd /s /q %USERPROFILE%\ ",
+        r"del /s /q %userprofile%\*",
+        r"erase /s %HOMEDRIVE%%HOMEPATH%",
+    )
+    _WINDOWS_PROFILE_ORDINARY = (
+        r"Remove-Item -Recurse -Force $env:USERPROFILE\build",
+        r"Remove-Item -Recurse -Force ${env:USERPROFILE}\AppData\Local\Temp\x",
+        r"Remove-Item $env:USERPROFILE\x.txt",
+        r"Remove-Item -Force $env:USERPROFILE",
+        r"Remove-Item -Recurse -Force '$env:USERPROFILE'",  # single quotes: literal text
+        r"Remove-Item -Recurse -Force $env:USERPROFILE2",
+        r"rd /s /q %USERPROFILE%\build",
+        r"rd /q %USERPROFILE%",
+    )
+    #: Windows only: a ``\`` then a quote or paren after a profile variable keeps the root
+    #: target that follows it refused, as before the profile variables were read.
+    _WINDOWS_ROOT_PAST_A_PROFILE_WORD = (
+        r"del %USERPROFILE%\( /s /q C:\*",
+        r"rd /s /q %USERPROFILE%\' C:\ x %USERPROFILE%\'",
+    )
+
+    def test_windows_profile_variables_are_home_only_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """``$env:USERPROFILE`` and ``%USERPROFILE%`` name the home folder itself."""
+        from kiro_crew import platform_compat
+        from kiro_crew.security import rm_floor
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        for cmd in self._WINDOWS_PROFILE_WIPES + self._WINDOWS_PROFILE_ORDINARY:
+            assert is_denied(cmd.rstrip()) is None, cmd
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        for cmd in self._WINDOWS_PROFILE_WIPES:
+            reason = is_denied(cmd.rstrip())
+            assert reason is not None, cmd
+            assert reason.splitlines()[0].endswith(rm_floor.RM_UNGATED_FLOOR_IDS["home"]), cmd
+        for cmd in self._WINDOWS_PROFILE_ORDINARY:
+            assert is_denied(cmd.rstrip()) is None, cmd
+        for cmd in self._WINDOWS_ROOT_PAST_A_PROFILE_WORD:
+            reason = is_denied(cmd)
+            assert reason is not None, cmd
+            assert reason.splitlines()[0].endswith(rm_floor.RM_UNGATED_FLOOR_IDS["root"]), cmd
+
+    #: Windows only: PowerShell runs these as the same line without the block comment.
+    _WINDOWS_BLOCK_COMMENT_WIPES = (
+        "Remove-Item -Recurse <# #> -Force ~",
+        "Remove-Item -Recurse <# note #> -Force ~",
+        "Remove-Item <# x #> -Recurse -Force ~",
+        "Remove-Item -Recurse <#\nnote\n#> -Force ~",
+        "Remove-Item -Recurse <# a <# b #> -Force ~",  # block comments do not nest
+        "Remove-Item -Recurse <# a #><# b #> -Force ~",  # a comment right after another
+        'Remove-Item -Recurse <# "x #> -Force ~',  # a quote inside a comment is text
+        "Remove-Item -Recurse <# x #> -Force `\n~",
+        "# note `\nRemove-Item -Recurse <# x #> -Force ~",  # a comment ends at its newline
+        'Write-Output "$(<# x #>)"; Remove-Item -Recurse <# y #> -Force ~',
+    )
+    _WINDOWS_BLOCK_COMMENT_KEPT = (
+        "Remove-Item -Recurse <# -Force ~",  # unterminated: the rest is comment
+        "Remove-Item -Recurse<##>-Force C:\\",  # glued to a word: part of that word
+        'Write-Output "<#"; Remove-Item -Recurse x',
+        "Write-Output '<#'; Remove-Item -Recurse -Force ./b; Write-Output '#> ~'",
+        "Remove-Item -Recurse -Force ./build <# ~ #>",
+        "Remove-Item -Recurse -Force ./build # <# x #> ~",  # a line comment holds it
+        "Write-Output @'\n<#\n'@; Remove-Item -Recurse -Force ./b #> ~",
+    )
+
+    def test_a_powershell_block_comment_hides_no_wipe_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A recursive delete gets the same answer with a ``<# … #>`` comment inside it."""
+        from kiro_crew import platform_compat
+        from kiro_crew.security import rm_floor
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        for cmd in self._WINDOWS_BLOCK_COMMENT_WIPES + self._WINDOWS_BLOCK_COMMENT_KEPT:
+            assert is_denied(cmd) is None, cmd
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        for cmd in self._WINDOWS_BLOCK_COMMENT_WIPES:
+            reason = is_denied(cmd)
+            assert reason is not None, cmd
+            assert reason.splitlines()[0].endswith(
+                tuple(rm_floor.RM_UNGATED_FLOOR_IDS.values())
+            ), cmd
+        for cmd in self._WINDOWS_BLOCK_COMMENT_KEPT:
+            assert is_denied(cmd) is None, cmd
+
+    def test_a_block_comment_reading_that_cannot_finish_keeps_the_refusal_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Nesting past a comment, which the depth cap stops counting at its ``#``, leaves
+        the refusal of the command as written."""
+        from kiro_crew import platform_compat
+        from kiro_crew.security import rm_floor
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        deep = "Write-Output " + '"$(' * 1000 + "x" + ')"' * 1000
+        cmd = "Remove-Item -Recurse -Force ~ <# #> " + deep
+        assert rm_floor._rm_wipe_targets_nested(cmd) == {"home"}
+        # The same for the view after a profile variable: its error leaves the first view's root.
+        cmd = "rd /s /q C:\\ & echo %USERPROFILE%\\\"'" + '"$(' * 1000 + "'"
+        assert rm_floor._rm_wipe_targets_nested(cmd) == {"root"}
+
     def test_suffixed_download_matches_the_plain_verdict(self):
         # The s3 download reader is POSIX-only, so compare with ``aws`` on this host.
         cmd = "s3 cp --recursive s3://bucket/x ./local"

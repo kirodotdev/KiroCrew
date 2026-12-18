@@ -16,7 +16,8 @@ held for a person (``mate_held_rules``): the worker still starts, and no gate
 approves a call it covers without a person. Its user is told once, in its chat
 and, when a limit is held, on the bell (``mate_upgrade_notice.mark_policy_owed``).
 Each Bot is checked once: ``migrated.json`` lists it under ``policy_checked``.
-A Bot held on every call is checked once more (``held_every_call_rechecked``).
+A Bot held on every call is checked once more (``held_every_call_rechecked``),
+and once more for array-form hooks (``held_array_hooks_rechecked``).
 Never raises.
 """
 
@@ -46,6 +47,15 @@ CHECKED_KEY = "policy_checked"
 #: ask, Trust included. Each Bot holding such a limit is checked once more, and
 #: keeps only what its rules still need.
 RESPLIT_KEY = "held_every_call_rechecked"
+
+#: The ``migrated.json`` key listing every Bot whose every-call hold was read again
+#: for array-form hooks. An earlier release held each ``hooks`` entry written as a
+#: hook document (``[{name, trigger, matcher, action, timeout}]``), so one with a
+#: ``*`` matcher made every call ask. The carry now writes such an entry with no
+#: name of its own in the object form (``mate_spec_policy.object_form_hooks``), so
+#: each Bot an earlier release held on every call is checked once more,
+#: ``RESPLIT_KEY`` or not.
+HOOKS_KEY = "held_array_hooks_rechecked"
 
 
 #: The ``migrated.json`` key listing every Bot whose file was read once for the bare
@@ -167,12 +177,14 @@ def _kept(base: dict[str, Any], old: dict[str, Any], mate_file: dict[str, Any]) 
 
 
 def mark_checked(name: str) -> None:
-    """Record Bot *name* as needing no repair (``policy_checked``)."""
+    """Record Bot *name*, moved by this release, as needing no repair (``policy_checked``)
+    and none of the rechecks, which read again what an earlier release recorded."""
     from kiro_crew.mate_config_migration import _read_ledger, _write_ledger
 
     with ledger_lock():
         data = _read_ledger()
-        data[CHECKED_KEY] = sorted(set(_strings(data.get(CHECKED_KEY))) | {name})
+        for key in (CHECKED_KEY, RESPLIT_KEY, ASKS_KEY, HOOKS_KEY):
+            data[key] = sorted(set(_strings(data.get(key))) | {name})
         _write_ledger(data)
 
 
@@ -231,7 +243,9 @@ def _rewrite(
     if not isinstance(mate_file, dict) or old is None:
         return None
     missing = _kept(base, old, mate_file)
-    if recheck and not _bundle_beside_rules(old.get("permissions")):
+    if recheck and not (
+        _bundle_beside_rules(old.get("permissions")) or isinstance(old.get("hooks"), list)
+    ):
         # The every-call hold is for a limit that really cannot be carried: it stays.
         return False
     if not missing and not recheck:
@@ -243,6 +257,7 @@ def _rewrite(
     start = _without_hold_asks(mate_file, old) if recheck else mate_file
     fixed, held = carry_restrictions(cfg, base, name, old, start)
     # Keep every recorded hold until the file carries its limits.
+    recorded: list[Any] = []
     if recheck:
         with ledger_lock():
             entries = _read_ledger().get(HELD_KEY) or {}
@@ -263,7 +278,24 @@ def _rewrite(
         return None
     if not missing:
         return False
+    if recheck and _same_hold(held, recorded) and set(missing) <= {h["text"] for h in held}:
+        # The hold is derived again as recorded and holds each limit the file lacks:
+        # its worker asks as it did, so no limit came back and no notice is owed.
+        return False
     return missing, held
+
+
+def _same_hold(held: list[dict[str, str]], recorded: list[Any]) -> bool:
+    """Whether *held* asks for the calls *recorded* asked for: the same capabilities
+    and paths, in any order. The text is not compared: an earlier release may word
+    the same limit otherwise (a hook's trigger as written, not its event)."""
+
+    def asked(rule: Any) -> str:
+        if isinstance(rule, dict):
+            rule = {"capability": rule.get("capability"), "paths": rule.get("paths")}
+        return json.dumps(rule, sort_keys=True)
+
+    return sorted(map(asked, held)) == sorted(map(asked, recorded))
 
 
 def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
@@ -281,7 +313,9 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
         threads = data.get("threads")
         done = set(_strings(data.get(CHECKED_KEY)))
         rechecked = set(_strings(data.get(RESPLIT_KEY)))
-        # A Bot held on every call is read once more (``RESPLIT_KEY``), even when checked.
+        hooks_done = set(_strings(data.get(HOOKS_KEY)))
+        # A Bot held on every call is read once more, even when checked, until both
+        # ``RESPLIT_KEY`` and ``HOOKS_KEY`` list it.
         # Only a checked Bot: an unchecked one still owes its first repair, which
         # writes every carriable deny into its file before anything is marked done.
         asks_done = set(_strings(data.get(ASKS_KEY)))
@@ -289,7 +323,7 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
         # hold's asks, is read once more: that recheck dropped the hold and kept them.
         # Only such a Bot: the asks of one never held on every call are its owner's.
         asks_due = {n for n in (rechecked - asks_done) & done if _file_carries_hold_asks(n)}
-        recheck = ((_every_call_held(data) - rechecked) | asks_due) & done
+        recheck = ((_every_call_held(data) - (rechecked & hooks_done)) | asks_due) & done
         owed = {
             name: entry["from"]
             for name, entry in (threads.items() if isinstance(threads, dict) else ())
@@ -326,10 +360,12 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
         if name in recheck:
             rechecked.add(name)
             asks_done.add(name)
+            hooks_done.add(name)
     if (
         not done - set(_strings(data.get(CHECKED_KEY)))
         and not rechecked - set(_strings(data.get(RESPLIT_KEY)))
         and not asks_done - set(_strings(data.get(ASKS_KEY)))
+        and not hooks_done - set(_strings(data.get(HOOKS_KEY)))
     ):
         return repaired
     try:
@@ -338,6 +374,7 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
             data[CHECKED_KEY] = sorted(done | set(_strings(data.get(CHECKED_KEY))))
             data[RESPLIT_KEY] = sorted(rechecked | set(_strings(data.get(RESPLIT_KEY))))
             data[ASKS_KEY] = sorted(asks_done | set(_strings(data.get(ASKS_KEY))))
+            data[HOOKS_KEY] = sorted(hooks_done | set(_strings(data.get(HOOKS_KEY))))
             _write_ledger(data)
     except Exception:  # noqa: BLE001 - a repaired file keeps its rules; a re-check is a no-op
         logger.warning("crewmate policy repair: not recorded in the ledger", exc_info=True)

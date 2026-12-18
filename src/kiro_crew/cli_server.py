@@ -380,10 +380,17 @@ async def _run_task(args: argparse.Namespace) -> None:
         judge_model=cfg.skills.judge_model,
     )
 
+    # Local: this module's top-level imports are a frozen facade inventory.
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    def _plain(text: str) -> str:
+        """*text* line by line with no terminal control codes: a model wrote its parts."""
+        return "\n".join(safe_terminal_line(line) for line in text.split("\n"))
+
     async def _cli_notify(title: str, body: str, task_id: str = "") -> None:
-        print(f"\n{title}")
+        print(f"\n{_plain(title)}")
         if body:
-            print(f"  {body}")
+            print(f"  {_plain(body)}")
 
     # Opt-out state is sourced from the keystone denied_commands.json, not
     # config.json's hooks section (the agent cannot write the keystone file).
@@ -436,14 +443,14 @@ async def _run_task(args: argparse.Namespace) -> None:
         if result.status == "completed":
             print(f"\n✅ Task completed — {label} ({len(result.tasks)} steps)")
         elif result.status == "failed":
-            print(f"\n❌ Task failed ({label}): {live_error(result)}", file=sys.stderr)
+            print(f"\n❌ Task failed ({label}): {_plain(live_error(result))}", file=sys.stderr)
             sys.exit(1)
         elif result.status == "cancelled":
             print("\n⚠️  Task cancelled")
             sys.exit(1)
         elif result.status == "paused":
             # A step ended by asking the user to choose; nothing here can answer it.
-            print(f"\n⏸️  Task paused ({label}): {live_error(result)}", file=sys.stderr)
+            print(f"\n⏸️  Task paused ({label}): {_plain(live_error(result))}", file=sys.stderr)
             sys.exit(1)
     finally:
         await sessions.close_all()

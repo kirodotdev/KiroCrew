@@ -44,6 +44,46 @@ export function subscribeNativeNavigate(onPath: (path: string) => void): (() => 
 }
 
 /**
+ * The prompts the permission guide's "Ask the agent" staged, which the desktop
+ * app sends to the main window only (`permission-guide:stage-handoff`), for
+ * this window to stage in a fresh chat. The desktop app hands them over only
+ * once this window took the request up, which it grants only while that
+ * request is the newest and in time: that is the one check of either, made
+ * before anything here asks the page on screen to be left. From then on the
+ * hand-off is this window's, with no deadline. `take` answers, now or later,
+ * whether it staged them; the answer goes back to the desktop app, which closes
+ * the guide only on true. One at a time: a hand-off that arrives while one is
+ * held answers false, as the desktop app does for one it would send then.
+ * Accepts only a non-empty list of non-empty strings, and answers false for
+ * anything else. Returns the unsubscribe, or nothing outside the macOS desktop
+ * app.
+ */
+export function subscribeGuideHandoff(
+  take: (prompts: string[]) => boolean | Promise<boolean>,
+): (() => void) | undefined {
+  const api = window.permissionGuideAPI
+  if (typeof api?.onHandoff !== 'function') return
+  let holding = false
+  return api.onHandoff(prompts => {
+    if (holding) return false
+    if (!Array.isArray(prompts) || !prompts.length) return false
+    if (!prompts.every((prompt: unknown) => typeof prompt === 'string' && prompt.length > 0)) return false
+    holding = true
+    const end = (staged: boolean) => {
+      holding = false
+      return staged
+    }
+    let answer: boolean | Promise<boolean>
+    try {
+      answer = take(prompts as string[])
+    } catch {
+      return end(false)
+    }
+    return Promise.resolve(answer).then(staged => end(staged === true), () => end(false))
+  })
+}
+
+/**
  * The native View > Toggle Focus Mode item. Returns the unsubscribe, or nothing
  * outside the desktop app.
  */

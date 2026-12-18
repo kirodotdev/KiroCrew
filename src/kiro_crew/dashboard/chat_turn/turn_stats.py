@@ -407,12 +407,16 @@ def _session_selected_auto(slot: Any) -> str:
 def _turn_effort(turn: Any) -> str:
     """The reasoning effort this turn asked its session for, for the usage row.
 
-    Read off the allocation the turn built at admission (``_allocation_kwargs``),
-    never off the slot when the turn ends: a level picked while the reply
-    streams is written to the slot at once and the session takes it at the next
-    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
-    none: no level picked, or a turn that ended before its admission.
+    Read the successfully applied turn-kind level first, otherwise the allocation
+    the turn built at admission (``_allocation_kwargs``). Never read the slot when
+    the turn ends: a level picked while the reply streams is written to the slot
+    at once and the session takes it at the next turn, so the slot then names the
+    NEXT turn's. ``""`` when the turn named none: no level picked, or a turn that
+    ended before its admission.
     """
+    applied = getattr(turn, "_applied_turn_effort", "")
+    if isinstance(applied, str) and applied:
+        return applied
     asked = getattr(turn, "_allocation_kwargs", None) or {}
     return asked.get("reasoning_effort_override") or ""
 
