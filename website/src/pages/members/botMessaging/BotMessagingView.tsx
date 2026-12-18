@@ -19,7 +19,7 @@ import SegmentedControl from '../../../components/SegmentedControl'
 import { fmtTime } from '../../../i18n/format'
 import { BOT_MESSAGING_MOCK, type Conversation as Channel, type Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -216,7 +216,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const [query, setQuery] = useState<string | null>(null)
   const [sel, setSel] = useState(0)
   const [sending, setSending] = useState(false)
-  const [sendFailed, setSendFailed] = useState(false)
+  // Per channel, outside this box: a send that fails while the box is away still
+  // shows its notice when the channel is back.
+  const sendFailed = useBotMessagingSendFailed(c.id)
+  const setSendFailed = (failed: boolean) => setBotMessagingSendFailed(c.id, failed)
   const ime = useImeGuard()
   // Also told to every error notice, which then offers no hand-off that would lose it.
   useEffect(() => { setBotMessagingDraft(c.id, text) }, [c.id, text])
@@ -570,10 +573,15 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
   // Each submit and each close takes a new number: a create that answers after
   // its dialog was closed (and maybe refilled) touches nothing.
   const attempt = useRef(0)
+  // Create is off while a request is out: a second click would make the name
+  // taken by the first and show an error for a channel that was made.
+  const [creating, setCreating] = useState(false)
   const close = () => { attempt.current += 1; botMessagingView.setNewOpen(false); setName(''); setPicked([]); setPriv(false); setError(null) }
   const toggle = (id: string) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
   const create = async () => {
+    if (creating) return
     const mine = ++attempt.current
+    setCreating(true)
     try {
       const c = await actions.createChannel({ name, members: [...fixed, ...picked], private: priv })
       if (attempt.current !== mine) return
@@ -583,6 +591,8 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       if (attempt.current !== mine) return
       // `createChannel` names a refused name `name_taken` or `bad_name`.
       setError(e instanceof Error && (e.message === 'name_taken' || e.message === 'bad_name') ? 'taken' : 'failed')
+    } finally {
+      setCreating(false)
     }
   }
   const pickRow = (kind: 'bot' | 'person') => (
@@ -608,7 +618,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim()} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>

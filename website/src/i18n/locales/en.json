@@ -3826,6 +3826,7 @@
       "send": "Send",
       "members": "Members",
       "member_you": "you",
+      "owner_you": "You",
       "member_watching": "watching",
       "member_mentions": "mentions only",
       "add_member": "Add a bot or person",

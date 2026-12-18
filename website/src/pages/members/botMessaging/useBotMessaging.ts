@@ -10,6 +10,7 @@
  */
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
@@ -44,13 +45,16 @@ function useLive() {
 }
 
 export function useBotMessagingUsers() {
+  const { t } = useTranslation()
   const on = useBotMessagingOn()
   const { data } = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const users = data?.users ?? {}
   return {
     me: data?.me ?? '',
     users,
-    name: (id: string) => users[id]?.name ?? id,
+    // An empty name is the owner's on a host named only by its machine: shown as
+    // "You" in the reader's language, never the server's English.
+    name: (id: string) => users[id]?.name || (id === data?.me ? t('pages.botMessaging.owner_you') : id),
     isBot: (id: string) => users[id]?.kind === 'bot',
   }
 }
@@ -163,6 +167,20 @@ const subscribeDrafts = (l: () => void) => { draftListeners.add(l); return () =>
  *  writes the text back here, and the box showing now picks it up. */
 export function useBotMessagingDraft(channelId: string): string {
   return useSyncExternalStore(subscribeDrafts, () => drafts.get(channelId) ?? '')
+}
+/** Channels whose last send failed: kept here, not in the box, so the notice is
+ *  still there after a channel switch or Back, until the next send. */
+let failedSends: ReadonlySet<string> = new Set()
+export function setBotMessagingSendFailed(channelId: string, failed: boolean): void {
+  if (failedSends.has(channelId) === failed) return
+  const next = new Set(failedSends)
+  if (failed) next.add(channelId)
+  else next.delete(channelId)
+  failedSends = next
+  draftListeners.forEach(l => l())
+}
+export function useBotMessagingSendFailed(channelId: string): boolean {
+  return useSyncExternalStore(subscribeDrafts, () => failedSends.has(channelId))
 }
 /** Whether any bot messaging channel holds an unsent draft. */
 export function useBotMessagingDraftHeld(): boolean {

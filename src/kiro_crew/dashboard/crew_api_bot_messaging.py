@@ -185,9 +185,10 @@ def _users_now() -> tuple[str, dict[str, dict[str, str]]]:
     from kiro_crew.shared_crew.owner import owner_name, owner_named_by_machine
 
     cfg = KiroCrewConfig.load()
-    # A host name (an EC2 private DNS name) is no person's name: say "You" instead.
-    me = "You" if owner_named_by_machine() else owner_name()
-    users = {_owner(): {"name": me or "You", "kind": "person"}}
+    # A host name (an EC2 private DNS name) is no person's name: the name is left
+    # empty, and the page shows its own translated "You" for it.
+    me = "" if owner_named_by_machine() else owner_name()
+    users = {_owner(): {"name": me or "", "kind": "person"}}
     for slug, name in bot_messaging.bots_of(cfg).items():
         users[slug] = {"name": member_label(name, cfg.agents[name]), "kind": "bot"}
     return _owner(), users

@@ -20900,6 +20900,7 @@
       "send": "发送",
       "members": "成员",
       "member_you": "你",
+      "owner_you": "你",
       "member_watching": "全部接收",
       "member_mentions": "仅提及",
       "add_member": "添加 Bot 或成员",

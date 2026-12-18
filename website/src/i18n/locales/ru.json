@@ -22436,6 +22436,7 @@
       "send": "Отправить",
       "members": "Участники",
       "member_you": "ты",
+      "owner_you": "Ты",
       "member_watching": "слушает всё",
       "member_mentions": "только упоминания",
       "add_member": "Добавить Bot или человека",

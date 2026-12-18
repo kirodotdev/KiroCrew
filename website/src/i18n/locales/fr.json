@@ -21924,6 +21924,7 @@
       "send": "Envoyer",
       "members": "Membres",
       "member_you": "toi",
+      "owner_you": "Toi",
       "member_watching": "écoute tout",
       "member_mentions": "mentions seules",
       "add_member": "Ajouter un Bot ou une personne",

@@ -20900,6 +20900,7 @@
       "send": "보내기",
       "members": "멤버",
       "member_you": "나",
+      "owner_you": "나",
       "member_watching": "모두 듣는 중",
       "member_mentions": "멘션만",
       "add_member": "Bot 또는 사람 추가",

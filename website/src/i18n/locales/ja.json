@@ -20900,6 +20900,7 @@
       "send": "送信",
       "members": "メンバー",
       "member_you": "あなた",
+      "owner_you": "あなた",
       "member_watching": "すべて聞く",
       "member_mentions": "メンションのみ",
       "add_member": "Bot か人を追加",

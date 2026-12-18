@@ -13,7 +13,7 @@ import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { ChannelPane, NewChannelDialog } from './BotMessagingView'
 import { BotMessagingColumn } from './BotMessagingColumn'
 import { RosterChannelRows } from './BotMessagingRosterChannels'
-import { botMessagingView, setBotMessagingDraft, useOpenChannel } from './useBotMessaging'
+import { botMessagingView, setBotMessagingDraft, setBotMessagingSendFailed, useOpenChannel } from './useBotMessaging'
 
 const TEAM: Conversation = {
   id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 0, listen: { momo: 'mentions' },
@@ -46,7 +46,10 @@ afterEach(() => {
   botMessagingView.close()
   cleanup()
   // After cleanup: no box is mounted to hear it. A draft outlives its box by design.
-  for (const id of ['team', 'ops']) setBotMessagingDraft(id, '')
+  for (const id of ['team', 'ops']) {
+    setBotMessagingDraft(id, '')
+    setBotMessagingSendFailed(id, false)
+  }
   localStorage.clear()
   vi.restoreAllMocks()
 })
@@ -179,6 +182,52 @@ describe('Bot messaging channel pane', () => {
     await act(async () => { renderIn(<Probe />) })
     expect(open).toBeNull()
     await act(async () => { botMessagingView.setNewOpen(false) })
+  })
+
+  it('an owner with no person name shows a translated You, not the server\'s English', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({
+      me: 'owner', users: { owner: { name: '', kind: 'person' }, momo: { name: 'Momo Helper', kind: 'bot' } },
+    })
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([{ id: 9, by: 'owner', ts: 1500, text: 'from me', reacts: {} }])
+    renderPane()
+    await screen.findByText('from me')
+    expect((await screen.findAllByText('You')).length).toBeGreaterThan(0)
+  })
+
+  it('a send that failed while its channel was away still says so on return', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
+    let fail: (e: Error) => void = () => {}
+    vi.spyOn(botMessagingApi, 'postMessage').mockImplementation(() => new Promise<Msg>((_r, reject) => { fail = reject }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pane = (id: string) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ChannelPane bot="momo" channelId={id} /></MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(pane('team'))
+    await screen.findByText('hi')
+    const box = await typeInBox('lost?')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    await act(async () => { rerender(pane('ops')) })
+    await act(async () => { fail(new Error('offline')) })
+    expect(screen.queryByTestId('bot-messaging-send-error')).toBeNull()
+    await act(async () => { rerender(pane('team')) })
+    expect(await screen.findByTestId('bot-messaging-send-error')).toBeInTheDocument()
+  })
+
+  it('Create is off while its request is out, so a double click makes one channel', async () => {
+    let answer: (c: Conversation) => void = () => {}
+    const create = vi.spyOn(botMessagingApi, 'createChannel').mockImplementation(() => new Promise<Conversation>(r => { answer = r }))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'once' } })
+    const button = screen.getByTestId('bot-messaging-create')
+    await act(async () => { button.click() })
+    expect(button).toBeDisabled()
+    await act(async () => { button.click() })
+    expect(create).toHaveBeenCalledTimes(1)
+    await act(async () => { answer({ ...TEAM, id: 'once', name: 'once' }) })
+    expect(screen.queryByTestId('bot-messaging-create-error')?.textContent ?? '').toBe('')
   })
 
   it('a failed read says so', async () => {
