@@ -69,6 +69,7 @@ _PROJECT_WRITE_ASKS = [
     "Edit(//**/mimocode.json)",
     "Edit(//**/mimocode.jsonc)",
     "Edit(//**/.mimocode/**)",
+    "Edit(//**/.vibe/config.toml)",
     "Edit(//**/.kiro/settings/mcp.json)",
     "Edit(//**/.mcp.json)",
 ]

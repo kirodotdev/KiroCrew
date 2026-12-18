@@ -62,6 +62,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_MISTRAL_VIBE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -96,8 +97,9 @@ logger = logging.getLogger("kiro_crew.acp.client")
 #: the harness resolved from Crew's seed, which the session's client class reads back
 #: (``_reads_back_session_mode``). ``AcpClient.__new__`` refuses one to a class that
 #: reads none. goose: ``GOOSE_MODE`` (``acp.harness.goose``), read back by
-#: ``client_goose``.
-_SESSION_MODE_READ_BACK_BACKENDS = frozenset({ACP_BACKEND_GOOSE})
+#: ``client_goose``; mistral-vibe: the seeded ``VIBE_*`` clamp (``acp.harness.mistral_vibe``),
+#: read back by ``client_mistral_vibe``.
+_SESSION_MODE_READ_BACK_BACKENDS = frozenset({ACP_BACKEND_GOOSE, ACP_BACKEND_MISTRAL_VIBE})
 
 #: Backends that can ask permission for a shell call before the update carrying its
 #: command, which the session's client class holds the permission back for

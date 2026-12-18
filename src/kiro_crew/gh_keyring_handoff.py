@@ -30,21 +30,13 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 from collections.abc import Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, secret_service_read
 from kiro_crew.bounded_read import bounded_read
 
 logger = logging.getLogger(__name__)
 
-_SECRETS_NAME = "org.freedesktop.secrets"
-_SECRETS_PATH = "/org/freedesktop/secrets"
-_SERVICE_INTERFACE = "org.freedesktop.Secret.Service"
-_ITEM_INTERFACE = "org.freedesktop.Secret.Item"
-_SESSION_INTERFACE = "org.freedesktop.Secret.Session"
-#: The whole read, connect included, ends by this many seconds.
-_BUDGET_SECS = 2.0
 #: ``hosts.yml`` is a few hundred bytes; anything far larger is not gh's file.
 _MAX_HOSTS_BYTES = 1 << 16
 #: A token longer than this, or holding anything but printable ASCII, is not used.
@@ -114,69 +106,15 @@ def _usable_token(raw: object) -> str:
 
 
 def _keyring_token(host: str, environ: Mapping[str, str]) -> str:
-    """The unlocked Secret Service item ``gh`` reads for *host*, or ``""``."""
-    # Call-time import: the D-Bus client is only needed on this path.
-    from kiro_crew import dbus_client, dbus_wire
+    """The unlocked Secret Service item ``gh`` reads for *host*, or ``""``.
 
-    uid = platform_compat.effective_uid()
-    deadline = time.monotonic() + _BUDGET_SECS
-    for address in dbus_client.session_bus_addresses(environ, uid=uid):
-        try:
-            conn = dbus_client.connect(address, uid=uid, deadline=deadline)
-        except dbus_client.DBusError:
-            continue
-        try:
-            _output, session = conn.call(
-                _SECRETS_NAME,
-                _SECRETS_PATH,
-                _SERVICE_INTERFACE,
-                "OpenSession",
-                "sv",
-                ("plain", dbus_wire.Variant("s", "")),
-                deadline=deadline,
-            )
-            try:
-                unlocked, _locked = conn.call(
-                    _SECRETS_NAME,
-                    _SECRETS_PATH,
-                    _SERVICE_INTERFACE,
-                    "SearchItems",
-                    "a{ss}",
-                    ({"service": f"gh:{host}", "username": ""},),
-                    deadline=deadline,
-                )
-                for item in unlocked:
-                    (secret,) = conn.call(
-                        _SECRETS_NAME,
-                        item,
-                        _ITEM_INTERFACE,
-                        "GetSecret",
-                        "o",
-                        (session,),
-                        deadline=deadline,
-                    )
-                    token = _usable_token(secret[2])
-                    if token:
-                        return token
-            finally:
-                # Best effort: the session also ends with the connection.
-                try:
-                    conn.call(
-                        _SECRETS_NAME,
-                        session,
-                        _SESSION_INTERFACE,
-                        "Close",
-                        deadline=deadline,
-                    )
-                except dbus_client.DBusError:
-                    pass
-        except (dbus_client.DBusError, ValueError, TypeError, IndexError):
-            # No values in the log: a reply can carry what the keyring holds.
-            logger.debug("the gh keyring token could not be read; the child signs in without it")
-        finally:
-            conn.close()
-        return ""
-    return ""
+    The wire loop is the one both credential handoffs run
+    (:mod:`kiro_crew.secret_service_read`); this handoff names the item ``gh``
+    itself reads and the shape a usable token has.
+    """
+    return secret_service_read.read_unlocked_item(
+        {"service": f"gh:{host}", "username": ""}, _usable_token, environ
+    )
 
 
 def gh_keyring_token_env(host: str, child_env: Mapping[str, str]) -> dict[str, str]:

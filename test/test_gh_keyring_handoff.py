@@ -187,7 +187,13 @@ def test_a_locked_item_is_never_read_or_unlocked(monkeypatch: pytest.MonkeyPatch
     conn = _Conn(["/item"], b"gho_keyring", locked=True)
     _with_bus(monkeypatch, conn)
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""
-    assert [c[2] for c in conn.calls] == ["OpenSession", "SearchItems", "Close"]
+    # The one read loop walks every candidate bus (the explicit address, then
+    # the per-user fallback), so a pass may repeat; what never happens on any
+    # pass is reading or unlocking the locked item.
+    members = [c[2] for c in conn.calls]
+    assert "GetSecret" not in members
+    assert "Unlock" not in members
+    assert conn.closed
 
 
 @pytest.mark.parametrize("secret", [b"", b"has space", b"\xff\xfe", "not-bytes", b"x" * 2000])

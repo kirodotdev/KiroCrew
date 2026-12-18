@@ -980,6 +980,52 @@ async def _tripwire_session_config(self: AcpClient, msg: JsonRpcMessage) -> None
         raise AcpToolGateUnroutable(str(exc)) from None
 
 
+async def _tripwire_seeded_mode(client: AcpClient, msg: JsonRpcMessage, backend: str) -> None:
+    """Stop a read-back harness whose session reports leaving the required mode.
+
+    Shared body of every seeded-mode tripwire (goose, mistral-vibe); the harness
+    owner's ``_tripwire_<harness>_mode`` delegates here with its backend id. The
+    read-back on ``session/new`` and ``session/load`` proves the mode the session
+    STARTED in; it does not hold it there. A ``current_mode_update`` naming
+    anything but the required mode mid-session means the harness moved off the
+    seed, so in that mode it asks about nothing and no permission request reaches
+    Crew to refuse -- the notification is the last frame Crew sees before the
+    harness starts saying yes on its own. So it is treated exactly as the
+    read-back treats the same mode on open: the harness is stopped and the turn
+    fails with the gate's own reason.
+    """
+    from kiro_crew.acp.harness import _common as harness_common
+
+    params = msg.params if isinstance(msg.params, dict) else {}
+    issue, observed = harness_common.mode_update_issue(params.get("update"), backend)
+    if not issue:
+        return
+    logger.error(
+        "%s routing: session reported mode %r mid-session, which is not the "
+        "required one; stopping the harness before it approves on its own [session=%s]",
+        backend,
+        observed,
+        client._session_id,
+    )
+    try:
+        sel_module.sel().log_tool_invocation(
+            session_key=client._session_key or "",
+            source="acp",
+            tool_name="session/set_mode",
+            tool_kind="other",
+            outcome="denied",
+            metadata={
+                "reason": f"{backend.replace('-', '_')}_mode_tripwire",
+                "backend": backend,
+                "mode": observed,
+            },
+        )
+    except Exception:  # pragma: no cover - audit is best-effort
+        logger.debug("%s routing: audit of the mode tripwire failed", backend, exc_info=True)
+    await client._kill_process_ending_leftovers(force=True)
+    harness_common.refuse_routing(issue, backend)
+
+
 def _drop_superseded_config_frames(self: AcpClient) -> None:
     """Before the start's drain, drop the config reports the routing answer superseded.
 

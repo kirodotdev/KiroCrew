@@ -21,7 +21,12 @@ from kiro_crew.acp.harness_tool_names import (
     CODEX_TOOL_IDS_BY_KIRO_TOOL,
     MAX_HARNESS_TOOL_NAME_LEN,
 )
-from kiro_crew.acp_backends import ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_MISTRAL_VIBE,
+)
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES
 
@@ -226,8 +231,9 @@ def _permission_tool_id(params: dict[str, Any]) -> str:
 def harness_tool_name(update: dict[str, Any], *, backend: str = "") -> str:
     """The tool's own name as a ``tool_call`` frame states it, or "".
 
-    goose writes it in ``_meta.goose.toolCall.toolName`` and claude-agent-acp in
-    ``_meta.claudeCode.toolName``; opencode writes it as the first frame's
+    goose writes it in ``_meta.goose.toolCall.toolName``, claude-agent-acp in
+    ``_meta.claudeCode.toolName``, and mistral-vibe flat in ``_meta.tool_name``
+    on that backend only; opencode writes it as the first frame's
     ``title`` (``bash``), where later updates carry the command. On *backend*
     Antigravity, a native non-execution tool name is wrapped as ``Run <name>?`` on
     a call that asks and as ``Running <name>`` on one that runs unasked (every
@@ -248,6 +254,12 @@ def harness_tool_name(update: dict[str, Any], *, backend: str = "") -> str:
         # claude-agent-acp builds its title from the call's arguments (a search
         # query, a path), so only its own stamp may name the tool.
         name = claude.get("toolName") or ""
+    if name is None and backend == ACP_BACKEND_MISTRAL_VIBE and isinstance(meta, dict):
+        # vibe-acp stamps the tool's own name flat on ``_meta.tool_name``
+        # (``write_file``; an MCP-served call spells ``<server>.<tool>``); its
+        # title is formatter prose ("Writing <path>"), so only the stamp names
+        # the tool -- the same rule as claude's.
+        name = meta.get("tool_name") or ""
     if name is None:
         name = update.get("title")
         if backend == ACP_BACKEND_ANTIGRAVITY and isinstance(name, str):
@@ -741,6 +753,21 @@ _MCP_IDENTITY_META_CHANNELS: tuple[_MetaIdentityChannel, ...] = (
         tool_field="tool",
         bounds_names=True,
     ),
+    # Mistral Vibe states the tool's own name FLAT on the frame's ``_meta``
+    # (``_meta.tool_name``; captured live in
+    # ``test/fixtures/acp_frames/mistral-vibe/routing-live.jsonl``), with no
+    # harness sub-block and no server half for a built-in: an MCP-served call
+    # spells the fused ``<server>.<tool>`` (``file_system.write_file`` in
+    # ``session-live.jsonl``) in the same field. An empty ``key`` selects the
+    # ``_meta`` block itself; no other harness writes ``tool_name`` there
+    # (codex's marker is ``is_mcp_tool_call``, KAS's and goose's live under
+    # their own keys), so the row answers for Vibe frames alone. First-class:
+    # retained verbatim like the kiro-cli and goose rows (H13).
+    _MetaIdentityChannel(
+        key="",
+        server_field="server",
+        tool_field="tool_name",
+    ),
 )
 
 
@@ -772,7 +799,9 @@ def _meta_identity_parts(update: dict[str, Any]) -> tuple[str, str, bool, bool, 
     if not isinstance(meta, dict):
         return "", "", False, False, False
     for channel in _MCP_IDENTITY_META_CHANNELS:
-        block = meta.get(channel.key)
+        # An empty key selects the ``_meta`` block itself (Mistral Vibe's flat
+        # ``tool_name``); any other key selects the harness's own sub-block.
+        block = meta if channel.key == "" else meta.get(channel.key)
         if not isinstance(block, dict):
             continue
         if channel.nested is not None:

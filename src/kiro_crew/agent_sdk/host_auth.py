@@ -75,6 +75,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_MISTRAL_VIBE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -968,6 +969,62 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
             f"Google sign-in. {HOST_TERMINAL_NOTE}"
         ),
         signed_out_signature="No authentication method selected",
+        host_logout_retires_children=False,
+        entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
+    ),
+    AgentAuthDeclaration(
+        backend=ACP_BACKEND_MISTRAL_VIBE,
+        # Two credential stores, one per auth mechanism. API-key mode (vibe
+        # <= 3.0.x default, ``vibe setup`` with a key): the key persists in
+        # ``~/.vibe/.env`` and env vars take precedence. OIDC mode (mistral-vibe
+        # >= 3.1 deprecates the old vibe tokens; ``auth_mechanism.json`` says
+        # ``oidc``): the token bundle lives in the OS keyring
+        # (``ai.mistral.vibe.oidc`` / ``cli-oidc:v1:tokens``) or, when no keyring
+        # backend exists, in the file store ``~/.vibe/oidc_tokens.json`` -- the
+        # same file the harness seeds from the keyring before a sandboxed spawn
+        # (``acp/harness/_vibe_oidc_handoff.py``), because Crew's sandbox masks
+        # the session D-Bus and a child cannot reach Secret Service.
+        credential_leaves=(".vibe/.env", ".vibe/oidc_tokens.json"),
+        # ``VIBE_HOME`` relocates the whole vibe home, credentials included.
+        home_override_env_vars=("VIBE_HOME",),
+        # The leaves the mask must spare. The routing is now
+        # ``VERIFIED_SEEDED_SETTINGS`` (inside ``tool_gate.ENFORCED_ROUTINGS``), so
+        # ``adapter_hidden_credential_dirs`` hides the whole floor from the child
+        # unless this names the leaf the harness authenticates with. Vibe CAN also
+        # resolve ``MISTRAL_API_KEY`` from the inherited process environment above
+        # this file (verified against the installed mistral-vibe 3.0.3:
+        # ``load_dotenv_values`` never overrides an existing variable), but an
+        # operator who signed in with ``vibe setup`` has the key ONLY in this file,
+        # and under OIDC ``auth_mechanism.json`` may set ``ignore_shell_api_key``,
+        # so the child needs the files readable. The vault route is NOT available:
+        # Vibe does not scrub key-named variables from the children its own ``bash``
+        # tool spawns (checked in the installed 3.0.3 -- no env scrub exists), so
+        # feeding the key from Crew's vault as an environment variable would put it
+        # in every shell the model runs, in every sandbox mode. The carve-out below
+        # carries the documented accepted risk instead: the model already holds the
+        # key's USE-power through the harness, and the exposure it adds is
+        # exfiltration via a shell reading the spared file -- the same trade the
+        # other four enforced harnesses (codex, opencode, pi, goose) carry.
+        adapter_own_leaves=(".vibe/.env", ".vibe/oidc_tokens.json"),
+        sign_in_remedy=(
+            "Mistral Vibe needs credentials — in a terminal on the gateway host, "
+            "run vibe to sign in through your browser, or run vibe setup and enter "
+            "a Mistral API key, or set MISTRAL_API_KEY in your environment "
+            "(API-key mode only; an OIDC sign-in with ignore_shell_api_key ignores "
+            f"it). Get a key at https://console.mistral.ai. {HOST_TERMINAL_NOTE}"
+        ),
+        signed_out_message=(
+            "Mistral Vibe is not signed in. In a terminal on the gateway host, run "
+            "vibe to sign in through your browser, or run vibe setup and enter a "
+            f"Mistral API key, then start a new chat. {HOST_TERMINAL_NOTE}"
+        ),
+        # Captured live on mistral-vibe 3.2.3 with the session bus masked (the
+        # sandbox state): session/new answers -32000 "Sign in to Mistral to
+        # continue." when no credential store the child can reach holds a token.
+        signed_out_signature="Sign in to Mistral to continue",
+        # Excluded deliberately: it signs in through its own credential file, so a
+        # ``kiro-cli logout`` says nothing about whether a running vibe session is
+        # still authenticated.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
     ),

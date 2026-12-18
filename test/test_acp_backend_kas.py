@@ -29,6 +29,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MISTRAL_VIBE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_KNOWN,
@@ -112,8 +113,11 @@ class TestBackendPredicates:
             provider.is_copilot_backend,
             provider.is_strands_backend,
         ]
-        # Antigravity has no predicate: nothing reads one, so it holds none.
-        assert sum(held) == (0 if backend == ACP_BACKEND_ANTIGRAVITY else 1)
+        # Antigravity and mistral-vibe have no predicate: nothing reads one, so they
+        # hold none.
+        assert sum(held) == (
+            0 if backend in (ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_MISTRAL_VIBE) else 1
+        )
 
     @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN))
     def test_acp_runtime_backend_answers_positive_set_membership(self, backend):
