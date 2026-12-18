@@ -305,7 +305,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.safety_override_grant import (  # noqa: F401
         _bootstrap_yolo_policy,
         _capped,
+        _notify_policy_deny_listeners,
         _past_life_cap,
+        _policy_deny_listeners,
         _revoke_grants_for_policy_deny,
         _singleton,
         _singleton_lock,
@@ -313,6 +315,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _yolo_policy_permitted,
         _yolo_policy_permitted_now,
         _yolo_policy_resolved,
+        add_policy_deny_listener,
         reset_singleton,
     )
     from kiro_crew.safety_override_permits import (  # noqa: F401

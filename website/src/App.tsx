@@ -123,6 +123,7 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 // at boot; it renders nothing in the common case.
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
+const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -831,6 +832,15 @@ export default function App() {
           >
             <Suspense fallback={null}>
               <KasEngineNotice />
+            </Suspense>
+          </ErrorBoundary>
+          {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
+          <ErrorBoundary
+            scope="yolo-migration-notice"
+            fallback={error => <KiroSignInNoticeFallback error={error} />}
+          >
+            <Suspense fallback={null}>
+              <YoloMigrationNotice />
             </Suspense>
           </ErrorBoundary>
           {/* The rail renderer reaches the chat page through context rather than

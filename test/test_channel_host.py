@@ -353,6 +353,10 @@ class TestDeliver:
             running=False, is_closing=False, key="dashboard:chat-1-a", _trust=grant == "trust"
         )
         monkeypatch.setattr(deliver, "_resolve_slot", _returning(slot))
+        from kiro_crew.safety_override import SafetyOverride
+
+        # The live YOLO here is the dashboard's gateway grant.
+        monkeypatch.setattr(SafetyOverride, "is_active", lambda _self: grant == "yolo")
         state = _state(is_yolo_active=lambda: grant == "yolo")
         took = await deliver.deliver_to_session(
             lambda: state, "dashboard:chat-1-a", "hi", hold_under_grants=hold
@@ -361,6 +365,33 @@ class TestDeliver:
         # event's wake (``hold_under_grants``) waits.
         assert took is not hold
         assert [(o.steer, o.untrusted) for o in calls] == ([] if hold else [(False, True)])
+
+    @pytest.mark.asyncio
+    async def test_another_chats_own_yolo_holds_nothing_here(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_yolo, session_deliver
+
+        delivered: list[str] = []
+
+        async def fake_deliver(*args: Any, **kw: Any) -> str:
+            delivered.append("x")
+            return session_deliver.DELIVERED_TURN
+
+        monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
+        monkeypatch.setattr(
+            deliver,
+            "_resolve_slot",
+            _returning(SimpleNamespace(running=False, is_closing=False, key="dashboard:chat-1-a")),
+        )
+        # One other chat holds its own YOLO: any YOLO is live, none of it is this session's.
+        monkeypatch.setattr(chat_yolo, "live", lambda session: session == "dashboard:chat-9-z")
+        state = _state(is_yolo_active=lambda: True, yolo_reaches=lambda slot: False)
+        assert deliver._yolo_holds(SimpleNamespace(key="chat-1-a")) is False
+        await deliver.deliver_to_session(
+            lambda: state, "dashboard:chat-1-a", "hi", hold_under_grants=True
+        )
+        assert delivered == ["x"]
 
     @pytest.mark.asyncio
     async def test_a_closed_session_takes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -260,7 +260,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "fresh_start_unclaimed": ("function", False, "1eda252b53bd", "claims"),
     "get_agent": ("function", False, "f1d40e624ae4", "claims"),
     "get_agent_selection": ("function", False, "b3496bff0391", "claims"),
-    "get_approval_policy": ("function", False, "f1d40e624ae4", "claims"),
+    "get_approval_policy": ("function", False, "141a6e1d84bc", "claims"),
     "get_bg_session": ("function", True, "c8c03f90e44b", "runtimes"),
     "get_channel": ("function", False, "4b576121a346", "links"),
     "get_mirror_link": ("function", False, "cdc6a6d31d8b", "links"),

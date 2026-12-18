@@ -40,6 +40,7 @@ from kiro_crew.dashboard.turn_dispatch import (
 from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
+from kiro_crew.security.deny_scope import applies_under_yolo
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
     is_read_only_bash,
@@ -455,7 +456,11 @@ async def _on_permission_prompt(
 
     if ("soft_confirm" in perm_meta or _override_offer is not None) and (
         grant_answers.yolo_would_answer(
-            slot, turn, event, override_card=_override_offer is not None
+            slot,
+            turn,
+            event,
+            override_card=_override_offer is not None,
+            stop=getattr(_override_offer, "stop", ""),
         )
     ):
         # A card a live YOLO would not have drawn: turning YOLO on answers it.
@@ -789,8 +794,14 @@ async def _on_permission_prompt(
     # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
     # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
     # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
+    from kiro_crew.dashboard import chat_yolo
+
     _yolo_covers = not (
-        state.is_yolo_active()
+        # A chat's own YOLO counts only when it is this chat's.
+        (
+            state.is_yolo_active()
+            and (chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or state.yolo_reaches(slot))
+        )
         or not yolo_policy_permits()
         or turn._no_auto_approve
         or not event.child_unconditional_grant_eligible
@@ -1101,7 +1112,12 @@ async def _on_permission_prompt(
             deny_cause=_host_deny_cause,
             host_ended=bool(_host_cancelled or _host_stopped),
         )
-    if _override_offer is not None and (outcome != "approved" or not deny_override_enabled()):
+    if _override_offer is not None and (
+        outcome != "approved"
+        or not deny_override_enabled()
+        # Turning YOLO on answered it, but the rule is now at the YOLO stop.
+        or (_swept_by_yolo and await asyncio.to_thread(applies_under_yolo, _override_offer.key))
+    ):
         # Declined, timed out, answered by anything but an override click, or
         # agent.deny_override turned off while the card was showing: the
         # call is refused as the policy refusal it was, never as a person's

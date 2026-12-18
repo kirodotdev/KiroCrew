@@ -238,7 +238,19 @@ def _interactive_approval(
         from kiro_crew.security.soft_confirm import person_drives
 
         _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
-        _soft = not (_unattended or safety_override().is_active() or self._approval_mode == "yolo")
+        from kiro_crew.dashboard import chat_yolo
+
+        # The channel's own YOLO (``/yolo on`` while YOLO is per chat): never a
+        # background run's (cron, task runner, app, loop).
+        _channel_yolo = not _unattended and chat_yolo.slack_channel_live(
+            self.sessions, parent_session_key
+        )
+        _soft = not (
+            _unattended
+            or safety_override().is_active()
+            or _channel_yolo
+            or self._approval_mode == "yolo"
+        )
         _person_term = await person_ask.needs_person(event, soft_confirm=_soft)
         if _unattended:
             from kiro_crew.security import soft_confirm as _soft_confirm
@@ -451,7 +463,7 @@ def _interactive_approval(
                 return _by_host(True)
 
         # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if safety_override().is_active() and _trust_grant_eligible:
+        if (safety_override().is_active() or _channel_yolo) and _trust_grant_eligible:
             return _by_host(True)
 
         if self.dashboard_state:

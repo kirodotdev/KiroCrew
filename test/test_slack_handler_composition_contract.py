@@ -158,6 +158,9 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         _handle_compact_command _handle_cron_command _handle_run_command
         _handle_slash_command _handle_spawn_command _is_sessions_keyword
         """.split()),
+    "commands_yolo": tuple("""
+
+        """.split()),
     "delivery": tuple("""
 
         """.split()),
@@ -220,7 +223,7 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_title": "commands",
     "_bang_trust": "commands",
     "_bang_voice": "commands",
-    "_bang_yolo": "commands",
+    "_bang_yolo": "commands_yolo",
     "_deliver_answer": "delivery",
     "_dispatch_before_turn": "dispatch",
     "_grant_late_trust": "approvals",
@@ -232,6 +235,7 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_run_turn": "turn",
     "_screen_tool_call": "permission_ladder",
     "_thread_context": "turn_context",
+    "_yolo_for": "permission_ladder",
     "_thread_meta_fallback": "turn_context",
 }
 
