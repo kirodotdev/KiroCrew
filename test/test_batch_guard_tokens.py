@@ -94,6 +94,14 @@ def test_a_time_glued_to_a_compatibility_digit_or_colon_is_not_proof(text):
     assert _guard().times_of(text) == set()
 
 
+# circled 10, circled 1, parenthesized 1, superscript 1
+@pytest.mark.parametrize("mark", ["\u2469", "\u2460", "\u2474", "\u00b9"])
+def test_a_time_after_an_enclosed_list_number_is_still_proof(mark):
+    # An enclosed or superscript numeral is a list or footnote mark, not a
+    # decimal digit glued to the time, so a prompt's time still counts.
+    assert _guard().times_of(f"{mark}07:30:45 scheduled start") == {"07:30:45"}
+
+
 def test_a_time_glued_to_a_word_is_still_proof():
     # The rule is about digits and colons, not every neighbouring character:
     # a streamed "..._at_12:34:56" still yields the time.

@@ -1837,9 +1837,10 @@ cumulative, so `printed` reads only the part after what it already read, with a
 escape's context) so a token split there is read whole. Times are read from
 there, a `:` in front refusing one at its first character, whose left neighbour
 the cut lost, since a time can be glued to a word (`..._at_12:34:56`); a digit
-or colon on either side refuses it as part of a longer value, including a
-compatibility form that folds to one under NFKC (an Arabic-Indic or fullwidth
-digit, a fullwidth colon). Word
+or colon on either side refuses it as part of a longer value: any decimal
+digit (an Arabic-Indic or fullwidth one included) or a colon form that folds to
+`:` under NFKC (a fullwidth colon). An enclosed or superscript numeral (U+2469,
+U+00B9) is a list or footnote mark and does not refuse it. Word
 tokens are read from past a word cut at the overlap's front, so its tail is not
 read as a token: a word running from before the overlap past it is longer than
 any token on every read. Every other detector matches inside a window no longer

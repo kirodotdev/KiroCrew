@@ -246,10 +246,12 @@ def _is_digit_or_colon(char: str) -> bool:
     Compatibility forms -- Arabic-Indic and fullwidth digits, a fullwidth
     colon -- fold to their ASCII kin under NFKC. A time glued to one of those
     is as much part of a longer value as one glued to the ASCII spelling, so
-    it cannot stand alone as proof (`times_of`).
+    it cannot stand alone as proof (`times_of`). A digit here is a decimal
+    digit (``str.isdecimal``, category Nd): an enclosed or superscript numeral
+    such as ``\u2469`` or ``\u00b9`` is a list or footnote mark, not a digit
+    of the time beside it.
     """
-    folded = unicodedata.normalize("NFKC", char)
-    return folded.isdigit() or folded == ":"
+    return char.isdecimal() or unicodedata.normalize("NFKC", char) == ":"
 
 
 def times_of(text: Any) -> set[str]:
