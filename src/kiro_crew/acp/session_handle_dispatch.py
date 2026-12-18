@@ -530,7 +530,7 @@ async def _dispatch_events(
                         parked_at_own_data = self._keepalive_parked
                         continue
                     if fabric:
-                        fabric.after_consult(verdict, evidence, wd, time.monotonic())
+                        fabric.after_consult(verdict, evidence, wd, platform_compat.awake_now())
                     if verdict == VERDICT_WORKING:
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
