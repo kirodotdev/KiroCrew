@@ -666,14 +666,13 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     )
     if not fabric:
         return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
-    from kiro_crew.automated_mcp_scope import person_own_chat, run_reply_keys, scopes_task_run
+    from kiro_crew.automated_mcp_scope import run_reply_keys, scopes_task_run
 
     told = (
         await run_reply_keys(
             execution, None if mcp_servers is None else list(mcp_servers), agent=agent
         )
         if scopes_task_run(source, mcp_servers)
-        and not (mcp_servers is None and person_own_chat(origin, execution))
         else {}
     )
     return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id, **told})

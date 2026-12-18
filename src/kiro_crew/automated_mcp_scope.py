@@ -64,13 +64,6 @@ def scopes_task_run(source: str, names: object) -> bool:
     return source in AGENT_TASK_SOURCES or names is not None
 
 
-def person_own_chat(session_key: str, execution: Any) -> bool:
-    """A person's own chat: main's ``own_agents_keep_their_servers``, record not narrowed."""
-    from kiro_crew.acp.kas_engine_subagents import own_agents_keep_their_servers as kept
-
-    return sel.selection_of(execution) is None and kept(execution.template_id, session_key)
-
-
 def narrowed_templates() -> frozenset[str]:
     """The agents an automated start narrows when its starter names nothing: the
     ones whose servers come from the person's MCP page
@@ -253,8 +246,6 @@ async def run_reply_keys(
             from kiro_crew.workflow_memory import capture_execution
 
             record = capture_execution(session_key)
-            if names is None and person_own_chat(session_key, record):
-                return {}
         return step_receipt(record, names, agent=agent)
 
     try:

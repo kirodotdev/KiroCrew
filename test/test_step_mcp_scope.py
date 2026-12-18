@@ -99,7 +99,9 @@ def test_the_workflow_step_binds_its_record_and_the_turn_rebind_keeps_it(monkeyp
         workflow_memory, "bind_session_execution", lambda k, e, **_: table.update({k: e})
     )
     monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_: table.get(k))
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key("step")
 
     asyncio.run(run.prepare(SimpleNamespace(), key, step_agent=""))
@@ -202,7 +204,9 @@ def _named_session_calls(first, second):
     from kiro_crew import workflow_memory
     from kiro_crew.execution_context import read_session_execution
 
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key("named:s")
 
     async def go():
@@ -260,7 +264,9 @@ def test_a_later_call_from_another_dir_keeps_the_first_calls_servers(_floor_monk
         return spec
 
     _floor_monkeypatch.setattr(worker_session_spec, "worker_session_spec", _spec_in)
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key("named:s")
 
     async def go(cwd):
@@ -279,7 +285,9 @@ def _step_then_turn(step_agent, names, *, session=None, again=False):
     from kiro_crew import workflow_memory
     from kiro_crew.execution_context import read_session_execution
 
-    run = workflow_memory.WorkflowScope("r2", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r2", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key(f"named:{session}" if session else "call:0")
 
     async def go():
@@ -325,7 +333,9 @@ def test_a_session_of_another_store_still_raises():
     from kiro_crew.execution_context import bind_session_execution
     from kiro_crew.memory_stores import UnknownMemoryStore
 
-    run = workflow_memory.WorkflowScope("r3", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r3", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key("call:0")
     other = ExecutionContext(
         "alpha", MemoryStoreRef("alpha", "alpha"), "member", DEFAULT, selection_name="alpha"
@@ -356,7 +366,9 @@ def test_a_steps_names_are_checked_against_the_spec_of_the_dir_it_starts_in(monk
         workflow_memory, "bind_session_execution", lambda k, e, **_: table.update({k: e})
     )
     monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_: table.get(k))
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_execution())
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
     key = run.worker_key("step")
 
     opts = {"mcp_servers": ["repo-only"]}

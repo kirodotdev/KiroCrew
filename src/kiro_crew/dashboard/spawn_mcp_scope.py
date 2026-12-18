@@ -52,7 +52,7 @@ def receipt_note(receipt: dict[str, Any]) -> str:
 
 
 async def spawn_mcp_scope(
-    raw: object, execution: Any, *, agent: str, backend: str | None, cwd: str, caller: str = ""
+    raw: object, execution: Any, *, agent: str, backend: str | None, cwd: str
 ) -> tuple[Any, dict[str, Any], web.Response | None]:
     """``(execution, receipt, refusal)`` for a run spawned with *raw* ``mcp_servers``.
 
@@ -77,8 +77,6 @@ async def spawn_mcp_scope(
         and scope.start_default(scope.KIND_SUBAGENT, template, member=execution.member_id) is None
     ):
         return execution, {}, None
-    if raw is None and await asyncio.to_thread(scope.person_own_chat, caller, execution):
-        return execution, {}, None  # a person's own chat's sub-agent: every server, as main
     try:
         scoped, receipt = await asyncio.to_thread(_scoped, raw, execution, agent, backend, cwd)
     except sel.SelectionRefused as exc:

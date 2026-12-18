@@ -160,7 +160,7 @@ def _bind_subagent(table, key: str, names) -> None:
 
 
 def _bind_workflow_step(table, key: str, names) -> None:
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_run_record())
+    run = workflow_memory.WorkflowScope("r1", "default", PARENT, execution_context=_run_record())
     asyncio.run(run.prepare(SimpleNamespace(), key, step_agent="", mcp_servers=names))
 
 
@@ -285,7 +285,7 @@ def no_delay(monkeypatch):
 
 
 def _worker(sessions: _Sessions, with_record: bool) -> _WorkflowSessionWorker:
-    run = workflow_memory.WorkflowScope("r1", "default", "cron:p", execution_context=_run_record())
+    run = workflow_memory.WorkflowScope("r1", "default", PARENT, execution_context=_run_record())
     return _WorkflowSessionWorker(
         sessions,
         key=sessions.key,
@@ -377,7 +377,7 @@ class _UnpooledScope:
 
     def __init__(self) -> None:
         self._run = workflow_memory.WorkflowScope(
-            "r1", "default", "cron:p", execution_context=_run_record()
+            "r1", "default", PARENT, execution_context=_run_record()
         )
 
     def worker_key(self, label: str) -> str:
