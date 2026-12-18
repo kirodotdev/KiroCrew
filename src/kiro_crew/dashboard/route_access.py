@@ -775,6 +775,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # Owner dashboard only (handlers/kas_api_key.py): save the KIRO_API_KEY the
+    # built-in engine signs in with, with its settings, or take it out again.
+    ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
+    ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

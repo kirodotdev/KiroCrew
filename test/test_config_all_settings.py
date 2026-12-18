@@ -395,6 +395,21 @@ async def test_the_entry_port_is_read_only_and_patch_refuses_it(tmp_config) -> N
     assert "entry_port" not in _stored(tmp_config).get("dashboard", {})
 
 
+@pytest.mark.parametrize("path", ["agent.kas_api_key_sign_in", "agent.kas_api_key_first"])
+async def test_a_kiro_api_key_switch_is_read_only_and_patch_refuses_it(tmp_config, path) -> None:
+    """Which credential the chats run on is the owner's call: Settings -> Kiro
+    account's key form writes both, so a Shared Crew teammate's generic PATCH cannot."""
+    assert all_settings.generic_spec(path) is None
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "readonly",
+        "reason": all_settings.WHY_SIGN_IN,
+    }
+    status, body = await _send({"path": path, "value": True})
+    assert status == 400, body
+    assert "not editable" in body["error"]
+    assert "agent" not in _stored(tmp_config)
+
+
 def _dashboard_route_keys() -> set[str]:
     """The keys `PUT /api/dashboard/config` writes, read from its `_allowed` set."""
     import ast

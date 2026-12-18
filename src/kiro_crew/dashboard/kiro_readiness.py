@@ -288,6 +288,32 @@ def _kas_turn_sync(session_key: str | None, config: object = None) -> bool:
         return False
 
 
+def _kas_cold_turn_takes_bundle_sync(session_key: str | None, config: object = None) -> bool:
+    """True when a cold start of the KAS turn on *session_key* takes the engine bundle.
+
+    Only the bundle hands the engine ``KIRO_API_KEY`` (``acp/harness/kas.py``): a
+    Crew-owned relay signs in from the vault whatever ``agent.kas_api_key_first``
+    says, as :func:`kiro_crew.acp.kas_route.crew_sign_in_lapsed` also reads it. The
+    route is :func:`_kas_turn_sync`'s: ``kas_spawn_takes_bundle`` on the on-disk
+    flag and the session's own Bot pin from the applied *config*. Blocking (config
+    reads); never raises, and an unreadable answer is False, which needs the vault.
+    """
+    try:
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.crewmate_harness import route_pin
+        from kiro_crew.members import session_backend_pick
+
+        on_disk = KiroCrewConfig.load()
+        if config is None:
+            config = on_disk
+        pin = route_pin(config, session_key, session_backend_pick(session_key))
+        return bool(kas_bundle.kas_spawn_takes_bundle(on_disk.agent, pin))
+    except Exception as exc:  # noqa: BLE001 - an unreadable route needs the vault
+        logger.debug("Kiro readiness: KAS cold route probe failed (%s)", type(exc).__name__)
+        return False
+
+
 def turn_gate_target(state: object, slot_key: object) -> tuple[bool, str | None]:
     """``(harness_turn, session_key)`` for a gate in front of a turn on *slot_key*.
 
@@ -479,7 +505,8 @@ async def kas_crew_signin_ready(
     so a destructive rerun is still refused before history is rewritten -- unless
     the engine signs in with ``KIRO_API_KEY`` instead (``agent.kas_api_key_sign_in``).
     A cold start reads that from the setting
-    (:func:`kiro_crew.auth.bridge.api_key_sign_in_applies`); a live process the turn
+    (:func:`kiro_crew.auth.bridge.api_key_sign_in_applies`), on the bundle route
+    only (:func:`_kas_cold_turn_takes_bundle_sync`); a live process the turn
     keeps from its own launch, *live_keyed* (:func:`live_key_sign_in`; ``None`` for
     one of either owner the turn replaces), which also binds a live process a rerun
     may keep (*live_route* ``None``): ``False`` there needs the vault. Fresh on every
@@ -514,7 +541,11 @@ async def kas_crew_signin_ready(
             # A live process signs in as its launch planned, whatever the setting is now.
             keyed = live_keyed is True
         else:
-            keyed = await asyncio.to_thread(api_key_sign_in_applies, os.environ)
+            # Only a bundle spawn takes the key: with agent.kas_api_key_first on, a
+            # Crew-owned relay still signs in from the vault, so it must resolve.
+            keyed = await asyncio.to_thread(
+                api_key_sign_in_applies, os.environ
+            ) and await asyncio.to_thread(_kas_cold_turn_takes_bundle_sync, session_key, config)
         if keyed:
             # The engine signs in with KIRO_API_KEY itself.
             return True

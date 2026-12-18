@@ -279,6 +279,8 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/device"),
         ("POST", "/api/kas-login/loopback"),
         ("POST", "/api/kas-login/poll"),
+        # Saving a KIRO_API_KEY persists a credential the remote signs in with.
+        ("POST", "/api/kas-login/api-key"),
         # Defense in depth for the routes that return or establish a credential
         # the remote otherwise gates on ``is_direct_local_request`` (the relay now
         # marks its upstream request RELAYED so that gate fails closed, but these
