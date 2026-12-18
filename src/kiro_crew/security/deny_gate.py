@@ -490,7 +490,7 @@ def _inline_interpreter_bindings(text: str) -> str:
 # 180,000, is read and not refused.  Every use of a bound name becomes its literal,
 # a use inside the literal included, so one long literal whose name recurs grows the
 # copy by uses times length: a 10 KiB command built a copy of 18 million characters,
-# and both interpreter rows then read all of it on the event loop.  A command whose
+# and the interpreter rows then read all of it on the event loop.  A command whose
 # copy would grow past the budget is refused unread (fail closed), the way
 # ``_MAX_SUBSTITUTION_DEPTH`` refuses a deep nest.
 _INTERP_COPY_CHAR_BUDGET = 32 * 20 * 1024
@@ -988,13 +988,19 @@ def is_denied(
     if _INTERP_ROW_NEEDS in collapsed and any(
         p in _rules._INTERPRETER_RULE_PATTERNS for p in regex_patterns
     ):
-        # Measured before the copy is built.  Never waived: past the budget neither
-        # interpreter row, both self-guard rules, can read the copy in bounded time.
+        # Measured before the copy is built.  Never waived: past the budget no
+        # interpreter row, all self-guard rules, can read the copy in bounded time.
         if _inlined_growth(collapsed) > _INTERP_COPY_CHAR_BUDGET:
             # The raw input, not ``lower``: a lower-cased credential escapes the
             # case-sensitive redaction patterns the audit write applies.
             _emit_deny_event(tool_name, _INTERP_COPY_REFUSAL, tool_name)
-            return _reason(_INTERP_COPY_REFUSAL, _INTERP_COPY_NOTE)
+            reading = sorted(
+                r.id
+                for r in _rules.BUILTIN_DENIED_RULES
+                if r.id in _rules._INTERPRETER_RULE_IDS and r.pattern in regex_patterns
+            )
+            note = f"{_INTERP_COPY_NOTE}; the rules on that read it: {', '.join(reading)}"
+            return _reason(_INTERP_COPY_REFUSAL, note)
         joined = _inline_interpreter_bindings(collapsed)
     if joined != lower:
         for interpreter_pattern in regex_patterns:

@@ -291,6 +291,8 @@ class TestTheBudgetIsExact:
             "Blocked by security policy: " + _REFUSAL + "\n"
             "a command that reuses a quoted value by name until the uses add more than"
             " 655360 characters is refused; shorten the value or run the script from a file"
+            "; the rules on that read it: credential-exfil-kirocrew-token-argv,"
+            " self-protection-grants-approve-argv, self-protection-kill-interpreter"
         )
         assert built == []
 
@@ -347,8 +349,11 @@ class TestPastTheBudgetNothingIsRead:
             if r.pattern not in rows or r.pattern == row
         ]
         assert row in enabled
+        (row_id,) = [r.id for r in security.BUILTIN_DENIED_RULES if r.pattern == row]
         built = _copies_built(monkeypatch)
-        assert _REFUSAL in (is_denied(_at_budget(1), denied_regexes=enabled) or "")
+        verdict = is_denied(_at_budget(1), denied_regexes=enabled) or ""
+        assert _REFUSAL in verdict
+        assert verdict.endswith("; the rules on that read it: " + row_id), verdict
         assert built == []
         assert is_denied(_at_budget(0), denied_regexes=enabled) is None
         assert [len(copy) for copy in built] == [len(_at_budget(0)) + _BUDGET]
