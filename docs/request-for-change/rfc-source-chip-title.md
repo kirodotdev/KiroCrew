@@ -1,11 +1,11 @@
 ---
 title: Show a change or issue title when hovering its source chip
-status: in-progress
+status: accepted
 author: smeyffret, with Kiro Crew
 created: 2026-12-09
 last-audited: 2026-12-09
 audited-at: 7033525f3c
-doc-pr: null
+doc-pr: 49995
 implementation-prs: [49773]
 tracking-issues: [49562]
 supersedes: []
@@ -14,10 +14,12 @@ superseded-by: []
 
 # RFC: Show a change or issue title when hovering its source chip
 
-**Status:** in-progress. A maintainer's approval of this document's pull request
-is the design sign-off that [#49562](https://github.com/kirodotdev/KiroCrew/issues/49562)
-and its build, [#49773](https://github.com/kirodotdev/KiroCrew/pull/49773), wait
-for. Nothing of it is on main. Code read at main `7033525f3c` and at
+**Status:** accepted. Maintainer bolichen97 accepted this design on 2026-12-12
+in [the sign-off on #49995](https://github.com/kirodotdev/KiroCrew/pull/49995#issuecomment-7656732679):
+once a title is known the hover shows it, and the URL stays the fallback while
+loading, on an empty answer and on failure. Its build,
+[#49773](https://github.com/kirodotdev/KiroCrew/pull/49773), follows it for
+[#49562](https://github.com/kirodotdev/KiroCrew/issues/49562). Nothing of it is on main. Code read at main `7033525f3c` and at
 `be24bf1e69`, the head of #49773. Where this document and the code differ, the
 code wins.
 
