@@ -83,6 +83,11 @@ const SPACE = /\s/u
  *  underscore or a symbol such as '|' or '=' is never part of one. */
 const PLAIN_WORD = /^(?:(?![#%&*/@\\])[\p{Ps}\p{Pi}\p{Po}])*\p{L}\p{M}*(?:[\p{Ll}\p{Lo}\p{Lm}]\p{M}*)*(?:(?![#%&*/@\\])[\p{Pe}\p{Pf}\p{Po}])*$/u
 
+/** A mark of a script written without spaces: CJK symbols and punctuation
+ *  (U+3000 to U+303F), the katakana middle dot, and fullwidth and halfwidth
+ *  punctuation. No pattern of the shared mask uses one. */
+const NO_SPACE_MARK = /[\u3000-\u303F\u30FB\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]/
+
 /** *line*, the masked newest paragraph, without the run of non-space
  *  characters it ends in, unless that run is a plain word (`PLAIN_WORD`).
  *  While a trace streams, that run can be the start of a credential the mask
@@ -99,14 +104,23 @@ const PLAIN_WORD = /^(?:(?![#%&*/@\\])[\p{Ps}\p{Pi}\p{Po}])*\p{L}\p{M}*(?:[\p{Ll
  *  (`thoughtLine`). A private-key body never reaches here: its block is masked
  *  from the moment its label is whole (`PRIVATE_KEY_BLOCK`).
  *
- *  shortcut: a run in a script written without spaces that has a capital, a
- *  digit or a punctuation mark between its letters (a Chinese sentence with
- *  "AWS" or "，" inside it) is left out whole until a space or line break
- *  follows it. Split the run at script boundaries and at that script's own
- *  punctuation if that is reported. */
+ *  A script written without spaces runs a whole sentence together, so a mark
+ *  of its own (`NO_SPACE_MARK`, such as '、' or '。') also ends the run, and
+ *  only the text after the last one is left out. Of the credentials the mask
+ *  recognises only once they are whole, just a URL's user-info can hold such
+ *  a mark, so the run keeps its start when the text before its last mark
+ *  holds a '://'.
+ *
+ *  shortcut: a run in a script written without spaces that has an ASCII ','
+ *  or '.', or a capital or a digit between its letters (a Chinese sentence
+ *  with "AWS" inside it), is left out from its last mark until a space or line
+ *  break follows it. Split the run at script boundaries if that is reported. */
 function withoutUnfinishedRun(line: string): string {
   let start = line.length
   while (start > 0 && !SPACE.test(line[start - 1])) start--
+  let mark = line.length
+  while (mark > start && !NO_SPACE_MARK.test(line[mark - 1])) mark--
+  if (mark > start && !line.slice(start, mark).includes('://')) start = mark
   return PLAIN_WORD.test(line.slice(start)) ? line : line.slice(0, start)
 }
 
@@ -142,20 +156,21 @@ function maskedPart(part: string): string {
  *  values masked, whitespace collapsed and clamped. '' for an empty trace.
  *
  *  One mask reads the whole trace before any cut: first every private-key
- *  block (`PRIVATE_KEY_BLOCK`), then the mask the status line gives a tool's
- *  purpose (`sanitizeLlmOutput`), whatever the redaction setting is. The shown
- *  paragraph and its fallback are both cut from that one result, so a span
- *  that crosses a blank line (a key named in one paragraph and its value in
- *  the next, a URL's user-info that a later '@' completes) stays masked in
- *  each, and the clamp can never leave part of a credential the mask no
- *  longer recognises. Each shown part is masked once more on its own
- *  (`maskedPart`). While the trace does not end in a space or line break, its
- *  newest paragraph is still streaming: after the mask, the run it ends in is
- *  left out unless it is a plain word (`withoutUnfinishedRun`). When what is
- *  left is short, the line falls back to the paragraph before, which is
- *  complete and never cut. So neither the line nor the caption's tooltip,
- *  which shows it whole, holds that run. A URL stays as written, as plain
- *  text: nothing here is a link.
+ *  block is masked (`PRIVATE_KEY_BLOCK`), then the mask the status line gives
+ *  a tool's purpose runs (`sanitizeLlmOutput`), whatever the redaction
+ *  setting is. The shown paragraph and its fallback are both cut from that
+ *  one result, so a span that crosses a blank line (a key named in one
+ *  paragraph and its value in the next, a URL's user-info that a later '@'
+ *  completes) stays masked in each, and the clamp can never leave part of a
+ *  credential the mask no longer recognises. Each shown part is masked once
+ *  more on its own (`maskedPart`). While the trace does not end in a space or
+ *  line break, its newest paragraph is still streaming: after the mask, the
+ *  run it ends in, or the part of it after its last mark of a script written
+ *  without spaces, is left out unless it is a plain word
+ *  (`withoutUnfinishedRun`). When what is left is short, the line falls back
+ *  to the paragraph before, which is complete and never cut. So neither the
+ *  line nor the caption's tooltip, which shows it whole, holds that run. A URL
+ *  stays as written, as plain text: nothing here is a link.
  *
  *  shortcut: the mask reads the whole burst on every render, about 0.08 ms per
  *  KB. Bound it to a tail, tested against this whole-trace mask as the

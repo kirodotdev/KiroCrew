@@ -4,9 +4,10 @@
 // Exported for the test that holds `CredentialScan` equal to these patterns.
 export const CRED_PATTERNS: readonly RegExp[] = [
   /(?:AKIA|ASIA)[A-Z0-9]{16}/g,
-  /(?:SecretAccessKey|aws_secret_access_key)\s*[:=]\s*\S+/gi,
-  /(?:SessionToken|aws_session_token)\s*[:=]\s*\S+/gi,
-  /(?:AccessKeyId|aws_access_key_id)\s*[:=]\s*\S+/gi,
+  // A quoted name's closing quote, JSON-escaped or not, may sit before the ':' or '='.
+  /(?:SecretAccessKey|aws_secret_access_key)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*\S+/gi,
+  /(?:SessionToken|aws_session_token)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*\S+/gi,
+  /(?:AccessKeyId|aws_access_key_id)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*\S+/gi,
   /BEGIN\s(?:RSA|DSA|EC|OPENSSH)\sPRIVATE\sKEY/g,
   /xox[bpas]-[0-9a-zA-Z-]{10,}/g,
   // JWS (3 segments) and compact JWE (5 segments). Post-header segments use `*`,
@@ -124,6 +125,10 @@ function isSlackChar(c: number): boolean { return isUpper(c) || isLower(c) || is
 function isSegmentChar(c: number): boolean { return isSlackChar(c) || c === 95 }
 // `\S`. `trim` strips exactly the characters `\s` matches.
 function isNonSpace(c: number): boolean { return String.fromCharCode(c).trim() !== '' }
+// `["'`\u2018\u2019\u201C\u201D]`, the quote that may close a quoted key name.
+function isNameQuote(c: number): boolean {
+  return c === 34 || c === 39 || c === 96 || c === 0x2018 || c === 0x2019 || c === 0x201c || c === 0x201d
+}
 
 /** Whether a JWT's first segment base64url-decodes to a JSON object, as every JWS/JWE
  *  header does and a hostname label does not: the backend's `jwt_header` check. A
@@ -226,12 +231,24 @@ class CredentialScan {
     return end
   }
 
-  // `(?:SecretAccessKey|aws_secret_access_key)\s*[:=]\s*\S+` with the `i` flag, and
-  // the same shape for the session token and the access key id.
+  // `(?:SecretAccessKey|aws_secret_access_key)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*\S+`
+  // with the `i` flag, and the same shape for the session token and the access key id.
+  // The optional quote closes a quoted name, so `"SecretAccessKey": "..."` in JSON and
+  // `\"SecretAccessKey\": \"...\"` in escaped JSON are read as assignments; the
+  // backslashes before it are taken only when a quote follows them. The backend's
+  // rule (`security/redaction_patterns.py`) takes only a plain `"` or `'` there.
+  //
+  // shortcut: in compact JSON, with no space after a comma, the value's `\S+` run takes
+  // the fields glued after it, so they are masked too. End a quoted value at its
+  // closing quote, as the backend's value class does, if that is reported.
   private keyAssignment(pos: number): number {
     const name = KEY_NAMES.find((n) => this.startsWithName(pos, n))
     if (name === undefined) return -1
-    const sep = this.skipSpace(pos + name.length)
+    let nameEnd = pos + name.length
+    let quote = nameEnd
+    while (this.text[quote] === '\\') quote++
+    if (isNameQuote(this.text.charCodeAt(quote))) nameEnd = quote + 1
+    const sep = this.skipSpace(nameEnd)
     if (this.text[sep] !== ':' && this.text[sep] !== '=') return -1
     const value = this.skipSpace(sep + 1)
     // The backend keeps an AWS key's label and writes its tag in place of the value. A

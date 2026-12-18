@@ -224,6 +224,42 @@ describe('sanitizeCredentials: each credential kind on its own', () => {
   })
 })
 
+describe('sanitizeCredentials: a quoted AWS key name', () => {
+  // The value fragments are joined at run time, as every credential in this file is.
+  const SECRET = ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYEXAMPLEKEY'].join('/')
+  const TOKEN = ['IQoJb3JpZ2lu', 'X2VjEJr9Sx9fakeQwZ8pLm4'].join('')
+  const sts = (indent?: number) => JSON.stringify({
+    Credentials: { AccessKeyId: ASIA, SecretAccessKey: SECRET, SessionToken: TOKEN, Expiration: '2026-12-18T03:00:00Z' },
+  }, null, indent)
+
+  it.each([
+    ['an aws sts JSON response', `got ${sts(2)} ok`, `got {\n  "Credentials": {\n    "[REDACTED]\n    "[REDACTED]\n    "[REDACTED]\n    "Expiration": "2026-12-18T03:00:00Z"\n  }\n} ok`],
+    ['a compact aws sts JSON response, whose glued fields go with the first value', `got ${sts()} ok`, 'got {"Credentials":{"[REDACTED] ok'],
+    ['an aws sts JSON response cut in the secret', `got ${sts(2).slice(0, sts(2).indexOf(SECRET) + 9)}`, 'got {\n  "Credentials": {\n    "[REDACTED]\n    "[REDACTED]'],
+    ['an aws sts JSON response cut in the token', `got ${sts(2).slice(0, sts(2).indexOf(TOKEN) + 9)}`, 'got {\n  "Credentials": {\n    "[REDACTED]\n    "[REDACTED]\n    "[REDACTED]'],
+    ['a JSON field', `k {"SecretAccessKey": "${SECRET}"} ok`, 'k {"[REDACTED] ok'],
+    ['a JSON field with no space', `k {"aws_session_token":"${TOKEN}"} ok`, 'k {"[REDACTED] ok'],
+    ['a quoted assignment', `k 'AccessKeyId' = '${ASIA}' ok`, "k '[REDACTED] ok"],
+    ['an escaped JSON field', `log {\\"SecretAccessKey\\": \\"${SECRET}\\"} ok`, 'log {\\"[REDACTED] ok'],
+    ['a curly-quoted field', `k \u201cSessionToken\u201d: \u201c${TOKEN}\u201d ok`, 'k \u201c[REDACTED] ok'],
+  ])('redacts %s', (_name, text, expected) => {
+    expect(sanitizeCredentials(text)).toBe(expected)
+    expect(sanitizeCredentials(text)).toBe(sequentialReplace(text))
+  })
+
+  it('leaves a quoted name whose value the backend already replaced with its tag', () => {
+    const text = '{"SecretAccessKey": "[REDACTED: credential]", "Region": "us-east-1"}'
+    expect(sanitizeCredentials(text)).toBe(text)
+  })
+
+  it('takes the backslashes after a name only when a quote follows them', () => {
+    for (const text of ['SecretAccessKey\\: v', 'SecretAccessKey"\\: v', "SessionToken'x: v"]) {
+      expect(sanitizeCredentials(text)).toBe(text)
+      expect(sequentialReplace(text)).toBe(text)
+    }
+  })
+})
+
 describe('sanitizeCredentials: text that only starts like a credential', () => {
   const LOOKALIKES = [
     'AKIA1234 is too short, and so is ASIAABC',

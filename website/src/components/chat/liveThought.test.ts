@@ -372,3 +372,81 @@ describe('thoughtLine masks a private-key block from its BEGIN line, before it p
     expect(thoughtLine(`${text} `)).toBe('The file starts with [REDACTED]')
   })
 })
+
+describe('thoughtLine masks the value of a quoted AWS key field, through the shared key rule', () => {
+  const names = ['SecretAccessKey', 'aws_secret_access_key', 'SessionToken', 'aws_session_token', 'AccessKeyId', 'aws_access_key_id']
+  const mixedCase = (name: string) => name.replace(/[a-z]/gi, (c, i: number) => (i % 2 ? c.toUpperCase() : c.toLowerCase()))
+  const value = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+  const forms = [
+    (n: string) => `"${n}": "${value}"`,
+    (n: string) => `'${n}': '${value}'`,
+    (n: string) => `\u201c${n}\u201d: \u201c${value}\u201d`,
+    // Escaped JSON, as a log line quotes a response.
+    (n: string) => `\\"${n}\\": \\"${value}\\"`,
+    (n: string) => `"${n}" : "${value}"`,
+    (n: string) => `"${n}":\n  "${value}"`,
+    (n: string) => `"${n}":\n\n"${value}"`,
+    // The value's closing quote never arrives.
+    (n: string) => `"${n}": "${value}`,
+  ]
+  const sts = (field: string) => `The sts call returned {${field}, "Expiration": "soon"} and I keep going with the deploy.`
+
+  it('never shows the value in any state of the stream, for every name, case, quote and layout', () => {
+    for (const name of names) {
+      for (const n of [name, mixedCase(name)]) {
+        for (const form of forms) expect(leaks(sts(form(n)), value)).toEqual([])
+      }
+    }
+  })
+
+  it('shows the text after the field once its value is masked', () => {
+    for (const form of forms) {
+      expect(thoughtLine(sts(form('SecretAccessKey')))).toMatch(/\[REDACTED\] "Expiration": "soon"\} and I keep going with the deploy\.$/)
+    }
+  })
+
+  it('masks both values when a quoted field is glued onto the one before it', () => {
+    const second = 'qzvkxjwpmtrnbhgfdlsczq'
+    const text = `{u'SessionToken': u'${value}'aws_access_key_id: ${second} and on`
+    expect(leaks(text, value)).toEqual([])
+    expect(leaks(text, second)).toEqual([])
+  })
+
+  it('never shows a credential of an aws sts JSON response in any state of the stream, pretty-printed or compact', () => {
+    const token = 'IQoJb3JpZ2luX2VjEJr9Sx9fakeQwZ8pLm4'
+    const keyId = 'ASIAIOSFODNN7EXAMPLE'
+    const response = { Credentials: { AccessKeyId: keyId, SecretAccessKey: value, SessionToken: token, Expiration: '2026-12-18T03:00:00Z' } }
+    for (const json of [JSON.stringify(response, null, 2), JSON.stringify(response)]) {
+      const text = `The call returned:\n\n${json}\n\nNext I export these for the deploy.`
+      for (const secret of [value, token, keyId.slice(4)]) expect(leaks(text, secret)).toEqual([])
+    }
+  })
+})
+
+describe('thoughtLine ends a run at a mark of a script written without spaces', () => {
+  it('streams Japanese with 、 and Chinese with ， and 。 as written, at every prefix', () => {
+    for (const text of ['設定ファイルを読み、二つ目のリージョンが稼働しているかを確認します', '我先读取配置文件，然后检查第二个区域是否在线。接着确认日志']) {
+      for (const state of everyState(text)) expect(thoughtLine(state)).toBe(state)
+    }
+  })
+
+  it('holds a key, a URL, a token or a JWT that comes right after 、', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    const creds = [
+      ['AKIAIOSFODNN7EXAMPLE', 'IOSFODNN7EXAMPLE'],
+      ['https://deploy:hunter2-s3cret@git.example.com/repo.git', 'deploy:hunter2-s3cret'],
+      ['xoxb-1234567890abcdef', '1234567890abcdef'],
+      [jwt, jwt.slice(3)],
+    ]
+    for (const [cred, secret] of creds) {
+      expect(leaks(`設定を読み、${cred} を使います`, secret)).toEqual([])
+      expect(thoughtLine(`設定を読み、${cred.slice(0, 12)}`)).toBe('設定を読み、')
+    }
+  })
+
+  it('holds a URL password that holds such a mark: the run keeps its start after a ://', () => {
+    for (const mark of ['、', '。', '，', '／', '＠', '・']) {
+      expect(leaks(`接続はhttps://deploy:pass${mark}wordxyz@git.example.com を使います`, `pass${mark}wordxyz`)).toEqual([])
+    }
+  })
+})

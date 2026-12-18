@@ -5021,10 +5021,13 @@ reasoning text, although the main chat's live reasoning row keeps its
 one-line tail either way. The text is masked as the status line masks a tool's
 purpose (`sanitizeLlmOutput`, in one mask over the whole burst before the
 cut, after each private-key block is masked from its BEGIN line to its END
-line, or to the end while END has not arrived; the shown paragraph and its
-fallback are both cut from that one result), with the masked newest paragraph's
-unfinished last run of non-space characters left out until it is complete
-unless it is a plain word, whatever the owner's
+line, or to the end while END has not arrived; the shared key rule skips a
+closing quote after an AWS key name, so a quoted JSON field's value is masked;
+the shown paragraph and its fallback are both cut from that one result), with the
+masked newest paragraph's unfinished last run of non-space characters left out
+until it is complete unless it is a plain word (a mark of a script written
+without spaces, such as '、' or '。', also ends a run, except inside a URL),
+whatever the owner's
 credential-redaction setting is. That setting is off by default
 (`DEFAULT_REDACTION_ENABLED` in `security/redaction_switch.py`) and decides
 what redacts the reasoning on its way to the tab. With it on, the turn's own
