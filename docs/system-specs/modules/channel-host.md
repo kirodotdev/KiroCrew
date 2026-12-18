@@ -32,6 +32,33 @@ they ask for one it does not use. Its unit tests are `test/channel_slack/`; the 
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
+`send_message`, `reply_in_thread` and `update_message` post a bot's text as one Block
+Kit `markdown` block, so standard Markdown and pipe tables render, with its mrkdwn
+reading in `text` for notifications, search and clients without blocks
+(`markdown.py`: each `[label](url)` outside code becomes `<url|label>`, the label's
+`&`, `<` and `>` escaped and a `|` in the URL written `%7C`; every other character is
+as written). The block renders Slack's own `<url|label>`
+links, `<@U…>` mentions and `<#C…>` channels as Slack elements, so the text goes in
+unchanged. Slack caps a payload's `markdown` blocks at 12,000
+characters, so a longer post is cut into several messages in the same place
+(`message_ids` lists them), and a longer edit goes out as mrkdwn `text`. A cut falls
+between paragraphs, fenced code blocks and pipe tables, never inside one: a fence
+past the cap is closed and reopened in each part, and a table past it, or a fence that
+cannot be re-fenced (a code line longer than a part), is posted as plain `text`, cut at
+rows or lines, with `mrkdwn: false`, so no part renders the code's `*` or `_` as
+formatting.
+A block Slack refuses (`invalid_blocks`, `invalid_blocks_format`) is sent again as
+its text alone. `format: "mrkdwn"` on any of the three sends classic text with no
+blocks; every text-only edit sends `blocks: []`, so the message's old blocks go. A
+split post whose later part fails, or whose posting Kiro Crew revokes between parts
+(the grant is checked again before each part), raises an error that names the parts
+already posted and their `message_ids`, so a retry sends only the rest. The same
+check runs before every retry of one write: a refused block's text retry, and a post
+or edit Slack rate-limits (HTTP 429) or whose connection drops, which the server, not
+the Slack client, waits out and resends. The Rust build below does not have this
+markdown posting yet: it sends `text` only, and its 429 and connection resends do
+not ask the policy again.
+
 `channel-servers/slack-rs/` is a Rust build of the same server: the same
 environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
 and marks, so either can take over the other's state directory. It holds every
