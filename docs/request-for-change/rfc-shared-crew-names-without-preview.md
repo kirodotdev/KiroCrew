@@ -1,10 +1,10 @@
 ---
 title: A team Crew on the Kiro relay names people without the Shared Crew preview
-status: accepted
+status: implemented
 author: buluoray
 created: 2026-12-09
-last-audited: 2026-12-09
-audited-at: e894e08989
+last-audited: 2026-12-18
+audited-at: 90a4aea6aa
 doc-pr: 50254
 implementation-prs: [51554]
 tracking-issues: [50253]
@@ -12,6 +12,10 @@ supersedes: []
 superseded-by: []
 ---
 # RFC: A team Crew on the Kiro relay names people without the Shared Crew preview
+
+**Status:** implemented. All of it is on main from `0003d6bbda`:
+`showsTeamAttribution` holds on `previewOn || relayTeam`
+(`website/src/api/sharedCrewMode.ts`).
 
 ## 1. Problem
 
