@@ -40,6 +40,7 @@ vi.mock('../pages/developer/useKiroSignInOffered', () => ({
     offered: signInOffered.value,
     error: signInOffered.error,
     errorUpdateCount: signInOffered.error ? 1 : 0,
+    errorUpdatedAt: signInOffered.error ? 1 : 0,
   }),
 }))
 
@@ -109,6 +110,7 @@ beforeEach(() => {
 // timers even when a fake-clock test fails part-way.
 afterEach(() => {
   cleanup()
+  __resetGatewayConnectedForTests()
   vi.useRealTimers()
 })
 
@@ -301,6 +303,8 @@ describe('KiroSignInNotice', () => {
   it('leaves a failed first backend-setting read to the offline and token surfaces while they show', async () => {
     kirocrewConfig.mockRejectedValue(new Error('config read failed'))
     const store = createTestStore()
+    // Offline, both connection flags (`gatewayConnectivity` moves them together).
+    setGatewayConnected(false)
     // Offline: the gateway's transport has not connected.
     renderWithProviders(<KiroSignInNotice />, { store })
     await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
@@ -309,7 +313,7 @@ describe('KiroSignInNotice', () => {
 
     // Online, but the gateway asks for a token: the token banner says so.
     act(() => {
-      store.dispatch(sseConnected())
+      store.dispatch(sseConnected()); setGatewayConnected(true)
       window.dispatchEvent(new Event('mc-auth-required'))
     })
     await settle()
@@ -343,6 +347,8 @@ describe('KiroSignInNotice', () => {
   it('reads a first backend-setting read that failed while offline again on reconnect, with no banner', async () => {
     kirocrewConfig.mockRejectedValue(new Error('Failed to fetch'))
     const store = createTestStore()
+    // Offline, both connection flags (`gatewayConnectivity` moves them together).
+    setGatewayConnected(false)
     renderWithProviders(<KiroSignInNotice />, { store })
     await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
     await settle()
@@ -350,7 +356,7 @@ describe('KiroSignInNotice', () => {
 
     // The gateway is back and now answers: the reconnect re-reads at once.
     backend('claude')
-    act(() => { store.dispatch(sseConnected()) })
+    act(() => { store.dispatch(sseConnected()); setGatewayConnected(true) })
     await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())
     await settle()
     expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument()
@@ -376,6 +382,8 @@ describe('KiroSignInNotice', () => {
   it('holds an offline failure\'s banner back until its reconnect re-read settles, and shows a new failure', async () => {
     kirocrewConfig.mockRejectedValue(new Error('Failed to fetch'))
     const store = createTestStore()
+    // Offline, both connection flags (`gatewayConnectivity` moves them together).
+    setGatewayConnected(false)
     renderWithProviders(<KiroSignInNotice />, { store })
     await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), chain())
     await settle()
@@ -383,7 +391,7 @@ describe('KiroSignInNotice', () => {
 
     let fail: (e: Error) => void = () => {}
     kirocrewConfig.mockReturnValue(new Promise((_resolve, reject) => { fail = reject }))
-    act(() => { store.dispatch(sseConnected()) })
+    act(() => { store.dispatch(sseConnected()); setGatewayConnected(true) })
     // Not even for the connected render before the re-read starts.
     expect(screen.queryByTestId('kiro-sign-in-config-error')).not.toBeInTheDocument()
     await waitFor(() => expect(kirocrewConfig.mock.calls.length).toBeGreaterThan(calls), chain())

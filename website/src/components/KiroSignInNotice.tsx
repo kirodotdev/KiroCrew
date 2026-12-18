@@ -43,7 +43,7 @@ const REFUSED_DETAIL = {
 interface FailedFirstRead {
   /** Its last read settled as a failure and no data has ever arrived. */
   failed: boolean
-  /** That failure came while the dashboard was offline, and its re-read has not settled yet. */
+  /** That failure belongs to a dashboard outage (`useOutageFailure`), so it is not shown. */
   outage: boolean
   /** The last settled failure, kept while a re-read runs (a retry clears the query's own `error`). */
   error: Error | null
@@ -54,15 +54,15 @@ interface FailedFirstRead {
  * connected, until one lands. The socket layer re-reads the config on a later
  * reconnect, but nothing re-reads a failure from before the first connect or
  * one while connected, so its banner would stay until the tab is hidden or
- * reloaded. A failure seen while offline is re-read once on connect and kept
- * out of sight until that re-read settles: it says nothing about the gateway now.
+ * reloaded. A failure seen while offline is held back and re-read on connect by
+ * `useOutageFailure`, the rule every other status read here uses.
  * Keyed on the last SETTLED outcome, not `isError`: a re-read resets a data-less
  * query to `pending`, so a banner keyed on `isError` would blink off for each one.
  * A permission refusal gives the same answer on every ask, so it is not re-read.
  */
 function useRereadFailedFirst(
   queryKey: QueryKey,
-  q: { data: unknown; error: Error | null; errorUpdateCount: number },
+  q: { data: unknown; error: Error | null; errorUpdateCount: number; errorUpdatedAt: number },
   connected: boolean,
 ): FailedFirstRead {
   const queryClient = useQueryClient()
@@ -73,21 +73,16 @@ function useRereadFailedFirst(
     if (q.error) setLastError(q.error)
   }, [q.error])
   const error = q.error ?? lastError
-  // The failure count seen while offline: a re-read that fails again counts a
-  // new failure, which is a failure of the gateway as it is now.
-  const [outageFailureCount, setOutageFailureCount] = useState<number | null>(null)
-  useEffect(() => {
-    if (!connected && failed) setOutageFailureCount(q.errorUpdateCount)
-  }, [connected, failed, q.errorUpdateCount])
-  const outage = failed && (!connected || outageFailureCount === q.errorUpdateCount)
+  const reread = () => { void queryClient.refetchQueries({ queryKey: JSON.parse(key) as QueryKey, exact: true }) }
+  const outage = useOutageFailure(failed, q.errorUpdatedAt, reread)
   const refused = isPermissionRefusal(error)
   useEffect(() => {
     if (!connected || !failed || refused) return
-    const reread = () => { void queryClient.refetchQueries({ queryKey: JSON.parse(key) as QueryKey, exact: true }) }
-    if (outage) reread()
-    const timer = window.setInterval(reread, KIRO_SIGN_IN_NOTICE_POLL_MS)
+    const timer = window.setInterval(() => {
+      void queryClient.refetchQueries({ queryKey: JSON.parse(key) as QueryKey, exact: true })
+    }, KIRO_SIGN_IN_NOTICE_POLL_MS)
     return () => window.clearInterval(timer)
-  }, [connected, failed, refused, outage, queryClient, key])
+  }, [connected, failed, refused, queryClient, key])
   return { failed, outage, error }
 }
 
@@ -173,7 +168,12 @@ export default function KiroSignInNotice() {
   const cfgRead = useRereadFailedFirst(['kirocrewConfig'], cfgQuery, connected)
   const schemaRead = useRereadFailedFirst(
     ['config-schema'],
-    { data: offeredQuery.offered, error: offeredQuery.error, errorUpdateCount: offeredQuery.errorUpdateCount },
+    {
+      data: offeredQuery.offered,
+      error: offeredQuery.error,
+      errorUpdateCount: offeredQuery.errorUpdateCount,
+      errorUpdatedAt: offeredQuery.errorUpdatedAt,
+    },
     connected,
   )
   const [authRequired, setAuthRequired] = useState<boolean>(
