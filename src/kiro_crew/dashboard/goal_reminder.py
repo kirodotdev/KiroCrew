@@ -907,7 +907,10 @@ async def fire(state: Any, job: Any) -> str:
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         from kiro_crew.dashboard import page_upgrade
 
-        upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
+        # Only when the Bot has the page tools the note asks it to use; otherwise the
+        # note stays owed (nothing is recorded as told) for a later Heartbeat.
+        if await asyncio.to_thread(_page_tools_on):
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
         # covers a stop that began during the reads above, as does the thread's.

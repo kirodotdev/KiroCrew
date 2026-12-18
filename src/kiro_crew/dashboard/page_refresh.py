@@ -246,10 +246,13 @@ def _pinned_scripts_dir(slug: str, *, create: bool = False, parent: bool = False
         )
         for name in folder.parts[-3:-1] if parent else folder.parts[-3:]:
             if create and not current.is_dir(name) and not current.is_link(name):
-                if platform_compat.IS_POSIX:
-                    os.mkdir(name, 0o700, dir_fd=current.fileno())
-                else:  # no dir_fd: by path, while the parent's handle holds it still
-                    os.mkdir(os.path.join(current.path, name), 0o700)
+                # Another Bot's sync may make the shared folder first: then it is
+                # opened below through the same no-follow child check.
+                with contextlib.suppress(FileExistsError):
+                    if platform_compat.IS_POSIX:
+                        os.mkdir(name, 0o700, dir_fd=current.fileno())
+                    else:  # no dir_fd: by path, while the parent's handle holds it still
+                        os.mkdir(os.path.join(current.path, name), 0o700)
             if not create and not current.is_dir(name):
                 if current.is_link(name):
                     raise OSError(f"{folder} has a link on its path")
