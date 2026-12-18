@@ -171,12 +171,15 @@ once per `FLOOR_S` (10 min) per summary and one run per Bot at a time. The answe
 as `custom.latest.<name>` (`data.text`, writer `gateway:summary`), so a page shows it
 with its own `at`. A type with no record yet, unchanged inputs and a failed call run or
 record nothing; the raw fields stay script-fed. A summary name may not hold `__`, which
-the record door reserves for app records. The book keeps each summary's text, so a
-summary record that leaves the fold (evicted, or overwritten by another writer) over
-unchanged inputs is written back with no model call. Its rows are bounded: each write
-keeps only the applied summaries' names, and deleting a Bot drops its rows
-(`page_summaries.forget`). Only a model call moves the floor's clock, so a write-back
-or an over-budget note does not delay the next real summary. Inputs over `MAX_INPUT_CHARS`
+the record door reserves for app records. The book holds hashes and times only, never text: it is a file under the data home, so
+text kept there could reach the page as the gateway's own summary. A summary record
+that leaves the fold (evicted, or overwritten by another writer) over unchanged inputs
+runs again under the same floor. Every summary record is scrubbed and capped at the one
+door it goes through (`page_summaries._record`). The book's rows are bounded: each write
+keeps only the applied summaries' names, and deleting a Bot drops its rows as a step of
+its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
+them. Only a model call moves the floor's clock, so an over-budget note does not delay
+the next real summary. Inputs over `MAX_INPUT_CHARS`
 (8000 JSON characters) are never cut: the summary's record says they were not
 summarized and how large they are. A tick that arrives during a Bot's run makes that
 run read the fold once more when it ends, so a record that landed meanwhile is

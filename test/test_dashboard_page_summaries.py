@@ -169,34 +169,34 @@ def test_inputs_too_large_for_one_prompt_are_not_cut() -> None:
     assert page_summaries._prompt(SUMMARY, {"ci": {"state": "red"}}) is not None
 
 
-def test_the_model_text_is_redacted_before_it_is_shown(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from kiro_crew import llm_helpers
-    from kiro_crew.config import loader
+def test_every_summary_record_is_scrubbed_at_its_one_door(monkeypatch) -> None:
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.dashboard.handlers import member_dashboard
     from kiro_crew.testing.synthetic_credentials import github_classic
 
     token = github_classic()
-    cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
-    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
-
-    async def model(*_a, **_k):
-        return f"CI is green, token {token}"
-
-    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
-    text = asyncio.run(
-        page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "slot-1")
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(member_dashboard, "_newest_unit", lambda _slot: "unit-1")
+    monkeypatch.setattr(
+        crew_log_emit, "on_dashboard_custom", lambda _unit, entry, **_kw: sent.append(entry) or True
     )
+    long = f"CI is green, token {token} " + "x" * 2000
+    assert page_summaries._record("slot-1", "ada-bot", "ada", "ci_summary", long)
+    (entry,) = sent
+    text = entry["data"]["text"]
     assert text.startswith("CI is green") and token not in text
+    assert len(text) <= page_summaries.MAX_TEXT_CHARS
 
 
-def test_a_summary_that_left_the_fold_is_written_back_with_no_model_call(wired) -> None:
+def test_a_summary_that_left_the_fold_runs_again_under_the_floor(wired) -> None:
     _tick()
     del wired["latest"]["ci_summary"]  # evicted, or overwritten by another writer
     wired["clock"].advance(60)
-    assert _tick() == 1
-    assert len(wired["calls"]) == 1 and wired["records"] == ["CI is green."] * 2
-    assert _tick() == 0
+    assert _tick() == 0  # inside the floor
+    wired["clock"].advance(page_summaries.FLOOR_S)
+    assert _tick() == 1 and len(wired["calls"]) == 2
+    assert "text" not in page_summaries._read_book()["ada-bot"]["ci_summary"]
 
 
 def test_a_tick_during_a_run_is_run_after_it(wired, monkeypatch) -> None:

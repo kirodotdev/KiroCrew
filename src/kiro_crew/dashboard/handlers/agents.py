@@ -241,6 +241,7 @@ from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
     _close_member_thread_workers,
     _delete_crew_member,
     _destroy_member_thread_sessions,
+    _forget_page_summaries,
     _member_slug_is_claimed,
     _prune_private_copy_of_deleted_crew,
     _prune_private_copy_outcome,

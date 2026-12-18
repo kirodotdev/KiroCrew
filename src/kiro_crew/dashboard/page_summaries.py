@@ -128,7 +128,7 @@ def due(
     one whose hash is the one it last summarized and whose record the page still
     shows is not due, and one that ran inside :data:`FLOOR_S` waits for a later tick.
     One whose record left the fold (evicted, or overwritten by another writer) over
-    unchanged inputs is due again, and :func:`run_due` writes its kept text back.
+    unchanged inputs is due again, under the same floor.
     """
     out = []
     for summary in summaries:
@@ -149,9 +149,6 @@ def due(
         if last.get("hash") == digest:
             shown = latest.get(summary["name"])
             if isinstance(shown, dict) and shown.get("writer") == WRITER:
-                continue
-            if isinstance(last.get("text"), str) and last["text"]:
-                out.append((summary, inputs, digest))  # restored, no model call
                 continue
         # The floor counts ATTEMPTS, so a failing model call or write is not retried
         # on every refresh tick.
@@ -232,14 +229,8 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         seen = book.get(slug) or {}
         ran = 0
         for summary, inputs, digest in due(summaries, latest, seen, time.time()):
-            last = seen.get(summary["name"]) if isinstance(seen, dict) else None
-            kept = (
-                last.get("text") if isinstance(last, dict) and last.get("hash") == digest else None
-            )
             chars = _input_chars(inputs)
-            if isinstance(kept, str) and kept:
-                text = kept  # the same inputs' text, written back with no model call
-            elif chars > MAX_INPUT_CHARS:
+            if chars > MAX_INPUT_CHARS:
                 # Shown on the page where the summary goes, not only in the log.
                 logger.warning("page summary %r: its inputs do not fit one prompt", summary["name"])
                 text = _over_budget_text(chars)
@@ -250,7 +241,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 continue
             if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
                 continue
-            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), text, names)
+            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), names)
             ran += 1
         return ran
     except Exception:
@@ -271,14 +262,16 @@ def _rows(book: dict[str, Any], slug: str, names: frozenset[str]) -> dict[str, A
     return rows
 
 
-def _mark(slug: str, name: str, digest: str, at: float, text: str, names: frozenset[str]) -> None:
-    """Record that *name*'s inputs *digest* were summarized at *at* as *text*, from a
-    strict read. The text is kept so a record that leaves the fold is written back."""
+def _mark(slug: str, name: str, digest: str, at: float, names: frozenset[str]) -> None:
+    """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read.
+
+    Hashes and times only: the book is a file under the data home, so text kept in it
+    could reach the page as the gateway's own summary."""
     with _BOOK_LOCK:
         book = _read_book_strict()
         rows = _rows(book, slug, names)
         prior = rows.get(name)
-        row: dict[str, Any] = {"hash": digest, "at": at, "text": text}
+        row: dict[str, Any] = {"hash": digest, "at": at}
         # The floor's clock moves only on a model call (_mark_attempt): a write-back
         # or an over-budget note spends no call.
         if isinstance(prior, dict) and "tried" in prior:
@@ -318,11 +311,15 @@ async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any]
     except Exception:
         logger.warning("page summary %r: the model call failed", summary.get("name"), exc_info=True)
         return ""
+    return " ".join(str(text or "").split())
+
+
+def _clean(text: str) -> str:
+    """*text* as the page may show it: credentials and exfiltration URLs masked, and at
+    most :data:`MAX_TEXT_CHARS`, as a script's record is scrubbed."""
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    # The model's text is shown on the page: scrubbed as a script's record is.
-    clean = redact_credentials(redact_exfiltration_urls(" ".join(str(text or "").split()))[0])[0]
-    return clean[:MAX_TEXT_CHARS]
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0][:MAX_TEXT_CHARS]
 
 
 def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
@@ -338,7 +335,8 @@ def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
         return False
     entry = {
         "type": name,
-        "data": {"text": text},
+        # Scrubbed here, the one door every summary record goes through.
+        "data": {"text": _clean(text)},
         "writer": WRITER,
         "member": slug,
         "crew_key": agent_panel.crew_key(member),
