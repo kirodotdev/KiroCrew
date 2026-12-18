@@ -1354,11 +1354,11 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "service":
-        from kiro_crew.cli_server import _service_cmd
+        from kiro_crew.cli_server_service import _service_cmd
 
         sys.exit(_service_cmd(args))
     elif args.command == "sandbox":
-        from kiro_crew.cli_server import _sandbox_cmd
+        from kiro_crew.cli_server_service import _sandbox_cmd
 
         sys.exit(_sandbox_cmd(args))
     elif args.command == "kas":
@@ -1375,7 +1375,7 @@ def main() -> None:
 
         sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
-        from kiro_crew.cli_server import _logs_cmd
+        from kiro_crew.cli_server_service import _logs_cmd
 
         _logs_cmd(args)
     elif args.command == "token":
