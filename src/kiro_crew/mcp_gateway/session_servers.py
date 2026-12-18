@@ -767,21 +767,6 @@ def pooled_session_servers(
     return agent_mod.govern_shared_template_injected_servers(agent, out)
 
 
-def crew_added_stub_names(overlay_dir: str | Path | None, agent: str | None) -> frozenset[str]:
-    """The names *agent*'s overlay holds Crew-added stubs for, as a session reads them.
-
-    The user-level overlay, read as the KAS projection reads it (unscoped), and
-    only a map Crew's own rewrite vouches for (``rewriter.vouched_crew_stubs``),
-    so the projection drops exactly what :func:`pooled_session_servers` can add.
-    """
-    if not overlay_dir or not agent:
-        return frozenset()
-    spec = _load_overlay_for_agent(Path(overlay_dir), agent, None, False, True)
-    if not isinstance(spec, dict):
-        return frozenset()
-    return frozenset(vouched_crew_stubs(Path(overlay_dir), spec))
-
-
 def injection_server_names(
     overlay_dir: str | Path | None,
     agent: str | None,

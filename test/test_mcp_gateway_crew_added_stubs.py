@@ -26,7 +26,7 @@ from kiro_crew.mcp_gateway.launch_approval import LaunchApprovals
 from kiro_crew.mcp_gateway.rewriter import rewrite_agents
 from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER
 from kiro_crew.mcp_gateway.rewriter_spec import CREW_ADDED_KEY
-from kiro_crew.mcp_gateway.session_servers import crew_added_stub_names, pooled_session_servers
+from kiro_crew.mcp_gateway.session_servers import pooled_session_servers
 
 _CREW = ("kirocrew-core", "kirocrew-cron")
 # An author's own entry for a Crew server, in a shape Crew does not add.
@@ -80,8 +80,27 @@ def _names(entries: list[dict[str, Any]]) -> set[str]:
     return {str(e["name"]) for e in entries}
 
 
-async def _kas_extras(agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The KAS harness's payload for ``mine``, projected against the overlay."""
+def _handed(tmp_path: Path) -> frozenset[str] | None:
+    """The stub names ``session/new`` carries for ``mine``, as the caller hands them."""
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    pooled, *_rest = setup_mod._pooled_session_servers_and_ref_spec(
+        tmp_path / "overlay", "mine", "kas", work
+    )
+    return setup_mod._kas_worker_stub_names("kas", "mine", "", pooled)
+
+
+async def _kas_extras(
+    agents_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    handed: frozenset[str] | None = None,
+) -> Any:
+    """The KAS harness's payload for ``mine``, projected as a session start does.
+
+    *handed* is the names ``session/new`` carries, picked on an earlier read when
+    given; by default they are looked up now (:func:`_handed`).
+    """
     monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: agents_dir)
     monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda _agent: None)
     work = tmp_path / "work"
@@ -90,6 +109,7 @@ async def _kas_extras(agents_dir: Path, tmp_path: Path, monkeypatch: pytest.Monk
         "mine",
         work_dir=str(work),
         mcp_gateway_overlay=tmp_path / "overlay",
+        worker_stub_names=_handed(tmp_path) if handed is None else handed,
     )
 
 
@@ -327,7 +347,6 @@ class TestSessionMount:
         (tmp_path / "overlay" / "mine.json").write_text(json.dumps(overlay), encoding="utf-8")
         stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
         assert _names(stubs) == set()
-        assert crew_added_stub_names(tmp_path / "overlay", "mine") == frozenset()
 
 
 class TestKasSession:
@@ -340,8 +359,9 @@ class TestKasSession:
         pooled, _ref, _mcp_json, _dropped = setup_mod._pooled_session_servers_and_ref_spec(
             tmp_path / "overlay", "mine", "kas", work
         )
-        crew = crew_added_stub_names(tmp_path / "overlay", "mine")
+        crew = setup_mod._kas_worker_stub_names("kas", "mine", "", pooled)
         assert crew == frozenset(_CREW) == frozenset(_names(pooled))
+        assert crew is not None
         spec, prompt_dir = resolve_projected_spec(agents_dir, "mine", work)
         [block] = kas_agents_mod.build_kas_custom_agents(
             prompt_dir, "mine", spec, stub_server_names=crew
@@ -381,14 +401,36 @@ class TestKasSession:
         # The stubs were picked on an earlier read; the author then saved their own
         # entry, which the projection reads and runs as written.
         _rewrite(agents_dir, tmp_path, _custom())
+        handed = _handed(tmp_path)
+        assert handed == frozenset(_CREW)
         spec = _custom()
         spec["mcpServers"]["kirocrew-core"] = _OWN_CORE
         (agents_dir / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
-        extras = await _kas_extras(agents_dir, tmp_path, monkeypatch)
+        extras = await _kas_extras(agents_dir, tmp_path, monkeypatch, handed)
         [entry] = extras.custom_agents
         assert extras.withdrawn_stub_names == {"kirocrew-core"}
         assert "kirocrew-core" in entry["mcpServers"], entry["mcpServers"]
         assert "kirocrew-cron" not in entry["mcpServers"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_by_name_read_withdraws_no_crew_stub(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Without that read a handed Crew name may be an ordinary stub; keeping it
+        # declares a server twice instead of running it outside the broker.
+        _rewrite(agents_dir, tmp_path, _custom())
+        handed = _handed(tmp_path)
+        spec = _custom()
+        spec["mcpServers"]["kirocrew-core"] = _OWN_CORE
+        (agents_dir / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
+        from kiro_crew.mcp_gateway import session_servers as session_servers_mod
+
+        def _fail(*_a: Any, **_k: Any) -> frozenset[str]:
+            raise OSError("overlay unreadable")
+
+        monkeypatch.setattr(session_servers_mod, "injection_server_names", _fail)
+        extras = await _kas_extras(agents_dir, tmp_path, monkeypatch, handed)
+        assert extras.withdrawn_stub_names == frozenset()
 
     @pytest.mark.asyncio
     async def test_a_checkouts_switch_off_withdraws_that_added_stub(
@@ -452,7 +494,6 @@ class TestKasSession:
             tmp_path / "overlay", "mine", "kas", work
         )
         assert _names(pooled) == set(_CREW)
-        assert crew_added_stub_names(tmp_path / "overlay", "mine") == frozenset(_CREW)
 
     def test_another_host_mounts_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         _rewrite(agents_dir, tmp_path, _custom())

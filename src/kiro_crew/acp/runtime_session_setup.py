@@ -226,9 +226,9 @@ def _kas_lookup_keys(
     Crew adds to a custom agent's user-level spec at spawn
     (:func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`, of the spec
     as KAS is handed it), so their stubs ride the array. None for an app launch
-    copy (*ref_spec*), and none on any failure. The KAS projection reads the same
-    overlay and spec for the names it drops (``harness.kas``); see the shortcut
-    note there for the one window in which the two reads differ.
+    copy (*ref_spec*), and none on any failure. The KAS projection drops the
+    names this lookup returns (:func:`_kas_worker_stub_names`); its own by-name
+    read only tells Crew's added names from the ordinary stubs.
     """
     from kiro_crew.acp.default_crew_servers import crew_added_servers, session_spec_on
 
