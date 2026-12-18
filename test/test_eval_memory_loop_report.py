@@ -1,0 +1,235 @@
+"""``EvalRunner``'s memory loop between sessions, as the report shows it.
+
+After each session the runner appends the session's turns to the conversation log
+and runs one consolidation pass, so the next session's context carries what was
+learned. ``HistoryConsolidator._consolidate`` reports most failures by returning,
+not raising: an unusable or empty extraction reply, a turn that raised inside the
+stream, and a refused span all return with the rows still unconsolidated. The
+runner counts every one of them, and names a refusal caused by automatic memory
+writes being off as that setting instead. The appends take the transcript's file
+lock off the event loop, so the strict on-loop discipline (``KIROCREW_DEV_MODE=1``)
+runs the whole scenario. The real runner, log and consolidator run here; only the
+model is scripted.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from kiro_crew.acp.types import AcpEvent as LLMEvent
+from kiro_crew.config.loader import config_path
+from kiro_crew.eval.runner import EvalRunner, format_results, merge_repeats
+from kiro_crew.eval.scenario import Assertion, AssertionType, Scenario, Session, Turn
+from kiro_crew.history import ConversationLog
+from kiro_crew.history_consolidation_span import _CONSOLIDATION_PROMPT_BUDGET_CHARS
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+
+_GOOD_JSON = json.dumps(
+    {
+        "history_entry": "The user's favourite colour is teal.",
+        "preferences": "# User Preferences\n- Favourite colour: teal\n",
+    }
+)
+_WARNING = "consolidation failure(s)"
+_WRITES_OFF = "automatic memory writes are off (memory.writes_enabled)"
+
+
+class _Provider:
+    """Scenario sessions answer in text; the consolidation session answers per *mode*."""
+
+    cwd = ""
+    model_pin_refused = ""
+    session_head_held = False
+
+    def __init__(self, key: str, mode: str, reply: str) -> None:
+        self._key = key
+        self._mode = mode
+        self._reply = reply
+
+    async def start(self) -> None:
+        pass
+
+    async def shutdown(self) -> None:
+        pass
+
+    async def approve_tool(self, request_id: Any) -> None:
+        pass
+
+    async def reject_tool(self, request_id: Any) -> None:
+        pass
+
+    def context_usage_pct(self) -> float:
+        return 0.0
+
+    async def stream(self, message: str, **_kw: Any):
+        if self._key.startswith("eval_teach"):
+            text = self._reply
+        elif self._key.startswith("eval_recall"):
+            text = "Teal." if "teal" in message else "I don't know."
+        elif self._mode == "raises":
+            raise RuntimeError("backend dropped the consolidation turn")
+        elif self._mode in ("prose", "prose_then_writes_off"):
+            if self._mode == "prose_then_writes_off":
+                _write_memory_config({"writes_enabled": False})
+            text = "I'm sorry, I can't produce that summary right now."
+        elif self._mode == "empty":
+            text = "{}"
+        else:
+            text = _GOOD_JSON
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=text)
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+
+def _write_memory_config(memory: dict[str, Any]) -> None:
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"memory": memory}), encoding="utf-8")
+
+
+def _scenario() -> Scenario:
+    check = [Assertion(type=AssertionType.CONTAINS, value="teal")]
+    return Scenario(
+        name="colour",
+        dimensions=["memory_recall"],
+        sessions=[
+            Session(
+                name="teach", turns=[Turn(user="My favourite colour is teal.", assertions=check)]
+            ),
+            Session(name="recall", turns=[Turn(user="What is my colour?", assertions=check)]),
+        ],
+    )
+
+
+_SESSIONS = len(_scenario().sessions)
+_ROWS = 2 * sum(len(s.turns) for s in _scenario().sessions)
+
+
+async def _run(tmp_path, mode: str = "json", reply: str = "Noted: teal."):
+    runner = EvalRunner(
+        provider_factory=lambda key, **kw: _Provider(key, mode, reply), workspace_dir=tmp_path
+    )
+    return await runner.run_scenario(_scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["prose", "empty", "raises"])
+async def test_failed_extraction_turn_is_counted(tmp_path, mode: str) -> None:
+    result = await _run(tmp_path, mode)
+    # Every session's consolidation turn failed, so no session's rows were learned.
+    assert result.consolidation_failures == _SESSIONS
+    assert not result.passed
+    report = format_results([result])
+    assert f"{_SESSIONS} {_WARNING}" in report
+    assert _WRITES_OFF not in report
+
+
+@pytest.mark.asyncio
+async def test_memory_writes_off_is_named_not_counted(tmp_path) -> None:
+    _write_memory_config({"writes_enabled": False})
+    result = await _run(tmp_path)
+    assert result.consolidation_failures == 0
+    assert result.memory_writes_off == "memory.writes_enabled"
+    assert merge_repeats([[result], [result]])[0].memory_writes_off == "memory.writes_enabled"
+    report = format_results([result])
+    assert _WRITES_OFF in report
+    assert _WARNING not in report
+
+
+@pytest.mark.asyncio
+async def test_writes_turned_off_during_a_failed_pass_still_count_it(tmp_path) -> None:
+    # The first pass starts with writes on and its turn fails; the switch goes off
+    # inside that turn, so only the later pass is refused by the setting.
+    result = await _run(tmp_path, "prose_then_writes_off")
+    assert result.consolidation_failures == 1
+    assert result.memory_writes_off == "memory.writes_enabled"
+
+
+@pytest.mark.asyncio
+async def test_a_pass_over_the_prompt_budget_is_not_counted(tmp_path) -> None:
+    # One pass covers one budget-sized chunk and leaves the rest for a later pass;
+    # it moved the cursor, so it is no failure, as on main.
+    big = "teal " + "x" * _CONSOLIDATION_PROMPT_BUDGET_CHARS
+    result = await _run(tmp_path, reply=big)
+    assert result.consolidation_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_completed_pass_is_not_counted(tmp_path) -> None:
+    # Left alone: a pass that consolidated its rows is no failure, as on main.
+    result = await _run(tmp_path)
+    assert result.passed
+    assert result.consolidation_failures == 0
+    assert result.memory_writes_off == ""
+    report = format_results([result])
+    assert "consolidation failure" not in report
+    assert _WRITES_OFF not in report
+
+
+@pytest.mark.asyncio
+async def test_raised_pass_still_counted_once(tmp_path) -> None:
+    # Left alone: a pass that raises is counted once per session, as on main.
+    with patch(
+        "kiro_crew.history.HistoryConsolidator._consolidate",
+        side_effect=RuntimeError("consolidation boom"),
+    ):
+        result = await _run(tmp_path)
+    assert result.consolidation_failures == _SESSIONS
+
+
+@pytest.mark.asyncio
+async def test_strict_on_loop_discipline_runs_the_scenario(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("KIROCREW_DEV_MODE", "1")
+    monkeypatch.delenv("KIROCREW_STRICT_ON_LOOP_PERSIST", raising=False)
+    result = await _run(tmp_path)
+    assert [s.name for s in result.sessions] == ["teach", "recall"]
+    assert result.passed
+    assert result.consolidation_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_appends_run_off_the_loop_and_keep_their_order(monkeypatch, tmp_path, caplog) -> None:
+    # Default (warn) discipline, as a person's run has it: the rows land in order,
+    # user then assistant, each turn once, none on the loop, and no on-loop warning.
+    monkeypatch.delenv("KIROCREW_STRICT_ON_LOOP_PERSIST", raising=False)
+    monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+    real = ConversationLog.append
+
+    def recording(self, key, role, content, *a, **kw):
+        if str(key).startswith("eval_"):
+            threads.append(threading.get_ident())
+        return real(self, key, role, content, *a, **kw)
+
+    monkeypatch.setattr(ConversationLog, "append", recording)
+    with caplog.at_level(logging.WARNING):
+        result = await _run(tmp_path)
+    assert result.passed
+    assert len(threads) == _ROWS
+    assert loop_thread not in threads
+    assert "ON the event loop" not in caplog.text
+    rows = ConversationLog(base_dir=tmp_path).read_messages("eval_teach")
+    assert [(r["role"], r["content"]) for r in rows] == [
+        ("user", "My favourite colour is teal."),
+        ("assistant", "Noted: teal."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_append_error_still_reaches_the_run(monkeypatch, tmp_path) -> None:
+    real = ConversationLog.append
+
+    def failing(self, key, role, content, *a, **kw):
+        if str(key).startswith("eval_"):
+            raise OSError("disk full")
+        return real(self, key, role, content, *a, **kw)
+
+    monkeypatch.setattr(ConversationLog, "append", failing)
+    with pytest.raises(OSError, match="disk full"):
+        await _run(tmp_path)
