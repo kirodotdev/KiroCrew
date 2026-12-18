@@ -77,12 +77,18 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / page_summaries.BOOK_NAME)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
     monkeypatch.setattr(page_summaries, "latest_records", lambda _slot: world["latest"])
+    from kiro_crew.crew_log import emit as crew_log_emit
 
-    async def summarize(_state, summary, inputs, _slot, *_rest):
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+
+    async def summarize(_state, summary, inputs, slot, slug="", names=frozenset()):
+        # As the real call does: the pre-send check books the floor, then the prompt.
+        await page_summaries._confirm_still_wanted(slug, summary, slot, names)
         world["calls"].append(inputs)
         return f"CI is {inputs['ci']['state']}."
 
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    world["summarize"] = summarize
 
     def record(_slot, _slug, _member, name, text):
         world.setdefault("records", []).append(text)
@@ -144,7 +150,9 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
 
 
 def test_a_failed_attempt_waits_out_the_floor(wired, monkeypatch) -> None:
-    async def fails(_state, _summary, inputs, _slot, *_rest):
+    async def fails(_state, summary, inputs, slot, slug, names):
+        # The prompt goes out (its pre-send check books the floor), then the call fails.
+        await page_summaries._confirm_still_wanted(slug, summary, slot, names)
         wired["calls"].append(inputs)
         return ""
 
@@ -250,7 +258,8 @@ def test_a_result_for_a_definition_replaced_during_the_call_is_dropped(wired, mo
     applied = [[SUMMARY]]
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
 
-    async def summarize(_state, _summary, inputs, _slot, *_rest):
+    async def summarize(_state, summary, inputs, slot, slug, names):
+        await page_summaries._confirm_still_wanted(slug, summary, slot, names)  # sent
         wired["calls"].append(inputs)
         applied[0] = [{**SUMMARY, "prompt": "Say it shorter."}]  # a new page lands meanwhile
         return "stale answer"
@@ -476,3 +485,36 @@ def test_a_cold_fold_is_folded_so_the_tick_still_runs(monkeypatch) -> None:
     monkeypatch.setattr(projection, "read_slot_projection", read)
     assert page_summaries.latest_records("s1") == {"ci": {"data": {"state": "red"}}}
     assert seen == [True]
+
+
+def test_a_prompt_refused_before_it_is_sent_books_no_floor(wired, monkeypatch) -> None:
+    """A pause that lands while the session is had stops the prompt; the Resume's next
+    tick runs at once, not after the floor."""
+    from kiro_crew import crew_pause
+
+    paused = [False]
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: paused[0])
+
+    async def refused(_state, summary, _inputs, slot, slug, names):
+        paused[0] = True  # the owner pauses while the session is had
+        try:
+            await page_summaries._confirm_still_wanted(slug, summary, slot, names)
+        except page_summaries._NotSent:
+            return ""
+        raise AssertionError("the prompt went out for a paused Bot")
+
+    monkeypatch.setattr(page_summaries, "_summarize", refused)
+    assert _tick() == 0
+    assert "tried" not in (page_summaries._read_book().get("ada-bot") or {}).get("ci_summary", {})
+    paused[0] = False
+    monkeypatch.setattr(page_summaries, "_summarize", wired["summarize"])
+    wired["clock"].advance(60)
+    assert _tick() == 1
+
+
+def test_no_model_call_while_the_crew_log_does_not_record(wired, monkeypatch) -> None:
+    """An answer the crew log cannot take is not paid for, Heartbeat after Heartbeat."""
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: False)
+    assert _tick() == 0 and wired["calls"] == []

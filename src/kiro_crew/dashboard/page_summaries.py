@@ -231,14 +231,20 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
         _AGAIN.discard(slug)
 
 
+def _may_reach_model() -> bool:
+    """Whether page data may go to a model now: the Crew Dashboard is on and the crew
+    log records, since an answer the log cannot take is a model call spent again on the
+    same data every floor. Config reads: blocking."""
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.members import crew_panel_enabled
+
+    return bool(crew_panel_enabled() and crew_log_emit.enabled())
+
+
 async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
     """One pass of :func:`run_due` over the fold as it stands now."""
     try:
-        from kiro_crew.members import crew_panel_enabled
-
-        # With the Crew Dashboard off, no page data goes to a model. A config read:
-        # off the loop.
-        if not await asyncio.to_thread(crew_panel_enabled):
+        if not await asyncio.to_thread(_may_reach_model):
             return 0
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
@@ -269,12 +275,11 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                     return ran
                 # Read again right before the call: an earlier call took time, and the
                 # page or the Crew Dashboard switch may have changed meanwhile.
-                if not await asyncio.to_thread(crew_panel_enabled):
+                if not await asyncio.to_thread(_may_reach_model):
                     return ran
                 if summary not in await asyncio.to_thread(applied_summaries, slug):
                     continue
-                await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
-                text = await _summarize(state, summary, inputs, slot, slug)
+                text = await _summarize(state, summary, inputs, slot, slug, names)
             if not text:
                 continue
             if not await asyncio.to_thread(
@@ -354,25 +359,35 @@ class _NotSent(RuntimeError):
     """The summary's prompt is not sent: the page, the switch or the pause changed."""
 
 
-async def _confirm_still_wanted(slug: str, summary: dict[str, Any], slot: str) -> None:
-    """Raise :class:`_NotSent` unless *summary* may still go to the model right now.
+async def _confirm_still_wanted(
+    slug: str, summary: dict[str, Any], slot: str, names: frozenset[str] = frozenset()
+) -> None:
+    """Raise :class:`_NotSent` unless *summary* may still go to the model right now, and
+    start its floor when it may.
 
     ``run_bg_oneliner``'s ``confirm_session``: awaited once the session is had and just
     before the prompt is sent, since getting a session can take seconds in which the
-    Crew Dashboard can be switched off, the Bot paused, or the page replaced.
+    Crew Dashboard can be switched off, crew-log recording turned off, the Bot paused,
+    or the page replaced. The attempt is booked only past those checks, so a prompt
+    that is never sent holds back no later tick.
     """
-    from kiro_crew.members import crew_panel_enabled
-
-    if not await asyncio.to_thread(crew_panel_enabled):
-        raise _NotSent("the Crew Dashboard is off")
+    if not await asyncio.to_thread(_may_reach_model):
+        raise _NotSent("the Crew Dashboard is off or the crew log does not record")
     if await _paused(slot):
         raise _NotSent("the Bot is paused")
     if slug and summary not in await asyncio.to_thread(applied_summaries, slug):
         raise _NotSent("the page in force has another definition")
+    if slug:
+        await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
 
 
 async def _summarize(
-    state: Any, summary: dict[str, Any], inputs: dict[str, Any], slot: str, slug: str = ""
+    state: Any,
+    summary: dict[str, Any],
+    inputs: dict[str, Any],
+    slot: str,
+    slug: str = "",
+    names: frozenset[str] = frozenset(),
 ) -> str:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.llm_helpers import run_bg_oneliner
@@ -391,7 +406,7 @@ async def _summarize(
             timeout=TIMEOUT_S,
             crew_log_kind="summary",
             crew_log_session_key=slot,
-            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot),
+            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot, names),
         )
     except _NotSent as exc:
         logger.info("page summary %r: not sent: %s", summary.get("name"), exc)
