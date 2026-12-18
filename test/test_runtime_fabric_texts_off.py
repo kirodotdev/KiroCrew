@@ -37,24 +37,25 @@ from kiro_crew import (
 )
 
 #: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
-#: a0c32180523's; in CI's merge into main the off side is compared with main's rendering
+#: a0c32180523's (conductor_spec, team_lead_spec, worker_spec and member:conductor.patrol
+#: main bc9af61eb55's); in CI's merge into main the off side is compared with main's rendering
 #: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
-        "0ebf3bab2396dccd999822c058e375497616d438a39d1c34986f631174314422",
-        "1ae3bdd12a6bceb64bdd1127892218fa039d92de75116a893dbab5001dfdd5da",
+        "f78ec9cec284527efeeed03504fdbaa241a01e94980320d17574446133277187",
+        "8bfc5de115fcf3e104a67ccc47d257c473892d6adb2b41d944f7cc5b98649b9d",
     ),
     "team_lead_spec": (
-        "b92eb4defbe03ab6ac97f47382722eefee172812c42cb13928cff6161a20f411",
-        "acbe36732bef145e8cf8961e0626607b94b3c810361d90f15c2066662da535e5",
+        "af68219ddd4540e8b10dad8a864f7cd392da72497c302bb0ecc3b09aa6afc1ce",
+        "15a33959f800d2a9bf9b64b5c6fe20a2be39f0ab65db97fbfcbaee8131fd0836",
     ),
     "worker_spec": (
-        "7f8077952aa63da9191f872181ff1e839063596dedeac9f5df581033d6aa9e80",
-        "a8974f25ba763d4ffe292169dd6a8627f006b332b4c3fb370237919a0e9440cd",
+        "4309ca6b8b02604e79efc04b47326c92c5f69347e672e7385b07f6dac3890b21",
+        "8fb92813a6e631486371490dd65c2f36d4aac51c2411b3dd457d3f71c6d752f1",
     ),
     "member:conductor.patrol": (
-        "0f8fdbd2f4b2a95a54427a7789f42652e1de97eef59953268e157cc7aad2394a",
-        "218eabe4bac1bac9aa72a67c0342663a45b8053cadf596b671ea1cae30bb807d",
+        "322d54be525ff8703690577a403f2946590bd9d21c076c7f7ebefb5cb3df137a",
+        "9741904f735dd2dabc7178a23f29c03339a8bef28e2daa8ebee4f521fd7eec9b",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -339,24 +340,23 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md and
-# docs/configuration.md are main 3830363a15de's (their last main commits are 4cc2a9351e3 and
-# f4aa004ab48); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
+# Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md is
+# main 3830363a15de's (its last main commit is 4cc2a9351e3); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
 # bbada8bc9ac0's (main 50336802860); config/prompt.md is 3b5a03a20bf's; docs/subagents.md is
 # 41bd444e32e's; docs/session-control.md is main dadb9ce699b8's (its last main commit is 85fad9d0dc8);
-# builtin_skills/goal-conductor/SKILL.md is a3ac3685ab4's;
+# builtin_skills/goal-conductor/SKILL.md and docs/configuration.md are bc9af61eb55's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8c7fc8c3c61b10ad5f41e3902e278ce9b0fb1f8bb788a2908108bb838202c93d",
-    "builtin_skills/goal-conductor/SKILL.md": "bf9426e722865372c016424a64c33f579fe8db471f94966e1318a5aa48b40264",
+    "builtin_skills/goal-conductor/SKILL.md": "b5e25b86f23e875e008df11ed0c4c545c15a4661091751a623cced881c690598",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "52fc8eee6d4c450622bbdfff9ac41150fbec686211b0de09fdc2b2d69a5b72fb",
-    "docs/configuration.md": "bd2a2e42e3459a153842f8a5bcf9b45ea254a049c83dc62e346effc6761719d2",
+    "docs/configuration.md": "97708bb6d80937b0d2741a8b60fb47bbc2eb023f47f4648fcd773d8c95c93c13",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "ee0d1de0890aedd8fda0ad24511d567e6eabd735a657b12cc800e257a9daf2b7",
     "docs/session-control.md": "156c6d603a1354abeec0b6cba1546619197a1c4ffb257dd40edb4d982a8fdbf3",
