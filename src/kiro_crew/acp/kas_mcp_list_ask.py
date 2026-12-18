@@ -76,8 +76,11 @@ def running_launchers(key: str) -> list[Path]:
 
 
 async def _ask_one(path: Path) -> bool:
+    # Each wait is bounded (a timeout is an OSError): a launcher that never answers
+    # would hold the ask every start of its key joins, and the next one is never asked.
     try:
-        reader, writer = await asyncio.open_unix_connection(str(path))
+        connect = asyncio.open_unix_connection(str(path))
+        reader, writer = await asyncio.wait_for(connect, ASK_WAIT_SECS)
     except ConnectionRefusedError:
         # A launcher that was killed leaves its socket file behind.
         try:
@@ -88,7 +91,7 @@ async def _ask_one(path: Path) -> bool:
     except OSError:
         return False
     try:
-        line = await reader.readline()
+        line = await asyncio.wait_for(reader.readline(), ASK_WAIT_SECS)
     except OSError:
         line = b""
     finally:
