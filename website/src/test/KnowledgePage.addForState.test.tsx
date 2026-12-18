@@ -9,7 +9,9 @@ import { MemoryRouter } from 'react-router-dom'
  * after that only the person changes it (GPT 6.1 on PR #53649). The real page
  * and the real SourcesList: a failed upload that reopens the form, or a page
  * picker change while the form is open, must not rewrite it; a picker naming
- * a bot that is not listed opens the form at Global.
+ * a bot that no list holds keeps that name, so the For value never depends on
+ * when the bot list arrives; the server refuses a name that is no bot at save
+ * and the form shows that refusal.
  */
 const mockKnowledgeApi = vi.fn()
 vi.mock('../pages/knowledge/api', () => ({
@@ -23,9 +25,16 @@ vi.mock('../api/client', async importOriginal => {
 const { default: KnowledgePage } = await import('../pages/knowledge/index')
 
 let ingestFails: number
+// While set, /config (the bot list) stays pending until it is resolved.
+let configGate: Promise<void> | null
+const REFUSAL = 'ghost cannot have its own documents. Pick another bot, or Global.'
 
 function api(path: string): Promise<unknown> {
   const p = String(path)
+  if (p.startsWith('/ingest') && p.includes('audience_bot=ghost')) {
+    // What `knowledgeApi` throws for the server's 400 `invalid_audience`.
+    return Promise.reject(Object.assign(new Error(REFUSAL), { code: 'invalid_audience' }))
+  }
   if (p.startsWith('/ingest')) {
     if (ingestFails > 0) { ingestFails--; return Promise.reject(new Error('temporary failure')) }
     return Promise.resolve({ job_id: 'j1' })
@@ -34,10 +43,11 @@ function api(path: string): Promise<unknown> {
   if (p.startsWith('/source-counts')) return Promise.resolve({ counts: {}, total: 0 })
   if (p === '/stats') return Promise.resolve({ items: 0, entities: 0, relations: 0, sources: 0 })
   if (p === '/config') {
-    return Promise.resolve({
+    const config = {
       enabled: true, supported_formats: ['.md'], accepts_no_extension: false,
       audience_bots: [{ name: 'ada', label: 'Ada' }, { name: 'bram', label: 'Bram' }],
-    })
+    }
+    return configGate ? configGate.then(() => config) : Promise.resolve(config)
   }
   return Promise.resolve([])
 }
@@ -48,6 +58,7 @@ let search: string
 beforeEach(() => {
   vi.clearAllMocks()
   ingestFails = 0
+  configGate = null
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   mockKnowledgeApi.mockImplementation((path: string) => api(path))
   search = window.location.search
@@ -135,12 +146,41 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     expect(ingestUrls()[0]).toContain('audience_bot=ada')
   })
 
-  it('opens at Global when the picker names a bot that is not listed', async () => {
+  it('takes For from the picker before the bot list loads, and the upload saves for that bot', async () => {
+    let release!: () => void
+    configGate = new Promise<void>(r => { release = r })
+    window.history.replaceState(null, '', `${window.location.pathname}?audience=ada`)
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}><KnowledgePage /></QueryClientProvider>
+      </MemoryRouter>,
+    )
+    await userEvent.click(await screen.findByRole('tab', { name: /Sources/ }))
+    fireEvent.click(await screen.findByText('+ Add Source'))
+    // The list has not answered: the choice is the picker's bot, by its name.
+    expect(forTrigger()).toHaveTextContent('ada')
+    release()
+    // Once the list answers, the same choice shows its label.
+    await waitFor(() => expect(forTrigger()).toHaveTextContent('Ada'))
+    dropFile('e.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    expect(ingestUrls()[0]).toContain('audience_bot=ada')
+  })
+
+  it('keeps a picker name that is no bot, and shows the server refusal in the open form', async () => {
     await renderPage('ghost')
     fireEvent.click(screen.getByText('+ Add Source'))
-    expect(forTrigger()).toHaveTextContent('Global')
+    expect(forTrigger()).toHaveTextContent('ghost')
     dropFile('c.md')
     await waitFor(() => expect(ingestUrls()).toHaveLength(1))
-    expect(ingestUrls()[0]).not.toContain('audience_bot')
+    expect(ingestUrls()[0]).toContain('audience_bot=ghost')
+    // The refused upload's row says why, inside the form, which stays open
+    // with the person's choice so they can pick another and drop again.
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument()
+    expect(forTrigger()).toHaveTextContent('ghost')
+    await pick('Available to', 'Ada')
+    dropFile('c.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
 })

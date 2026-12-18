@@ -410,18 +410,21 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   const [showAdd, setShowAdd] = useState(false)
   // Whom a new source is for ('' is Global), held by the page so a tab switch
   // that remounts this list keeps it. Set once when a closed form opens, from
-  // the page's picker (Global when it names no listed bot); after that only
-  // the person changes it, so a failed upload that reopens the form or a
-  // picker change while it is open keeps the choice. Without the page's pair
-  // (a list rendered on its own) the list holds it itself.
+  // the page picker's own value, never from the loaded bot list, so it does not
+  // depend on when that list arrives; after that only the person changes it.
+  // A name that is no bot is refused by the server at save, and the form shows
+  // that refusal. Without the page's pair (a list rendered on its own) the
+  // list holds it itself.
   const [ownFor, setOwnFor] = useState('')
   const addFor = pageFor ?? ownFor
   const setAddFor = setPageFor ?? setOwnFor
+  // The bot list only fills the choices. A value it does not hold (the list is
+  // still loading, or the name is no bot) stays a choice, shown by its name.
+  const addForUnlisted = addFor !== '' && !audienceBots.some(b => b.name === addFor)
+  const addForOptions = ['', ...audienceBots.map(b => b.name), ...(addForUnlisted ? [addFor] : [])]
+  const addForLabels = [i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label), ...(addForUnlisted ? [addFor] : [])]
   const openAdd = () => {
-    if (!showAdd) {
-      const bot = addAudienceBot(audience)
-      setAddFor(bot && audienceBots.some(b => b.name === bot) ? bot : '')
-    }
+    if (!showAdd) setAddFor(addAudienceBot(audience) ?? '')
     setShowAdd(true)
   }
   // A file over the ceiling is refused here, before any request; the rest of
@@ -946,8 +949,8 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
               <span className="text-[12px] text-muted shrink-0" id="knowledge-add-for-label">{i18nT('pages.knowledge.audience.add_for')}</span>
               <SimpleSelect
                 style={{ minWidth: 'min(180px, 100%)' }}
-                options={['', ...audienceBots.map(b => b.name)]}
-                optionLabels={[i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label)]}
+                options={addForOptions}
+                optionLabels={addForLabels}
                 truncateLabels
                 value={addFor}
                 onChange={setAddFor}

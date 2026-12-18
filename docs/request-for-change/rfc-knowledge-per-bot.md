@@ -213,9 +213,10 @@ API contract says so.
 - Each source card says whom it is for: "Global" or "For <bot>".
 - The add panel has its own **Available to** choice (Global or one bot) that decides whom
   a new source (folder, web page, uploaded file) is for. It is set once when the
-  panel opens, from the picker (Global when the picker names no listed bot), and
-  after that only the person changes it: a failed upload that reopens the panel
-  or a picker change keeps it. The picker only filters and never decides alone. Changing a source's audience after it is added is not offered. Only the owner's dashboard may name
+  panel opens, from the picker's own value (not from the loaded bot list, so it
+  does not depend on when that list arrives), and after that only the person
+  changes it: a failed upload that reopens the panel or a picker change keeps
+  it. A name that is no bot is refused at save, and the panel shows why. The picker only filters and never decides alone. Changing a source's audience after it is added is not offered. Only the owner's dashboard may name
   an audience (`audience_bot`); an app or a tool is refused, so nobody else can put
   a document in front of one bot alone. A bundle whose source uri is held here by
   other readers is refused. A remote knowledge base is always
