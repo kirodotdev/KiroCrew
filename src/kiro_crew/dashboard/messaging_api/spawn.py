@@ -888,7 +888,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     fabric = runtime_fabric_on()
     mcp_receipt: dict[str, Any] = {}
     if fabric:
-        from kiro_crew.acp.kas_engine_subagents import own_agents_keep_their_servers as own
+        from kiro_crew.agent_sdk.kas_subagent_runs import own_agents_keep_their_servers as own
         from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
         from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
 

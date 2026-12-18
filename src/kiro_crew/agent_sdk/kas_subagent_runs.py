@@ -9,7 +9,8 @@ owner reaches every caller.
 
 The names in ``_OWNED`` are what the sub-agent start and turn paths read to place a
 run on its parent's process (``acp.kas_subagent_sharing``,
-``acp.runtime_session_registry``). They are the ACP modules' own objects, read from
+``acp.runtime_session_registry``), and what a fabric spawn reads of the person's own
+agents (``acp.kas_engine_subagents``). They are the ACP modules' own objects, read from
 the owner on every import (:pep:`562`), so a patch on the owner reaches them too.
 """
 
@@ -21,12 +22,16 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.acp.session_handle_native_children import NATIVE_CHILD_ROSTER_CAP
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.kas_engine_subagents import (
+        own_agents_keep_their_servers as own_agents_keep_their_servers,
+    )
     from kiro_crew.acp.kas_subagent_sharing import parent_places_capped as parent_places_capped
     from kiro_crew.acp.runtime_session_registry import (
         settled_unconfirmed_teardowns as settled_unconfirmed_teardowns,
     )
 
 _OWNED = {
+    "own_agents_keep_their_servers": "kiro_crew.acp.kas_engine_subagents",
     "parent_places_capped": "kiro_crew.acp.kas_subagent_sharing",
     "settled_unconfirmed_teardowns": "kiro_crew.acp.runtime_session_registry",
 }
@@ -65,6 +70,7 @@ __all__ = [
     "NATIVE_CHILD_ROSTER_CAP",
     "liveness_key",
     "note_parent",
+    "own_agents_keep_their_servers",
     "parent_places_capped",
     "run_is_held",
     "settled_unconfirmed_teardowns",
