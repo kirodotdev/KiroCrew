@@ -801,6 +801,33 @@ describe('EmbeddedHostBridge (option B relay)', () => {
     }
   })
 
+  it('answers the parent lease ping synchronously with the same nonce, long after the ack', () => {
+    // The parent keeps `ready` only while the pane answers (usePaneLease). The
+    // answer must not wait for a frame: a hidden warm pane may get none.
+    vi.useFakeTimers()
+    try {
+      const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+      renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
+      const fromParent = (data: unknown, source: unknown = window.parent) => window.dispatchEvent(
+        new MessageEvent('message', { source: source as MessageEventSource, origin: HUB, data }))
+      fromParent({ type: 'mc-embedded-ack', v: 1 })
+      act(() => { vi.advanceTimersByTime(60_000) })
+      post.mockClear()
+
+      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 'n-7' })
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(post).toHaveBeenCalledWith({ type: 'mc-embedded-alive', v: 1, nonce: 'n-7' }, HUB)
+
+      // Only the direct parent is answered, and only a well-formed nonce.
+      post.mockClear()
+      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 'n-8' }, null)
+      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 7 })
+      expect(post).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('caps re-announcements when the parent never acks (finite, no infinite loop)', () => {
     // The other half of the directive: bounded, not endless. With no ack ever,
     // the schedule (initial + HANDSHAKE_RETRY_DELAYS_MS) tops out and goes quiet,

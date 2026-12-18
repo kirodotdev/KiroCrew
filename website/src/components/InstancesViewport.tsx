@@ -54,6 +54,7 @@ import { crewIconOf, useCrewIcons } from './crewIcons'
 import { PanePorts, isPanePortHello } from '../lib/panePort'
 import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
 import { paneTimeoutMessage, usePaneRelayCapability, useSignInFront } from './usePaneRelayCapability'
+import { usePaneLease } from './usePaneLease'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
 // dashboards never open, so they stay out of the first-load chunk.
 const NonLoopbackCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.NonLoopbackCard })))
@@ -394,11 +395,6 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // Read-only mirrors for the long-lived message listener, kept current without
   // re-subscribing (mirrors the warmRef pattern already used here).
   const postModelToRef = useRef<(id: string, newDocument?: boolean) => void>(() => {})
-  // Distinct readiness ack, sent ONLY from the mc-embedded-ready handler (never
-  // from the input-driven broadcast). It is the pane's proof that THIS parent
-  // recorded its readiness, so the pane can stop re-announcing without mistaking
-  // an ordinary model broadcast for an ack — see EmbeddedHostBridge.
-  const postAckToRef = useRef<(id: string) => void>(() => {})
   const instancesRef = useRef<InstanceView[]>([])
   // A `kirocrew://chat?crew=` link's session, posted once its pane is ready.
   useDeliverPendingPaneSlot(iframeRefs, warm, ready)
@@ -444,6 +440,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     },
     [dispatch, canRefreshNow],
   )
+  // The ready ack and the lease that keeps `ready` true only while the pane answers.
+  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut, remint: refreshToken })
 
   // Adopt a crew a pane just connected, as a top-level tab of ours.
   //
@@ -644,6 +642,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     // One reader for what a pane says, by window message or over its port.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handlePaneMessage = (id: string, data: any, e: { source: MessageEventSource | null; origin: string }) => {
+      if (paneLease.accept(id, data, e.source)) return
       if (data.type === 'mc-unread-slots') {
         const count = Number(data.count)
         if (!Number.isFinite(count) || count < 0) return
@@ -697,6 +696,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           // dead end this fix is about. Retract readiness and record the verdict
           // so the error panel carrying Retry surfaces instead.
           dispatch(clearPaneReady(id))
+          paneLease.invalidate(id)
           setTimedOut(prev => (prev[id] ? prev : { ...prev, [id]: true }))
           paneLog('remint-budget-exhausted', { id, spent })
           return
@@ -944,7 +944,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // Distinct ack so the pane can stop re-announcing. Sent only here (after
         // readiness is recorded), never from the broadcast, so a late announce
         // can't revive readiness once this pane has been given up on.
-        postAckToRef.current(id)
+        paneLease.ack(id)
+        paneLease.check(id)
       } else if (data.type === 'mc-drag-gaps') {
         // The embedded pane relays the control-free spans of its header so the
         // host can re-add `-webkit-app-region: drag` there (the blanket marks
@@ -1000,7 +1001,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch])
+  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, paneLease])
 
   // Proactive refresh: when an embedded token passes REFRESH_AT_ELAPSED_FRAC of
   // its TTL, re-mint and reload that iframe ahead of the cap. Skips the active
@@ -1254,6 +1255,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // and the one-shot script-error heal likewise.
         reactiveMintsRef.current.delete(id)
         scriptErrorHealsRef.current.delete(id)
+        paneLease.retried(id)
         connectMutation.mutate({ id, rebuild }, {
           // A relayed pane's capability is bound to the forward it was minted
           // for, and a rebuild replaces that forward, so carrying it over would
@@ -1273,7 +1275,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       if (cleared) void cleared.then(proceed, proceed)
       else proceed()
     },
-    [connectMutation, reconnectRelayPane],
+    [connectMutation, reconnectRelayPane, paneLease],
   )
 
   // K-cap eviction drops only the least-recently-used non-active *warm iframe*
@@ -1560,27 +1562,6 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     [warm, buildModelFor, paneTargetOrigin],
   )
   postModelToRef.current = postModelTo
-
-  // Acknowledge a pane's readiness announce, addressed to its exact loopback
-  // origin like the model post. A dedicated message (not a model) so the pane
-  // can distinguish "the parent recorded my readiness" from an ordinary model
-  // broadcast — the pane stops re-announcing only on this. A dropped ack (frame
-  // mid-navigation) is harmless: the pane's next re-announce re-triggers it.
-  const postAckTo = useCallback(
-    (id: string) => {
-      const el = iframeRefs.current.get(id)
-      const w = warm[id]
-      if (!el?.contentWindow || !w) return
-      const origin = paneTargetOrigin(id, w.port)
-      try {
-        el.contentWindow.postMessage({ type: 'mc-embedded-ack', v: 1 }, origin)
-      } catch {
-        /* frame mid-navigation — the pane's next re-announce re-triggers this */
-      }
-    },
-    [warm, paneTargetOrigin],
-  )
-  postAckToRef.current = postAckTo
   instancesRef.current = instancesQuery.data?.instances ?? []
 
   // Broadcast the model to every warm pane whenever any input changes (active
@@ -1801,6 +1782,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
               frame: frameDocumentState(e.currentTarget),
             })
             postModelTo(id, true)
+            paneLease.loaded(id, e.currentTarget)
           }}
           className="absolute inset-0 w-full h-full border-0 outline-hidden"
           style={{ display: id === activeId ? 'block' : 'none' }}

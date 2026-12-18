@@ -7,7 +7,7 @@
  * Not the peer relay-client "Relay Crew Panes" -- a different subsystem.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
 import { renderWithProviders, createTestStore } from './helpers'
 import InstancesViewport from '../components/InstancesViewport'
@@ -104,6 +104,47 @@ describe('InstancesViewport pane relay consumer', () => {
       await act(async () => { vi.advanceTimersByTime(15_000) })
       expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a ready relayed pane that stops answering the lease ping shows the panel', async () => {
+    // The relay pane is opaque: the ping goes out to `*`, and only a reply from
+    // its own window with origin "null" and the current nonce renews the lease.
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    const store = storeWithWarmCd1()
+    renderWithProviders(<InstancesViewport />, { store })
+    const frame = await waitFor(() => {
+      const el = document.querySelector('iframe[src^="/instance-pane/"]') as HTMLIFrameElement | null
+      expect(el).not.toBeNull()
+      return el as HTMLIFrameElement
+    }, MINT_WAIT)
+    const paneWindow = { postMessage: vi.fn() }
+    Object.defineProperty(frame, 'contentWindow', { value: paneWindow, configurable: true })
+    const fromPane = (data: unknown) => act(async () => {
+      const ev = new MessageEvent('message', { data, origin: 'null' })
+      Object.defineProperty(ev, 'source', { value: paneWindow })
+      window.dispatchEvent(ev)
+    })
+    const lastPing = () => paneWindow.postMessage.mock.calls.filter(c => c[0]?.type === 'mc-embedded-ping').at(-1)
+    vi.useFakeTimers()
+    try {
+      await fromPane({ type: 'mc-embedded-ready', v: 1 })
+      expect(store.getState().instances.ready['cd-1']).toBe(true)
+      await act(async () => { fireEvent.load(frame) })
+      expect(lastPing()?.[1]).toBe('*')
+      await fromPane({ type: 'mc-embedded-alive', v: 1, nonce: lastPing()?.[0].nonce })
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      expect(store.getState().instances.ready['cd-1']).toBe(true)
+
+      // The relayed document goes away: the next load is never answered.
+      await act(async () => { fireEvent.load(frame) })
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      expect(store.getState().instances.ready['cd-1']).toBeUndefined()
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

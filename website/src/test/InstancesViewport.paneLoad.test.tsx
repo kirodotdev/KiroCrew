@@ -12,7 +12,7 @@
  * title 'InstancesViewport', so every test keeps its full name.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstancesViewport from '../components/InstancesViewport'
@@ -745,5 +745,170 @@ describe('InstancesViewport', () => {
     } finally {
       info.mockRestore()
     }
+  })
+})
+
+// The ready lease (components/usePaneLease.ts). No `window.electronAPI` here, so
+// the desktop failed-load relay is absent, as in a plain browser: the lease is
+// the only thing that can see a ready pane's document die.
+describe('InstancesViewport pane ready lease', () => {
+  const PANE = 'http://127.0.0.1:7778'
+  // Stand in for the pane's window: record what the parent posts to it, and post
+  // as it. The stub has no readable location, so the frame reads as cross-origin.
+  const mountReadyPane = () => {
+    mockConnectedCd1()
+    vi.useFakeTimers()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    const frame = document.querySelector('iframe') as HTMLIFrameElement
+    const win = { postMessage: vi.fn() }
+    Object.defineProperty(frame, 'contentWindow', { value: win, configurable: true })
+    const pings = () => win.postMessage.mock.calls
+      .map(c => c[0] as { type?: string; nonce?: string })
+      .filter(m => m?.type === 'mc-embedded-ping')
+    const lastNonce = () => pings().at(-1)?.nonce
+    const alive = (nonce: string | undefined) => act(async () => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-embedded-alive', v: 1, nonce }, origin: PANE })
+      Object.defineProperty(ev, 'source', { value: win })
+      window.dispatchEvent(ev)
+    })
+    const load = () => act(async () => { fireEvent.load(frame) })
+    const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+    const isReady = () => !!store.getState().instances.ready['cd-1']
+    return { store, frame, pings, lastNonce, alive, load, advance, isReady }
+  }
+
+  it('a ready pane whose new document never answers loses ready and shows Retry', async () => {
+    const p = mountReadyPane()
+    await p.load()
+    expect(p.pings()).toHaveLength(1)
+    await p.advance(14_999)
+    expect(p.isReady()).toBe(true)
+    await p.advance(1)
+    expect(p.isReady()).toBe(false)
+    // The existing watchdog takes it from here.
+    expect(screen.getByText(/Loading pane/i)).toBeInTheDocument()
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
+  it('keeps ready only for the current document: a previous load\'s nonce does not renew', async () => {
+    const p = mountReadyPane()
+    await p.load()
+    const first = p.lastNonce()
+    expect(first).toEqual(expect.any(String))
+    await p.alive(first)
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(true)
+    expect(screen.queryByText(/Pane failed to load|Loading pane/i)).toBeNull()
+
+    // A quick reload: the old document's late answer carries the old nonce.
+    await p.load()
+    expect(p.lastNonce()).not.toBe(first)
+    await p.alive(first)
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+  })
+
+  it('ignores an alive reply from a window that is not the pane', async () => {
+    const p = mountReadyPane()
+    await p.load()
+    await act(async () => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-embedded-alive', v: 1, nonce: p.lastNonce() }, origin: PANE })
+      Object.defineProperty(ev, 'source', { value: { postMessage: vi.fn() } })
+      window.dispatchEvent(ev)
+    })
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+  })
+
+  it('revokes after two missed timer checks, not one, and a late reply restores ready', async () => {
+    const p = mountReadyPane()
+    await p.load()
+    await p.alive(p.lastNonce())
+    const before = p.pings().length
+    // One missed check, then the delayed answer lands: still ready.
+    await p.advance(10_000)
+    expect(p.pings()).toHaveLength(before + 1)
+    const slow = p.lastNonce()
+    await p.advance(5_000)
+    expect(p.isReady()).toBe(true)
+    await p.alive(slow)
+    // Two consecutive misses revoke.
+    await p.advance(5_000) // t=20: next check
+    await p.advance(5_000) // miss 1
+    expect(p.isReady()).toBe(true)
+    await p.advance(10_000) // t=30 check, t=35 miss 2
+    expect(p.isReady()).toBe(false)
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+
+    // A late valid answer restores ready on the same iframe, with no remount.
+    await p.alive(p.lastNonce())
+    expect(p.isReady()).toBe(true)
+    expect(document.querySelector('iframe')).toBe(p.frame)
+    expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
+    // The cleared verdict means the next loss starts a fresh watchdog.
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByText(/Loading pane/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+  })
+
+  it('re-mints once per lease loss, and not again until the pane answers', async () => {
+    const p = mountReadyPane()
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // The pane announces ready again but never answers a ping, and loses it again.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1 }, origin: PANE }))
+    })
+    expect(p.isReady()).toBe(true)
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('an alive reply cannot revive a pane given up on after its re-mint budget ran out', async () => {
+    const p = mountReadyPane()
+    const post = (data: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data, origin: PANE }))
+    })
+    await p.load()
+    await p.alive(p.lastNonce())
+    for (let i = 0; i < 3; i++) {
+      await post({ type: 'mc-embedded-ready', v: 1 })
+      await post({ type: 'mc-auth-expired' })
+      await p.alive(p.lastNonce())
+      await p.advance(11_000)
+    }
+    // The fourth ask finds the budget spent while a lease ping is still pending.
+    await post({ type: 'mc-embedded-ready', v: 1 })
+    const pending = p.lastNonce()
+    await post({ type: 'mc-auth-expired' })
+    expect(p.isReady()).toBe(false)
+    await p.alive(pending)
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
+  it('a healthy hidden warm pane keeps ready', async () => {
+    const p = mountReadyPane()
+    await act(async () => { p.store.dispatch(setActiveId(null)) })
+    await p.load()
+    await p.alive(p.lastNonce())
+    await p.advance(120_000)
+    expect(p.isReady()).toBe(true)
+    // Hidden panes get no timer checks.
+    expect(p.pings()).toHaveLength(1)
   })
 })
