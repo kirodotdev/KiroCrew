@@ -124,9 +124,10 @@ def _redact_pip_stderr(raw: bytes) -> str:
     return redact_log_via_context(raw.decode(errors="replace"))[:_PIP_STDERR_LOG_CHARS]
 
 
-#: How the lines pip prints about its own run start: its warnings (each retry is
-#: one) and its notice that a newer pip exists.
-_PIP_OWN_LINE_STARTS = ("WARNING:", "[notice]")
+#: How the lines pip prints about its own run start: a retry warning (one per
+#: retry) and its notice that a newer pip exists. Any other warning stays: one
+#: such as an untrusted index pip skipped says why the install failed.
+_PIP_OWN_LINE_STARTS = ("WARNING: Retrying", "[notice]")
 
 
 def _pip_verdict(stderr: bytes) -> str:
@@ -138,7 +139,7 @@ def _pip_verdict(stderr: bytes) -> str:
     then redacts the kept text again and keeps its first 500 characters. A quiet pip
     that cannot reach the package index prints five ``WARNING: Retrying ...`` lines
     (about 1,400 bytes) before the ``ERROR:`` lines that say why it stopped, so its
-    warning and notice lines are set aside before that bound. When no other line is
+    retry and notice lines are set aside before that bound. When no other line is
     left, the text is kept whole.
     """
     text = redact_log_via_context(stderr.decode(errors="replace"))

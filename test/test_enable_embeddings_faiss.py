@@ -246,6 +246,19 @@ class TestFaissInstallFailure:
         assert "ERROR: No matching distribution found for faiss-cpu==1.16.0" in logged
         assert "Retrying" not in logged
 
+    def test_a_warning_that_says_why_pip_skipped_an_index_is_kept(self) -> None:
+        skipped = (
+            b"WARNING: The repository located at mirror.example is not a trusted or secure"
+            b" host and is being ignored.\n"
+        )
+        verdict = mem_mod._pip_verdict(self._RETRIES + skipped + self._NO_WHEEL + self._NOTICE)
+        assert "is being ignored" in verdict
+        assert "Retrying" not in verdict
+        assert "[notice]" not in verdict
+        assert mem_mod._pip_reason_line(verdict) == (
+            "ERROR: No matching distribution found for faiss-cpu==1.16.0"
+        )
+
 
 class TestFaissAlreadyInstalled:
     @pytest.mark.asyncio
