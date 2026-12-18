@@ -78,6 +78,7 @@ from kiro_crew.acp.launch import LaunchRequest, launch
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
+from kiro_crew.acp.mask_prepare_timeout import AcpMaskPrepareTimeout
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
 from kiro_crew.acp.session_mcp import refuse_contested_agent_spec
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, AcpSpawnBlocked
@@ -862,7 +863,7 @@ async def _admit_scope(self: AcpClient) -> float:
 
     A spawn through the Windows harness mask first waits for its launcher to start
     the harness (``mask_start``), under its own bound and outside that window. A
-    bound that passes first is a terminal :class:`AcpError`; an exit goes on to
+    bound that passes first is a terminal :class:`AcpMaskPrepareTimeout`; an exit goes on to
     ``initialize``, whose death names it.
     """
     started, process = getattr(self, "_mask_started", None), self._process
@@ -873,7 +874,7 @@ async def _admit_scope(self: AcpClient) -> float:
         )
         mask_start.log_stage(outcome, waited, pid=process.pid, log=logger)
         if outcome == mask_start.TIMEOUT:
-            raise AcpError(mask_start.timeout_message(process.pid), transient=False)
+            raise AcpMaskPrepareTimeout(mask_start.timeout_message(process.pid))
     unit = self._scope_unit
     if not unit or self._process is None:
         return _INIT_TIMEOUT
@@ -1484,6 +1485,15 @@ async def ensure_ready(self: AcpClient) -> None:
                 # more transient unit, which adds to the queue it waits in. Before
                 # the generic handler, which would retry it.
                 _startup_outcome = "scope_admission_timeout"
+                await self._cleanup_failed_live_spawn()
+                self._reset_state()
+                raise
+            except AcpMaskPrepareTimeout:
+                # Not retried: a respawn repeats the launcher's whole labelling
+                # walk over the same data home and times out again, doubling the
+                # wait for the same answer. Before the generic handler, which
+                # would retry it.
+                _startup_outcome = "mask_prepare_timeout"
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise

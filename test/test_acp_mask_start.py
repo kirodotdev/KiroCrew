@@ -26,7 +26,7 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.acp import runtime_spawn_launch as rt_launch
-from kiro_crew.acp.client import AcpClient, AcpError
+from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
 from kiro_crew.acp.runtime import _INITIALIZE_TIMEOUT, AcpRuntime, AcpRuntimeError
 from kiro_crew.config import live
@@ -158,6 +158,19 @@ def test_a_launcher_that_refuses_never_says_the_harness_started(monkeypatch) -> 
     assert code == launcher.EXIT_REFUSED
     assert "harness" not in events
     assert ("say", "the harness started") not in events
+
+
+def test_the_launcher_says_the_harness_started_before_resuming_it() -> None:
+    """The marker precedes ``ResumeThread``: a resumed harness sharing stderr could
+    write an unterminated line that swallows the marker the reader must match."""
+    source = Path(launcher.__file__).read_text(encoding="utf-8")
+    start = source.index("def start_harness(")
+    end = source.index("\ndef ", start + 1)
+    body = source[start:end]
+    assert body.index("_say(HARNESS_STARTED)") < body.index("ResumeThread(info.hThread)")
+    run_start = source.index("def _run(")
+    run_body = source[run_start:]
+    assert "_say(HARNESS_STARTED)" not in run_body
 
 
 def test_the_gateway_reads_the_line_the_launcher_writes() -> None:
@@ -301,11 +314,14 @@ async def test_a_client_whose_mask_never_finishes_ends_with_a_terminal_error(
     client, proc = _masked_client(tmp_path)
     _manual_wait(monkeypatch, ManualClock(monotonic_start=1000.0))
 
-    with pytest.raises(AcpError) as raised:
+    from kiro_crew.acp.mask_prepare_timeout import AcpMaskPrepareTimeout
+
+    with pytest.raises(AcpMaskPrepareTimeout) as raised:
         await finished(client._admit_scope(), "the mask wait")
 
     assert "Windows harness mask" in str(raised.value)
     assert raised.value.transient is False
+    assert raised.value.user_worded is True
     proc.stdin.write.assert_not_called()
 
 

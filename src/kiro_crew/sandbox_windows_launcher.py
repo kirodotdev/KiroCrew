@@ -1433,6 +1433,10 @@ def start_harness(advapi32, kernel32, token, user, argv, env):  # pragma: no cov
         kernel32.CloseHandle(info.hThread)
         kernel32.CloseHandle(info.hProcess)
         raise
+    # The harness-started line goes out while the harness is still suspended:
+    # once resumed it shares this stderr, and startup output without a newline
+    # would swallow the marker into a line the reader rightly rejects.
+    _say(HARNESS_STARTED)
     kernel32.ResumeThread(info.hThread)
     kernel32.CloseHandle(info.hThread)
     return info.hProcess, job
@@ -1506,7 +1510,6 @@ def _run(args):  # pragma: no cover
         _remove_temp(own_temp)
         return EXIT_REFUSED
     try:
-        _say(HARNESS_STARTED)
         # The harness owns Ctrl+C; this process only waits for it.
         for name in ("SIGINT", "SIGBREAK"):
             if hasattr(signal, name):
