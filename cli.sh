@@ -1993,11 +1993,14 @@ _running_gateway_restart_command() {
   if [ "$_rg_other" = 1 ]; then
     return 1
   fi
-  # The launchd label is one per user, not per data home, so the agent counts
-  # only when it serves THIS run's home; otherwise the lock probe below decides.
+  # The launchd label is one per user, not per data home. When the replaced venv
+  # is this data home's own (_KC_VENV_PER_HOME=1), the agent counts only when it
+  # serves THIS run's home, otherwise the lock probe below decides; a shared venv
+  # (pipx, KIROCREW_VENV) runs under every home, as _rg_unit_up reads it.
   if [ -n "$_rg_uid" ] && command -v launchctl >/dev/null 2>&1 \
      && _rg_print="$(launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" 2>/dev/null)" \
-     && _rg_same_dir "$(_rg_launchd_home "$_rg_print")" "$_DATA_HOME"; then
+     && { [ "$_KC_VENV_PER_HOME" != 1 ] \
+          || _rg_same_dir "$(_rg_launchd_home "$_rg_print")" "$_DATA_HOME"; }; then
     echo "launchctl kickstart -k gui/$_rg_uid/dev.kirocrew.gateway"
     return 0
   fi

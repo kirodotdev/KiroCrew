@@ -488,12 +488,31 @@ def test_a_launchd_agent_of_the_default_home_gets_no_hint_for_a_second_home(
     tmp_path: Path, signing_key: SigningKey
 ) -> None:
     """The label is one per user: an agent whose environment names no
-    KIROCREW_HOME serves the default home, not this run's scratch home."""
-    result, calls = _run(tmp_path / "case", signing_key, env_extra={"FAKE_LAUNCHD_LOADED": "1"})
+    KIROCREW_HOME serves the default home, not this run's scratch home, whose
+    own managed venv is what this run replaced."""
+    result, calls = _run(
+        tmp_path / "case",
+        signing_key,
+        with_pipx=False,
+        env_extra={"FAKE_LAUNCHD_LOADED": "1"},
+    )
 
     assert result.returncode == 0, result.stderr
     assert WARNING not in result.stderr
     assert "launchctl kickstart" not in result.stderr
+    _assert_only_reads(calls)
+
+
+def test_a_launchd_agent_of_another_home_on_a_shared_venv_still_gets_the_hint(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """A pipx venv serves every data home, so the default home's agent runs the
+    tree this second-home run just replaced, as the systemd probe reads it."""
+    result, calls = _run(tmp_path / "case", signing_key, env_extra={"FAKE_LAUNCHD_LOADED": "1"})
+
+    assert result.returncode == 0, result.stderr
+    assert WARNING in result.stderr
+    assert f"  {_KICKSTART.format(uid=os.getuid())}\n" in result.stderr
     _assert_only_reads(calls)
 
 
@@ -510,6 +529,7 @@ def test_a_launchd_agent_of_another_home_falls_through_to_the_lock_probe(
     result, calls = _run(
         tmp_path / "case",
         signing_key,
+        with_pipx=False,
         lock_pid="4242",
         env_extra={
             "FAKE_LAUNCHD_LOADED": "1",
@@ -543,7 +563,7 @@ def test_a_launchd_agent_naming_this_home_another_way_gets_the_kickstart_hint(
     else:
         (agent_home / ".kiro").mkdir(parents=True)
         (agent_home / ".kiro" / "crew").symlink_to(data_home, target_is_directory=True)
-    result, calls = _run(case, signing_key, env_extra=env_extra)
+    result, calls = _run(case, signing_key, with_pipx=False, env_extra=env_extra)
 
     assert result.returncode == 0, result.stderr
     assert WARNING in result.stderr
