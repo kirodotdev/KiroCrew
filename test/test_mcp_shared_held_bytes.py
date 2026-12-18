@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections
 import io
 import json
+import os
 import random
 import threading
 import types
@@ -16,12 +17,14 @@ import pytest
 from mcp_shared_helpers import _framing_undetected  # noqa: F401 - autouse fixture
 from mcp_shared_helpers import _LoopHarness
 
+from kiro_crew import mcp_frame_bytes as wire_sized
 from kiro_crew import mcp_shared
 from kiro_crew import mcp_shared_dispatch_fabric as fab
 from kiro_crew import mcp_shared_listing as listing
 from kiro_crew import mcp_shared_wire
 from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 from kiro_crew.mcp_shared_wire import MAX_CONTENT_LENGTH_BYTES
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 MIB = 1024 * 1024
 
@@ -38,15 +41,15 @@ def f():
         "t", step_workers=None, pending_wait_max_secs=None, offload_calls=True, deferred={}
     )
     yield fabric
-    fabric.shutdown()  # gives the wire reader back
-    assert mcp_shared_wire._read_message is before, "a test left its reader in the wire"
+    fabric.shutdown()
+    assert mcp_shared_wire._read_message is before, "the fabric must not replace the reader"
 
 
 def _read(fabric, frame) -> dict:
     """*frame* (a dict, or raw JSON text) read off a stdin as the loop reads it."""
     line = frame if isinstance(frame, str) else json.dumps(frame)
     stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
-    msg = mcp_shared_wire._read_message(stdin)  # the loop's own reader, now wrapped
+    msg = wire_sized.read_frame(stdin)  # what both reads call with the switch on
     assert isinstance(msg, dict)
     return msg
 
@@ -90,12 +93,11 @@ def test_taking_the_size_reads_the_frame_once_and_the_cap_reads_no_payload(f, mo
     and the pending cap reads only that size."""
     line = json.dumps(_call(1, "t", "x" * (16 * MIB)))
     reads = []
-    real = f._read
+    real = mcp_shared_wire._read_message
     stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
     with monkeypatch.context() as spy:  # undone before ``f`` gives its reader back
-        spy.setattr(f, "_read", lambda stdin: reads.append(1) or real(stdin))
         spy.setattr(json, "dumps", lambda *a, **k: pytest.fail("the frame was re-encoded"))
-        msg = f._sized_read(stdin)
+        msg = wire_sized.read_sized(lambda stdin: reads.append(1) or real(stdin), stdin)
     assert reads == [1]
     assert msg[fab.WIRE_BYTES] == len(line) + 1
     req = {"jsonrpc": "2.0", "id": 2, "params": _NoWalk(), fab.WIRE_BYTES: len(line) + 1}
@@ -161,11 +163,6 @@ def test_a_parked_call_that_ends_frees_its_bytes(f, monkeypatch):
     assert f.parked_max(OnStepPool(lambda: "x", 200)) == 0
     del f.deferred["p"]  # settled, cancelled or abandoned: it leaves the table
     assert f.parked_max(OnStepPool(lambda: "x", 200)) == fab.FABRIC_DEFERRED_PARKED_MAX
-
-
-def test_the_reader_is_given_back_at_shutdown(f):
-    f.shutdown()
-    assert mcp_shared_wire._read_message == f._read
 
 
 def _offloaded(f) -> list:
@@ -261,7 +258,7 @@ def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         # Off, the loop reads no byte count: a read would raise here.
-        monkeypatch.setattr(fab, "_Counted", lambda _s: pytest.fail("counted off"), raising=False)
+        monkeypatch.setattr(wire_sized, "_Counted", lambda _s: pytest.fail("counted off"))
     # Two 600-byte calls do not fit together; one does (raising=False: red before the fix).
     monkeypatch.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 1000, raising=False)
     started, release = threading.Event(), threading.Event()
@@ -349,7 +346,7 @@ def test_a_content_length_frame_counts_header_and_body(f):
     body = json.dumps(_call(1, "t", "x" * (3 * MIB))).encode()
     data = b"Content-Length: %d\r\n\r\n" % len(body) + body
     stdin = types.SimpleNamespace(buffer=io.BytesIO(data))
-    req = mcp_shared_wire._read_message(stdin)
+    req = wire_sized.read_frame(stdin)
     assert isinstance(req, dict)
     assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == len(data)
 
@@ -420,3 +417,32 @@ def test_a_carried_frame_cannot_spell_its_size(monkeypatch, request, spelled):
     finally:
         release.set()
         harness.close()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_with_the_switch_on_the_direct_read_and_the_pump_size_each_frame_once(monkeypatch):
+    """The switch is read at each read, so a process that turned it on after import
+    sizes every later frame, once, on both reads; the facade's reader is the one read."""
+    made, real = [], wire_sized._Counted
+    monkeypatch.setattr(wire_sized, "_Counted", lambda s: made.append(1) or real(s))
+    line = json.dumps(_call(1, "t", "x" * 100)) + "\n"
+    stdin = types.SimpleNamespace(buffer=io.BytesIO(line.encode()))
+    direct = mcp_shared_wire._frame_within(stdin, None, None)
+    rfd, wfd = os.pipe()
+    with os.fdopen(wfd, "wb") as w:
+        w.write(line.encode())
+    with io.TextIOWrapper(io.open(rfd, "rb")) as piped:
+        pump = mcp_shared_wire._start_stdin_pump(piped)
+        pumped, end = pump.get(timeout=FALLBACK_TIMEOUT_SECS), pump.get(
+            timeout=FALLBACK_TIMEOUT_SECS
+        )
+    assert made == [1, 1, 1] and end is None  # one per read, the end of the stream's too
+    assert direct[fab.WIRE_BYTES] == pumped[fab.WIRE_BYTES] == len(line)
+
+
+def test_with_the_switch_off_the_reads_call_mains_reader_unwrapped(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    seen = []
+    monkeypatch.setattr(mcp_shared, "_read_message", lambda s: seen.append(s) or {"id": 1})
+    stdin = types.SimpleNamespace(buffer=io.BytesIO(b""))
+    assert mcp_shared_wire._frame_within(stdin, None, None) == {"id": 1} and seen == [stdin]
