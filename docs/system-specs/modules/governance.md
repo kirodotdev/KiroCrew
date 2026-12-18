@@ -5027,6 +5027,17 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   it is removed on every path, including an error while it is built and a cancel that
   lands while the off-loop prepare step is still building it. A cancel does not wait on
   that worker: whichever side sees the other's mark under one lock removes the dir.
+- `platform/update_pending.py` — the in-progress record of a git-checkout
+  `kirocrew update` (`kirocrew-update-pending`, written before the reset, removed once
+  the install and the dashboard build succeed) and the `UpdateHold` lock beside it
+  (`kirocrew-update-lock`), both in the checkout's own git directory, located with a
+  plain `git rev-parse --git-path`. That directory stays writable to sandboxed agents,
+  so presence is one `lstat`, the record is read only from a regular file without
+  following a link or blocking on a FIFO and at most 4 KiB, and its content only words
+  a message: a planted record can cause at most one re-run of the install and build of
+  the checkout as it is. The finish runs the checkout's build scripts unsandboxed, so it
+  is refused (record kept, exit 1) unless every tracked file matches the commit the run
+  fetched: a local commit or edit is never run by it.
 - `platform/policy_distribution.py` — central distribution: source resolution
   (env ∘ the policy's `distribution` block), the append-only
   `register_policy_fetcher` transport seam, the last-known-good cache, the
