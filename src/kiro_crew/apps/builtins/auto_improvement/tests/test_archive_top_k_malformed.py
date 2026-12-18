@@ -28,3 +28,8 @@ def test_a_bignum_delta_is_not_ranked(tmp_path):
     lines = [_row("big", 10**400), _row("good", -0.1)]
     arch = _archive(tmp_path, lines)
     assert [r["cand_id"] for r in arch.top_k()] == ["good"]
+
+
+def test_a_bool_delta_is_not_ranked(tmp_path):
+    arch = _archive(tmp_path, [_row("flag", True), _row("good", -0.1)])
+    assert [r["cand_id"] for r in arch.top_k()] == ["good"]

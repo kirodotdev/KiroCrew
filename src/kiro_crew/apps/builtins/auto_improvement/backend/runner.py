@@ -1520,6 +1520,8 @@ class RunSupervisor:
 
 
 def _pos_int(value: Any, default: int) -> int:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = int(value)
     except (TypeError, ValueError, OverflowError):
@@ -1528,6 +1530,8 @@ def _pos_int(value: Any, default: int) -> int:
 
 
 def _pos_float(value: Any, default: float) -> float:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -1536,6 +1540,8 @@ def _pos_float(value: Any, default: float) -> float:
 
 
 def _opt_int(value: Any, default: int | None) -> int | None:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = int(value)
     except (TypeError, ValueError, OverflowError):
@@ -1544,6 +1550,8 @@ def _opt_int(value: Any, default: int | None) -> int | None:
 
 
 def _opt_float(value: Any, default: float | None) -> float | None:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = float(value)
     except (TypeError, ValueError, OverflowError):

@@ -240,6 +240,8 @@ class Archive:
             v = r.get("primary_delta")
             if v is None or v == "":  # no measurement / bug-track row (driver writes "")
                 return None
+            if isinstance(v, bool):
+                return None
             try:
                 f = float(v)
             except (TypeError, ValueError, OverflowError):
