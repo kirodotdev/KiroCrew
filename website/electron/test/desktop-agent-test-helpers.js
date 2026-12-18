@@ -291,8 +291,8 @@ function harness({
   const globalShortcut = fakeGlobalShortcut({ taken, throws });
   const reservations = createShortcutReservations({ platform: "darwin" });
   const store = fakeStore(storeValues);
-  // Electron's `app`: the real-input watch listens on it, and the panel keeps
-  // the app in the Dock through it. `dock` lists those calls in order.
+  // Electron's `app`: the real-input watch listens on it. `dock` lists any
+  // activation-policy or Dock call, in order; the desktop agent makes none.
   const dock = [];
   const app = {
     on: (name, fn) => appListeners.push({ name, fn }),

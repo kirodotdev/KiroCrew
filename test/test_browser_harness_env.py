@@ -13,6 +13,7 @@ import types
 from typing import Any
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.browser_harness import env
 
@@ -67,7 +68,8 @@ def test_every_forced_value_overrides_the_base() -> None:
     assert out["BH_IPC_TIMEOUT"] == "5"
 
 
-@pytest.mark.parametrize(
+_DAEMON_SWITCHES = named_cases(
+    "test_the_daemon_lifetime_and_deny_switches_are_removed",
     "key",
     [
         "BH_IDLE_TIMEOUT",
@@ -78,8 +80,6 @@ def test_every_forced_value_overrides_the_base() -> None:
         "BH_CDP_DENY",
     ],
 )
-def test_the_daemon_lifetime_and_deny_switches_are_removed(key: str) -> None:
-    assert key in env.REMOVED_ENV
 
 
 def test_the_relay_url_is_the_only_browser_the_daemon_can_reach(
@@ -154,9 +154,17 @@ def test_the_dead_host_is_loopback() -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["BROWSER_USE_API_KEY", "BU_BROWSER_ID", "BU_CDP_WS", "BU_AUTOSPAWN"]
+    "key",
+    [
+        *_DAEMON_SWITCHES,
+        *named_cases(
+            "test_the_rfc_table_names_each_cloud_key",
+            "key",
+            ["BROWSER_USE_API_KEY", "BU_BROWSER_ID", "BU_CDP_WS", "BU_AUTOSPAWN"],
+        ),
+    ],
 )
-def test_the_rfc_table_names_each_cloud_key(key: str) -> None:
+def test_each_daemon_switch_and_cloud_key_is_removed(key: str) -> None:
     assert key in env.REMOVED_ENV
 
 

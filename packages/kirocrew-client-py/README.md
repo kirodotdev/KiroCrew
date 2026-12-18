@@ -5,7 +5,12 @@ Python clients for a Kiro Crew gateway:
 - the Crew API client (`Crew`, `AsyncCrew`), for apps that call a Kiro Crew
   over the Crew API;
 - the App Kit client (`KiroCrewClient`), for apps installed in the Kiro Crew
-  dashboard.
+  dashboard;
+- the host-local helpers (`kirocrew_client.host_local`), standard-library copies
+  of the Backend SDK helpers an app's own process can run without importing
+  `kiro_crew`: process-tree kills, pid liveness, link-safe opens, fixed-folder
+  tool lookup, a thread pool and git hook disabling. They call no gateway. They
+  are not in `1.0.0a1`.
 
 ## Preview
 

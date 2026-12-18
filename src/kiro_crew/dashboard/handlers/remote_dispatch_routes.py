@@ -557,6 +557,11 @@ async def peer_call(
                 # remote-dispatch preview off) answers aiohttp's plain 404. It is
                 # still a 404: callers branch on the status, and no body is read.
                 return 404, None
+            if ctype != "application/json" and int(upstream.status) >= 500:
+                # aiohttp's page for a crew route that raised: it may have acted first.
+                raise CrewCallError(
+                    502, "crew_peer_server_fault", "that crew failed while handling the call"
+                )
             if ctype != "application/json":
                 raise CrewCallError(
                     502, "proxy_content_type_refused", "that crew answered with a non-JSON reply"

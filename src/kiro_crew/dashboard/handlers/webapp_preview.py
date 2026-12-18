@@ -82,7 +82,7 @@ _CORS_OK_TYPES = frozenset({
 # like "A" past this gate that the store's own validator then rejects by
 # RAISING — an uncaught ArtifactValidationError on an auth-bypassed route
 # is an unauthenticated 500 an attacker can drive repeatedly.
-_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
+_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\Z")
 _TOKEN_TTL_SECS = 15 * 60
 _MAX_FILE_BYTES = 32 * 1024 * 1024  # single-file cap; previews are static builds
 
@@ -135,7 +135,7 @@ def _resolve_webroot(slug: str) -> Path | None:
 # the (strictly validated) public CloudFront URL once and tell the card whether
 # a remote iframe would render. Any uncertainty answers "not framable" — the
 # card then shows its status hero with the plain link instead of a blank frame.
-_CF_HOST_RE = re.compile(r"^[a-z0-9]+\.cloudfront\.net$")
+_CF_HOST_RE = re.compile(r"^[a-z0-9]+\.cloudfront\.net\Z")
 _FRAMABLE_CACHE: dict[str, tuple[float, bool]] = {}
 _FRAMABLE_CACHE_TTL = 300.0
 _FRAMABLE_CACHE_MAX = 128

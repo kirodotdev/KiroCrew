@@ -14,6 +14,7 @@ mod files;
 mod gate;
 mod inbox;
 mod markdown;
+mod names;
 mod owner;
 mod server;
 mod slack;
