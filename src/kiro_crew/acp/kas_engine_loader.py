@@ -54,6 +54,7 @@ GATE_ROWS: tuple[str, ...] = (
     "founder_is_dashboard_chat",
     "no_operator_mandatory_mcps",
     "engine_gives_loader",
+    "spec_mounts_tools",
     "spec_keeps_loader",
     "no_server_named_as_a_loader_tag",
     "no_sub_agents",
@@ -217,11 +218,14 @@ def _gate_rows(
 ) -> tuple[tuple[str, Callable[[], bool]], ...]:
     """Every input of :func:`defers_behind_engine_loader` is read by a row here."""
     from kiro_crew.acp.harness._common import operator_mandatory_mcps  # noqa: PLC0415
+    from kiro_crew.agent_discovery_parts.spec_fields import spec_is_toolless  # noqa: PLC0415
 
     return (
         ("founder_is_dashboard_chat", lambda: _is_dashboard_chat(founder_session_key)),
         ("no_operator_mandatory_mcps", lambda: operator_mandatory_mcps() is None),
         ("engine_gives_loader", lambda: engine_gives_loader(harness)),
+        # A tool-less spec has nothing to defer, and its spawn switches MCP off.
+        ("spec_mounts_tools", lambda: not spec_is_toolless(spec)),
         (
             "spec_keeps_loader",
             lambda: kas_engine_loader_survives(kas_exclusions(spec)) and not denies_mcp(spec),

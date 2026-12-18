@@ -6455,7 +6455,8 @@ KAS also gives every session its own loader tools (`load_resource`, `tool_load`,
 chat whose agent grants no `tool_search` may defer as well: the spawn asks the closed list
 in `acp/kas_engine_loader.GATE_ROWS` and defers only when every row is clear (the chat's
 own process, no operator `ASBX_KIRO_MANDATORY_MCPS`, an engine at or above
-`ENGINE_LOADER_MIN_ENGINE_VERSION`, an `excludedTools` that leaves the loader and no
+`ENGINE_LOADER_MIN_ENGINE_VERSION`, a spec that mounts something (`spec_is_toolless`
+false), an `excludedTools` that leaves the loader and no
 `permissions` deny on `mcp`, no server, in the spec or an mcp.json KAS reads, whose
 `@<name>` would exclude the loader (`mcp-disclosure`, `builtin`), no sub-agent tool, `availableAgents` or `kas_subagents`
 preview, no server that is, or a sign-in through Crew could make, a Crew-owned

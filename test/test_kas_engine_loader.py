@@ -206,6 +206,7 @@ class TestGateClosure(_Gate):
             "harness": {"engine_gives_loader"},
             "agent": {"no_app"},
             "spec": {
+                "spec_mounts_tools",
                 "spec_keeps_loader",
                 "no_server_named_as_a_loader_tag",
                 "no_sub_agents",
@@ -278,6 +279,13 @@ class TestEachRowPins(_Gate):
         assert seen == ["/work"]
         monkeypatch.setattr(kas_settings_mcp, "_file_servers", lambda work_dir, notices: {"x": {}})
         assert self.defers() is True
+
+    def test_a_tool_less_spec_pins(self):
+        """Its spawn switches MCP off, so deferring would save nothing and only
+        close the process to other chats."""
+        spec = {"tools": [], "includeMcpJson": False}
+        assert self.defers(spec) is False
+        assert self.defers(self.spec()) is True
 
     def test_a_connection_server_pins(self, monkeypatch):
         from kiro_crew.acp import kas_env_launch
