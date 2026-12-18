@@ -214,9 +214,7 @@ _ADDED_PROPERTIES: dict[str, tuple[tuple[str, str, dict[str, Any]], ...]] = {
             "mcp_servers",
             {
                 **_MCP_SERVERS_PROPERTY,
-                "description": (
-                    "As session_create takes it. A refused list leaves a batch item open with why."
-                ),
+                "description": ("As session_create takes it. A batch item it refuses stays open."),
             },
         ),
     ),
