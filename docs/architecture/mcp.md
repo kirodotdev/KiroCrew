@@ -2117,7 +2117,13 @@ gateway start). With it off each is main's:
   `wrap_call`), with no table beside them and no walk of the parsed value. A call past it
   gets the busy refusal its count bound gives. That is not resident memory: Python holds
   about 27 times the wire bytes for container-dense arguments (measured 27.1), about
-  3.4 GB at the bound. An
+  3.4 GB at the bound. Two limits stay. Each admission sums the parked table (O(parked),
+  about 1.6 ms a sum at 16,383 parked, about 3.3 ms of loop per call), because a parked
+  call leaves that table at many places in main's loop and no one place could keep a
+  running total. And a frame read before the loop exists (`relay_before_boot`, the early
+  pump) has no size and counts 0: on POSIX that is one carried request, up to one
+  64 MiB frame per backend start; on Windows up to 65 frames (64 queued in the pump and
+  one in hand). An
   `accept_eval` over the caller's own ledger is main's too: one read of the whole board
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
