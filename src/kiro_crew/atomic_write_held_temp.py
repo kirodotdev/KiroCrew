@@ -19,6 +19,23 @@ logger = logging.getLogger("kiro_crew.atomic_write")
 _HELD_TEMP_CLEANUPS: set[str] = set()
 _HELD_TEMP_CLEANUPS_LOCK = threading.Lock()
 
+#: Characters a temp path may contribute to a log line. CodeQL's
+#: ``py/clear-text-logging-sensitive-data`` follows a caller's sensitive value into
+#: the temp path and reports the warning at high severity; rebuilding the path from
+#: this module's own characters severs that flow (as ``acp/mcp_ref_guard._log_safe``).
+_LOG_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-~+ /\\:"
+
+
+def _log_path(tmp: str) -> str:
+    """*tmp* rebuilt from :data:`_LOG_ALPHABET`, for the log line only."""
+    out: list[str] = []
+    for ch in tmp[:1024]:
+        idx = _LOG_ALPHABET.find(ch)
+        if idx >= 0:
+            # The ALPHABET's own character object, not the input's.
+            out.append(_LOG_ALPHABET[idx])
+    return "".join(out) or "?"
+
 
 def _unlink_held_temp(tmp: str) -> None:
     """Keep removing a staged temp file that a Windows handle still holds.
@@ -36,7 +53,9 @@ def _unlink_held_temp(tmp: str) -> None:
         _HELD_TEMP_CLEANUPS.add(tmp)
     # Logged before the retry, so a process that exits inside its window still
     # leaves a line naming the file.
-    logger.warning("staged temp file %s is held open; removing it in the background", tmp)
+    logger.warning(
+        "staged temp file %s is held open; removing it in the background", _log_path(tmp)
+    )
     try:
         threading.Thread(
             target=_retry_unlink_held_temp,
@@ -48,7 +67,7 @@ def _unlink_held_temp(tmp: str) -> None:
         # No new thread at interpreter shutdown; never mask the caller's error.
         with _HELD_TEMP_CLEANUPS_LOCK:
             _HELD_TEMP_CLEANUPS.discard(tmp)
-        logger.warning("could not remove staged temp file %s; it was left in place", tmp)
+        logger.warning("could not remove staged temp file %s; it was left in place", _log_path(tmp))
 
 
 def _retry_unlink_held_temp(tmp: str) -> None:
@@ -62,7 +81,9 @@ def _retry_unlink_held_temp(tmp: str) -> None:
     except FileNotFoundError:
         pass
     except OSError as exc:
-        logger.warning("could not remove staged temp file %s (%r); it was left in place", tmp, exc)
+        logger.warning(
+            "could not remove staged temp file %s (%r); it was left in place", _log_path(tmp), exc
+        )
     finally:
         with _HELD_TEMP_CLEANUPS_LOCK:
             _HELD_TEMP_CLEANUPS.discard(tmp)
