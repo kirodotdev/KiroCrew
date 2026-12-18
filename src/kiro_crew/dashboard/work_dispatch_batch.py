@@ -660,6 +660,17 @@ async def _start_one(
         why = await bind(item_id, worker)
     except Exception as exc:  # noqa: BLE001 - written on the item
         why = _say(exc)
+    if why:  # a refused or raised bind may still have landed: read the item back
+        lk = fabric.session_ledger.ledger_key
+        try:
+            got = await asyncio.to_thread(
+                fabric.work_ledger.read_work_item, lk(key), item_id, strict=True
+            )
+        except (fabric.WorkLedgerError, OSError):
+            why += f"; whether it landed could not be read, so its session {worker} is left open"
+            await write("decide", {"item_id": item_id, "decision": f"work_dispatch bind: {why}"})
+            return
+        why = "" if got is not None and got.worker_session_key == lk(worker) else why
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:

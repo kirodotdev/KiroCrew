@@ -390,3 +390,69 @@ def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folde
         return
     want = {"folder_id": caller_folder, "folder_inherited": bool(caller_folder)}
     assert asked == [want, want]
+
+
+# -- a bind answered refused, or that raised, is read back before it is undone ---------
+
+
+def _bind_lands_then(monkeypatch, board, answer: str, *, decides_refused: bool = False):
+    """The bind lands on the board, then answers *answer*: STUCK, or an OSError."""
+    real = fabric._batch_record
+
+    async def record(state, key, body, **kw):
+        if body["action"] == "decide" and decides_refused:
+            return 503, {"ok": False, "error": "board full", "code": "x"}
+        if body["action"] != "bind":
+            return await real(state, key, body, **kw)
+        fields = {k: v for k, v in body.items() if k != "action"}
+        wl.apply_conductor_action(CONDUCTOR, "bind", **fields)
+        if answer == "raised":
+            raise OSError("the answer was lost")
+        return 503, dict(STUCK)
+
+    monkeypatch.setattr(fabric, "_batch_record", record)
+
+
+@pytest.mark.parametrize("decides", ["kept", "refused"])
+@pytest.mark.parametrize("answer", ["refused", "raised"])
+def test_a_bind_that_landed_but_answered_refused_or_raised_is_seeded_once(
+    monkeypatch, answer, decides
+) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    (item,) = _items(1)
+    _stored_batch([item])
+    _bind_lands_then(monkeypatch, board, answer, decides_refused=decides == "refused")
+    _start(gateway, board, [item])
+    assert gateway.closed == [] and gateway.sent == ["chat-100-w"]
+    assert len(gateway.created) == 1 and _state(gateway, item) == "2"
+    assert not _item(item).decision and CONDUCTOR not in batch.STARTS.failed
+
+
+def test_a_bind_truly_refused_still_closes_its_session_and_says_why(monkeypatch) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    board.plans["bind"] = [dict(STUCK)]
+    (item,) = _items(1)
+    _stored_batch([item])
+    _start(gateway, board, [item])
+    assert gateway.closed == ["chat-100-w"] and gateway.sent == []
+    assert "stopped at step bind" in _item(item).decision and _state(gateway, item) == "1"
+
+
+@pytest.mark.parametrize("decides", ["kept", "refused"])
+def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch, decides) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    (item,) = _items(1)
+    _stored_batch([item])
+    _bind_lands_then(monkeypatch, board, "raised", decides_refused=decides == "refused")
+    real_read = wl.read_work_item
+
+    def read(*a: Any, strict: bool = False, **k: Any):
+        if strict:
+            raise OSError("the board cannot be read")
+        return real_read(*a, **k)
+
+    monkeypatch.setattr(fabric.work_ledger, "read_work_item", read)
+    _start(gateway, board, [item])
+    assert gateway.closed == [] and gateway.sent == []
+    decision = _item(item).decision or batch.STARTS.failed[CONDUCTOR][item]
+    assert "could not be read" in decision and "chat-100-w" in decision

@@ -772,7 +772,9 @@ land is a miss (below): it is tried again, and the bell rings from the
   nothing on it; the route's `retry_unbound` does not read it.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
-  Each batch write (a create, bind or decide) is tried once. When the bind is refused the
+  Each batch write (a create, bind or decide) is tried once. A bind answered refused, or
+  that raised, is read back first: bound to its worker means it landed, so it is seeded; a
+  read that fails leaves the session open and the decide says so. When the bind is refused the
   opened session is closed (a close that fails is named) and one checked decide says why;
   a seed that was not delivered, with no setup report landed, ends in a decide too. A
   decide that is refused as well, or raises (a failing board volume), leaves its text in
