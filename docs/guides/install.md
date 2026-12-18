@@ -947,8 +947,9 @@ kirocrew service enable     # start it, and at every boot or login again
 kirocrew service uninstall
 ```
 
-`kirocrew stop` stops the service only until the next boot (Linux) or login
-(macOS), because the unit or plist stays enabled. To keep it stopped without
+`kirocrew stop` leaves the startup setting as it is: an enabled service starts
+again at the next boot (Linux) or login (macOS), and a disabled one stays off.
+To keep it stopped without
 removing it, run `kirocrew service disable`: on Linux that is `systemctl
 disable` then `stop` in each scope that has the unit (sudo for the system
 unit), on macOS `launchctl disable` then `bootout`. `kirocrew service enable`

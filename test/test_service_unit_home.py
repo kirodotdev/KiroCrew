@@ -306,3 +306,22 @@ def test_launchd_missing_plist_leaves_disable_to_say_so(run, tmp_path, monkeypat
     monkeypatch.setattr(controller, "current_platform", lambda: Platform.LAUNCHD)
     monkeypatch.setattr(macos, "PLIST_PATH", tmp_path / "absent.plist")
     assert run() == 0
+
+
+def test_a_service_home_symlink_loop_is_refused_not_a_traceback(run, tmp_path, monkeypatch) -> None:
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env(f"KIROCREW_HOME={loop}")})
+    assert run() == 1
+    run.disable.assert_not_called()
+
+
+def test_a_backslash_escape_in_an_environment_file_is_refused(run, tmp_path, monkeypatch) -> None:
+    env = tmp_path / "kirocrew.env"
+    env.write_text(f"KIROCREW_HOME={tmp_path}/a\\ b\n")
+    _systemd(
+        monkeypatch,
+        {"Id": ID, "Environment": _env("HOME=/h"), "EnvironmentFiles": [str(env)]},
+    )
+    assert run() == 1
+    run.disable.assert_not_called()

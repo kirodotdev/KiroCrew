@@ -267,7 +267,7 @@ class TestMacOSControlPaths:
         plist_path.write_text("<plist/>")
         monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
         monkeypatch.setattr(svc_macos, "_BOOTOUT_SETTLE_SECS", 0.0)
-        ok = MagicMock(returncode=0, stdout="", stderr="")
+        ok = MagicMock(returncode=0, stdout="\tpid = 4242\n", stderr="")
         with patch("kiro_crew.service.macos.subprocess.run", return_value=ok) as run:
             assert svc_macos.stop() is True
         called = [c.args[0] for c in run.call_args_list]

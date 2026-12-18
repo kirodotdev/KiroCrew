@@ -55,13 +55,21 @@ def _home_of(env: dict[str, str]) -> Path:
             override = home_env.rstrip("/") + override[1:]
         if not override.startswith("/"):
             raise _Unreadable(f"KIROCREW_HOME={override} is not an absolute path")
-        resolved = Path(override).resolve()
+        resolved = _resolve(override)
         if not _is_unsafe_home(resolved):
             return resolved
     home = env.get("HOME", "")
     if not home.startswith("/"):
         raise _Unreadable("it sets no absolute HOME")
-    return (Path(home) / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF).resolve()
+    return _resolve(Path(home) / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF)
+
+
+def _resolve(path: Path | str) -> Path:
+    """``Path.resolve()``, with a loop or an unreadable parent refused as unreadable."""
+    try:
+        return Path(path).resolve()
+    except (RuntimeError, OSError) as exc:
+        raise _Unreadable(f"{path} cannot be resolved ({type(exc).__name__})") from exc
 
 
 def _present(path: Path | str) -> bool:
@@ -92,6 +100,11 @@ def _env_file(path: str, env: dict[str, str]) -> None:
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
             val = val[1:-1]
+        elif "\\" in val:
+            # shortcut: systemd's backslash escapes are not decoded, so an unquoted
+            # value that uses one is refused rather than misread; upgrade if a
+            # home with an escaped space must be proven.
+            raise _Unreadable(f"{path} has a backslash escape in {name.strip()}")
         env[name.strip()] = val
 
 

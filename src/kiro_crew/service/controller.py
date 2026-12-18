@@ -539,7 +539,12 @@ def _set_boot_start(enable: bool, on_stop: Callable[[], None] | None = None) -> 
         )
         return 1, stop_ran
     if enable:
-        print("✅ kirocrew service enabled and started. It starts at every boot or login.")
+        if plat == Platform.LAUNCHD and unreached:
+            # launchd skipped a domain, so a disabled override there may remain.
+            print("✅ kirocrew service enabled and started.")
+            print("   The next desktop login is not confirmed.")
+        else:
+            print("✅ kirocrew service enabled and started. It starts at every boot or login.")
         print("   To keep it stopped: kirocrew service disable")
     else:
         print("✅ kirocrew service stopped and disabled. It stays installed but does not")
