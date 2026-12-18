@@ -381,3 +381,31 @@ def _forget_background_compaction():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_page_summary_runs():
+    """No summary run left in flight: ``page_summaries._RUNNING`` marks a Bot whose run
+    is going, so a slug one test left there would make a later test's ``run_due`` for it
+    return ``0``. ``_TASKS`` holds the runs strongly; each is cancelled, which may meet a
+    loop its test already closed. Read from ``sys.modules``, so it never loads the module
+    for a test."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.page_summaries")
+        if module is None:
+            return
+        for task in list(module._TASKS):
+            try:
+                task.cancel()
+            except RuntimeError:
+                pass
+        module._TASKS.clear()
+        module._RUNNING.clear()
+        module._AGAIN.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
