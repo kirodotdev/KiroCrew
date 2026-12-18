@@ -481,8 +481,9 @@ def test_j_over_cap_user_files_audit_once_per_snapshot(tmp_path, monkeypatch):
     assert len(audits) == 1, "over-cap drop should audit once per snapshot, not per call"
 
 
-# (k) R2: a rejected kiro_hooks_dir is NOT logged or SEL-audited on each turn.
-#     resolved_kiro_hooks_dir (the per-turn resolver) passes audit=False.
+# (k) R2: a rejected kiro_hooks_dir is NOT SEL-audited on each turn, and is logged
+#     once per process, not once per turn. resolved_kiro_hooks_dir (the per-turn
+#     resolver) passes audit=False.
 def test_k_rejected_dir_is_not_audited_per_turn(tmp_path, monkeypatch):
     import kiro_crew.agent as agent_mod
     from kiro_crew.agent_materialization import kiro_hooks
@@ -500,11 +501,11 @@ def test_k_rejected_dir_is_not_audited_per_turn(tmp_path, monkeypatch):
     warnings: list = []
     monkeypatch.setattr(agent_mod, "_sel_hook_rejected", lambda *a, **k: audits.append(a))
     monkeypatch.setattr(agent_mod.logger, "warning", lambda *a, **k: warnings.append(a))
-    # Per-turn resolution (audit=False): no warning, no audit, even called twice.
+    # Per-turn resolution (audit=False): no audit, and one warning across two calls.
     agent_mod.resolved_kiro_hooks_dir()
     agent_mod.resolved_kiro_hooks_dir()
     assert audits == [], "per-turn resolution must not SEL-audit a rejected dir"
-    assert warnings == [], "per-turn resolution must not warn about a rejected dir"
+    assert len(warnings) == 1, "per-turn resolution warns once per process, not per turn"
     # The install path (audit default True) still reports it.
     agent_cfg = {"kiro_hooks_dir": str(bad)}
     kiro_hooks.resolve_kiro_hooks_dir(agent_cfg)

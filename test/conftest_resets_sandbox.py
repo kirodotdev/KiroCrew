@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew`` sandbox probe state.
+"""Per-test resets of process-global ``kiro_crew`` sandbox probe and hooks-seal state.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -105,3 +105,19 @@ def _hide_host_session_bus_from_plans():
     finally:
         sandbox_argv._session_service_endpoints = real_endpoints
         gh_keyring_handoff._keyring_token = real_keyring
+
+
+@per_test_guard
+def _no_rejected_hooks_dir_already_warned(_floor_monkeypatch):
+    """No test inherits the rejected ``agent.kiro_hooks_dir`` warnings an earlier one gave.
+
+    The per-turn hooks reader warns once per setting and reason per process, so a set an
+    earlier test filled would swallow the warning a later test on the worker expects.
+    """
+    # Only a module some test already loaded holds a filled set; a fresh import starts
+    # empty, so the floor does not load the hooks module for every test.
+    kiro_hooks = sys.modules.get("kiro_crew.agent_materialization.kiro_hooks")
+    if kiro_hooks is not None:
+        _floor_monkeypatch.setattr(
+            kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIRS", set(), raising=False
+        )
