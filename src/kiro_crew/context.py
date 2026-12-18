@@ -18,7 +18,8 @@ and steering), ``member`` (member identity and the V2 essentials envelope),
 ``turn`` (follow-up turn additions and the user's own turn text) and
 ``output_contract`` (the critical rules and the UI-language steer). The builder's
 methods are composed from ``session_start`` (``build_session_context``),
-``turn_message`` (``build_message``), ``agent_spec`` (the agent prompt, its templates
+``turn_message`` (``build_message``, with its triggered skills in
+``turn_message_skills``), ``agent_spec`` (the agent prompt, its templates
 and the agent-spec reads), ``delivery_records`` (what each session was already sent)
 and ``member_gates`` (the member desk and dispatch gates and the member entry
 points). Their names stay importable from here, and the names callers rebind on
@@ -89,6 +90,7 @@ from kiro_crew.context_assembly import store_admission as _store_admission  # no
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn_message as _turn_message  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import turn_message_skills as _turn_message_skills  # noqa: F401
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _load_steering_resources,

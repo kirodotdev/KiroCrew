@@ -1,0 +1,445 @@
+"""The routing seam: which session of a bot an event goes to, and a queue per session.
+
+A configured chat app binds each bot to one session (``BotSpec.session``). Bot
+messaging routes instead: ``route(bot, event) -> session``, with the v1 rule of one
+session per channel per Bot, opened by the gateway under that Bot the first time
+the channel speaks to it (:class:`Routes`, kept on disk so a restart keeps each
+channel's session).
+
+The shim takes an event as soon as it is in the right session's queue
+(:class:`Delivery`), so a busy or refusing session holds only its own queue:
+the Bot's other channels keep flowing. Each queue is written to disk before the
+shim's cursor moves past its event, so a restart loses nothing; an event id
+already queued is dropped, so a re-poll doubles nothing. A write that fails takes
+nothing: the shim keeps its cursor and offers the event again. A full queue takes
+the event without queueing it, so the Bot's other channels never wait on it, and
+tells its session how many it missed once it drains; the chat's history has them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.atomic_write import atomic_write
+
+logger = logging.getLogger(__name__)
+
+#: ``open_session(crew_bot, channel) -> session key``, or None when it cannot open one.
+OpenSession = Callable[[str, str], Awaitable[str | None]]
+#: ``deliver(bot, session_key, event) -> taken``: True, False to retry, or ``host.DROPPED``.
+DeliverTo = Callable[[str, str, dict[str, Any]], Awaitable["bool | str"]]
+
+RETRY_FIRST_SECS = 0.5
+RETRY_CAP_SECS = 30.0
+#: Event ids remembered per session to drop a re-poll's copy.
+SEEN_MAX = 2_000
+#: Events queued per session; past it new events are counted, not queued, so a
+#: session that never takes them cannot grow its queue without end.
+QUEUE_MAX = 1_000
+BUSY_TEXT = "the session did not take the message (busy, closed or not open)"
+#: The queue of a channel whose Bot has no session for it yet (none could be opened,
+#: such as at its session cap): its drain retries opening one.
+PENDING_PREFIX = "route-pending:"
+
+
+#: The queue file's entry for moves under way: ``{new session: old session}``.
+MOVING_KEY = "__moving__"
+MOVING_TEXT = "waiting for the closed session's earlier messages to move here"
+
+
+def pending_key(bot: str, channel: str) -> str:
+    return f"{PENDING_PREFIX}{bot}:{channel}"
+
+
+def _read(path: Path) -> dict[str, Any]:
+    """The file's object; ``{}`` only when there is no file yet.
+
+    Any other read failure raises: an empty answer would let the next write
+    replace a queue or route table that is still on disk.
+    """
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} does not hold a JSON object")
+    return value
+
+
+class Routes:
+    """``{bot: {channel: session key}}``, one owner-only file, read by :meth:`load`."""
+
+    def __init__(self, path: Path, open_session: OpenSession, crew_bot: Callable[[str], str]):
+        self.path, self.open_session, self.crew_bot = path, open_session, crew_bot
+        self.table: dict[str, dict[str, str]] = {}
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        #: One write of the table at a time, so an older one never lands last.
+        self._save_lock = asyncio.Lock()
+        #: Sessions opened whose route is not on disk yet: a retry reuses the
+        #: session instead of opening another.
+        self._unsaved: dict[tuple[str, str], str] = {}
+
+    async def load(self) -> None:
+        """Read the file off the event loop; call once before the first route."""
+        raw = await asyncio.to_thread(_read, self.path)
+        self.table = {
+            str(b): {str(c): str(s) for c, s in chans.items()}
+            for b, chans in raw.items()
+            if isinstance(chans, dict)
+        }
+
+    def sessions_of(self, bot: str) -> list[str]:
+        return list(self.table.get(bot, {}).values())
+
+    def all(self) -> dict[str, dict[str, str]]:
+        return {b: dict(c) for b, c in self.table.items()}
+
+    def channel_of(self, session_key: str) -> tuple[str, str] | None:
+        for bot, chans in self.table.items():
+            for channel, key in chans.items():
+                if key == session_key:
+                    return bot, channel
+        return None
+
+    async def replace(
+        self,
+        old: str,
+        bot: str,
+        event: dict[str, Any],
+        move: Callable[[str], Awaitable[None]],
+        hold: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str | None:
+        """Give *event*'s channel a new session in place of *old*, a session that is gone.
+
+        Under the channel's lock, the one :meth:`admit` takes, so no event is queued
+        meanwhile: open the new session, publish its route, then *move* (``new``)
+        the old session's whole queue to it, in order. The route lands first, so
+        no queued event ever belongs to a session without one; a move cut short
+        (a failed write, a crash) leaves the backlog in the old queue, whose next
+        pass finds the new route and moves it then. None when no session could be
+        opened. *hold* (``new``) runs before the route is written, so the new
+        session hears nothing (on disk, across a restart too) until the move is done.
+        """
+        channel = str((event.get("data") or {}).get("conversation_id") or "")
+        if not channel:
+            return None
+        lock = self._locks.setdefault((bot, channel), asyncio.Lock())
+        async with lock:
+            current = self.table.get(bot, {}).get(channel)
+            if current and current != old:
+                await move(current)  # replaced already: follow it
+                return current
+            key = self._unsaved.get((bot, channel)) or await self.open_session(
+                self.crew_bot(bot), channel
+            )
+            if not key:
+                return None
+            self._unsaved[(bot, channel)] = key
+            if hold is not None:
+                await hold(key)
+            await self._publish(bot, channel, key)
+            await move(key)
+        logger.info("channel host: bot_messaging session %s is gone; %s replaces it", old, key)
+        return key
+
+    async def _publish(self, bot: str, channel: str, key: str) -> None:
+        """Write *bot*'s route for *channel* to *key*, then keep it; a failed write raises."""
+        async with self._save_lock:
+            table = {b: dict(c) for b, c in self.table.items()}
+            table.setdefault(bot, {})[channel] = key
+            await asyncio.to_thread(
+                atomic_write, self.path, json.dumps(table), restrict_to_owner=True
+            )
+            self.table.setdefault(bot, {})[channel] = key
+        self._unsaved.pop((bot, channel), None)
+
+    async def route(self, bot: str, event: dict[str, Any]) -> str | None:
+        """The session *event* goes to: its channel's, opened on first use."""
+        channel = str((event.get("data") or {}).get("conversation_id") or "")
+        if not channel:
+            return None
+        known = self.table.get(bot, {}).get(channel)
+        if known:
+            return known
+        async with self._locks.setdefault((bot, channel), asyncio.Lock()):
+            return await self._route_held(bot, channel)
+
+    async def admit(
+        self,
+        bot: str,
+        event: dict[str, Any],
+        put: Callable[[str], Awaitable[bool]],
+        backlog: Callable[[str], bool] | None = None,
+    ) -> bool:
+        """Route *event* and *put* it in its session's queue, as one step.
+
+        Under the channel's lock, the one :meth:`replace` holds, so no event can
+        land in a queue while that channel's backlog is moving: channel order holds.
+        A channel no session could be opened for yet (a Bot at its session cap)
+        queues under :func:`pending_key`, whose drain retries the opening, so the
+        Bot's feed, and its other channels, never wait on it; while that pending
+        queue holds anything (*backlog*), new events join it rather than a session
+        opened since, so they never overtake it. False when the put refused.
+        """
+        channel = str((event.get("data") or {}).get("conversation_id") or "")
+        if not channel:
+            return False
+        async with self._locks.setdefault((bot, channel), asyncio.Lock()):
+            waiting = pending_key(bot, channel)
+            if backlog is not None and backlog(waiting):
+                return await put(waiting)
+            key = await self._route_held(bot, channel) or waiting
+            return await put(key)
+
+    async def _route_held(self, bot: str, channel: str) -> str | None:
+        """:meth:`route` with the channel's lock held."""
+        known = self.table.get(bot, {}).get(channel)
+        if known:
+            return known
+        key = self._unsaved.get((bot, channel)) or await self.open_session(
+            self.crew_bot(bot), channel
+        )
+        if not key:
+            return None
+        self._unsaved[(bot, channel)] = key
+        # Published only once it is on disk: a failed write raises, and the
+        # event is tried again with the same session.
+        await self._publish(bot, channel, key)
+        logger.info("channel host: bot_messaging %s/%s opened its own session", bot, channel)
+        return key
+
+
+def _remove(queue: list[dict[str, Any]], item: dict[str, Any]) -> None:
+    """Take *item* itself (not an equal one) out of *queue*."""
+    for i, q in enumerate(queue):
+        if q is item:
+            del queue[i]
+            return
+
+
+class Delivery:
+    """A durable queue and one delivering task per session."""
+
+    def __init__(self, path: Path, deliver: DeliverTo):
+        self.path, self.deliver = path, deliver
+        #: Read from the file by :meth:`resume`, off the event loop.
+        self.queues: dict[str, list[dict[str, Any]]] = {}
+        self.seen: dict[str, list[str]] = {}
+        #: Per session: ``{last_delivery, latency_ms, last_error, pending}`` for the
+        #: status route; ``latency_ms`` is from queued to taken by the session.
+        self.status: dict[str, dict[str, Any]] = {}
+        self._running: dict[str, asyncio.Task[None]] = {}
+        self._wake: dict[str, asyncio.Event] = {}
+        self._save_lock = asyncio.Lock()
+        #: Per session whose queue was full: ``{bot, count, event}``, the events taken
+        #: but not queued, told to the session once its queue drains.
+        self.skipped: dict[str, dict[str, Any]] = {}
+        #: Event ids whose queue write is under way.
+        self._writing: set[str] = set()
+        #: ``{new session: old session}`` for a backlog not moved yet: the new
+        #: session hears nothing until it has, so nothing overtakes the backlog.
+        #: On disk with the queues, so it holds across a restart.
+        self.moving: dict[str, str] = {}
+
+    def _file(self, queues: dict[str, Any], moving: dict[str, str] | None = None) -> str:
+        moving = self.moving if moving is None else moving
+        return json.dumps({**queues, MOVING_KEY: moving} if moving else queues)
+
+    async def _commit(self, add: tuple[str, dict[str, Any]] | None = None) -> None:
+        """Write every queue, one write at a time, off the event loop.
+
+        The text is taken under the lock, on the loop, so a later write always
+        carries the later state and no thread reads a dict the loop is changing.
+        *add* (session key, item) is written with the queues and joins its queue
+        only once the write succeeded, so the drain never takes an event that is
+        not on disk.
+        """
+        async with self._save_lock:
+            queues = self.queues
+            if add is not None:
+                queues = {**queues, add[0]: [*queues.get(add[0], []), add[1]]}
+            text = self._file(queues)
+            await asyncio.to_thread(atomic_write, self.path, text, restrict_to_owner=True)
+            if add is not None:
+                self.queues.setdefault(add[0], []).append(add[1])
+
+    async def put(self, session_key: str, bot: str, event: dict[str, Any]) -> bool:
+        """Queue *event* for *session_key*: True once it is on disk.
+
+        False when the queue is full or the write fails; nothing is kept then, so
+        the shim keeps its cursor and offers the event again.
+        """
+        seen = self.seen.setdefault(session_key, [])
+        queue = self.queues.setdefault(session_key, [])
+        event_id = str(event.get("eventId") or "")
+        if event_id and (
+            event_id in seen or any(q["event"].get("eventId") == event_id for q in queue)
+        ):
+            return True
+        if event_id and event_id in self._writing:
+            return False  # its first write has not finished: offered again
+        if len(queue) >= QUEUE_MAX:
+            # Taken, not queued: refusing would stop the Bot's whole feed, every
+            # other channel included. The message stays in the chat's history, and
+            # the session is told how many it missed once its queue drains.
+            logger.warning("channel host: queue of %r is full; an event is skipped", session_key)
+            skipped = self.skipped.setdefault(session_key, {"bot": bot, "count": 0, "event": event})
+            skipped["count"] += 1
+            return True
+        item = {"bot": bot, "event": event, "queued_at": time.time()}
+        self._writing.add(event_id)
+        try:
+            await self._commit((session_key, item))
+        except Exception:  # noqa: BLE001 - refused, so the shim offers it again
+            logger.exception("channel host: queue write for %r failed", session_key)
+            return False
+        finally:
+            self._writing.discard(event_id)
+        if event_id:
+            seen.append(event_id)
+            del seen[:-SEEN_MAX]
+        self._start(session_key)
+        return True
+
+    def _start(self, session_key: str) -> None:
+        self._wake.setdefault(session_key, asyncio.Event()).set()
+        task = self._running.get(session_key)
+        if task is None or task.done():
+            self._running[session_key] = asyncio.create_task(
+                self._drain(session_key), name=f"channel-route-{session_key}"
+            )
+
+    async def _drain(self, session_key: str) -> None:
+        delay = RETRY_FIRST_SECS
+        queue = self.queues.setdefault(session_key, [])
+        row = self.status.setdefault(
+            session_key, {"last_delivery": None, "last_error": None, "pending": 0}
+        )
+        while queue:
+            item = queue[0]
+            row["pending"] = len(queue)
+            taken: bool | str
+            error: str | None
+            try:
+                if session_key in self.moving:
+                    taken, error = False, MOVING_TEXT
+                else:
+                    taken = await self.deliver(item["bot"], session_key, item["event"])
+                    error = None if taken else BUSY_TEXT
+            except Exception as exc:  # noqa: BLE001 - the event stays queued and is tried again
+                logger.exception("channel host: delivery to %r failed", session_key)
+                taken, error = False, type(exc).__name__
+            if taken:
+                _remove(queue, item)
+                try:
+                    await self._commit()
+                except Exception:  # noqa: BLE001 - the disk copy is redelivered after a restart
+                    logger.exception("channel host: queue write for %r failed", session_key)
+                now = time.time()
+                queued = float(item.get("queued_at") or now)
+                row.update(
+                    last_delivery=now,
+                    latency_ms=int((now - queued) * 1000),
+                    last_error=None,
+                    pending=len(queue),
+                )
+                delay = RETRY_FIRST_SECS
+                if not queue:
+                    await self._queue_skipped_note(session_key)
+                continue
+            row["last_error"] = error
+            wake = self._wake.setdefault(session_key, asyncio.Event())
+            wake.clear()
+            # Waits on this session alone; a new event for it retries at once.
+            try:
+                await asyncio.wait_for(wake.wait(), delay)
+            except TimeoutError:
+                pass
+            delay = min(delay * 2, RETRY_CAP_SECS)
+        row["pending"] = 0
+
+    async def _queue_skipped_note(self, session_key: str) -> None:
+        """Queue one note for the events a full queue skipped, if there were any."""
+        skipped = self.skipped.pop(session_key, None)
+        if not skipped:
+            return
+        data = dict(skipped["event"].get("data") or {})
+        note = {
+            "eventId": "",
+            "name": "message.received",
+            "data": {
+                "kind": "notice",
+                "conversation_id": data.get("conversation_id", ""),
+                "message_id": "",
+                "user_id": "channel-host",
+                "text": f"{skipped['count']} messages arrived while this session was busy and "
+                "were not delivered one by one; read_history has them.",
+            },
+        }
+        item = {"bot": skipped["bot"], "event": note, "queued_at": time.time()}
+        try:
+            await self._commit((session_key, item))
+        except Exception:  # noqa: BLE001 - kept to tell on the next drain
+            logger.exception("channel host: queue write for %r failed", session_key)
+            self.skipped[session_key] = skipped
+
+    async def resume(self) -> None:
+        """Read the queues left from before a restart, off the loop, and start each."""
+        raw = await asyncio.to_thread(_read, self.path)
+        moving = raw.pop(MOVING_KEY, None)
+        if isinstance(moving, dict):
+            self.moving = {str(k): str(v) for k, v in moving.items()}
+        for k, v in raw.items():
+            if isinstance(v, list):
+                self.queues.setdefault(str(k), [])[:0] = [e for e in v if isinstance(e, dict)]
+        for session_key, queue in self.queues.items():
+            if queue:
+                self._start(session_key)
+
+    def wake(self, session_key: str) -> None:
+        """Start delivering *session_key*'s queue (after :meth:`move` with ``start=False``)."""
+        if self.queues.get(session_key):
+            self._start(session_key)
+
+    async def begin_move(self, old: str, new: str) -> None:
+        """Hold *new* (it hears nothing) until :meth:`move` brings *old*'s backlog; on disk."""
+        async with self._save_lock:
+            moving = {**self.moving, new: old}
+            await asyncio.to_thread(
+                atomic_write, self.path, self._file(self.queues, moving), restrict_to_owner=True
+            )
+            self.moving = moving
+
+    async def move(self, old: str, new: str, *, start: bool = True) -> None:
+        """Move *old*'s whole queue to *new*, in order, and lift *new*'s hold; on disk first.
+
+        The backlog goes ahead of what *new* already holds: while held, *new* may
+        have queued newer events, and older ones come first. *start* False leaves
+        *new*'s delivery to the caller's :meth:`wake`, for a session that must be
+        fully set up (its route on disk) before it hears.
+        """
+        async with self._save_lock:
+            moving = list(self.queues.get(old, []))
+            joined = [*moving, *self.queues.get(new, [])]
+            held = {k: v for k, v in self.moving.items() if k != new}
+            queues = {**self.queues, old: [], new: joined}
+            await asyncio.to_thread(
+                atomic_write, self.path, self._file(queues, held), restrict_to_owner=True
+            )
+            del self.queues.setdefault(old, [])[: len(moving)]
+            self.queues.setdefault(new, [])[:0] = moving
+            self.moving = held
+        if start:
+            self.wake(new)
+
+    async def stop(self) -> None:
+        tasks = [t for t in self._running.values() if not t.done()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -1,0 +1,232 @@
+/**
+ * Bot messaging's channel pane: mentions carry the Bot's id, a failed send keeps the
+ * draft and says so, a failed read says so, at most two reaction buttons sit in a
+ * row, and the details drawer fits a narrow pane.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, act, waitFor, cleanup, fireEvent, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+
+import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
+import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
+import { ChannelPane } from './BotMessagingView'
+import { BotMessagingColumn } from './BotMessagingColumn'
+import { RosterChannelRows } from './BotMessagingRosterChannels'
+import { botMessagingView, useOpenChannel } from './useBotMessaging'
+
+const TEAM: Conversation = {
+  id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 0, listen: { momo: 'mentions' },
+}
+const msg = (reacts: Msg['reacts']): Msg => ({ id: 7, by: 'momo', ts: 1500, text: 'hi', reacts })
+
+function renderIn(node: React.ReactNode) {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>{node}</MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+const renderPane = () => renderIn(<ChannelPane bot="momo" channelId="team" />)
+
+beforeEach(() => {
+  localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
+  localStorage.setItem(PREVIEW_MCP_EVENTS, '1')
+  vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({
+    me: 'owner', users: { owner: { name: 'Owner', kind: 'person' }, momo: { name: 'Momo Helper', kind: 'bot' } },
+  })
+  vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM])
+  vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({})])
+  vi.spyOn(botMessagingApi, 'getStatus').mockResolvedValue({ server: 'bot-messaging', connected: true, seq: 1, lastDeliveryMs: 1, lastError: null })
+  vi.spyOn(botMessagingApi, 'subscribe').mockReturnValue(() => {})
+})
+
+afterEach(() => {
+  botMessagingView.close()
+  cleanup()
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+/** Open the message's reaction picker and pick *name* from it. */
+async function react(name: string) {
+  const trigger = screen.getByRole('button', { name: 'React' })
+  await act(async () => { fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+  const item = await screen.findByRole('menuitem', { name: `React with ${name}` })
+  await act(async () => { fireEvent.click(item) })
+}
+
+async function typeInBox(text: string) {
+  const box = await screen.findByTestId('bot-messaging-input')
+  fireEvent.change(box, { target: { value: text, selectionStart: text.length } })
+  return box as HTMLTextAreaElement
+}
+
+describe('Bot messaging channel pane', () => {
+  it('a picked mention inserts the Bot id, which is what the server matches', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    await typeInBox('@Mo')
+    const list = await screen.findByTestId('bot-messaging-autocomplete')
+    fireEvent.click(within(list).getByText('Momo Helper'))
+    expect((screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement).value).toBe('@momo ')
+  })
+
+  it('a failed send keeps the draft and says so; a later send clears it', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(new Error('offline'))
+    renderPane()
+    const box = await typeInBox('hello')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(await screen.findByTestId('bot-messaging-send-error')).toHaveTextContent('Not sent. Your message is still in the box.')
+    expect(box.value).toBe('hello')
+    post.mockResolvedValueOnce(msg({}))
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    await waitFor(() => expect(box.value).toBe(''))
+    expect(screen.queryByTestId('bot-messaging-send-error')).toBeNull()
+  })
+
+  it('a failed read says so', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
+    renderPane()
+    expect(await screen.findByTestId('bot-messaging-read-error')).toHaveTextContent('Could not load this channel.')
+  })
+
+  it('a failed reaction says so', async () => {
+    vi.spyOn(botMessagingApi, 'addReaction').mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByText('hi')
+    await react('thumbs-up')
+    expect(await screen.findByTestId('bot-messaging-action-error')).toBeInTheDocument()
+  })
+
+  it('past two reactions, one stays in the row and the rest go behind one menu', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({ eyes: ['owner'], tada: ['momo'], thanks: ['momo'] })])
+    renderPane()
+    await screen.findByText('hi')
+    expect(screen.getAllByTestId('bot-messaging-reaction')).toHaveLength(1)
+    // One menu beside the reactions, and the hover bar's one labelled picker.
+    expect(screen.getAllByTestId('bot-messaging-reaction-more')).toHaveLength(2)
+  })
+
+  it('the details drawer is no wider than its pane', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    await act(async () => { screen.getByRole('button', { name: 'Channel details' }).click() })
+    const drawer = await screen.findByTestId('bot-messaging-info')
+    expect(drawer.className).toContain('w-full')
+    expect(drawer.className).toContain('max-w-[340px]')
+  })
+
+  it('a reaction with no glyph shows its own name, never another reaction', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({ thumbsdown: ['momo'] })])
+    renderPane()
+    expect(await screen.findByTestId('bot-messaging-reaction-name')).toHaveTextContent(':thumbsdown:')
+  })
+
+  it('a failed channel list says so in the Bot list', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error('offline'))
+    renderIn(<ul><RosterChannelRows /></ul>)
+    expect(await screen.findByTestId('bot-messaging-roster-error')).toHaveTextContent('Could not load the channels.')
+  })
+
+  it('with no Bot picked (a team view), an opened channel still gets its pane', async () => {
+    act(() => { botMessagingView.openChannel('team') })
+    renderIn(<BotMessagingColumn bot="" botLabel=""><div>thread</div></BotMessagingColumn>)
+    expect(await screen.findByText('hi')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+  })
+
+  it('a channel left open reads as closed once bot messaging is off', () => {
+    act(() => { botMessagingView.openChannel('team') })
+    let open: string | null = 'unset'
+    function Probe() { open = useOpenChannel(); return null }
+    renderIn(<Probe />)
+    expect(open).toBe('team')
+    cleanup()
+    localStorage.removeItem(PREVIEW_MCP_EVENTS)
+    renderIn(<Probe />)
+    expect(open).toBeNull()
+  })
+
+  it('an Enter that commits an IME candidate does not send', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue(msg({}))
+    renderPane()
+    const box = await typeInBox('nihao')
+    fireEvent.compositionStart(box)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', keyCode: 229, isComposing: true }) })
+    expect(post).not.toHaveBeenCalled()
+    expect(box.value).toBe('nihao')
+  })
+
+  it('an edit made while a message is sending stays in the box', async () => {
+    let finish: (m: Msg) => void = () => {}
+    vi.spyOn(botMessagingApi, 'postMessage').mockImplementation(() => new Promise(r => { finish = r }))
+    renderPane()
+    const box = await typeInBox('first')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    fireEvent.change(box, { target: { value: 'second', selectionStart: 6 } })
+    await act(async () => { finish(msg({})) })
+    expect(box.value).toBe('second')
+  })
+
+  it('an unread channel is marked read only once its history shows, and a failed mark says so', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 2 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByTestId('bot-messaging-read-error')
+    expect(mark).not.toHaveBeenCalled()
+    cleanup()
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({})])
+    renderPane()
+    expect(await screen.findByTestId('bot-messaging-mark-read-error')).toBeInTheDocument()
+    // Up to the newest message on screen, not whatever arrived since.
+    expect(mark).toHaveBeenCalledWith('team', 7)
+  })
+
+  it('a membership line is worded on the page from what happened', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 3, by: 'system', ts: 1, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } },
+    ])
+    renderPane()
+    expect(await screen.findByTestId('bot-messaging-system')).toHaveTextContent('Owner added Momo Helper to #team')
+  })
+
+  it('a refused read mark is not sent again until a newer message shows', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 2 }])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockRejectedValue(new Error('owner is not a member'))
+    renderPane()
+    await screen.findByTestId('bot-messaging-mark-read-error')
+    // The failure refetches everything; the same message on screen sends no second mark.
+    await waitFor(() => expect(vi.mocked(botMessagingApi.listMessages).mock.calls.length).toBeGreaterThan(1))
+    expect(mark).toHaveBeenCalledTimes(1)
+  })
+
+  it('the reaction buttons stay reachable by keyboard and say what they do', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    const bar = screen.getByTestId('bot-messaging-message-actions')
+    expect(bar.className).not.toMatch(/(^|\s)hidden(\s|$)/)
+    const picker = within(bar).getByRole('button', { name: 'React' })
+    expect(picker).toHaveTextContent('React')  // a visible label, not a bare icon
+    picker.focus()
+    expect(picker).toHaveFocus()
+    // Each reaction in it is named beside its glyph.
+    await act(async () => { fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+    for (const name of ['thumbs-up', 'eyes', 'tada']) {
+      expect(await screen.findByRole('menuitem', { name: `React with ${name}` })).toBeInTheDocument()
+    }
+  })
+
+  it('an error notice offers no hand-off while the message box holds unsent text', async () => {
+    vi.spyOn(botMessagingApi, 'addReaction').mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByText('hi')
+    await react('thumbs-up')
+    const notice = await screen.findByTestId('bot-messaging-action-error')
+    const withHandoff = within(notice).queryAllByRole('button').length
+    await typeInBox('not sent yet')
+    await waitFor(() => expect(within(screen.getByTestId('bot-messaging-action-error')).queryAllByRole('button').length).toBeLessThan(withHandoff))
+  })
+})
+

@@ -1,0 +1,193 @@
+"""The UI key's tools: what the Crew API's routes for the Bot page call.
+
+The gateway's routes are owner-only and act for one person; these tools trust
+the ``person`` they are given, because only the UI key reaches them. The
+answers are the store's own shapes; the gateway maps them to the page's.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from kirocrew_channel_bot_messaging.common import (
+    HISTORY_MAX,
+    KINDS,
+    LISTEN_MODES,
+    MAX_TITLE,
+    READ_ONLY,
+    Writer,
+    valid_id,
+)
+from kirocrew_channel_bot_messaging.guard import AUDIENCE, AUDIENCE_UI
+from kirocrew_channel_bot_messaging.store import StoreError
+
+
+def register(mcp: MCPServer[Any], w: Writer) -> None:
+    store = w.store
+    ui = {AUDIENCE: AUDIENCE_UI}
+
+    def channel_row(c: dict[str, Any], person: str) -> dict[str, Any]:
+        members = store.members(c["id"])
+        bots = [m["id"] for m in members if m["kind"] == "bot"]
+        row = {
+            **c,
+            "members": members,
+            "listen": {b: store.listen_mode(c["id"], b) for b in bots},
+        }
+        if person:
+            row["unread"] = store.unread(person, c["id"])
+        return row
+
+    @mcp.tool(meta=ui, description="Crew API only: make a channel.")
+    async def create_channel(
+        ctx: Context, conversation: str, title: str = "", private: bool = False
+    ) -> dict[str, Any]:
+        label = w.caller(ctx, AUDIENCE_UI)
+        valid_id(conversation, "conversation")
+
+        def check() -> None:
+            if store.channel(conversation) is not None:
+                raise StoreError(f"channel {conversation} exists")
+
+        data = {"title": title[:MAX_TITLE], "private": bool(private)}
+        w.append(conversation, "channel.created", label, data, check)
+        return {"conversation": conversation}
+
+    @mcp.tool(meta=ui, description="Crew API only: add a bot or a person to a channel.")
+    async def add_member(
+        ctx: Context, conversation: str, member: str, kind: str = "bot"
+    ) -> dict[str, Any]:
+        label = w.caller(ctx, AUDIENCE_UI)
+        valid_id(member, "member")
+        if kind not in KINDS:
+            raise ToolError("kind must be bot or person")
+
+        def check() -> None:
+            if store.channel(conversation) is None:
+                raise StoreError(f"no channel {conversation}")
+            if store.member_kind(conversation, member) is not None:
+                raise StoreError(f"{member} is already a member of {conversation}")
+
+        w.append(conversation, "member.added", label, {"member": member, "kind": kind}, check)
+        return {"ok": True}
+
+    @mcp.tool(meta=ui, description="Crew API only: remove a member from a channel.")
+    async def remove_member(ctx: Context, conversation: str, member: str) -> dict[str, Any]:
+        label = w.caller(ctx, AUDIENCE_UI)
+
+        def check() -> None:
+            if store.member_kind(conversation, member) is None:
+                raise StoreError(f"{member} is not a member of {conversation}")
+
+        w.append(conversation, "member.removed", label, {"member": member}, check)
+        return {"ok": True}
+
+    @mcp.tool(meta=ui, description="Crew API only: post a person's message.")
+    async def post_as_person(
+        ctx: Context, person: str, conversation: str, text: str
+    ) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        return w.post(conversation, person, "person", text)
+
+    @mcp.tool(
+        meta=ui, description="Crew API only: add (or, with remove, take back) a person's reaction."
+    )
+    async def react_as_person(
+        ctx: Context,
+        person: str,
+        conversation: str,
+        message_id: str,
+        emoji: str,
+        remove: bool = False,
+    ) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        return w.react(conversation, person, "person", message_id, emoji, not remove)
+
+    @mcp.tool(meta=ui, description="Crew API only: what a bot hears in a channel: all or mentions.")
+    async def set_listen_mode(
+        ctx: Context, conversation: str, bot: str, mode: str
+    ) -> dict[str, Any]:
+        label = w.caller(ctx, AUDIENCE_UI)
+        if mode not in LISTEN_MODES:
+            raise ToolError("mode must be all or mentions")
+        w.append(
+            conversation,
+            "listen.set",
+            label,
+            {"bot": bot, "mode": mode},
+            w.must_be(conversation, bot, "bot"),
+        )
+        return {"ok": True}
+
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: a person has read a channel up to message through "
+        "(the latest when 0 or past it).",
+    )
+    async def mark_read(
+        ctx: Context, person: str, conversation: str, through: int = 0
+    ) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        if store.member_kind(conversation, person) != "person":
+            raise ToolError(f"{person} is not a member of {conversation}")
+        last = store.last_message(conversation)
+        # Up to what the reader saw: a message newer than that stays unread.
+        store.ack(store.read_key(person, conversation), min(through, last) if through > 0 else last)
+        return {"ok": True}
+
+    @mcp.tool(
+        meta=ui,
+        annotations=READ_ONLY,
+        description="Crew API only: every channel, its members and listen modes; with "
+        "person, that person's unread count in each.",
+    )
+    async def list_channels(ctx: Context, person: str = "") -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        return {"channels": [channel_row(c, person) for c in store.all_channels()]}
+
+    @mcp.tool(
+        meta=ui,
+        annotations=READ_ONLY,
+        description="Crew API only: a channel's latest messages and membership changes, "
+        "oldest first.",
+    )
+    async def list_messages(ctx: Context, conversation: str, limit: int = 100) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        if store.channel(conversation) is None:
+            raise ToolError(f"no channel {conversation}")
+        return {"messages": store.timeline(conversation, max(1, min(limit, HISTORY_MAX)))}
+
+    @mcp.tool(
+        meta=ui,
+        annotations=READ_ONLY,
+        description="Crew API only: a channel's members, latest messages and bot cursors.",
+    )
+    async def channel_status(ctx: Context, conversation: str, limit: int = 20) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        info = store.channel(conversation)
+        if info is None:
+            raise ToolError(f"no channel {conversation}")
+        members = store.members(conversation)
+        cursors = store.cursors()
+        limit = max(1, min(limit, HISTORY_MAX))
+        out: dict[str, Any] = {
+            **info,
+            "members": members,
+            "messages": store.history(conversation, limit),
+            "last_seq": store.last_seq(),
+            "cursors": {m["id"]: cursors.get(m["id"], 0) for m in members if m["kind"] == "bot"},
+        }
+        return out
+
+    @mcp.tool(
+        meta=ui,
+        annotations=READ_ONLY,
+        description="Crew API only: the event log's head and each bot's cursor.",
+    )
+    async def chat_status(ctx: Context) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        cursors = {k: v for k, v in store.cursors().items() if not k.startswith("read:")}
+        return {"last_seq": store.last_seq(), "cursors": cursors}

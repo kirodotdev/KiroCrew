@@ -2860,6 +2860,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.dynamic_dashboard_cards"
   },
   {
+    "id": "developer.bot-messaging",
+    "label": "Bot messaging",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",
+    "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.chat-on-a-crew",
     "label": "Chat on a crew",
     "labelKey": "pages.developer.featurePreviewsTab.chat_on_a_crew",

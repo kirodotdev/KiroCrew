@@ -1922,6 +1922,14 @@
       "guidable": true
     },
     {
+      "id": "developer.bot-messaging",
+      "label": "Bot messaging",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.bot-messaging",
+      "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",

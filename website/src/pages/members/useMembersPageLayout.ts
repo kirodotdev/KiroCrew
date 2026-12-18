@@ -21,6 +21,7 @@ import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, 
 import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
 import { type MembersPageTeamsRead } from './useMembersPageTeams'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** Whether the DOCKED side panel is shown, for a crewmate with no choice of its
  *  own (`MEMBER_PANEL_OPEN_PREFIX`). Read, live-synced across tabs, never
@@ -75,6 +76,7 @@ interface MembersPageLayoutOptions {
 export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: MembersPageLayoutOptions) {
   const { loaded, loadError, members } = rosterRead
   const { teamsQ, urlTeam, activeTeam } = teamsRead
+  const channelOpen = useOpenChannel() !== null
   // Roster width is user-adjustable on md+ (drag handle on the right edge),
   // mirroring the chat sidebar. Below md the roster is full-width single-pane
   // and the stored width is simply unused. Clamp + persist live in the shared
@@ -141,7 +143,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // error boundary does not keep the navigation hidden.
   const reportRosterBar = useMobileRosterBar()
   const teamPending = !!urlTeam && !activeTeam && teamsQ.data === undefined && !teamsQ.isError
-  const rosterBar: MobileRosterBarState = activeName || activeTeam
+  const rosterBar: MobileRosterBarState = activeName || activeTeam || channelOpen
     ? 'open'
     : landingPending || teamPending ? 'pending' : 'roster'
   useLayoutEffect(() => {

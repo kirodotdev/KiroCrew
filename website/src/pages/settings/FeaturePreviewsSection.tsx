@@ -17,7 +17,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -134,6 +134,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_WEBHOOKS: return i18nT('pages.developer.featurePreviewsTab.webhooks')
     case PREVIEW_EXPLORE: return i18nT('pages.developer.featurePreviewsTab.explore')
     case PREVIEW_CREW_OAUTH: return i18nT('pages.developer.featurePreviewsTab.crew_oauth')
+    case PREVIEW_BOT_MESSAGING: return i18nT('pages.developer.featurePreviewsTab.bot_messaging')
     case PREVIEW_REMOTE_CREW_CHAT: return i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew')
     case PREVIEW_FOLDER_CONDUCTOR: return i18nT('pages.developer.featurePreviewsTab.folder_conductor')
     case PREVIEW_DASHBOARD_STALE_FIELDS: return i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields')
@@ -217,12 +218,16 @@ let slackV2RestartAt = 0
 /** The MCP events switch as the gateway applies it (`mcp_events_at_start`), kept the
  *  same way as Slack v2's: it is also read only at gateway start. */
 let mcpEventsAtLoad: boolean | undefined
+/** Bot messaging as this page load first saw it: the gateway starts its server at
+ *  start only, so a flip from it needs a restart. */
+let botMessagingAtLoad: boolean | undefined
 
 /** Tests only: forget what this page load first read, as a fresh load would. */
 export function resetSlackV2AtLoadForTests(): void {
   slackV2AtLoad = undefined
   slackV2RestartAt = 0
   mcpEventsAtLoad = undefined
+  botMessagingAtLoad = undefined
 }
 
 const INGRESS_BUTTON_CLASS =
@@ -320,6 +325,12 @@ export function FeaturePreviewsSection() {
   const botChatAppTools = usePreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS)
   const explore = usePreviewFlag(PREVIEW_EXPLORE)
   const crewOauth = usePreviewFlag(PREVIEW_CREW_OAUTH)
+  // Bot messaging as saved, and whether it is in force (it needs MCP events too).
+  const botMessagingSaved = usePreviewFlag(PREVIEW_BOT_MESSAGING)
+  const botMessagingMissing = previewMissing(PREVIEW_BOT_MESSAGING, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
+  const botMessaging = botMessagingSaved && botMessagingMissing.length === 0
+  if (botMessagingAtLoad === undefined) botMessagingAtLoad = botMessaging
+  const botMessagingNeedsRestart = botMessaging !== botMessagingAtLoad
   const visualRefresh = usePreviewFlag(PREVIEW_VISUAL_REFRESH)
   const writeError = usePreviewFlagWriteError()
   // An LTS build ships no Feature Preview (RFC D12): the flag rows, their "See what
@@ -665,8 +676,24 @@ export function FeaturePreviewsSection() {
             {restartRow === 'slack' && slackV2RestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_unanswered')} testId="slack-v2-restart-unanswered" />}
           </div>
         )}
-        {/* Bot messaging (`bot_messaging`) goes here, after Slack v2: it
-            needs MCP events too (`PREVIEW_REQUIRES`). */}
+        {/* Bot messaging (`bot_messaging`): a gateway switch read once at start
+            (`channel_host/bot_messaging_boot.py`), in force only while MCP events is
+            on (`PREVIEW_REQUIRES`). Without it the switch is disabled and the line
+            under it links to that row; a saved "on" is kept and shown as off. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.bot_messaging')}
+            hint={i18nT('pages.developer.featurePreviewsTab.bot_messaging_desc')}
+            descriptionBadge={botMessagingNeedsRestart ? restartBadge : undefined}
+            checked={botMessaging}
+            disabled={botMessagingMissing.length > 0}
+            onChange={v => setPreviewFlag(PREVIEW_BOT_MESSAGING, v)}
+          />
+        )}
+        {!previewsOff && botMessagingMissing.length > 0 && (
+          <NeedsMcpEvents saved={botMessagingSaved} testId="bot-messaging-needs-mcp-events" />
+        )}
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_chats_and_dashboards')}>

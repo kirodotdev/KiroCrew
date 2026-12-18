@@ -124,6 +124,16 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * Bot messaging: channels in the Bot list where the owner and Bots talk
+ * (`channel_host/bot_messaging.py`). The gateway reads
+ * `dashboard.feature_previews.bot_messaging` to start the chat server (at start, and
+ * only while {@link PREVIEW_MCP_EVENTS} is on too),
+ * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
+ * key to show the Channels section. Default OFF.
+ */
+export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
+
+/**
  * Previews that work only while each preview they name is on. The person turns
  * the prerequisite on; nothing turns it on for them, and a dependent whose
  * prerequisite is off keeps its saved value but is off (its switch is disabled
@@ -132,6 +142,7 @@ export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
  */
 export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
   [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+  [PREVIEW_BOT_MESSAGING]: [PREVIEW_MCP_EVENTS],
 }
 
 /** The prerequisites of *flag* that are off, by the *isOn* reading. */
@@ -424,6 +435,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_ENVIRONMENTS,
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
+  PREVIEW_BOT_MESSAGING,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,

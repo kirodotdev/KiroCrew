@@ -7,7 +7,12 @@ clears its own copy once the child has started, a bot gets only a per-bot
 action key, and the key file the bot's facade reads holds no credential.
 
 Keys are minted when the host starts and kept across a respawn of the server,
-so a bot's facade keeps working after the server restarts.
+so a bot's facade keeps working after the server restarts. A UI key is minted
+too (``CHANNEL_UI_KEYS``), held by this process alone: the Crew API's routes
+call a server's UI tools with it (:meth:`ChannelHost.ui_call`).
+
+A server named in *routed* routes each event to a session of the bot
+(:mod:`kiro_crew.channel_host.routing`) instead of the bot's one ``session``.
 """
 
 from __future__ import annotations
@@ -25,7 +30,8 @@ from typing import Any, BinaryIO
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
-from kiro_crew.channel_host.settings import ServerSpec
+from kiro_crew.channel_host.routing import Delivery, Routes
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 
 logger = logging.getLogger(__name__)
@@ -112,6 +118,11 @@ def cursor_file(state_root: Path, server: str) -> Path:
     return state_root / "cursors" / f"{server}.json"
 
 
+def queue_file(state_root: Path, server: str) -> Path:
+    """A routed server's per-session queues (:class:`routing.Delivery`)."""
+    return state_root / "queues" / f"{server}.json"
+
+
 def _free_loopback_port() -> int:
     # shortcut: the port is picked here and bound by the child, so another process
     # could take it in between; upgrade to a port file the server writes if that shows up.
@@ -161,6 +172,7 @@ class ServerProcess:
         self.resolve_env = resolve_env
         self.action_keys = {b.name: secrets.token_urlsafe(32) for b in spec.bots}
         self.event_keys = {b.name: secrets.token_urlsafe(32) for b in spec.bots}
+        self.ui_key = secrets.token_urlsafe(32)
         self.port = 0
         #: Set once a key file named this port: from then on facades hold the URL,
         #: so the port is kept across every respawn, failed ones included.
@@ -175,6 +187,43 @@ class ServerProcess:
         #: its poll answers.
         self.secret = b""
         self._secret_task: asyncio.Task[None] | None = None
+        #: Why the last start failed, for the status route; None once it runs.
+        self.last_error: str | None = None
+        #: Counts the starts that reached listening, so a caller can wait for the next.
+        self.starts = 0
+        #: Bumped by :meth:`add_bot`; a child started from an older count lacks a
+        #: Bot's keys and is restarted before anyone is told it is ready.
+        self.keys_version = 0
+        self._started_keys = 0
+
+    def add_bot(self, bot: BotSpec) -> None:
+        """Mint *bot*'s keys and restart the server so it knows them."""
+        self.spec = ServerSpec(
+            self.spec.name,
+            self.spec.command,
+            self.spec.env,
+            self.spec.account,
+            (*self.spec.bots, bot),
+            self.spec.channel_type,
+        )
+        self.action_keys[bot.name] = secrets.token_urlsafe(32)
+        self.event_keys[bot.name] = secrets.token_urlsafe(32)
+        self.keys_version += 1
+        if self.proc is not None and self.proc.returncode is None:
+            # run() respawns it on the same port with the new keys. Not ready
+            # from here, so no call reaches the process that is going away.
+            self.ready.clear()
+            self.proc.terminate()
+
+    async def restarted(self, after: int, timeout: float = START_WAIT_SECS * 2) -> bool:
+        """Wait until a start later than start number *after* is listening."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while not (self.starts > after and self.ready.is_set()):
+            if loop.time() > end:
+                return False
+            await asyncio.sleep(0.1)
+        return True
 
     @property
     def url(self) -> str:
@@ -204,11 +253,13 @@ class ServerProcess:
                 "CHANNEL_STATE_DIR": str(server_dir(self.state_root, self.spec.name)),
                 "CHANNEL_ACTION_KEYS": json.dumps({k: b for b, k in self.action_keys.items()}),
                 "CHANNEL_EVENT_KEYS": json.dumps({k: b for b, k in self.event_keys.items()}),
+                "CHANNEL_UI_KEYS": json.dumps({self.ui_key: "crew-api"}),
                 "CHANNEL_ALLOW_SENDERS": json.dumps(
                     {b.name: list(b.allow_senders) for b in self.spec.bots}
                 ),
                 "CHANNEL_WORK_DIRS": json.dumps(
-                    {b.name: str(_session_work_dir(b.session)) for b in self.spec.bots}
+                    # A routed bot (bot messaging) has no one session, so no work dir.
+                    {b.name: str(_session_work_dir(b.session)) for b in self.spec.bots if b.session}
                 ),
                 "CHANNEL_FILE_GATE": json.dumps(
                     {
@@ -265,6 +316,7 @@ class ServerProcess:
         # that never listened, in case something else took the old one.
         if not self.port:
             self.port = _free_loopback_port()
+        self._started_keys = self.keys_version
         env = await asyncio.to_thread(self._child_env)
         log = await asyncio.to_thread(self._open_log)
         self._retire()
@@ -453,9 +505,18 @@ class ServerProcess:
                     logger.warning(
                         "channel host: server %r failed to start: %r", self.spec.name, exc
                     )
+                    self.last_error = f"the server did not start: {exc}"
                 else:
-                    self.ready.set()
-                    delay = RESPAWN_FIRST_SECS
+                    if self._started_keys != self.keys_version:
+                        # A Bot was added while this child started, after its keys
+                        # were read: the wait below ends at once and it respawns.
+                        self.proc.terminate()
+                        delay = 0.0
+                    else:
+                        self.starts += 1
+                        self.ready.set()
+                        self.last_error = None
+                        delay = RESPAWN_FIRST_SECS
                     try:
                         code: int | str | None = await self._wait_or_denied(self.proc)
                     except Exception as exc:  # noqa: BLE001
@@ -487,7 +548,9 @@ class ChannelHost:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
+        routed: dict[str, Routes] | None = None,
     ):
+        """*routed* names the servers whose events are routed per session, each with its routes."""
         self.state_root = state_root
         self.deliver = deliver
         self._cursor_stores: dict[str, CursorStore] = {}
@@ -496,8 +559,30 @@ class ChannelHost:
         self.servers = [
             ServerProcess(s, state_root, resolve_env, permitted, bot_permitted) for s in specs
         ]
+        self.routed = dict(routed or {})
+        self.deliveries = {
+            name: Delivery(queue_file(state_root, name), self._deliver_for(name))
+            for name in self.routed
+        }
+        self._tg: asyncio.TaskGroup | None = None
+
+    def _deliver_for(self, server: str) -> Callable[[str, str, dict[str, Any]], Awaitable[Any]]:
+        async def deliver(bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
+            # Held, not delivered, while the server is down: a Bot turn started then
+            # could not answer through it, and the queue would drop the event.
+            running = self.server(server)
+            if running is None or not running.ready.is_set():
+                return False
+            return await self.deliver(server, bot, session_key, event)
+
+        return deliver
+
+    def server(self, name: str) -> ServerProcess | None:
+        return next((s for s in self.servers if s.spec.name == name), None)
 
     def _shim(self, server: ServerProcess, bot: str, session_key: str) -> EventsShim:
+        routes = self.routed.get(server.spec.name)
+
         async def take(event: dict[str, Any]) -> bool | str:
             if not server.ready.is_set():
                 return False
@@ -515,6 +600,26 @@ class ChannelHost:
                     logger.exception("channel host: stop in %r failed", session_key)
                     return False
                 return True
+            if routes is not None:
+                if event["data"].get("kind") == "member":
+                    # Who joined or left starts no turn, so it opens no session
+                    # (nor takes a seat of the Bot's session cap).
+                    return True
+                delivery = self.deliveries[server.spec.name]
+                try:
+                    # Routed and queued as one step (see ``Routes.admit``). False (no
+                    # session yet, a failed write): left unacked, tried again.
+                    return await routes.admit(
+                        bot,
+                        event,
+                        lambda target: delivery.put(target, bot, event),
+                        lambda key: bool(delivery.queues.get(key)),
+                    )
+                except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
+                    logger.exception(
+                        "channel host: routing for %s/%s failed", server.spec.name, bot
+                    )
+                    return False
             try:
                 taken = await self.deliver(server.spec.name, bot, session_key, event)
             except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
@@ -546,14 +651,46 @@ class ChannelHost:
         await server.ready.wait()
         await shim.run()
 
+    def _start_bot(self, tg: asyncio.TaskGroup, server: ServerProcess, bot: BotSpec) -> None:
+        shim = self._shim(server, bot.name, bot.session)
+        tg.create_task(
+            self._shim_when_ready(server, shim),
+            name=f"channel-shim-{server.spec.name}-{bot.name}",
+        )
+
+    def add_bot(self, server_name: str, bot: BotSpec) -> bool:
+        """Give a running server a bot it did not know at start; False when not running."""
+        server = self.server(server_name)
+        if server is None or self._tg is None:
+            return False
+        if bot.name in server.action_keys:
+            return True
+        server.add_bot(bot)
+        self._start_bot(self._tg, server, bot)
+        return True
+
+    async def ui_call(self, server_name: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Call one of *server_name*'s UI tools with this host's UI key."""
+        server = self.server(server_name)
+        if server is None or not server.ready.is_set():
+            raise OSError(f"channel server {server_name!r} is not running")
+        async with McpHttpClient(server.url, server.ui_key) as client:
+            return await client.call_tool(tool, args, timeout=30)
+
     async def run(self) -> None:
         await asyncio.to_thread(self.state_root.mkdir, parents=True, exist_ok=True)
-        async with asyncio.TaskGroup() as tg:
-            for server in self.servers:
-                tg.create_task(server.run(), name=f"channel-server-{server.spec.name}")
-                for bot in server.spec.bots:
-                    shim = self._shim(server, bot.name, bot.session)
-                    tg.create_task(
-                        self._shim_when_ready(server, shim),
-                        name=f"channel-shim-{server.spec.name}-{bot.name}",
-                    )
+        if self.routed:
+            await asyncio.to_thread((self.state_root / "queues").mkdir, parents=True, exist_ok=True)
+        try:
+            async with asyncio.TaskGroup() as tg:
+                self._tg = tg
+                for delivery in self.deliveries.values():
+                    await delivery.resume()
+                for server in self.servers:
+                    tg.create_task(server.run(), name=f"channel-server-{server.spec.name}")
+                    for bot in server.spec.bots:
+                        self._start_bot(tg, server, bot)
+        finally:
+            self._tg = None
+            for delivery in self.deliveries.values():
+                await asyncio.shield(delivery.stop())

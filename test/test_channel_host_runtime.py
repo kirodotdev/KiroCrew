@@ -376,6 +376,103 @@ class TestServerProcess:
         assert record["session"] == "dashboard:chat-1-a" and server.published
 
     @pytest.mark.asyncio
+    async def test_a_bot_added_mid_start_restarts_the_child_before_it_is_ready(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The first child read its keys before the Bot was added, so it must not be
+        # the one reported ready: a caller would add the Bot's membership to a
+        # server that refuses its key.
+        class Child:
+            def __init__(self) -> None:
+                self.returncode: int | None = None
+                self.gone = asyncio.Event()
+
+            def terminate(self) -> None:
+                self.returncode = -15
+                self.gone.set()
+
+        children = [Child(), Child()]
+        next_child = iter(children)
+        server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
+
+        async def start(self: Any) -> Any:
+            self._started_keys = self.keys_version
+            child = next(next_child)
+            if child is children[0]:
+                self.add_bot(settings.BotSpec("scout", "dashboard:chat-9-a", ()))
+            return child
+
+        async def wait(self: Any, proc: Any) -> int:
+            await proc.gone.wait()
+            return int(proc.returncode)
+
+        async def nothing(*a: Any) -> None:
+            return None
+
+        monkeypatch.setattr(host.ServerProcess, "_start", start)
+        monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", wait)
+        monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
+        monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
+        task = asyncio.create_task(server.run())
+        try:
+            await asyncio.wait_for(server.ready.wait(), 30)
+            assert children[0].gone.is_set() and server.proc is children[1]
+            assert server.starts == 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_a_queued_event_waits_while_its_server_is_down(self, tmp_path: Path) -> None:
+        # A Bot turn started while the server is down could not answer through it.
+        from kiro_crew.channel_host.routing import Routes
+
+        sent: list[str] = []
+
+        async def deliver(server: str, bot: str, session: str, event: dict[str, Any]) -> bool:
+            sent.append(session)
+            return True
+
+        async def no_session(crew_bot: str, channel: str) -> None:
+            return None
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", no_session, str)
+        channel_host = host.ChannelHost([spec], tmp_path, deliver, dict, routed={spec.name: routes})
+        hand = channel_host._deliver_for(spec.name)
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False and sent == []
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        assert await hand("momo", "dashboard:s", {"data": {}}) is True and sent == ["dashboard:s"]
+
+    @pytest.mark.asyncio
+    async def test_a_membership_event_is_taken_without_opening_a_session(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.channel_host.routing import Routes
+
+        opened: list[str] = []
+
+        async def open_session(crew_bot: str, channel: str) -> str:
+            opened.append(channel)
+            return "dashboard:s"
+
+        async def deliver(*a: Any) -> bool:
+            return True
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", open_session, str)
+        channel_host = host.ChannelHost([spec], tmp_path, deliver, dict, routed={spec.name: routes})
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        shim = channel_host._shim(server, "momo", "")
+        member = {"data": {"kind": "member", "conversation_id": "c", "member": "momo"}}
+        assert await shim.deliver(member) is True
+        assert opened == [] and routes.all() == {}
+
+    @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
