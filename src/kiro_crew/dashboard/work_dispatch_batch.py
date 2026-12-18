@@ -151,13 +151,18 @@ def render(template: Any, values: dict[str, Any]) -> Any:
     return template
 
 
+_NODE_COST = 32  # characters per list, object and element: about what render allocates
+
+
 def placeholder_counts(template: Any, counts: Counter[str] | None = None) -> Counter[str]:
-    """``{{name}}`` -> count in :func:`render`'s order; ``""`` -> every other character."""
+    """``{{name}}`` -> count in :func:`render`'s order; ``""`` -> every other character,
+    plus :data:`_NODE_COST` for each list, object and element render allocates."""
     counts = Counter() if counts is None else counts
     if isinstance(template, (dict, list)):
+        counts[""] += _NODE_COST
         pairs = template.items() if isinstance(template, dict) else ((0, v) for v in template)
         for key, value in pairs:
-            counts[""] += len(key) if isinstance(key, str) else 0
+            counts[""] += _NODE_COST + (len(key) if isinstance(key, str) else 0)
             placeholder_counts(value, counts)
         return counts
     counts[""] += len(str(template))
