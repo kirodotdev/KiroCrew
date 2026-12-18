@@ -1134,3 +1134,25 @@ async def test_four_overlapping_grants_each_name_told_once(records, delivered, m
     assert _granted(records) == ("github", "puppeteer", "slack")
     told = [n for _k, _b, text in delivered for n in ("github", "puppeteer", "slack") if n in text]
     assert sorted(told) == ["github", "puppeteer", "slack"], delivered
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        (["puppeteer"], ["slack", "puppeteer"]),
+        (["slack", "puppeteer"], ["puppeteer"]),
+        (["puppeteer"], ["slack", "puppeteer"], ["github", "puppeteer"], ["github"]),
+    ],
+)
+async def test_an_already_granted_answer_stays_true(asks, records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+
+    out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
+
+    assert all(status == 200 for status, _ in out), out
+    held = {n for _s, body in out for n in body["already_granted"]}
+    assert held <= set(_granted(records)), (out, _granted(records))
