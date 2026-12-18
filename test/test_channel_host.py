@@ -411,7 +411,7 @@ class TestBoot:
     @pytest.mark.asyncio
     async def test_a_denied_server_is_not_started(self) -> None:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
         await boot.start_channel_host(orch, lambda name: False)
@@ -526,7 +526,7 @@ class TestBoot:
     @pytest.mark.asyncio
     async def test_every_bot_entry_of_a_denied_app_is_not_started(self) -> None:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {
             "chat-a": _server(channel_type="chat"),
             "chat-b": _server(channel_type="chat"),

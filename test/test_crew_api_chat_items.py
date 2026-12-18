@@ -198,6 +198,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": "ls",
         "output": None,
         "error": None,
+        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1"},
     }
     assert {k: v for k, v in browser.items() if k != "id"} == {
         "type": "mcp_call",
@@ -206,6 +207,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": '{"op": "navigate"}',
         "output": "opened",
         "error": None,
+        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2"},
     }
     assert shell["id"].startswith("mcp_") and shell["id"] != browser["id"]
     assert (body["has_more"], body["first_id"], body["last_id"]) == (False, user["id"], reply["id"])
@@ -324,7 +326,8 @@ async def test_a_credential_in_a_message_is_redacted(world) -> None:
             "tool",
             "Tool: fetch",
             "m-03",
-            tool_call_id="call-9",
+            # A stored call id is redacted like every other meta string.
+            tool_call_id=f"call-{token}",
             tool_name="fetch",
             mcp_server="web",
             input=f"use {token}",
@@ -706,3 +709,86 @@ async def test_a_transcript_the_derivation_seam_refuses_is_not_listed(
     assert got == status
     assert body["error"]["code"] == ("chat_busy" if raised == "busy" else "not_found")
     assert "run the checks" not in json.dumps(body)
+
+
+# ── row times and tool call ids ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_message_carries_its_rows_time_unchanged(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        {**_msg("user", "go", "m-01"), "ts": "2026-12-15T10:00:01.123456+00:00"},
+        _msg("assistant", "done", "m-02"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    assert [i["crew"] for i in body["data"]] == [
+        {"ts": "2026-12-15T10:00:01.123456+00:00"},
+        {"ts": "2026-12-15T10:00:02"},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_call_carries_its_opening_rows_time_and_its_id(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        _msg("user", "go", "m-01"),
+        _tool("m-02", "call-7", input="push"),
+        _tool("m-03", "call-7", input="push", output="denied", done=True),
+        _msg("tool", "Refused: run (rejected)", "m-04", tool_call_id="call-7"),
+        _msg("assistant", "stopped", "m-05"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    (call,) = [i for i in body["data"] if i["type"] == "mcp_call"]
+    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7"}
+    assert (call["output"], call["error"]) == ("denied", "run (rejected)")
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_names_no_id_carries_null(world) -> None:
+    slot = world.slots["c1"]
+    slot.messages = [
+        _msg("user", "go", "m-01"),
+        _msg("tool", "Tool: run", "m-02", kind="execute", input="ls"),
+        _msg("tool", "Tool: run", "m-03", tool_call_id="", kind="execute", input="pwd"),
+        _msg("tool", "Refused: deploy (rejected)", "m-04"),
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    calls = [i["crew"] for i in body["data"] if i["type"] == "mcp_call"]
+    assert calls == [
+        {"ts": "2026-12-15T10:00:02", "tool_call_id": None},
+        {"ts": "2026-12-15T10:00:03", "tool_call_id": None},
+        {"ts": "2026-12-15T10:00:04", "tool_call_id": None},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_row_with_no_time_carries_null(world) -> None:
+    def untimed(row: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in row.items() if k != "ts"}
+
+    slot = world.slots["c1"]
+    slot.messages = [
+        untimed(_msg("user", "go", "m-01")),
+        untimed(_tool("m-02", "call-1", input="ls")),
+        {**_msg("assistant", "done", "m-03"), "ts": ""},
+    ]
+    _, body = await _read(world, world.chat, "order=asc")
+    assert [i["crew"] for i in body["data"]] == [
+        {"ts": None},
+        {"ts": None, "tool_call_id": "call-1"},
+        {"ts": None},
+    ]
+    _valid(body)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_time_is_redacted(world) -> None:
+    token = github_classic()
+    world.slots["c1"].messages = [{**_msg("user", "go", "m-01"), "ts": f"at {token}"}]
+    _, body = await _read(world, world.chat)
+    assert token not in json.dumps(body)
+    assert body["data"][0]["crew"]["ts"]

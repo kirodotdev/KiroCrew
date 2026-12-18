@@ -470,7 +470,7 @@ from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
 from kiro_crew.instances import run_marker  # noqa: F401
-from kiro_crew.instances.registry import InstancesRegistry  # noqa: F401
+from kiro_crew.instances.registry import InstanceDisabledError, InstancesRegistry  # noqa: F401
 from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager, TunnelState  # noqa: F401
 from kiro_crew.lesson_events import set_lessons_changed_hook  # noqa: F401
 from kiro_crew.mate_config_migration import migrate_existing_crewmates

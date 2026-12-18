@@ -43,6 +43,7 @@
 // loads in plain Node.
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
+const { EXTERNAL_URLS } = require("../../external-scheme");
 
 /** The input pill's width, and the widest the panel gets. Also its first width. */
 const PANEL_MAX_WIDTH = 480;
@@ -237,9 +238,12 @@ function createPanelWindow({
       event.returnValue = remote;
     });
     panel.on("page-title-updated", (event) => event.preventDefault());
+    // A web link, or one of the System Settings panes the main window's handler
+    // opens too (the Permissions card's Open System Settings): the same
+    // allowlist, matched on the raw string. Anything else opens nothing.
     wc.setWindowOpenHandler(({ url }) => {
       const target = String(url || "");
-      if (target.startsWith("https://") || target.startsWith("http://")) {
+      if (target.startsWith("https://") || target.startsWith("http://") || EXTERNAL_URLS.includes(target)) {
         try {
           openExternal(target);
         } catch {

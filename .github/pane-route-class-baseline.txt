@@ -157,6 +157,7 @@ GET /api/cards/agent/status
 GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
+GET /api/computer-use/desktop-agent/settings-window
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
@@ -623,6 +624,7 @@ POST /v1/crew/artifacts/{artifact_id}/comments
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
+POST /v1/crew/memory/recall
 POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore

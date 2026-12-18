@@ -71,8 +71,8 @@ def write_plan(path: Path, crew: str, candidates: dict[str, list[Candidate]]) ->
     Returns ``True`` when this call created the plan and ``False`` when a plan was already
     there. The two outcomes are decided by the ``O_EXCL`` open itself, not by an ``is_file()``
     check before it: re-running ``plan`` on an already-planned crew is normal, and a check-
-    then-write let a racer's plan be truncated between the two. A symlink or a directory at the
-    path is still refused rather than treated as "already planned".
+    then-write would let a racer's plan be truncated between the two. A symlink or a directory
+    at the path is still refused rather than treated as "already planned".
     """
     body: dict[str, object] = {
         "plan_version": PLAN_VERSION,
@@ -92,23 +92,17 @@ def write_plan(path: Path, crew: str, candidates: dict[str, list[Candidate]]) ->
             entries.append(entry)
         body[kind] = entries
     _destination._mkdir_guarded(path, what="the plan")
-    # newline="" here is uniformity, not correctness: the plan is written before the
-    # digest is taken and is carried into the bundle afterwards, so bundle_digest never
-    # covers it, and read_plan goes through json.loads, which does not care. It is pinned
-    # anyway so that "every write_text in this module pins newline" is a rule with no
-    # exceptions -- one a reader can apply from the call site without first working out
-    # whether these particular bytes end up hashed. The call that DOES depend on it is
-    # _write_guarded; see the note there.
     # Written through ``_write_nofollow`` rather than ``write_text``, which follows a link at
     # the destination. A dangling symlink at the plan path is the worst case: ``write_text``
     # CREATES the link's target, so a plan written to a path an earlier run left linked
     # elsewhere lands wherever it points, with this build's own file mode.
     #
-    # ``newline=""`` comes with that writer, and the rule it belongs to is unchanged: every
-    # text write in this module pins newline, so a reader can apply it from the call site
-    # without first working out whether these particular bytes end up hashed. They do not --
-    # the digest is taken before the carried plan is written in -- and the call that DOES
-    # depend on it is _write_guarded; see the note there.
+    # ``newline=""`` comes with that writer, and here it is uniformity, not correctness: the
+    # digest is taken before the carried plan is written into the bundle, so bundle_digest
+    # never covers it, and read_plan goes through json.loads, which does not care. Every text
+    # write in this module pins newline, so a reader can apply the rule from the call site
+    # without first working out whether these particular bytes end up hashed. The call that
+    # DOES depend on it is _write_guarded; see the note there.
     return _destination._write_nofollow(
         path, json.dumps(body, indent=2, ensure_ascii=False) + "\n", exclusive=True, exists_ok=True
     )
@@ -203,14 +197,11 @@ def read_plan(path: Path) -> Plan:
         )
     try:
         raw = json.loads(text)
-    except (ValueError, OSError) as exc:
-        # ``ValueError`` rather than ``json.JSONDecodeError``, because the read happens
-        # before the parse and can fail on its own terms: a plan file that is not valid
-        # UTF-8 raises ``UnicodeDecodeError``, which is a ``ValueError`` and neither a
-        # ``JSONDecodeError`` nor an ``OSError``. It therefore escaped this handler and left
-        # ``main`` printing a traceback where this module's contract is to refuse cleanly.
-        # ``JSONDecodeError`` is itself a ``ValueError``, so the wider tuple still covers
-        # what the narrower one did.
+    except ValueError as exc:
+        # ``ValueError``, not ``json.JSONDecodeError``: ``json.loads`` also raises a plain
+        # ``ValueError`` for an integer literal past the int digit limit. ``text`` is already a
+        # ``str`` here -- the no-follow read above answers ``None`` for a body that is not
+        # UTF-8, refused as unreadable -- so the parse does no I/O and raises no ``OSError``.
         raise ExportRefused(f"curation plan {path} is not valid JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise ExportRefused(f"curation plan {path} is not an object")
@@ -353,9 +344,8 @@ def merge_plans(paths: list[Path], crew: str) -> Plan | None:
                     continue
                 # A pin is only meaningful from a plan that SELECTS the item. The
                 # signature check above lets a plan selecting nothing through
-                # unsigned, which is correct on its own terms, but the old merge
-                # took that plan's pins anyway and the last writer won. So an
-                # unsigned plan that selected nothing could replace the content
+                # unsigned, which is correct on its own terms, but taking that plan's
+                # pins as well, last writer wins, would let it replace the content
                 # hash a SIGNED plan was reviewed against, and verification would
                 # then accept content no reviewer ever saw. Selection is what an
                 # approval is about, so it is also what licenses a pin.
@@ -375,8 +365,8 @@ def merge_plans(paths: list[Path], crew: str) -> Plan | None:
                 merged_pins[kind][cid] = pin
     return Plan(
         crew=crew,
-        reviewed_by="; ".join(sorted(set(r for r in reviewers if r))),
-        reviewed_at="; ".join(sorted(set(a for a in reviewed_ats if a))),
+        reviewed_by="; ".join(sorted({r for r in reviewers if r})),
+        reviewed_at="; ".join(sorted({a for a in reviewed_ats if a})),
         selections=merged_sel,
         pins=merged_pins,
     )

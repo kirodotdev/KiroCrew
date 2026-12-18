@@ -114,7 +114,8 @@ interface ChatTranscriptViewProps {
   stableMsgKey: (m: ChatMessage) => string
   virtualKey: (it: DisplayItem, i: number) => string
   handleLoadEarlier: () => void
-  spinnerNearTop: boolean
+  /** The page's older-messages spinner while it lives in the earlier-messages bar (no pinned card shown). */
+  barSpinner?: ReactNode
   virt: UseVirtualChatReturn<DisplayItem>
   visibleDisplayItems: VirtualItem<DisplayItem>[]
   chatNav: ChatNavigationData
@@ -134,7 +135,7 @@ export default function ChatTranscriptView({
   embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
   slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
   onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, liveFoot, toggleAct, renderedDisplayItems, stableMsgKey, virtualKey, handleLoadEarlier,
-  spinnerNearTop, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
+  barSpinner, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
 }: ChatTranscriptViewProps) {
   // This pane shows the chat's transcript once it has loaded rows; a bell note
   // for a cron run is read against that (#23564). Not while the restore gate
@@ -222,8 +223,6 @@ export default function ChatTranscriptView({
         onScrollerElement={bindScroller}
         onScroll={onScrollPin}
         virt={virt}
-        loadingOlder={loadingOlder}
-        spinnerNearTop={spinnerNearTop}
         announcement={announcement}
         // The strip of the scroller the floating dock covers, plus
         // DOCK_CLEARANCE_PX, alongside TRANSCRIPT_TAIL_SPACER_PX. Unlike
@@ -240,7 +239,7 @@ export default function ChatTranscriptView({
         {/* Mid-switch `slotHasMore` still describes the outgoing chat, so the cursor
             key gates the bar to match the paging thunk's own precondition. */}
         {slotHasMore && cursorIsForActiveSlot && (
-          <EarlierMessagesBar loading={loadingOlder} failed={olderFailed} onLoad={handleLoadEarlier} onFocusRelease={() => scrollerRef.current?.focus()} />
+          <EarlierMessagesBar loading={loadingOlder} failed={olderFailed} onLoad={handleLoadEarlier} onFocusRelease={() => scrollerRef.current?.focus()} spinner={barSpinner} />
         )}
         </>}
         belowRows={<>

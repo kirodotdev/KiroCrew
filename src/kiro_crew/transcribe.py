@@ -189,6 +189,9 @@ def find_brew() -> str | None:
     if found:
         return found
     for p in _BREW_CANDIDATE_PATHS:
+        # macOS automounts /home: a probe there is a directory-service lookup.
+        if platform_compat.IS_MACOS and p.startswith("/home/"):
+            continue
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None

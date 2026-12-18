@@ -16,6 +16,7 @@ import { streamFlush, type StreamFlushPayload } from './streamFlush'
 import { jsonEqual } from '../utils/structuralEqual'
 import { whenScrollQuiet } from '../lib/scrollQuiet'
 import { withDeadline } from '../lib/withDeadline'
+import { asFrontRead } from '../api/readGate'
 import { nextActiveAfterClose } from '../lib/sessionTabs'
 import { api } from '../api/client'
 import { abortPendingSends, settleCancelledSends } from '../chat-core/transport/sendTurn'
@@ -34,7 +35,6 @@ import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
-import { olderPageDeadlines } from '../lib/olderPageDeadlines'
 import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
 import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
@@ -896,9 +896,11 @@ export const loadOlderMessages = createAsyncThunk(
         && window.matchMedia('(max-width: 640px)').matches
       const walkLimit = isNarrow ? OLDER_PAGE_LIMIT : OLDER_WALK_PAGE_LIMIT
       // Bounded: a read that never answers is a failed page, not one still loading.
-      // A reconnect sends the read again and starts the count over.
+      // The person is waiting on it, so it goes ahead of the background re-reads
+      // at the read gate. Its one deadline covers the wait in line and the request,
+      // and a reconnect that sends the read again does not move it.
       const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, controller.signal,
-        signal => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal), olderPageDeadlines)
+        signal => asFrontRead(() => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal)))
       // LANDING BUFFER: the fetch overlaps the reader's gesture, but the
       // MUTATION must not -- splicing rows mid-glide races the pre-paint
       // anchor machinery against the gesture's own pixel-addressed window
@@ -948,7 +950,7 @@ export const loadOlderSlotMessages = createAsyncThunk(
     const before = state.slotPaneNextBefore?.[safeKey(slot)] ?? 0
     try {
       // The same bound as the active walk: a stuck read leaves the pane's bar loading for good.
-      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal), olderPageDeadlines)
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => asFrontRead(() => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal)))
       return { slot, before, nextBefore: d.next_before || 0, messages: filterMessages(d.messages || []), hasMore: d.has_more || false }
     } catch {
       return rejectWithValue({ slot })

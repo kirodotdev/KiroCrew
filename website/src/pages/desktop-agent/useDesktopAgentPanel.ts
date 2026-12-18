@@ -47,6 +47,9 @@
  *   through the panel's one Stop. Nothing is ever sent again on its own.
  * - Words a send or steer did not deliver are back in the field with the focus
  *   (`handBack`, `focusField`), so a bare Enter sends them again.
+ * - The field's unsent words outlive the panel's document: a quit, a relaunch
+ *   or a reload parks them (`UNSENT_WORDS_STORAGE_KEY`), and the next panel
+ *   document starts with them in its field, once.
  * - An approval card shows only while the gateway can still hold it: a Stop
  *   the person made rejected it, and a run that ended waits on nothing, so the
  *   chat's own row is settled then, as an `approval_resolved` frame would.
@@ -65,7 +68,7 @@ import { useOwnSlotChat } from '../../hooks/useOwnSlotChat'
 import { desktopAgentBridge, useDesktopAgentState } from '../../hooks/useDesktopAgent'
 import { DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../../api/desktopAgentStateQuery'
 import { chordLetter } from '../../lib/shortcutRegistry'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { forwardToMain } from '../../utils/filePopout'
 import { settingsPath } from '../../components/settingsPath'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
@@ -76,6 +79,11 @@ import { i18nT } from '../../i18n/t'
 export type DesktopAgentInputMode = 'voice' | 'typing'
 
 export const INPUT_MODE_STORAGE_KEY = 'mc-desktop-agent-input'
+/** The request field's unsent words while no panel document holds them: the
+ *  document going away (a quit, a relaunch such as the Permissions card's
+ *  Restart Kiro Crew, a reload) parks them here, and the next panel document
+ *  takes them back into its field once. */
+export const UNSENT_WORDS_STORAGE_KEY = 'mc-desktop-agent-unsent'
 
 /** The panel's mode toggle, matched on the letter the layout types. */
 export const MODE_TOGGLE_LETTER = 'd'
@@ -200,6 +208,10 @@ function readMode(): DesktopAgentInputMode {
   return safeGetItem(INPUT_MODE_STORAGE_KEY) === 'typing' ? 'typing' : 'voice'
 }
 
+function readUnsentWords(): string {
+  return safeGetItem(UNSENT_WORDS_STORAGE_KEY) ?? ''
+}
+
 export function useDesktopAgentPanel() {
   const bridge = desktopAgentBridge()
   const dispatch = useAppDispatch()
@@ -224,15 +236,31 @@ export function useDesktopAgentPanel() {
   const pendingCard = useAppSelector(s => (slot ? selectSlotPendingApproval(s, slot) : null))
 
   const [mode, setModeState] = useState<DesktopAgentInputMode>(readMode)
-  const [text, setTextState] = useState('')
+  const [text, setTextState] = useState(readUnsentWords)
   /** The field's words now. Written with the state by `setText`, never from a
    *  render: a render that skipped a pending update would hand back words the
    *  field already let go of. */
-  const textRef = useRef('')
+  const textRef = useRef(text)
   const setText = useCallback((next: string | ((prev: string) => string)) => {
     const value = typeof next === 'function' ? next(textRef.current) : next
     textRef.current = value
     setTextState(value)
+  }, [])
+  // The words a previous document parked are this one's now, so no later
+  // document takes them again; this one parks its own as it goes away. A page
+  // shown again from the back/forward cache still holds them in its field.
+  useEffect(() => {
+    safeRemoveItem(UNSENT_WORDS_STORAGE_KEY)
+    const park = () => {
+      if (textRef.current.trim()) safeSetItem(UNSENT_WORDS_STORAGE_KEY, textRef.current)
+    }
+    const unpark = (e: PageTransitionEvent) => { if (e.persisted) safeRemoveItem(UNSENT_WORDS_STORAGE_KEY) }
+    window.addEventListener('pagehide', park)
+    window.addEventListener('pageshow', unpark)
+    return () => {
+      window.removeEventListener('pagehide', park)
+      window.removeEventListener('pageshow', unpark)
+    }
   }, [])
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)

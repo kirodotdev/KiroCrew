@@ -464,6 +464,11 @@ def build_preview(
             {"label": "Message", "after": _display(p["message"])},
         ]
         body = {"name": p["name"], "message": p["message"], "timezone": tz, "at": int(at_ts)}
+        if context.get("fixed_utc"):
+            # The card was read in fixed UTC because the host cannot load UTC,
+            # so the route would refuse the name; with none it takes the epoch
+            # ``at`` as is and stores the default zone.
+            del body["timezone"]
         out["apply"] = [step("POST", "/api/crons", body)]
     elif kind == KIND_SCHEDULE_CREATE:
         out["title"] = f"Create schedule “{p['name']}”"

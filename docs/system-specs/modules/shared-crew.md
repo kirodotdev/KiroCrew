@@ -700,9 +700,10 @@ Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same co
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
 scope it yet. A teammate keeps the Computer Use settings and the relay frames.
-So are the desktop agent panel's routes, `/api/computer-use/desktop-agent` and its
-five POST children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's
-frontmost app and start, pause and stop work on the host's desktop.
+So are the desktop agent's routes, `/api/computer-use/desktop-agent` and its
+children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's frontmost
+app and System Settings' window frame, and start, pause and stop work on the host's
+desktop.
 `/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
 owner-only for teammates too: they read the machine owner's own Kiro account
 memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on

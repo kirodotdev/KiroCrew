@@ -1920,6 +1920,23 @@ only `BUDGET`, `SUCCESS`, `BLOCKED` and `TARGET_UNAVAILABLE` -- the
 system-imposed outcomes. A consumer-recorded stop is retained evidence, and an
 unknown outcome fails closed the same way, so the next arm on that session is
 refused with "its owner must clear it first from the dashboard's goal popover".
+A stop the session's own agent makes on a live watch carries the stop reason
+`agent_stop` (a dashboard stop keeps `user_stop`). It does not hold the session:
+that session's own `monitor_watch` or `monitor_start` may arm again, for any
+target (`monitoring.models.agent_stop_admits_rearm`, read by both service add
+paths, the stale-wake check and the tool preflight).
+`_stopped_row_is_replaceable` does not read it, so the work-ledger patrol still
+answers `user-stopped` over such a record. Before a re-arm replaces such a
+record, both add paths make sure its stop record is in
+`logs/autonudge_stops.jsonl`. A stop record names its loop id, reason and
+`stopped_at`, and only a complete line with all three counts: the line the stop
+wrote is reused, and a missing one is written on a line of its own and read
+back, and the file holding it is synced to disk. When it is not on file, the
+re-arm is refused and the record stays. The gateway's default patrol is not the
+session's own re-arm and never replaces such a record. A re-arm over it creates
+a new monitor with its own id, its own `created_ts` and fresh budgets, whatever
+its target.
 The consequence for an operator who turns this key on and then wants one session
-back on the prompt loop: an agent cannot make that swap, and the remedy is the
-owner's clear or restart action, never a retry.
+back on the prompt loop: the session's agent can make that swap itself, with
+`monitor_stop` and then `monitor_start`. After a person's dashboard stop it
+cannot, and the remedy is the owner's clear or restart action, never a retry.

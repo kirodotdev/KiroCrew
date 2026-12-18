@@ -219,6 +219,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
+    # The owner dashboard, or the slot's owner app through the slot-ownership checkpoint
+    # (handlers/background_tasks.py); the list writes nothing, cancel and move ask the
+    # chat's engine, and the output read is a redacted, rate-capped proxy.
+    ("GET", "/api/chat/slots/{slot}/background-tasks"): RouteAccess(
+        "chat.background_tasks.list", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/move"): RouteAccess(
+        "chat.background_tasks.move", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"): RouteAccess(
+        "chat.background_tasks.cancel", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
+        "chat.background_tasks.output", UNSTABLE
+    ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
@@ -580,6 +595,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # knowledge:read (crew_api_scopes judges it). Contract test:
     # test_crew_api_knowledge.py.
     ("POST", "/v1/crew/knowledge/search"): RouteAccess("crew_api.knowledge.search", PREVIEW),
+    # The machine owner, and an app credential that holds memory.read, memory.global,
+    # memory:read and the grant's Global memory switch (crew_api_scopes judges the
+    # first three, crew_api_memory the switch). Contract test: test_crew_api_memory.py.
+    ("POST", "/v1/crew/memory/recall"): RouteAccess("crew_api.memory.recall", PREVIEW),
     # The machine owner, and an app credential that holds notifications.send and
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.
@@ -631,7 +650,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
     # frontmost app; ask makes or reuses the desktop chat and seats its request context;
     # stop, pause and resume move the run; panel-input marks a click or key down on the
-    # panel as its own, so the takeover check passes it over.
+    # panel as its own, so the takeover check passes it over; settings-window reads System
+    # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
+    # null unless the keystone is on.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -644,6 +665,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
+        "desktop_agent.settings_window", UNSTABLE
     ),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
