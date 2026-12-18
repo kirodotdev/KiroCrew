@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
+from kas_workflow_helpers import ChatProvider, FakeRuntime, make_router, name_chat_session
 from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
 from test_kas_workflows_step_gate import PERM, _no_name_refusal, _sent, _shell
 from test_soft_confirm import _off
@@ -43,14 +43,19 @@ async def _noted_chat(
 ):
     """Chat-1 with a turn running, noted by the router as that turn notes it.
 
-    *base* is the chat's own mode (``normal`` or ``trust``), *yolo* a live YOLO that
+    The turn holds the Kiro Agent session ``acp-parent``, recorded as started with the
+    workflow tools, which a turn on Kiro Agent needs to name its chat with the switch
+    read off at admission. *base* is the chat's own mode (``normal`` or ``trust``), *yolo* a live YOLO that
     reaches the chat. Returns ``(router, slot, modes, note)``: setting
     ``modes["yolo"]`` turns YOLO on, and awaiting ``note(self_wake)`` notes the next
     turn.
     """
     from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
+    from kiro_crew.kas_workflows import chat as kas_chat
     from kiro_crew.kas_workflows import router as router_mod
 
+    monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
+    kas_chat.note_workflow_chat("dashboard:chat-1", "acp-parent")
     monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: shared_crew)
     router = make_router(audit=lambda **_kw: None, name_grant=_no_name_refusal)
     name_chat_session(router)
@@ -74,13 +79,14 @@ async def _noted_chat(
 
     async def note(self_wake: bool = False) -> None:
         turn = SimpleNamespace(
-            client=None,
+            client=ChatProvider(FakeRuntime()),
             is_new=False,
             message="",
             slot=slot,
             state=state,
             _kas_observe=False,
             _directive_self_wake=self_wake,
+            session_key="dashboard:chat-1",
         )
         assert (
             await _turn_kas_workflows(turn, cfg, reconnect=False, observes_run_parent=False) is None
