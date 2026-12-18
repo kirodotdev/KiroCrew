@@ -2491,7 +2491,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   and supplies defaults for missing keys, so future schema additions don't break
   existing files. A hand-edited `tags` is read as strings: a bare string is one
   tag, a number its text, and a `null`, bool, object or list entry is dropped,
-  so a list search or a page reading `tags` never meets a non-string. An
+  so a list search or a page reading `tags` never meets a non-string. A `null`
+  `name` reads as the slug, never as `None`; `created_at`, `updated_at`, `description`
+  and `session_key` keep `str()` (the generation guards, the retention sweep and the session scope compare them). An
   `Infinity` number (which `json.loads` accepts) falls back like any other
   unreadable number: a publication or fork counter reads 0, an infinite
   publication `version_map` entry is dropped, and a `version`
