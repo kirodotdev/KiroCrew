@@ -255,3 +255,9 @@ class TestInfiniteCooldownIsNotACrash:
             ]
         )
         assert gate._cooldown(gate._entries["1203630000000@g.us"]) == 120.0
+
+    def test_gate_falls_back_to_the_default_for_a_bignum(self):
+        gate = GroupGate(
+            [{"jid": "1203630000000@g.us", "mode": "rules", "rules": "x", "cooldown_s": 10**400}]
+        )
+        assert gate._cooldown(gate._entries["1203630000000@g.us"]) == 120.0
