@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -179,12 +180,14 @@ def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
         "CHANNEL_UI_KEYS": json.dumps(KEYS["ui"]),
         "CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, str(gate)], "env": {}}),
     }
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "kirocrew_channel_bot_messaging"],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+    # The test terminates it: spawned with no signal ignored, as under nohup.
+    with unblocked_signals():
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "kirocrew_channel_bot_messaging"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
     url = f"http://127.0.0.1:{port}/mcp"
     end = time.monotonic() + 20
     while time.monotonic() < end:
