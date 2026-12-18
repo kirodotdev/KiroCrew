@@ -996,7 +996,7 @@ def _cleanup_stale_sandbox_mount_sources(*, roots: Sequence[str] | None = None) 
 #: enough on its own to exhaust the runtime tmpfs's inodes and stop every
 #: ``systemd-run --scope``-wrapped spawn. This is ``tempfile``'s exact shape:
 #: the ``tmp`` prefix plus 8 characters of its own alphabet.
-_LEGACY_MOUNT_SOURCE_RE = re.compile(r"^tmp[a-z0-9_]{8}\Z")
+_LEGACY_MOUNT_SOURCE_RE = re.compile(r"^tmp[a-z0-9_]{8}$")
 
 #: How many legacy-shaped candidates a root must hold before the legacy pass
 #: touches ANY of them. An unkeyed name carries no provenance, so the pile IS

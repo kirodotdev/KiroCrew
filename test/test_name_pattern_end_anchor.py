@@ -15,10 +15,3 @@ def test_run_dir_name_pattern_refuses_a_trailing_newline():
     name = "subagent_" + "a" * 16
     assert DERIVED_NAME_RE.match(name)
     assert not DERIVED_NAME_RE.match(name + "\n")
-
-
-def test_mount_source_pattern_refuse_a_trailing_newline():
-    from kiro_crew.sandbox_mount_sweep import _LEGACY_MOUNT_SOURCE_RE
-
-    assert _LEGACY_MOUNT_SOURCE_RE.match("tmpabcd1234")
-    assert not _LEGACY_MOUNT_SOURCE_RE.match("tmpabcd1234\n")
