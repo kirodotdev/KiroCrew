@@ -3784,8 +3784,11 @@ callers: a dispatcher can run before the watcher is primed (see boot ordering
 below) or in a process with none at all, and `current` is the one place that
 disk-load-then-fallback chain is written, rather than nine copies of it.
 
-A load that raises keeps the previous snapshot, records `last_error`, dispatches
-nothing, and retries on the next tick. A file that does not PARSE as a JSON
+A load that raises keeps the previous snapshot's values, marks the snapshot with
+`_config_layer_unread=True`, records `last_error`, and dispatches nothing. Default-on
+previews therefore read as off until a successful reload clears the unread flag.
+The watcher retains the old fingerprint and retries on the next tick.
+A file that does not PARSE as a JSON
 object right now (`_document_is_torn`, checked on the file itself because the
 loader's degradation flag is sticky for the process) also keeps the previous
 snapshot's VALUES — only the flag is taken from the new load, so the gates
@@ -5942,7 +5945,11 @@ allows a direct read of the live files only inside `read_config_text`.
 These rules apply to `KiroCrewConfig.load()`; mutation helpers fail closed on a
 corrupt existing document as described above.
 
-- Missing file → defaults
+- Missing file → defaults. Only a path `lstat` does not find is missing: a link at
+  `config.json` or `config.local.json` whose target cannot be read, with no endorsed
+  copy, loads every setting as for an absent file but sets `_config_layer_unread`, so a
+  default-on Feature Preview reads off; the read is not cached, and the next read after
+  the target returns is clean.
 - Invalid JSON, or a document that is not a JSON object → defaults (warning
   logged), with the base file marked unreadable and its sections degraded (see the
   degraded-sections rules above)

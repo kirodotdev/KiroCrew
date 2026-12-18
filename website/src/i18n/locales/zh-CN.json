@@ -8998,6 +8998,8 @@
       "grants_reconsent_events": "WebSocket 事件：允许应用接收或发送这些仪表板实时事件。",
       "grants_reconsent_bots": "Bot 权限：应用可以对你给它的 Bot 做什么。",
       "bots_title": "这个应用能用的 Bot",
+      "unattended_title": "已批准不问你就运行",
+      "unattended_stop": "只有在这个应用和它的 Crew API 访问都开着时，它们才会不问你就运行。",
       "bots_scope_read": "查看你勾选的 Bot：名字、描述、忙还是闲、目标和进度。看不到它们的聊天、简报或规则。",
       "bots_scope_wake": "用一句写着这个应用名字的固定提醒叫醒你勾选的 Bot。应用写不了 Bot 读到的内容。",
       "bots_pick_hint": "应用只能用你在这里勾选的 Bot。",

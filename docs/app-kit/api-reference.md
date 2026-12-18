@@ -4312,7 +4312,8 @@ the person try again once the removal finishes.
 List the Crew API scopes your App needs in `permissions.crewApi`. When the owner turns
 your App on, the Gateway gives it its own Crew API grant with the scopes the owner
 approved (the Crew API RFC, "Installed Apps"), while the **Let installed Apps chat with your Bots**
-feature preview (`installed_app_crew_api`) is on; it is off by default. Your hooks call
+feature preview (`installed_app_crew_api`) is on; it is on by default, and the owner can
+turn it off. Your hooks call
 `await ctx.crew_api_token()` for a 5-minute access token of that grant, and send it as
 `Authorization: Bearer` to the `/v1` routes. Your backend posts `{"audience": "crew-api"}`
 with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and asks

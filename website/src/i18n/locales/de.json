@@ -9168,6 +9168,8 @@
       "grants_reconsent_events": "WebSocket-Ereignisse: erlaubt der App, diese Echtzeit-Ereignisse des Dashboards zu empfangen oder zu senden.",
       "grants_reconsent_bots": "Bot-Zugriff: was die App mit den Bots tun darf, die du ihr gibst.",
       "bots_title": "Bots, die diese App erreicht",
+      "unattended_title": "Freigegeben, ohne dich zu fragen",
+      "unattended_stop": "Sie laufen nur ohne Nachfrage, solange diese App und ihr Crew-API-Zugriff an sind.",
       "bots_scope_read": "Die angehakten Bots sehen: Name, Beschreibung, beschäftigt oder frei, Ziele und Fortschritt. Nie ihre Chats, Briefings oder Regeln.",
       "bots_scope_wake": "Einen angehakten Bot mit einem festen Hinweis wecken, der diese App nennt. Die App kann nicht schreiben, was der Bot liest.",
       "bots_pick_hint": "Die App erreicht nur die Bots, die du hier anhakst.",

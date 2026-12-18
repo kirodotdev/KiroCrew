@@ -11974,7 +11974,9 @@
         "turn_cache_estimate": false,
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
-        "feature_previews": {},
+        "feature_previews": {
+          "installed_app_crew_api": true
+        },
         "qr_session_until_restart": true,
         "qr_session_persist_across_restart": false,
         "restore_window_minutes": 30,
@@ -12536,10 +12538,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
       "hasChildren": true,
       "enumValues": null,
-      "defaultValue": {}
+      "defaultValue": {
+        "installed_app_crew_api": true
+      }
     },
     {
       "path": "dashboard.feature_previews.app_browser_sdk",
@@ -12791,7 +12795,7 @@
       "help": "Turn on the 'installed_app_crew_api' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.kas_background_jobs",

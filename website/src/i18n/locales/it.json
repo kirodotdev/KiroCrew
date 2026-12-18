@@ -9338,6 +9338,8 @@
       "grants_reconsent_events": "Eventi WebSocket: consente all’app di ricevere o inviare questi eventi della dashboard.",
       "grants_reconsent_bots": "Accesso ai Bot: cosa può fare l’app con i Bot che le dai.",
       "bots_title": "Bot che questa app può raggiungere",
+      "unattended_title": "Approvati per funzionare senza chiederti",
+      "unattended_stop": "Funzionano senza chiederti solo mentre questa app e il suo accesso alla Crew API sono attivi.",
       "bots_scope_read": "Vedere i Bot che spunti: nome, descrizione, occupato o libero, obiettivi e progressi. Mai le loro chat, i briefing o le regole.",
       "bots_scope_wake": "Svegliare un Bot che spunti con un avviso fisso che nomina questa app. L’app non può scrivere ciò che il Bot legge.",
       "bots_pick_hint": "L’app raggiunge solo i Bot che spunti qui.",
