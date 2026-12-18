@@ -418,6 +418,11 @@ async def test_a_global_memory_shows_only_its_text(env, _floor_monkeypatch, sour
         MEMORY_CLOSE,
         NOTICE_MEMBER_ONLY,
     ]
+    # The reference a recall line prints opens the same memory, version and all.
+    for copied in ("key:pref.weekend@ab12", "[memory:key:pref.weekend@AB12]"):
+        reopened = await opened(copied)
+        assert reopened.status == 200
+        assert json.loads(reopened.text)["memory"] == answer["memory"]
     assert (await opened("key:missing")).status == 404
 
 
@@ -454,6 +459,12 @@ async def test_the_route_opens_a_bots_memory_from_its_real_transcript(env) -> No
     assert text.split("\n")[0] == MEMORY_OPEN and text.split("\n")[-1] == EXCERPT_CLOSE
     assert turn_label("user", True) + "turn 4" in text.split("\n")
     assert turn_label("user", False) + "turn 2" in text.split("\n")
+    # On a bot's own store too, the reference a recall line prints opens the same memory.
+    for copied in (f"{_ID}@ab12", f"[memory:{_ID}@ab12]"):
+        query = {"mode": "open", "id": copied, "store": "member-alice"}
+        reopened = await memory_member.api_memory_recall(request(env, query=query, owner=True))
+        assert reopened.status == 200
+        assert json.loads(reopened.text) == answer
 
 
 @pytest.mark.asyncio
