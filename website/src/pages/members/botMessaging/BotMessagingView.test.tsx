@@ -137,14 +137,16 @@ describe('Bot messaging channel pane', () => {
   it('a failed send keeps the draft and says so; a later send clears it', async () => {
     const post = vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(new Error('offline'))
     renderPane()
-    const box = await typeInBox('hello')
-    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    // The box on screen each time: the pane can mount a new one as its history loads.
+    const box = () => screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement
+    await screen.findByText('hi')
+    await typeInBox('hello')
+    await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }) })
     expect(await screen.findByTestId('bot-messaging-send-error')).toHaveTextContent('Not sent. Your message is still in the box.')
-    // The text comes back through the kept draft, a render after the notice.
-    await waitFor(() => expect(box.value).toBe('hello'))
+    await waitFor(() => expect(box().value).toBe('hello'))
     post.mockResolvedValueOnce(msg({}))
-    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
-    await waitFor(() => expect(box.value).toBe(''))
+    await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }) })
+    await waitFor(() => expect(box().value).toBe(''))
     expect(screen.queryByTestId('bot-messaging-send-error')).toBeNull()
   })
 
