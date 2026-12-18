@@ -603,8 +603,10 @@ def _write_text(self: ArtifactStore, path: Path, text: str) -> None:
     # before the first byte is written (created so, exclusively, under a fresh
     # name), so the published file is never readable by others.
     opener = _prepare_store_write(resolved, owner_only=self._owner_only)
+    # newline="" writes the text as given. Left unset, Windows writes each "\n"
+    # as "\r\n", and a CRLF document lands as CR CR LF.
     _write_tmp_then_publish(
-        resolved, lambda fh: fh.write(text), "w", encoding="utf-8", opener=opener
+        resolved, lambda fh: fh.write(text), "w", encoding="utf-8", newline="", opener=opener
     )
 
 
