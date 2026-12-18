@@ -15,7 +15,8 @@ adapters). This module ties it to chat slots:
   time-limited Trust grant when that grant ends (:func:`on_timed_grant_expired`).
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
-  the chat says so.
+  the chat says so. :data:`GATEWAY_WAKE_CAP` bounds them across every chat of the
+  gateway the same way, since workers' wake turns run with nobody watching.
 
 While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
 session starts with jobs, so there is nothing to hold or stop. A job that already runs
@@ -48,6 +49,8 @@ WS_WAKE_TURN_END = "background_wake_turn_end"
 
 #: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`.
 WAKE_CAP = 10
+#: Most turns KAS may start across every chat of this gateway in :data:`WAKE_WINDOW_SECS`.
+GATEWAY_WAKE_CAP = 30
 WAKE_WINDOW_SECS = 3600.0
 
 #: ``meta.kind`` of the notice rows this module writes.
@@ -90,6 +93,11 @@ _WAKE_NOTICE = (
     "Kiro Crew allows. Until {until} a job that ends does not start a turn here; "
     "ask the agent for its result when you need it."
 )
+_GATEWAY_WAKE_NOTICE = (
+    "⚠ Background jobs on this computer started {cap} turns in the last hour, the most "
+    "Kiro Crew allows across all chats. Until {until} a job that ends does not start a "
+    "turn here; ask the agent for its result when you need it."
+)
 
 
 def preview_on() -> bool:
@@ -111,6 +119,7 @@ def _registry(state: Any) -> dict[str, Any]:
             "wakes": {},
             "paused_until": {},
             "announced": {},
+            "gateway_wakes": deque(),
         }
         state._background_tasks_registry = reg
     return reg
@@ -789,6 +798,32 @@ def wake_follows_chat_mode(slot: Any) -> bool:
         return False
 
 
+class JobsAtClose:
+    """A slot close's ``pre_pop_check`` that also counts the slot's running KAS jobs.
+
+    A job ends with its session (KAS stops it as ``session_close``), so the count is
+    taken at the close's point of no return, after *inner* (the route's own check)
+    passes; :meth:`reply` names it in the close's answer, and a crew close forwards it.
+    """
+
+    def __init__(self, slot: Any, inner: Callable[[], None] | None) -> None:
+        self._slot = slot
+        self._inner = inner
+        self.running = 0
+
+    def __call__(self) -> None:
+        if self._inner is not None:
+            self._inner()
+        if getattr(self._slot, "key", ""):
+            from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+            self.running = bt.STORE.running_for_key(effective_session_key(self._slot))
+
+    def reply(self) -> dict[str, int]:
+        """``{"background_jobs_running": n}`` when any ran, else ``{}``."""
+        return {"background_jobs_running": self.running} if self.running else {}
+
+
 # ── the wake cap ──
 
 
@@ -837,28 +872,38 @@ def wake_turn_ended(state: Any, slot_key: str) -> None:
 def wake_allowed(state: Any, slot_key: str) -> bool:
     """Count one wake turn on *slot_key*; False when it is past the cap (then stop it).
 
-    The first wake past the cap pauses waking for the rest of the window, writes one
-    notice row and sends ``background_wake_state``.
+    The first wake past the chat's cap pauses waking for the rest of the window, writes
+    one notice row and sends ``background_wake_state``. A wake past
+    :data:`GATEWAY_WAKE_CAP`, counted over every chat, pauses this chat the same way
+    until the gateway's oldest counted wake leaves the window.
     """
     if wake_paused_until(state, slot_key) is not None:
         return False
     now = time.monotonic()
     reg = _registry(state)
     wakes: deque[float] = reg["wakes"].setdefault(slot_key, deque())
-    while wakes and now - wakes[0] > WAKE_WINDOW_SECS:
-        wakes.popleft()
-    if len(wakes) < WAKE_CAP:
+    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
+    for window in (wakes, gateway):
+        while window and now - window[0] > WAKE_WINDOW_SECS:
+            window.popleft()
+    if len(wakes) >= WAKE_CAP:
+        full, cap, notice = wakes, WAKE_CAP, _WAKE_NOTICE
+    elif len(gateway) >= GATEWAY_WAKE_CAP:
+        full, cap, notice = gateway, GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE
+    else:
         wakes.append(now)
+        gateway.append(now)
         return True
-    resume_in = WAKE_WINDOW_SECS - (now - wakes[0])
+    resume_in = WAKE_WINDOW_SECS - (now - full[0])
     until_iso = _now_iso(resume_in)
     reg["paused_until"][slot_key] = (now + resume_in, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
-    _notice(state, slot_key, _WAKE_NOTICE.format(cap=WAKE_CAP, until=until_iso))
+    _notice(state, slot_key, notice.format(cap=cap, until=until_iso))
     return False
 
 
 __all__ = [
+    "GATEWAY_WAKE_CAP",
     "HOLD_NAME",
     "NOTICE_KIND",
     "WAKE_CAP",

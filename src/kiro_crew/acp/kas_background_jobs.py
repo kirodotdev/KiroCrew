@@ -1,8 +1,9 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
-With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat on
-Kiro Agent (KAS) starts with ``universalBackgroundTool`` on and ``autoMoveToBackground``
-on (``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
+With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
+dispatched worker or a conductor on Kiro Agent (KAS) (:data:`JOB_CHAT_KINDS`) starts
+with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
+(``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
 the turn stops waiting for it, and when the job ends KAS starts a turn of its own on the
 session (its ``job-end-wake``). A model cron run and a ``spawn_run`` sub-agent state it
 on the same way and read those turns themselves before they end, so their result
@@ -103,26 +104,19 @@ def engine_has_jobs(agent_capabilities: Mapping[str, Any] | None) -> bool:
     return isinstance(methods, list) and all(m in methods for m in JOB_CLIENT_METHODS)
 
 
-def is_plain_chat(session_key: str, agent: str) -> bool:
-    """Whether *session_key* / *agent* is a person's own plain dashboard chat.
-
-    Only those get jobs in V1: never a Kiro Crew sub-agent, a dispatched worker, a cron
-    run, a Bot's chat, a conductor or a messaging channel's chat. A job there would wake a
-    turn nobody reads, or die with a session that is redispatched or retired.
-    """
-    from kiro_crew.constants import is_owner_minted_session_key
-    from kiro_crew.crew_mode import conductor_agents
-    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-    from kiro_crew.members import is_member_app_turn_key, is_member_session_key
-
-    key = session_key or ""
-    return (
-        is_owner_minted_session_key(key)
-        and not is_member_session_key(key)
-        and not is_member_app_turn_key(key)
-        and agent not in ("kirocrew-worker", MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
-        and agent not in conductor_agents()
-    )
+#: Which kinds of chat get jobs: one classifier, in the backend-neutral record
+#: (``agent_sdk.background_tasks.chat_kind``), so the contract renderer reads it too.
+CHAT_PLAIN = bt.CHAT_PLAIN
+CHAT_WORKER = bt.CHAT_WORKER
+CHAT_CONDUCTOR = bt.CHAT_CONDUCTOR
+CHAT_BOT = bt.CHAT_BOT
+CHAT_CHANNEL = bt.CHAT_CHANNEL
+CHAT_CRON = bt.CHAT_CRON
+CHAT_SUBAGENT = bt.CHAT_SUBAGENT
+CHAT_OTHER = bt.CHAT_OTHER
+JOB_CHAT_KINDS = bt.JOB_CHAT_KINDS
+chat_kind = bt.chat_kind
+chat_gets_jobs = bt.chat_gets_jobs
 
 
 def session_gets_jobs(
@@ -134,14 +128,14 @@ def session_gets_jobs(
     """Whether a KAS session's start states the setting on.
 
     The preview, ``agent.agent_started_turns`` (off, nothing reads the turn a job's end
-    starts, so no job may start one), the engine floor, and a plain chat or a run that
-    reads its own jobs (:func:`run_reads_jobs`).
+    starts, so no job may start one), the engine floor, and a kind of chat jobs are for
+    (:func:`chat_gets_jobs`) or a run that reads its own jobs (:func:`run_reads_jobs`).
     """
     return (
         preview_on(cfg)
         and started_turns_on(cfg)
         and engine_has_jobs(agent_capabilities)
-        and (is_plain_chat(session_key, agent) or run_reads_jobs(session_key))
+        and (chat_gets_jobs(session_key, agent) or run_reads_jobs(session_key))
     )
 
 
@@ -355,7 +349,8 @@ __all__ = [
     "ORIGIN_JOB_END",
     "PREVIEW_NAME",
     "engine_has_jobs",
-    "is_plain_chat",
+    "chat_gets_jobs",
+    "chat_kind",
     "jobs_settings",
     "observe_frame",
     "preview_on",

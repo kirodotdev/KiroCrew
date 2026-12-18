@@ -719,6 +719,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "are not this report's",
                 tries=sent.tries,
             )
+        if resp.get("dropped") is True:
+            # A background job's turn on an item already closed: nothing was recorded.
+            return str(resp.get("message") or "Not recorded: your item is already closed.")
         # A summary over the cap is clamped rather than refused, so the only place
         # the worker can learn its text was cut is this reply: the success frame
         # carries no summary to read it off. Reported here with both lengths so
