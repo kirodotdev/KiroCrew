@@ -1,11 +1,11 @@
 ---
 title: The Knowledge graph is drawn with the Memory graph's parts
-status: draft
+status: accepted
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-15
 last-audited: 2026-12-15
 audited-at: c97315ecdd
-doc-pr:
+doc-pr: 53339
 implementation-prs: [53343]
 tracking-issues: [53259]
 supersedes: []
@@ -182,3 +182,28 @@ route, listener or permission.
    readable names and a usable tap, or should the implementation be profiled and the
    start made cheaper (for example, loading cosmos.gl's chunk when the Knowledge page
    opens instead of when its Graph View tab does) before it merges?
+
+## 11. Results from the implementation PR
+
+[#53343](https://github.com/kirodotdev/KiroCrew/pull/53343) builds sections 5.1
+to 5.4. What it shows, read from its description at head `ccd67162d6`:
+
+| Goal | What #53343 shows |
+|---|---|
+| 1. Names a person can read | Every placed name readable and none overlapping on 390 px and 1280 px, dark and light (stills below). |
+| 2. A tap lists the entity's documents | Phone: the small card, then Details opens a sheet. Desktop: the side panel. Each row leads with the file name, then `source · passage title`, and opens that document in List View. |
+| 3. The Memory graph's look and motion | It uses the Memory graph's canvas setup, names, fit and zoom controls, gestures, card and panel. Physics and Recenter are gone; Fit replaces Recenter. |
+| 4. No slower to first frame or pan | Pan: met, 56 to 60 fps at 200 entities and higher at 2000 (34 → 45 desktop, 17 → 46 phone). First frame: not met, 759 → 777 ms desktop and 574 → 751 ms phone at 200 (section 8). |
+
+Bundle (`vite build --mode analyze`): first load stays at 6.87 MB, and the
+KnowledgeGraph lazy chunk drops from 628 KB to 564 KB; the size gates pass.
+
+Stills, after, from #53343:
+
+- Phone, an entity opened, dark: ![phone dark entity](https://github.com/user-attachments/assets/67718982-e352-44f2-ad82-343a294c24b0)
+- Phone, Details sheet, light: ![phone light sheet](https://github.com/user-attachments/assets/159157b7-6813-41b1-8309-818be63a96d4)
+- Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/0a20ca70-58ec-40e0-adcd-1a7a92ea63c0)
+- Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/160ef980-b177-4bc3-a06c-644875263794)
+
+Accepting this RFC answers open question 3: the later first frame in section 8 is
+accepted for readable names and a usable tap. Open questions 1 and 2 stay open.
