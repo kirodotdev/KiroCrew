@@ -95,6 +95,9 @@ def _cron_job_revision(job: Any) -> str:
     for key in ("channel_type", "target_id"):
         if getattr(job, key, None):
             fields[key] = getattr(job, key)
+    # Default-valued jobs keep revisions recorded before this switch existed.
+    if getattr(job, "wait_for_host_sign_in", True) is False:
+        fields["wait_for_host_sign_in"] = False
     return _revision_digest(fields)
 
 

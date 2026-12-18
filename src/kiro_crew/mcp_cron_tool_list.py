@@ -45,6 +45,23 @@ _ALERT_AFTER_DESCRIPTION = (
 
 def _list_tools() -> list[dict[str, Any]]:
     """Return MCP tool definitions."""
+    tools = _tool_catalog()
+    _offer_host_sign_in_wait(tools)
+    return with_titles("kirocrew-cron", tools)
+
+
+def _list_tool_names() -> list[str]:
+    """Tool NAMES only, the ones ``_list_tools`` lists, in the same order.
+
+    For callers on the gateway's event loop (``api_cron_tools`` validating a name,
+    ``mcp_discovery_managed._managed_tools_in_process``): it skips the host sign-in
+    probe ``_offer_host_sign_in_wait`` runs, which only adds a property.
+    """
+    return [tool["name"] for tool in _tool_catalog()]
+
+
+def _tool_catalog() -> list[dict[str, Any]]:
+    """The tool definitions before the host sign-in property and titles are added."""
     tools: list[dict[str, Any]] = [
         {
             "name": "cron_list",
@@ -560,7 +577,39 @@ def _list_tools() -> list[dict[str, Any]]:
             },
         },
     ]
-    return with_titles("kirocrew-cron", tools)
+    return tools
+
+
+#: The job field an agent sets when a job needs none of the host's own sign-in.
+_HOST_SIGN_IN_WAIT_PROPERTY: dict[str, Any] = {
+    "type": "boolean",
+    "description": (
+        "Agent jobs only. Whether a scheduled run waits while this computer's own "
+        "sign-in (the one its edition's tools use) has expired. Default true: the "
+        "run waits and its owner is told how to sign in again. Set false when the "
+        "job calls no tool that needs that sign-in (it only reads the web, writes "
+        "files, or uses tools that sign in on their own); the run then starts "
+        "whatever the sign-in says, and a tool that needs it fails inside the run. "
+        "A run held for the sign-in names this field in its notice; set it false "
+        "with cron_update when the job does not need the sign-in."
+    ),
+}
+
+
+def _offer_host_sign_in_wait(tools: list[dict[str, Any]]) -> None:
+    """Add ``wait_for_host_sign_in`` to cron_add and cron_update on an edition that has a host sign-in.
+
+    The public edition has none (``preflight.has_host_sign_in``), so its agents never see it.
+    """
+    from kiro_crew.preflight import has_host_sign_in
+
+    if not has_host_sign_in():
+        return
+    for tool in tools:
+        if tool.get("name") in ("cron_add", "cron_update"):
+            tool["inputSchema"]["properties"]["wait_for_host_sign_in"] = dict(
+                _HOST_SIGN_IN_WAIT_PROPERTY
+            )
 
 
 def _redeem_pickup() -> None:

@@ -391,6 +391,7 @@ def build_job(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -547,6 +548,7 @@ def build_job(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in is not False,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=bool(new_chat_per_run),
         notify_only=bool(notify_only),
@@ -838,6 +840,8 @@ def apply_job_update(
         release_legacy_zone(job)
     if "strict_schedule" in kwargs:
         job.strict_schedule = bool(kwargs["strict_schedule"])
+    if "wait_for_host_sign_in" in kwargs:
+        job.wait_for_host_sign_in = kwargs["wait_for_host_sign_in"] is not False
     _was_persistent = job.persistent_session
     if "persistent_session" in kwargs:
         job.persistent_session = bool(kwargs["persistent_session"])
