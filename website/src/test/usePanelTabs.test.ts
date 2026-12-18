@@ -199,13 +199,13 @@ describe('usePanelTabs', () => {
     expect(documentBodyEpochNow()).toBe(before + 2)
   })
 
-  it('purgeDocumentBodiesForRedactionChange resets both file caches and evicts the tab bodies', () => {
+  it('purgeDocumentBodiesForRedactionChange resets the file caches, the peek windows included, and evicts the tab bodies', () => {
     const a = renderHook(() => usePanelTabs('slot-a', mock.descriptors))
     act(() => a.result.current.openFile('/clean.md', 'AKIA-raw-while-off', 'slot-a'))
     const reset: unknown[][] = []
     // RESET, not remove: a mounted observer must drop its result and refetch.
     act(() => purgeDocumentBodiesForRedactionChange({ resetQueries: f => { reset.push(f.queryKey) } }))
-    expect(reset).toEqual([['file-read'], ['file-diff']])
+    expect(reset).toEqual([['file-read'], ['file-diff'], ['file-peek']])
     expect(a.result.current.tabs.find(t => t.id === 'file:/clean.md')?.content).toBeUndefined()
   })
 

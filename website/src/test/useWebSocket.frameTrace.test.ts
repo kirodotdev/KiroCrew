@@ -1063,11 +1063,13 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["credential-redaction"]',
     'query resetQueries ["file-read"]',
     'query resetQueries ["file-diff"]',
+    'query resetQueries ["file-peek"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
     'query resetQueries ["file-read"]',
     'query resetQueries ["file-diff"]',
+    'query resetQueries ["file-peek"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',

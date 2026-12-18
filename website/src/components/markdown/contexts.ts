@@ -32,6 +32,13 @@ export const BasePathCtx = createContext<string | null>(null)
  */
 export const ChatProjectDirCtx = createContext<string | null>(null)
 
+/** The local chat slot a transcript's file peek reads on behalf of, sent as
+ *  `?slot=` so the gateway can refuse a chat that runs on a remote
+ *  environment (its files are not this machine's). Read by the peek alone.
+ *  Null outside a chat and for another gateway's rows (the crew window); a
+ *  link under a null slot gets no peek. */
+export const ChatSlotCtx = createContext<string | null>(null)
+
 /**
  * When true, markdown images render as small previews (a compact thumbnail the
  * user can still click to open the full-size lightbox) instead of the default
