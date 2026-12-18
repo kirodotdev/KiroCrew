@@ -23652,8 +23652,8 @@
     "guide": {
       "heading_accessibility": "Attiva Accessibilità",
       "heading_screen_recording": "Attiva Registrazione dello schermo",
-      "drag_accessibility": "Trascina {{productName}} nell’elenco qui sopra",
-      "drag_screen_recording": "Trascina {{productName}} nell’elenco qui sopra",
+      "turn_on_or_drag_accessibility": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
+      "turn_on_or_drag_screen_recording": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
       "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
   }

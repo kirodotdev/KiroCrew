@@ -22598,8 +22598,8 @@
     "guide": {
       "heading_accessibility": "손쉬운 사용 켜기",
       "heading_screen_recording": "화면 기록 켜기",
-      "drag_accessibility": "{{productName}}을(를) 위 목록으로 드래그",
-      "drag_screen_recording": "{{productName}}을(를) 위 목록으로 드래그",
+      "turn_on_or_drag_accessibility": "위에서 스위치를 켜세요. 목록에 없으면 이것을 드래그하세요.",
+      "turn_on_or_drag_screen_recording": "위에서 스위치를 켜세요. 목록에 없으면 이것을 드래그하세요.",
       "tile_failed": "드래그할 아이콘을 불러올 수 없습니다"
     }
   }

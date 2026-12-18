@@ -25,7 +25,8 @@
  * Then the permission guide (`/desktop-agent/guide?grant=<word>`) on its own, in
  * light and dark, at its window's size over the backdrop, as the guide window
  * shows it: for each grant, the heading naming the grant, the tile with its
- * icon and the caption saying where it goes (the list above), and the close button
+ * icon and the caption saying to turn on its switch in the list above, or to
+ * drag it in when the list does not show it, and the close button
  * (`permission-guide-<grant>-<theme>.png`); and a failed tile read, with its
  * error line, Ask the agent in the neutral link colour and Retry
  * (`permission-guide-error-<theme>.png`).
@@ -1009,8 +1010,8 @@ function luminanceOf(locator) {
 
 /** Each grant's heading and its tile's caption, as the guide shows them. */
 const GUIDE_TEXT = {
-  accessibility: { heading: 'Turn on Accessibility', caption: 'Drag Kiro Crew into the list above' },
-  screen_recording: { heading: 'Turn on Screen Recording', caption: 'Drag Kiro Crew into the list above' },
+  accessibility: { heading: 'Turn on Accessibility', caption: 'Turn on its switch above. Not listed? Drag this in.' },
+  screen_recording: { heading: 'Turn on Screen Recording', caption: 'Turn on its switch above. Not listed? Drag this in.' },
 }
 
 /** Every translated catalog (`<lang>.json`), English apart: the English frames
@@ -1027,8 +1028,8 @@ const GUIDE_LOCALES = readdirSync(LOCALES_DIR)
 function catalogGuideText(lang, grant) {
   const catalog = JSON.parse(readFileSync(new URL(`${lang}.json`, LOCALES_DIR), 'utf8'))
   const guide = catalog.desktopAgent.guide
-  // The catalog names the app by `{{productName}}`, which the page fills in.
-  return { heading: guide[`heading_${grant}`], caption: guide[`drag_${grant}`].replaceAll('{{productName}}', 'Kiro Crew'), close: catalog.app.close }
+  // A catalog that names the app does so by `{{productName}}`, which the page fills in.
+  return { heading: guide[`heading_${grant}`], caption: guide[`turn_on_or_drag_${grant}`].replaceAll('{{productName}}', 'Kiro Crew'), close: catalog.app.close }
 }
 
 /**
@@ -1102,7 +1103,7 @@ async function guideFrame(browser, base, theme, { grant, failed = false, name, l
     }
     assert('no tile', (await tile.count()) === 0)
   } else {
-    assert(`${lang}: the tile names the app and says where it goes`, (await tile.innerText()).split('\n').map(t => t.trim()).join('|') === `Kiro Crew|${text.caption}`, await tile.innerText())
+    assert(`${lang}: the tile names the app and says to turn on its switch, or to drag it in`, (await tile.innerText()).split('\n').map(t => t.trim()).join('|') === `Kiro Crew|${text.caption}`, await tile.innerText())
     assert('no error line', (await page.getByTestId('permission-guide-error').count()) === 0)
     const lines = await tile.locator('div.text-muted').evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)))
     assert(`${lang}: the caption takes at most two lines`, lines <= 2, `${lines} lines: ${text.caption}`)
