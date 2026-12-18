@@ -136,7 +136,6 @@ function init({
 
   const panel = createPanelWindow({
     BrowserWindow,
-    app,
     screen,
     platform,
     backendUrl,
