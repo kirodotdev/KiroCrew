@@ -1243,7 +1243,9 @@ async def _dispatch_events(
                         self._tool_dispatched = False
                         self._turn_done.set()
                         yield AcpEvent(
-                            kind=EVENT_COMPLETE, usage=self.last_prompt_stats.to_turn_usage()
+                            kind=EVENT_COMPLETE,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                            tool_interrupted=True,
                         )
                         return
                 if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):

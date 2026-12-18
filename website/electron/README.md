@@ -188,8 +188,13 @@ runs the gateway, so a reserved chord can always be given back.
   this app's, and at quit.
 - `panel-window.js`: a `type: "panel"` window, content-protected, always on top
   and on every Space, at the top center of the display under the pointer, shown
-  with `showInactive()`. A shortcut press or the tray's Ask with nothing live
-  also calls `focus()`, so typing reaches the panel; a panel-type window takes
+  with `showInactive()`. Kiro Crew keeps its Dock tile while the panel shows and
+  after it hides: the `setVisibleOnAllWorkspaces` call with
+  `visibleOnFullScreen` makes Electron take the app out of the Dock, so the
+  panel makes it Regular and shows the tile again right after that call
+  (`keep-in-dock.js`, which `app-window-host.js` uses too). A shortcut press
+  or the tray's Ask with nothing live also calls `focus()`, so typing reaches
+  the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
   rule). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,

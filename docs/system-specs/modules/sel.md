@@ -47,6 +47,20 @@ request-bound `forwarded` binding that the deny-audit boundary writes and
 `log_api_access` reads (see `metadata.forwarded` below), and the class binds nothing
 from it.
 
+`src/kiro_crew/sel_clean_text.py` is not an owner either: it holds the bounded set of
+short strings the write-time redaction pass (`_redact_text`) already returned unchanged,
+so a repeated audit string (a governed decision writes several `governance_decision`
+rows whose tool name, scope, outcome, metadata keys, rule, reason and items repeat) is
+scanned once rather than on every row and again in the writer. It changes no persisted
+byte: it stores only strings the full pass left unchanged, returns only the input on a
+hit, and is consulted only while the pass depends on nothing but the characters (at most
+128 printable ASCII characters with no `=`, `?`, `&`, `#`, `%` or backslash, no stream
+look-behind or raw-offset map set in the calling context, and a detector table that
+loaded). Any other string, a credential included, takes the full pass every time, and a
+detector table that failed keeps failing closed. At most 1,024 strings; the set is
+emptied when full. `test/test_sel_clean_text.py` pins that a decision's rows are the
+same with the set warm, cold or bypassed, on a denial and on the allowed path.
+
 Each owner function whose first parameter is `self` is a `SecurityEventLog` method: the
 class binds it by name (`_chain_lock = _sel_chain_lock._chain_lock`) under one comment
 header per owner, so every member stays an attribute of the one class, and a patch of a

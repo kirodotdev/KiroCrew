@@ -34,13 +34,6 @@ from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
 )
-from kiro_crew.kas_workflows.wire import (
-    NODE_STATUS_PENDING,
-    NOTIFY_NODE_COMPLETE,
-    STATUS_PAUSED,
-    STATUS_RUNNING,
-    TERMINAL_RUN_STATUSES,
-)
 from kiro_crew.metrics.events import DROPPED_FRAMES, emit_counter
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
@@ -386,6 +379,14 @@ def _note_workflow_step_end(self: AcpRuntime, method: str, params: dict) -> None
     ``node_start`` named. A paused step, and every step of a run that ``run_complete``
     reports paused, keeps its route: it is resumed in the same session.
     """
+    from kiro_crew.kas_workflows.wire import (  # only a step-learning runtime ends steps
+        NODE_STATUS_PENDING,
+        NOTIFY_NODE_COMPLETE,
+        STATUS_PAUSED,
+        STATUS_RUNNING,
+        TERMINAL_RUN_STATUSES,
+    )
+
     run = params.get("workflowId")
     if method == NOTIFY_NODE_COMPLETE:
         if params.get("status") in (NODE_STATUS_PENDING, STATUS_RUNNING, STATUS_PAUSED):

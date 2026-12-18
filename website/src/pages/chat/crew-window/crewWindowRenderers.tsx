@@ -84,7 +84,7 @@ export function createCrewWindowRenderers(o: {
           meta={m.meta}
           timestamp={formatTs(m.ts)}
           timestampTitle={fmtMessageTimeFull(m.ts)}
-          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt })}
+          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, remoteFiles: true })}
           canEdit={o.canRewind(m)}
           slotRunning={ctx.running}
           messageIndex={ctx.index}

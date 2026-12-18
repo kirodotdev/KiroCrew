@@ -5270,7 +5270,8 @@ would wait for the full prompt timeout (4 hours by default).
 All three prompt paths (`send_message_stream`, `_dispatch_events`, `_read_prompt_response`)
 detect this marker (exact stripped match, not substring, to avoid false positives when
 the model quotes the text in prose) and complete the turn immediately — `_dispatch_events`
-also synthesizes a final `EVENT_COMPLETE` so dashboard and CLI callers using
+also synthesizes a final `EVENT_COMPLETE` (carrying `tool_interrupted=True`, so a
+consumer can tell it from a model's own end) so dashboard and CLI callers using
 `stream_events` exit cleanly.  The text itself is still yielded so the user sees what
 happened, and a `tool_interrupted`-tagged SEL audit event is written for the security
 log since kiro-cli's cancellation is a permission decision outside Kiro Crew's control.

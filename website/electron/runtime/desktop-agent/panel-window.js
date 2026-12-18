@@ -26,6 +26,11 @@
 //   tray's Ask also makes it the key window, so typing reaches it while the app
 //   in front stays in front. A click in the panel does activate the app as a
 //   rule; the gateway's takeover check allows for both.
+// - Kiro Crew keeps its Dock tile while the panel shows and after it hides.
+//   On macOS the call that puts the panel on every Space and over full-screen
+//   apps makes Electron take the app out of the Dock, so the panel puts it back
+//   right after that call (keep-in-dock.js). Showing, focusing or hiding the
+//   panel does not take the tile away again.
 // - It is content-protected, so it never shows in a screenshot, a recording or
 //   a screen share, as the desktop window host's windows are.
 // - Its title stays "Kiro Crew" whatever the page sets, which the Computer Use
@@ -44,6 +49,7 @@
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { EXTERNAL_URLS } = require("../../external-scheme");
+const { keepHostInDock } = require("../../keep-in-dock");
 
 /** The input pill's width, and the widest the panel gets. Also its first width. */
 const PANEL_MAX_WIDTH = 480;
@@ -113,6 +119,8 @@ function originOf(url) {
 /**
  * @param {object} deps
  * @param {Function} deps.BrowserWindow Electron's class
+ * @param {object} [deps.app] Electron's `app`, which keep-in-dock.js puts back
+ *   in the Dock on macOS
  * @param {{ getCursorScreenPoint: Function, getDisplayNearestPoint: Function,
  *   on?: Function, removeListener?: Function }} deps.screen
  * @param {string} deps.platform `process.platform`
@@ -130,6 +138,7 @@ function originOf(url) {
  */
 function createPanelWindow({
   BrowserWindow,
+  app,
   screen,
   platform,
   backendUrl,
@@ -220,6 +229,9 @@ function createPanelWindow({
     panel._mcBackendUrl = backendUrl;
     panel.setAlwaysOnTop(true, "floating");
     panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // On macOS that call takes the app out of the Dock: put it back, so a click
+    // on its tile still shows the main window.
+    keepHostInDock({ app, platform });
     // Never in the person's screenshots, recordings or screen shares.
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());

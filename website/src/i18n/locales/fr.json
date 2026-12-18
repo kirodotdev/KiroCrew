@@ -12090,6 +12090,7 @@
       "no_tools": "Aucun outil",
       "open_activity_panel": "Ouvrir le panneau d’activité",
       "open_file": "Ouvrir le fichier {{path}}",
+      "play_attachment": "Lire {{name}}",
       "attached_file_inert": "Fichier joint (impossible de l'ouvrir ici) : {{path}}",
       "open_folder": "Ouvrir le dossier {{path}}",
       "pop_out_session_to_its_own_window": "Détacher la session dans sa propre fenêtre",

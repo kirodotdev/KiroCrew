@@ -510,6 +510,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
 #: so a home-derived global startup grows must land on the harness reset list
 #: (``conftest._reset_home_bound_globals``) or, with a reason, here.
 _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
+    # Short strings the SEL redaction pass returned unchanged: text only, never a
+    # credential, no home state; a boot's own audit rows add to it.
+    ("kiro_crew.sel_clean_text", "_clean"): "memo of clean audit strings, no home state",
     # Monotonic counters and clocks: carry no home state.
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_ISSUED"): "counter",
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_TICKET"): "counter",

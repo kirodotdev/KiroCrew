@@ -244,11 +244,12 @@ async def _api(
     *,
     record: bool = True,
     err_out: dict | None = None,
+    max_retry_after: float = 5.0,
 ) -> Any:
     """Call a Bot API method with a JSON body. Returns 'result' or None.
 
     Thin wrapper over :meth:`_api_request` with a JSON body; see there for
-    the 429 back-off and ``err_out`` semantics.
+    the 429 back-off, ``max_retry_after`` and ``err_out`` semantics.
     """
     return await self._api_request(
         method,
@@ -256,6 +257,7 @@ async def _api(
         timeout=timeout,
         record=record,
         err_out=err_out,
+        max_retry_after=max_retry_after,
     )
 
 
@@ -329,6 +331,7 @@ async def _api_request(
     *,
     record: bool = True,
     err_out: dict | None = None,
+    max_retry_after: float = 5.0,
 ) -> Any:
     """Call a Bot API method. Returns the 'result' field or None on error.
 
@@ -336,6 +339,10 @@ async def _api_request(
     we simply dropped would freeze the streaming bubble until the next
     chunk, which reads as a stutter -- so we wait out the (usually short)
     cool-down once and retry instead.
+
+    ``max_retry_after`` caps that one wait. The 5 s default keeps a streaming
+    edit from stalling behind flood control; the renderer's segment seal passes
+    a higher ceiling, because a call refused there loses that part of the answer.
 
     ``err_out``, when supplied, is populated with ``error_code`` and
     ``description`` on a Telegram-level failure, and with ``transport_error``
@@ -419,7 +426,7 @@ async def _api_request(
                     if not math.isfinite(retry_after):
                         # JSON NaN parses, survives the clamp and would sleep forever.
                         retry_after = 1.0
-                    await asyncio.sleep(min(max(retry_after, 0.5), 5.0))
+                    await asyncio.sleep(min(max(retry_after, 0.5), max_retry_after))
                     continue
                 if record:
                     _record_api_duration(method, _elapsed_ms(), ok=False, err_code=err_code)

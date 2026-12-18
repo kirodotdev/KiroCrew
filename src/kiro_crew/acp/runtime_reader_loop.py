@@ -72,13 +72,6 @@ from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.kas_workflows.asks import user_input_no_answer
-from kiro_crew.kas_workflows.router_answers import log_id as kas_log_id
-from kiro_crew.kas_workflows.wire import (
-    NOTIFY_NODE_COMPLETE,
-    NOTIFY_NODE_START,
-    NOTIFY_RUN_COMPLETE,
-)
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
 
 if TYPE_CHECKING:
@@ -86,10 +79,6 @@ if TYPE_CHECKING:
 
 #: The runtime's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.runtime")
-
-#: The notifications that can end a KAS workflow step (``_note_workflow_step_end``).
-#: A tuple: a peer's ``method`` may be a list or an object, which a set lookup raises on.
-_WORKFLOW_ENDS = (NOTIFY_NODE_COMPLETE, NOTIFY_RUN_COMPLETE)
 
 
 # How many in-flight request ids to name in the oversize-frame warning. A dropped
@@ -428,6 +417,9 @@ async def _answer_unread_user_input(runtime: AcpRuntime, request_id: int | str) 
     Off the reader loop, like ``_answer_ownerless_request``: a stalled stdin drain
     must not block stdout demux. A dead runtime has nobody left to answer.
     """
+    # Here, not at module top: only a workflow sink's step question reaches this.
+    from kiro_crew.kas_workflows.asks import user_input_no_answer
+
     try:
         await runtime.send_response(request_id, user_input_no_answer(person=False))
     except AcpRuntimeDead:
@@ -474,6 +466,16 @@ async def _reader_loop(self: AcpRuntime) -> None:
     _learns_workflow_steps = (
         self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS and runtime_fabric_on()
     )
+    # The step frames, loaded only for that runtime (main loads no workflow module
+    # here). The ends are a tuple: a peer's ``method`` may be a list or an object.
+    _step_start, _step_ends = None, ()
+    if _learns_workflow_steps:
+        from kiro_crew.kas_workflows import wire as _wf
+
+        _step_start, _step_ends = _wf.NOTIFY_NODE_START, (
+            _wf.NOTIFY_NODE_COMPLETE,
+            _wf.NOTIFY_RUN_COMPLETE,
+        )
     # The host's reader of its own session frames, resolved once with the
     # declaration above; a backend with no runtime harness reads none.
     try:
@@ -864,9 +866,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 self._answer_tasks.add(_picker_task)
                 _picker_task.add_done_callback(self._answer_tasks.discard)
                 continue
-            if _learns_workflow_steps and msg.id is None and msg.method == NOTIFY_NODE_START:
+            if _learns_workflow_steps and msg.id is None and msg.method == _step_start:
                 self._note_workflow_step(msg.params or {})
-            elif _learns_workflow_steps and msg.id is None and msg.method in _WORKFLOW_ENDS:
+            elif _learns_workflow_steps and msg.id is None and msg.method in _step_ends:
                 self._note_workflow_step_end(msg.method, msg.params or {})
             if not session_id and _subagent_list_update and msg.method == _subagent_list_update:
                 # Snapshot backend-internal subagent session ids before the
@@ -1033,7 +1035,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             # as yes. Recorded first, as a child's declined
                             # question is (``_decline_child_question``).
                             # Its id in the safe shape every step row uses.
-                            _row = dataclasses.replace(msg, id=kas_log_id(msg.id))
+                            from kiro_crew.kas_workflows import router_answers
+
+                            _row = dataclasses.replace(msg, id=router_answers.log_id(msg.id))
                             _audit_child_question_declined(
                                 self, _row, "", session_id, "workflow_sink_error"
                             )

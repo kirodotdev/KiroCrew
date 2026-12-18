@@ -535,6 +535,19 @@ def test_recovery_guidance_is_bounded_scrubbed_and_not_user_speech():
     assert "[AGENT SYSTEM PROMPT]" not in prompt
 
 
+def test_guidance_keeps_answer_early_and_forbids_restating_it_after_tools():
+    """The first sentence still comes early; a turn that calls a tool opens
+    with a one-line acknowledgement, and text after the tools adds only what
+    is new when the first reply already answered."""
+    text = " ".join(rc.RESPONSE_GUIDANCE.split())
+    assert "write your first sentence to them within your first few lines of thought" in text
+    assert "acknowledge their message in one line when it needs work or a tool call follows" in text
+    assert (
+        "When your first reply already gave the answer, the text after those tools adds "
+        "only what they showed is new or changed, or nothing; it does not restate the answer."
+    ) in text
+
+
 def test_recovery_reports_each_step_as_finished_or_unfinished():
     """A finished step carries its output so the next turn need not run it
     again; a step with no result yet is marked unfinished."""

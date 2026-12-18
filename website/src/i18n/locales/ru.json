@@ -12353,6 +12353,7 @@
       "no_tools": "Нет инструментов",
       "open_activity_panel": "Открыть панель активности",
       "open_file": "Открыть файл {{path}}",
+      "play_attachment": "Воспроизвести {{name}}",
       "attached_file_inert": "Вложенный файл (здесь открыть нельзя): {{path}}",
       "open_folder": "Открыть папку {{path}}",
       "pop_out_session_to_its_own_window": "Открыть сессию в отдельном окне",
