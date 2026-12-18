@@ -252,6 +252,9 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     try {
       await actions.post(c.id, v)
       // Only the text that was sent goes: an edit made while it was sending stays.
+      // The kept draft is cleared here too: a switch or Back during the send
+      // unmounted this box, so its effect would never write the empty text.
+      if (getBotMessagingDraft(c.id).trim() === v) setBotMessagingDraft(c.id, '')
       setText(cur => (cur.trim() === v ? '' : cur))
       setQuery(null)
     } catch {

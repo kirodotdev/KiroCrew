@@ -115,6 +115,28 @@ describe('Bot messaging channel pane', () => {
     expect(input().value).toBe('')
   })
 
+  it('a message sent while its channel is left does not come back as its draft', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
+    let land: (m: Msg) => void = () => {}
+    vi.spyOn(botMessagingApi, 'postMessage').mockImplementation(() => new Promise<Msg>(r => { land = r }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pane = (id: string) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ChannelPane bot="momo" channelId={id} /></MemoryRouter>
+      </QueryClientProvider>
+    )
+    const input = () => screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement
+    const { rerender } = render(pane('team'))
+    await screen.findByText('hi')
+    await typeInBox('on its way')
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
+    await act(async () => { rerender(pane('ops')) })
+    await act(async () => { land(msg({})) })
+    await act(async () => { rerender(pane('team')) })
+    await screen.findByText('hi')
+    expect(input().value).toBe('')
+  })
+
   it('a failed read says so', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
     renderPane()
