@@ -111,6 +111,11 @@ async def _batch_record(
     refusal: web.Response | None = urefusal
     if refusal is None:
         refusal = await routes._refuse_if_dirty(key, key, operation)
+
+    async def no_ask() -> web.Response | None:  # under the board lock: a decide clears an ask
+        item = await asyncio.to_thread(work_ledger.read_work_item, key, str(cleaned.get("item_id")))
+        return routes._refuse_409("item_asked", "it has an open ask") if item and item.ask else None
+
     if refusal is None:
         assert unit is not None
         guard: contextlib.AbstractAsyncContextManager[Any] = (
@@ -132,6 +137,7 @@ async def _batch_record(
                     operation=operation,
                     dispatch=dispatch,
                     attested_caller=attested_caller if action == "bind" else "",
+                    before_write=no_ask if action == "decide" else None,
                 )
     payload = json.loads(refusal.text) if refusal.text else {}
     return refusal.status, payload

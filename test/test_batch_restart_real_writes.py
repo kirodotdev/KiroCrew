@@ -284,3 +284,24 @@ def test_a_caller_cannot_choose_a_created_items_id() -> None:
         CONDUCTOR, "create", item_id="it_00000000", title="t", acceptance={"kind": "human_approval"}
     )
     assert made["item"].item_id != "it_00000000"
+
+
+def test_a_refused_restart_skips_an_ask_recorded_after_its_read(monkeypatch) -> None:
+    """The ask lands after the pass read the items: the decide re-checks under the board lock."""
+    import dataclasses
+
+    gateway = _Gateway(monkeypatch)
+    asked, plain = _dispatch(gateway, 2)
+    wl.apply_ask_record(CONDUCTOR, asked, what="answer the worker")
+    real = wl.list_work_items
+    monkeypatch.setattr(
+        wl, "list_work_items", lambda key: [dataclasses.replace(i, ask=None) for i in real(key)]
+    )
+
+    async def refused(state, slot, sk, *, answers=None) -> str:
+        return "needs a person"
+
+    monkeypatch.setattr(batch, "_tool_gate_refusal", refused)
+    _restart(gateway)
+    assert wl.read_work_item(CONDUCTOR, asked).ask is not None
+    assert "(needs a person)" in (wl.read_work_item(CONDUCTOR, plain).decision or "")
