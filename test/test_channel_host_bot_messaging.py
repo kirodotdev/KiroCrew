@@ -856,7 +856,7 @@ class TestRouting:
 class TestGrants:
     def _home(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
-        root = tmp_path / boot.STATE_DIRNAME
+        root = bot_messaging.state_root()
         bot_messaging.routes_file(root).parent.mkdir(parents=True)
         return root
 
@@ -870,7 +870,7 @@ class TestGrants:
         entry = bot_messaging.facade("momo")
         assert entry["env"]["PYTHONPATH"] == "/checkout/src"
         assert entry["env"]["KIROCREW_HOME"] == str(tmp_path)
-        assert entry["args"][-4:] == ["--server", "bot-messaging", "--bot", "momo"]
+        assert entry["args"][-5:] == ["--server", "bot-messaging", "--bot", "momo", "--builtin"]
 
     def test_a_channel_session_gets_the_tools_while_its_bot_is_in_a_channel(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -909,7 +909,7 @@ class TestChannelSessionPrompt:
     def _route(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
         monkeypatch.setattr(bot_messaging, "preview_on", lambda cfg=None: True)
-        root = tmp_path / boot.STATE_DIRNAME
+        root = bot_messaging.state_root()
         bot_messaging.routes_file(root).parent.mkdir(parents=True)
         bot_messaging.routes_file(root).write_text(json.dumps({"momo": {"launch": "dashboard:c1"}}))
         bot_messaging.members_file(root).write_text(json.dumps({"momo": ["launch"]}))
@@ -1086,14 +1086,39 @@ def test_status_shows_a_channel_still_waiting_for_its_first_session() -> None:
     assert out["last_error"] == "busy"
 
 
-def test_no_configured_server_takes_bot_messaging_s_own_name() -> None:
-    # Same state root: the two would share one runtime record and cursor file.
+def test_a_configured_server_named_bot_messaging_shares_no_state_with_the_built_in_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both are named "bot-messaging": the built-in one lives in its own folder, so
+    # neither's key file, cursor or queue is the other's, and each facade finds its own.
+    from kiro_crew.channel_host import connect as connect_mod
     from kiro_crew.channel_host import settings
+    from kiro_crew.channel_host.boot import STATE_DIRNAME
+    from kiro_crew.channel_host.host import cursor_file, queue_file, runtime_file
 
-    assert bot_messaging.SERVER in settings.RESERVED_NAMES
-    raw = {"command": [sys.executable], "bots": {"b": {"session": "s"}}}
-    assert settings.parse_server(bot_messaging.SERVER, raw) is None
-    assert settings.parse_server("slack", raw) is not None
+    raw = {"command": [sys.executable], "bots": {"momo": {"session": "s"}}}
+    assert settings.parse_server(bot_messaging.SERVER, raw) is not None
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: tmp_path)
+    configured, builtin = tmp_path / STATE_DIRNAME, bot_messaging.state_root()
+    assert builtin != configured
+    for of in (
+        lambda root: runtime_file(root, bot_messaging.SERVER, "momo"),
+        lambda root: cursor_file(root, bot_messaging.SERVER),
+        lambda root: queue_file(root, bot_messaging.SERVER),
+    ):
+        assert of(configured) != of(builtin)
+    for root, port in ((configured, 1111), (builtin, 2222)):
+        path = runtime_file(root, bot_messaging.SERVER, "momo")
+        path.parent.mkdir(parents=True)
+        record = {"url": f"http://127.0.0.1:{port}/mcp", "key": "k", "session": "s"}
+        path.write_text(json.dumps(record), encoding="utf-8")
+    served: list[str] = []
+    monkeypatch.setattr(connect_mod, "_serve", lambda url, *a: served.append(url) or 0)
+    assert connect_mod.connect(bot_messaging.SERVER, "momo") == 0
+    assert connect_mod.connect(bot_messaging.SERVER, "momo", builtin=True) == 0
+    assert served == ["http://127.0.0.1:1111/mcp", "http://127.0.0.1:2222/mcp"]
+    assert "--builtin" in bot_messaging.facade("momo")["args"]
 
 
 def test_the_boot_path_route_table_matches_the_handlers_and_imports_none() -> None:
@@ -1166,6 +1191,20 @@ async def test_a_bot_whose_add_failed_is_added_on_the_next_try(
     assert added == ["scout"] and chat.bots["scout"] == "Scout"
     await chat.ensure_bot("scout", "Scout")  # known now: no second add
     assert added == ["scout"]
+
+
+def test_an_owner_named_only_by_the_machine_gets_no_english_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The page words it in the reader's language; the server sends no "You".
+    from kiro_crew.dashboard import crew_api_bot_messaging
+    from kiro_crew.shared_crew import owner
+
+    monkeypatch.setattr(owner, "owner_named_by_machine", lambda: True)
+    monkeypatch.setattr(owner, "owner_name", lambda: "ip-10-0-0-1.ec2.internal")
+    monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {})
+    me, users = crew_api_bot_messaging._users_now()
+    assert users[me] == {"name": "", "kind": "person"}
 
 
 class _FakeChat:

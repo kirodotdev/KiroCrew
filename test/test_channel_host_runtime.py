@@ -67,15 +67,23 @@ class TestCli:
         from kiro_crew.channel_host import file_gate, posture_gate
 
         calls: list[tuple[Any, ...]] = []
-        monkeypatch.setattr(cli, "connect", lambda s, b: calls.append(("connect", s, b)) or 3)
+        monkeypatch.setattr(
+            cli, "connect", lambda s, b, builtin: calls.append(("connect", s, b, builtin)) or 3
+        )
         monkeypatch.setattr(
             posture_gate, "main", lambda m, serve: calls.append(("posture", m, serve)) or 4
         )
         monkeypatch.setattr(file_gate, "main", lambda s: calls.append(("gate", s)) or 5)
         assert cli.main(["connect", "--server", "chat", "--bot", "momo"]) == 3
+        assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin"]) == 3
         assert cli.main(["posture", "--member", "chat", "--serve"]) == 4
         assert cli.main(["gate-file", "--server", "chat"]) == 5
-        assert calls == [("connect", "chat", "momo"), ("posture", "chat", True), ("gate", "chat")]
+        assert calls == [
+            ("connect", "chat", "momo", False),
+            ("connect", "chat", "momo", True),
+            ("posture", "chat", True),
+            ("gate", "chat"),
+        ]
 
 
 def _mcp_app(results: list[Any], seen: list[dict[str, Any]], drained: asyncio.Event) -> Any:

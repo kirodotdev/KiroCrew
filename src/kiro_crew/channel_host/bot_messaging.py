@@ -89,11 +89,11 @@ def preview_on(cfg: Any = None) -> bool:
 
 
 def state_root() -> Path:
-    """Bot messaging's host folder: the channel host's, ``<data home>/channel-host``."""
-    from kiro_crew.channel_host.boot import STATE_DIRNAME
+    """Bot messaging's host folder: ``<data home>/channel-host/builtin``."""
+    from kiro_crew.channel_host.boot import BUILTIN_DIRNAME, STATE_DIRNAME
     from kiro_crew.config.paths import data_home
 
-    return data_home() / STATE_DIRNAME
+    return data_home() / STATE_DIRNAME / BUILTIN_DIRNAME
 
 
 #: Told after a message the feed cut short, so the Bot reads the rest.
@@ -334,6 +334,8 @@ def facade(slug: str) -> dict[str, Any]:
             SERVER,
             "--bot",
             slug,
+            # Its key file is under the built-in server's own folder.
+            "--builtin",
         ],
     }
 

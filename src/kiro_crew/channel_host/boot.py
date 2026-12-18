@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 #: The data-home folder holding the key files, cursors and each server's state.
 STATE_DIRNAME = "channel-host"
+#: Kiro bot messaging's own folder under it: the built-in server's key files,
+#: cursors, queue and store never share a path with a configured server, even
+#: one named ``bot-messaging``.
+BUILTIN_DIRNAME = "builtin"
 
 #: ``dashboard.feature_previews.<this>``: the host's on/off switch, read at start.
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).

@@ -138,9 +138,10 @@ longer its parent.
   `chat_status`. `create_channel` takes the first members too and writes the
   channel and its roster in one transaction (`Store.append_all`), and
   `post_as_person` answers with the committed message, so the Crew API needs no
-  second read after either. A `channel_servers.servers` entry named
-  `bot-messaging` is refused (`settings.RESERVED_NAMES`): it would share this
-  server's state files.
+  second read after either. Its state (key files, cursors, queue, store, routes) lives in its own folder,
+  `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
+  `connect --builtin` to read its key file there, so a `channel_servers.servers`
+  entry named `bot-messaging` shares nothing with it.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, with a short preview, not the whole
@@ -170,7 +171,7 @@ longer its parent.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
-  caller, so the Bot's memory and rules apply (`<data home>/channel-host/bot-messaging/routes.json`). The shim takes an event once it is in that session's queue
+  caller, so the Bot's memory and rules apply (`<data home>/channel-host/builtin/bot-messaging/routes.json`). The shim takes an event once it is in that session's queue
   (`routing.Delivery`, written off the event loop to `<data home>/channel-host/queues/<server>.json`); each session drains its
   own queue with back-off, so a busy session holds back only its own channel. A
   failed write takes nothing: the shim keeps its cursor and offers the event again.
@@ -225,8 +226,8 @@ longer its parent.
 - **What a channel session reads.** A channel session runs on the Bot's worker
   agent but with none of the worker's protocol: `bot_messaging_session.channel_session_spec`,
   called from `mate_worker.worker_session_spec`, drops the worker's principles,
-  adds the channel brief (members from `<data home>/channel-host/bot-messaging/channels.json`), and mounts the
-  chat's facade while the Bot is in a channel (`<data home>/channel-host/bot-messaging/members.json`, written by
+  adds the channel brief (members from `<data home>/channel-host/builtin/bot-messaging/channels.json`), and mounts the
+  chat's facade while the Bot is in a channel (`<data home>/channel-host/builtin/bot-messaging/members.json`, written by
   the host after each membership change). On a harness that reads the worker prompt
   from the context block (claude, codex, pi), `agent_spec._crewmate_worker_prompt`
   takes the Bot's additions from the spec before that rewrite
