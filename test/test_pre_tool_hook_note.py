@@ -31,6 +31,7 @@ from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookResult, ToolHookResult
+from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 
 _NOTE = "This edit takes the file past 1000 lines."
 
@@ -74,6 +75,7 @@ async def _run(
     audit: MagicMock | None = None,
     event=None,
     prepare=None,
+    run_kwargs: dict | None = None,
 ):
     """One turn with one permission request; *answer* answers its card when not *auto*.
 
@@ -121,10 +123,14 @@ async def _run(
     try:
         if audit is not None:
             with patch("kiro_crew.dashboard.chat_runner.sel", return_value=audit):
-                await asyncio.wait_for(_run_chat(state, slot, "hello"), timeout=60)
+                await asyncio.wait_for(
+                    _run_chat(state, slot, "hello", **(run_kwargs or {})), timeout=60
+                )
         else:
             with _patch_stats():
-                await asyncio.wait_for(_run_chat(state, slot, "hello"), timeout=60)
+                await asyncio.wait_for(
+                    _run_chat(state, slot, "hello", **(run_kwargs or {})), timeout=60
+                )
     finally:
         if answerer is not None:
             await _drain(answerer)
@@ -335,8 +341,6 @@ async def test_a_request_decided_before_any_fire_steers_nothing() -> None:
 
 
 def _shell_event(command: str = "ls") -> object:
-    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
-
     return LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
         title=command,
@@ -424,3 +428,40 @@ async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
     client.approve_tool.assert_awaited_once()
     (steer,) = _hook_notes_steered(client)
     assert _NOTE in steer.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"run_kwargs": {"_turn_actor": "cron"}},
+        {"run_kwargs": {"_directive_channel_origin": True}},
+        {
+            "event": LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                title="fs_write",
+                tool_kind="edit",
+                request_id="req-1",
+                sub_session_id="child-1",
+                raw_tool_params={"path": "a.txt", "content": "x"},
+                raw_params_trusted=True,
+                shell_classified=True,
+            ),
+            "prepare": _set("_trust", True),
+            "auto": False,
+        },
+    ],
+    ids=["cron_turn", "channel_origin_turn", "sub_agent_call"],
+)
+async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case) -> None:
+    """The hook still runs and the call is approved; only the note is skipped."""
+    case = dict(case)
+    patches = case.pop("patches", {})
+    with contextlib.ExitStack() as stack:
+        for target, value in patches.items():
+            stack.enter_context(patch(target, value))
+        state, client, _ = await _run(tmp_path, _result("size-check", 0, _note_stdout()), **case)
+    state._hook_store.fire.assert_awaited()
+    client.approve_tool.assert_called_once()
+    client.reject_tool.assert_not_called()
+    assert _hook_notes_steered(client) == []

@@ -306,6 +306,10 @@ class _ChatTurn:
     # The (hook name, note) pairs the request's PreToolUse hooks left for the model
     # (``_fire``), steered once the call is approved; reset with the flag above.
     _pre_tool_hook_notes: "list[tuple[str, str]]"
+    # The request being decided is a sub-agent's (its own ``sub_session_id`` or a
+    # native child's call): its notes are not steered, since the steer would reach
+    # this turn's own session, not the child that asked.
+    _pre_tool_hook_note_child: "bool"
     _produced_visible_output: "bool"
     _provider_has_history: "bool"
     _recovering_compaction: "bool"

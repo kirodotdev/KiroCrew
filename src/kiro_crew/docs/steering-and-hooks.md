@@ -255,8 +255,10 @@ Crew runs at its approval request, and only on an engine that takes a note
 mid-turn: kiro-cli or the KAS engine. On any other engine the call still
 runs, and the activity feed says the note was not shown. It is not shown for a
 hook kiro-cli runs itself, for a folder's `.kiro/hooks` file the KAS engine runs
-itself, on a channel, cron or heartbeat turn, or at the informational run
-described below.
+itself, on a channel, cron or heartbeat turn (a linked Slack reply included),
+for a sub-agent's call, or at the informational run described below. In each
+of those cases the hook still runs and decides the call as before; only the
+note is not sent.
 
 **Approving a call does not run its `PreToolUse` hooks again.** The approval
 card adds no run of its own. On a backend that also reports a call's start to

@@ -701,6 +701,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _tc = getattr(event, "tool_call_id", "") or ""
     if _tc and _tc in (getattr(turn, "_native_child_tc", None) or ()):
         event.native_child_call = True
+    turn._pre_tool_hook_note_child = bool(getattr(event, "sub_session_id", "")) or (
+        getattr(event, "native_child_call", False) is True
+    )
     # The rules a person overrode for this session on the deny card, if any apply
     # to this request (``deny_override``): the gate and every transport approval
     # of the request below carry the same keys.
