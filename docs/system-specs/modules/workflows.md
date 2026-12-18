@@ -153,7 +153,8 @@ Semantics, from `runner._RunContext.agent`:
 - **MCP servers (`mcp_servers=`).** A step on the default agent or the worker
   mirror carries only the servers its call names, Kiro Crew's own included
   (`automated_mcp_scope.step_execution`, a `mcp_bare` record bound to the step's
-  key by `WorkflowScope.prepare(step_agent=...)`) when it names servers or starts
+  key by `WorkflowScope.prepare(step_agent=...)`, its names checked against the
+  spec of the dir the step starts in) when it names servers or starts
   on KAS. With nothing named on claude, codex or pi (the step's own backend,
   `mate_worker.subagent_start_backend`) it keeps every server, as with the preview
   off: those harnesses mount servers from their own config, which the gate cannot

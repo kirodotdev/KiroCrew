@@ -21,6 +21,7 @@ def bind_step(
     mcp_servers: list[str] | None,
     backend: str | None,
     session: str | None = None,
+    cwd: str | None = None,
 ) -> None:
     """:meth:`WorkflowScope.prepare`'s bind with the runtime fabric on. Blocking.
 
@@ -45,7 +46,7 @@ def bind_step(
             if first is not None and mcp_servers is None:
                 return
         execution = automated_mcp_scope.step_execution(
-            execution, mcp_servers, agent=step_agent, backend=backend
+            execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
         )
         if first is not None:
             if first == execution:
@@ -117,9 +118,10 @@ async def prepare_step(
     default_agent: Optional[str],
     backend_kwargs: dict,
     session: Optional[str],
+    cwd: Optional[str],
 ) -> None:
     """Bind the step's own record to *key* (``WorkflowScope.prepare`` with its
-    ``step_agent``, MCP servers, backend and named session)."""
+    ``step_agent``, MCP servers, backend, named session and start dir)."""
     await memory_scope.prepare(
         context_builder,
         key,
@@ -127,4 +129,5 @@ async def prepare_step(
         mcp_servers=opts.get("mcp_servers"),
         backend=backend_kwargs.get("backend_override"),
         session=session,
+        cwd=cwd,
     )

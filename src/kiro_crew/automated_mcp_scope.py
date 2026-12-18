@@ -183,7 +183,7 @@ def read_child_spec(template: str, backend: str, cwd: Any, *, named: bool) -> An
 
 
 def step_execution(
-    execution: Any, names: object, *, agent: str = "", backend: str | None = None
+    execution: Any, names: object, *, agent: str = "", backend: str | None = None, cwd: Any = None
 ) -> Any:
     """The execution record a workflow or task-runner step binds. Blocking.
 
@@ -192,9 +192,10 @@ def step_execution(
     that is already a step's (``mcp_bare``) is kept as is when nothing is named, so a
     restored run and a step under a step keep the set they were given. A step on an
     agent the person wrote, with nothing named and nothing inherited, binds
-    *execution* itself. Raises ``SelectionRefused`` as :func:`child_selection` does.
+    *execution* itself. *cwd* is where the step starts: its names are checked against
+    that dir's spec. Raises ``SelectionRefused`` as :func:`child_selection` does.
     """
-    return _step_scope(execution, names, agent, backend)[0]
+    return _step_scope(execution, names, agent, backend, cwd)[0]
 
 
 def step_receipt(
@@ -204,11 +205,11 @@ def step_receipt(
     without (``mcp_servers_left_out``, ``mcp_servers_left_out_more``), ``{}`` for a
     step that keeps every server or is bound as it is. Blocking; raises as
     :func:`step_execution` does."""
-    return _step_scope(execution, names, agent, backend)[1]
+    return _step_scope(execution, names, agent, backend, None)[1]
 
 
 def _step_scope(
-    execution: Any, names: object, agent: str, backend: str | None
+    execution: Any, names: object, agent: str, backend: str | None, cwd: str | None
 ) -> tuple[Any, dict[str, Any]]:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mate_worker import subagent_start_backend
@@ -223,7 +224,7 @@ def _step_scope(
     ):
         return execution, {}
     start_backend = subagent_start_backend(KiroCrewConfig.load(), execution, backend)
-    spec = read_child_spec(template, start_backend, None, named=names is not None)
+    spec = read_child_spec(template, start_backend, cwd, named=names is not None)
     return child_selection(
         KIND_STEP, names, execution, template=template, backend=start_backend, spec=spec
     )

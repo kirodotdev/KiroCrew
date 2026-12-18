@@ -315,3 +315,34 @@ def test_a_session_of_another_store_still_raises():
 
     with pytest.raises((UnknownMemoryStore, ValueError)):
         asyncio.run(run.prepare(SimpleNamespace(), key))
+
+
+def test_a_steps_names_are_checked_against_the_spec_of_the_dir_it_starts_in(monkeypatch):
+    """A step that starts in a checkout runs that checkout's spec, so a server only
+    that spec declares is one it may name (``read_child_spec`` reads its ``cwd``)."""
+    from kiro_crew import execution_context, workflow_memory
+    from kiro_crew.agent_sdk import worker_session_spec
+    from kiro_crew.workflow_memory_fabric import prepare_step
+
+    def spec_in(agent, backend, cwd=None):
+        spec = _spec(agent)
+        if cwd == "/repo":
+            spec["mcpServers"]["repo-only"] = {"command": "repo-mcp"}
+            spec["tools"].append("@repo-only")
+        return spec
+
+    monkeypatch.setattr(worker_session_spec, "worker_session_spec", spec_in)
+    table: dict[str, ExecutionContext] = {}
+    monkeypatch.setattr(
+        workflow_memory, "bind_session_execution", lambda k, e, **_: table.update({k: e})
+    )
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda k, **_: table.get(k))
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
+    key = run.worker_key("step")
+
+    opts = {"mcp_servers": ["repo-only"]}
+    asyncio.run(prepare_step(run, SimpleNamespace(), key, opts, None, {}, None, cwd="/repo"))
+
+    assert table[key].mcp_selection == ("repo-only",)
