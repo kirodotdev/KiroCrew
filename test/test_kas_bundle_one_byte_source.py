@@ -7,8 +7,8 @@ pinned, only when the result has the pinned sha256 and passes ``node --check``.
 These tests pin that every other file, including the shapes where the escape would
 change or break the code, is left byte for byte as shipped, that a failure never
 stops the install, that the pinned engine release has a pair, and that the regex
-literals 0.66.157, 0.66.173, 0.66.177, 0.66.178 and 0.66.179 carry match exactly what they matched
-before.
+literals 0.66.157, 0.66.173, 0.66.177, 0.66.178, 0.66.179 and 0.66.180 carry match exactly what they
+matched before.
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell-script node and POSIX modes")
 
 #: The regex literals of KAS 0.66.157's, 0.66.173's, 0.66.177's, 0.66.178's and 0.66.179's
-#: ``acp-server.js`` that hold a character above U+00FF (the same 10 in all five): all 42 such characters
-#: sit in these.
+#: ``acp-server.js`` that hold a character above U+00FF (the same 10 in all six): all 42 such
+#: characters sit in these.
 _ENGINE_REGEXES = [
     r"/^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$/iu",
     r"/^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$/iu",
@@ -138,7 +138,8 @@ def test_a_pinned_file_is_rewritten_to_the_pinned_sha(tmp_path, monkeypatch):
 #: Engine release -> (shipped, rewritten) sha256 of its ``acp-server.js``. Each pair
 #: was checked by a full acorn parse of both files: same token stream, all 42 changes
 #: inside regex tokens (0.66.157: 5,232,419 tokens; 0.66.173: 5,369,921 tokens;
-#: 0.66.177: 5,381,915 tokens; 0.66.178: 5,384,666 tokens; 0.66.179: 5,390,947 tokens).
+#: 0.66.177: 5,381,915 tokens; 0.66.178: 5,384,666 tokens; 0.66.179: 5,390,947 tokens;
+#: 0.66.180: 5,395,849 tokens).
 _CHECKED_PAIRS = {
     "0.66.157": (
         "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec",
@@ -159,6 +160,10 @@ _CHECKED_PAIRS = {
     "0.66.179": (
         "e1cf43edeb7051697c1d645ff358a0bf03b389be9828a75070196d8812b69d73",
         "4e7c9301be99c7ab5208a1ea53bf28c1fd5f08234f91f6c688af2594da23bd48",
+    ),
+    "0.66.180": (
+        "6a6326ac4a61e45b8c8f239d0bc4fac9764c9d991e65d504896c610f727c2d67",
+        "99468dbe0ec971d0034e3811894d4ca01213789425d2a2a5ad9203269c2b0c55",
     ),
 }
 
