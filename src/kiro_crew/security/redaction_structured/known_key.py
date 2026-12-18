@@ -17,7 +17,8 @@ The input the key sits in decides how the value is read:
   blanks, optional ``export``/``set``/``setx``/``declare`` word, YAML ``- ``, Markdown
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
-  ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:``;
+  ``LEVEL:logger:`` lead), an unquoted value only (after PowerShell's ``$env:`` drive a
+  quoted one too), which also ends at a ``:``;
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -84,7 +85,9 @@ _COLON_STOPS = _INLINE_STOPS | frozenset(":")
 # Glued after a ``:``, a value starting with one of these is not read: a quoted one there is
 # a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
 # Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
-# (``grep -E 'ERROR:db:password=|ERROR:db:token='``).
+# (``grep -E 'ERROR:db:password=|ERROR:db:token='``). A quote after PowerShell's ``$env:``
+# drive is read unless a ``$`` follows it or it closes the string the drive sits in
+# (:func:`_quoted_on_the_env_drive`).
 _AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
@@ -465,6 +468,24 @@ def _ends_a_group_opener(text: str, ks: int) -> bool:
     return i >= 1 and text[i - 1 : i + 1] == "(?"
 
 
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+    """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
+    and the value after its ``=`` is quoted (``$env:API_KEY='...'``): a string PowerShell
+    sets an environment variable to is quoted, as ``export API_KEY='...'`` may be. A quoted
+    value starting with ``$`` is taken as a variable (``"$env:OTHER"``), not a written one,
+    and the quote the drive is glued after, written again right after the ``=``, closes the
+    string the drive sits in (``"$env:PASSWORD=" + pw``), as for a key glued after a quote."""
+    ds = ks - 5
+    if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
+        return False
+    if ds and _closes_its_string(rd.text, ds, ke, rd.text[ds - 1]):
+        return False
+    after = rd.at(ke + 1)
+    if after == "\\" and rd.at(ke + 2) == '"':
+        return rd.at(ke + 3) != "$"
+    return after in ("'", '"') and rd.at(ke + 2) != "$"
+
+
 def _read_input(
     rd: _Reader, ks: int, ke: int, key: str, row: KnownKeyRow
 ) -> tuple[int, int, str] | None:
@@ -548,7 +569,9 @@ def _read_input(
         and nxt == "="
         and rd.at(ke + 1) != "="
         and not (
-            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            prev == ":"
+            and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            and not _quoted_on_the_env_drive(rd, ks, ke)
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
