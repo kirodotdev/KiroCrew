@@ -9467,19 +9467,36 @@ accessible name means nothing to someone looking at an icon. The last step
 is acknowledged and says what comes next ("“Older Sessions” is highlighted.
 Press it when you're ready, or Done to close the guide."). Pressing that
 highlighted control on a `ui.show` guide's last step ends the guide exactly as
-Done does (the same `observed` report, after the control's own handler), so the
-panel does not stay over whatever the press opened. A tour (`isGuideTour`, in
+Done does (the same `observed` report, sent by a listener on the control
+itself, which runs before the control's own React handler), so the panel does
+not stay over whatever the press opened. A tour (`isGuideTour`, in
 `GuideContext.tsx`: more than one action, every one a `ui.show` or `ui.find`,
-like the first Bot's walk through its tabs) differs in two ways: a press of the
-highlighted control ends EVERY stop as Next does, not only the last (each stop
-after the first is still entered with Continue, as in any multi-action guide);
-and a `ui.show` stop's
+like the first Bot's walk through its tabs) differs in three ways: a press of
+the highlighted control ends EVERY stop as Next does, not only the last; a
+press (Next, or the place) that ends a stop whose next stop needs no
+navigation enters that next stop in place, with no Continue card and no
+navigation at all (`pressNext`); and a `ui.show` stop's
 acknowledged step is titled by the place alone ("Schedules", not
 "Show “Schedules”") and shows the agent's note as its only line in place of
 "…is highlighted. Press it…, or Done…", which read wrong beside Next. A stop
 with no note says only "“Schedules” is highlighted." (`step_tour_stop_here`), and on the guide's first step keeps the intro under it.
 While another line takes the step's place (a greyed control, a wait, a
 confirm), that line shows and the note goes back under it as the usual aside.
+The in-place entry is decided at the press, never from the gateway's answer or
+frame: Next marks the next stop at once, a place press a macrotask later (after
+the control's own handlers ran), and only when the `observed` report was sent,
+cancelling has not started and the guide's revision has not moved. The mark
+counts as entered only while the next stop's enter plan, run against the live
+address in the router's frame (`appPathname(window.location.pathname)` plus
+`window.location.search`, so a sub-path build reads it too), keeps that address,
+and only until that stop's page is seen (`notePageSeen`), when it becomes an
+ordinary entry. If the person left first (a guarded leave confirmed later, a
+handler that navigated, a router push), the stop shows Continue as before and
+never reports its target missing. Replay, Cancel and a refused report clear the
+mark. Continue stays for a next stop on another page, a press that moved the
+page, a caution stop's confirm and every guide that is not a tour. The mark
+lives only in the tab's memory, so a reload, a resume and a take-over work as
+before.
 A one-off guide keeps all of the above as it is. A destructive control's last
 step (`caution: true` in its plan) is different: the panel adds a warning line in
 the warning tone ("This is a destructive action: anything it deletes or removes
