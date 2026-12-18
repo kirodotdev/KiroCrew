@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
@@ -63,6 +64,7 @@ async def start_front(
 
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
+        platform_compat.raise_nofile_soft_limit(65536)  # gatewayd's own: the front's cap
         handed = http_listener.adopt_handed(http_listen_fd)
         if handed is None:
             log.info("no http MCP listener handed in; sessions keep their stubs")

@@ -102,6 +102,7 @@ _ENSURE_BUDGET_SECS = 600
 _PID_RECHECK_SECS = 5.0
 #: The connections the listener holds at once where no descriptor limit can be read.
 _MIN_CONNECTIONS = 1024
+_ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
 #: own, ``Authorization``, ``mcp-session-id``, ``mcp-protocol-version``, ``mcp-method``,
@@ -918,6 +919,8 @@ class _VirtualSession:
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
+        if key in self.waiters:  # an id still in flight here: each call keeps its own answer
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(_ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.waiters[key] = future
         try:
@@ -929,7 +932,8 @@ class _VirtualSession:
         finally:
             if future.done() and not future.cancelled():
                 future.exception()
-            self.waiters.pop(key, None)
+            if self.waiters.get(key) is future:  # a same-id call after it keeps its own
+                del self.waiters[key]
 
     async def send(self, msg: dict[str, Any]) -> None:
         await self._write(msg)
@@ -1461,12 +1465,10 @@ async def _handle_delete(request: Any) -> Any:
 def _connection_cap() -> int:
     """Connections the listener holds at once: half the descriptor limit.
 
-    A KAS session holds one event stream per server plus a request or two, so 1000
-    sessions with 9 servers each hold about 10000-20000; the gateway raises gatewayd's
-    soft limit well past twice that where the hard limit lets it. The other half is
-    left for backends and stub connections, so a flood stops here, not at the limit.
-    The floor applies only where no limit reads (``0``: unlimited, Windows, a failed
-    read); a small limit gives half of it, never below 1.
+    It counts connections only, not the socketpair (2 descriptors) each virtual session
+    holds, kept sessions included, so gatewayd can still run out of descriptors before
+    the cap. The floor applies only where no limit reads (``0``: unlimited, Windows, a
+    failed read); a small limit gives half of it, never below 1.
     """
     from kiro_crew import platform_compat
 
@@ -1490,7 +1492,9 @@ def _cap_connections(server: Any) -> None:
     def connection_made(handler: Any, transport: Any) -> None:
         made(handler, transport)
         if len(server._connections) > cap:
-            logger.warning("http MCP endpoint at its cap of %d connections; closing one", cap)
+            if time.monotonic() - _STATE.get("cap_warned", -60.0) >= 60:  # one a minute
+                _STATE["cap_warned"] = time.monotonic()
+                logger.warning("http MCP cap of %d connections: refused; raise ulimit -n", cap)
             transport.close()
 
     server.connection_made = connection_made

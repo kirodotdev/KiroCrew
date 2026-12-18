@@ -2109,7 +2109,22 @@ gateway start). With it off each is main's:
   tool thread queues main's 32 calls and answers "Server busy" from the 33rd, each with
   main's busy error (a lower patched bound still holds). On, the trunk's offload, list
   pool, ask watch and the fabric's bounds (`mcp_shared_calls_fabric`:
-  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply. An
+  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply,
+  and the queue and the table together hold at most
+  `mcp_shared_dispatch_fabric.FABRIC_HELD_ARGS_BYTES_MAX` (two 64 MiB frames, 128 MiB) of
+  wire bytes: each frame's length as it was read, carried on the request, then its
+  pending record, then the parked call (`LoopFabric._sized_read`, `note_pending`,
+  `wrap_call`), with no table beside them and no walk of the parsed value. A call past it
+  gets the busy refusal its count bound gives. That is not resident memory: Python holds
+  about 27 times the wire bytes for container-dense arguments (measured 27.1), about
+  3.4 GB at the bound. Two limits stay. Each admission sums the parked table (O(parked),
+  about 1.6 ms a sum at 16,383 parked: one sum for a call parked at once, two for one
+  that waited in the queue, three when it met the queue's cap), because a parked call
+  leaves that table at many places in main's loop and no one place could keep a running
+  total. And a frame read before the loop exists (`relay_before_boot`, the early pump)
+  has no size and counts 0: on POSIX that is one carried request, up to one 64 MiB frame
+  per backend start; on Windows up to 66 frames (the one carried request, 64 queued in
+  the pump and one in hand). An
   `accept_eval` over the caller's own ledger is main's too: one read of the whole board
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
@@ -3038,7 +3053,15 @@ refuses for a reason no grant can cure (an `Origin` header, a wrong `Host`, no b
 held the same way and still answered `401`: it costs only the wait.
 The listener holds at most half the descriptor limit of connections (1024 where no limit
 can be read; a small limit gives half of it, never below 1;
-`http_front._connection_cap`), runs on
+`http_front._connection_cap`). It counts connections, not the socketpair (2 descriptors)
+each virtual session keeps, so gatewayd can run out of descriptors before the cap: a chat
+of N servers holds about 3N + 1.5 descriptors, so at 65,536 that is about 2,299 chats of 9
+servers (8,738 of 2), and at 10,240 / 4,096 / 1,024 about 359 / 143 / 35 of 9. With the
+switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
+at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
+keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
+connection is closed before its request is read (the client reads end of stream or a
+reset), and gatewayd logs at most one line a minute naming the limit to raise. It runs on
 the dashboard's hardened runner (`dashboard.slowloris`: a request's headers within
 30 s, an idle keep-alive closed after 75 s), reads at most 24 request headers, each
 with a name and a value of at most 2 KiB, and a 2 KiB request line before its token

@@ -255,6 +255,7 @@ def _run_stdio_dispatch_loop(
             step_workers=step_workers,
             pending_wait_max_secs=pending_wait_max_secs,
             offload_calls=offload_calls,
+            deferred=_deferred,
         )
         call_tool_fn = fabric.wrap_call(call_tool_fn)
 
@@ -948,7 +949,7 @@ def _run_stdio_dispatch_loop(
                     )
                     # The handler decides the result type, so admission bounds retention.
                     if len(_deferred) >= (
-                        DEFERRED_PARKED_MAX if fabric is None else fabric.parked_max()
+                        DEFERRED_PARKED_MAX if fabric is None else fabric.parked_max(boxed)
                     ):
                         # A refused call may already have acted (a spawn POSTed
                         # its children), which a retry would repeat.
@@ -1237,7 +1238,7 @@ def _run_stdio_dispatch_loop(
                 live.append(queued)
                 continue
             if fabric is not None:
-                fabric.pending_since.pop(id(queued), None)  # its wait ends with it
+                fabric.forget_pending(queued)  # its wait and its bytes end with it
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
             _sel_audit(
@@ -1516,9 +1517,11 @@ def _run_stdio_dispatch_loop(
                     # at dispatch time via _cancelled_ids, or at the cap: a cancelled
                     # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
-                        cap = PENDING_CALLS_MAX if fabric is None else fabric.pending_max()
+                        cap = PENDING_CALLS_MAX if fabric is None else fabric.pending_max(req)
                         if len(_pending_calls) >= cap:
                             _settle_cancelled_pending()
+                            if fabric is not None:  # the settled calls' bytes are free
+                                cap = fabric.pending_max(req)
                         if len(_pending_calls) >= cap:
                             # Rejection is a tool-invocation decision -- audit it
                             # (security-controls: all invocation decisions emit SEL).
