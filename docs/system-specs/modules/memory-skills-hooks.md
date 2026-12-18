@@ -8187,7 +8187,11 @@ are never cut.
 context, search, list and get, paging to the end and `status=all` for a provider that
 keeps retired items; with `write`, put, idempotent put, the verbatim round-trip, kept
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
-provider must refuse `put`). Write checks run only on a provider that can `delete`, use
+provider must refuse `put`). A failed read row's `detail` is the error's message as
+raised, the text the `connect` row records (`created_at must be Unix time in seconds`,
+`context timed out after 3s`), and its code when the error carries no message; nothing is
+put before it, so the route's redaction scans a JSON message as a document. Write checks
+run only on a provider that can `delete`, use
 a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
 a `put` answered as inserted whichever check fails (after a first `put` that raised
 `unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of

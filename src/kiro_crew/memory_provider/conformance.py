@@ -88,7 +88,7 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
         health = await provider.health()
         record("health", bool(health.ok), health.detail, started)
     except ProviderError as exc:
-        record("health", False, exc.code, started)
+        record("health", False, _reason(exc), started)
 
     for name, call in (
         ("context", lambda: provider.context(scope, "conformance check", 2_000)),
@@ -101,7 +101,8 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
             record(name, not bad, f"{len(answer)} items", started)
         except ProviderError as exc:
             supported = name != "search" or caps.supports_search
-            record(name, not supported and exc.code == "not_supported", exc.code, started)
+            ok = not supported and exc.code == "not_supported"
+            record(name, ok, exc.code if ok else _reason(exc), started)
 
     listed_id = None
     if caps.supports_list:
@@ -112,7 +113,7 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
             ok = len(page.items) <= caps.max_page
             record("list", ok, f"{len(page.items)} items, cursor={bool(page.cursor)}", started)
         except ProviderError as exc:
-            record("list", False, exc.code, started)
+            record("list", False, _reason(exc), started)
         await _paging_checks(provider, caps, record)
     if listed_id is not None:
         started = time.monotonic()
@@ -120,7 +121,7 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
             item = await provider.get(scope, listed_id)
             record("get", item is not None and item.id == listed_id, "", started)
         except ProviderError as exc:
-            record("get", False, exc.code, started)
+            record("get", False, _reason(exc), started)
 
     if write:
         await _write_checks(provider, caps, record)
@@ -132,6 +133,19 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
         "passed": all(c["ok"] for c in checks),
         "checks": checks,
     }
+
+
+def _reason(exc: ProviderError) -> str:
+    """A failed read row's detail: the error's message exactly as raised.
+
+    The message names what the code cannot: the deadline a call ran past, the field the
+    contract refused in an answer, or the provider's own reason, which ``error_from_wire``
+    has already cut to ``MAX_REASON`` characters. An error raised with no message carries
+    its code as the message. It is the text the ``connect`` row records, with nothing put
+    before it, so a provider's message that is a JSON document reaches the route's
+    redaction as one, and the redaction scans the decoded document.
+    """
+    return exc.message
 
 
 #: ``list`` must end within this many pages of the conformance store.
@@ -221,14 +235,14 @@ async def _paging_checks(provider: MemoryProvider, caps: Capabilities, record: A
                 break
         record("list pages to the end", not cursor, f"{pages} pages", started)
     except ProviderError as exc:
-        record("list pages to the end", False, exc.code, started)
+        record("list pages to the end", False, _reason(exc), started)
     if caps.retired:
         started = time.monotonic()
         try:
             await provider.list(scope, None, None, "all")
             record("list status=all", True, "", started)
         except ProviderError as exc:
-            record("list status=all", False, exc.code, started)
+            record("list status=all", False, _reason(exc), started)
 
 
 async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: Any) -> None:
