@@ -26,7 +26,7 @@ from kiro_crew import platform_compat
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
-from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir
+from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir, _agents_slice_expected_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
 
 if TYPE_CHECKING:
@@ -620,7 +620,9 @@ def _cgroup_level_readings(*, measured_only: bool, scope: str) -> list[tuple[int
     readings: list[tuple[int, float]] = []
     slice_dir = None
     if scope != CGROUP_SCOPE_OWN and _agent_spawns_wrapped():
-        slice_dir = _agents_slice_cgroup_dir()
+        # Before the first scope brings the slice up its directory is absent, and
+        # the next wrapped spawn still lands there.
+        slice_dir = _agents_slice_cgroup_dir() or _agents_slice_expected_cgroup_dir()
     for leaf, mount, v2 in _cgroup_memory_roots():
         limit_name = "memory.max" if v2 else "memory.limit_in_bytes"
         usage_name = "memory.current" if v2 else "memory.usage_in_bytes"

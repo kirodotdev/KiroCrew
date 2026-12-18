@@ -232,3 +232,15 @@ def test_work_inside_the_gateway_still_reads_its_own_cap(host):
     """An in-process model, a recall child, a semantic set: the pod cap bounds them."""
     assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
     assert sa._gateway_available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
+
+
+def test_wrapped_spawns_place_the_slice_before_its_directory_exists(host):
+    """At boot or idle no scope holds the slice up, and the pod cap still is not agent memory."""
+    import shutil
+
+    shutil.rmtree(host["slice_dir"])
+    assert sb._agents_slice_cgroup_dir() is None
+    expected_gb = HOST_AVAILABLE_KB / 1024 / 1024
+    assert sa._available_memory_gb() == pytest.approx(expected_gb, abs=0.01)
+    [(limit, _headroom)] = sa.gateway_cgroup_levels()
+    assert limit == POD_MAX
