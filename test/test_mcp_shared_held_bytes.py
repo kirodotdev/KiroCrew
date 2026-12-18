@@ -16,7 +16,9 @@ import pytest
 from mcp_shared_helpers import _framing_undetected  # noqa: F401 - autouse fixture
 from mcp_shared_helpers import _LoopHarness
 
+from kiro_crew import mcp_shared
 from kiro_crew import mcp_shared_dispatch_fabric as fab
+from kiro_crew import mcp_shared_listing as listing
 from kiro_crew import mcp_shared_wire
 from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 from kiro_crew.mcp_shared_wire import MAX_CONTENT_LENGTH_BYTES
@@ -341,3 +343,65 @@ def test_a_content_length_frame_counts_header_and_body(f):
     req = mcp_shared_wire._read_message(stdin)
     assert isinstance(req, dict)
     assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == len(data)
+
+
+#: A size a client spelled under the reader's key, and what the fabric counts for it.
+_SPELLED = [
+    ("12", 0),
+    (-(10**6), 0),
+    (True, 0),
+    (10**30, MAX_CONTENT_LENGTH_BYTES),
+    (600, 600),
+]
+
+
+@pytest.mark.parametrize(
+    ("spelled", "counted"), _SPELLED, ids=["str", "neg", "bool", "huge", "int"]
+)
+def test_a_size_the_client_spelled_counts_as_a_bounded_int(f, spelled, counted):
+    """A frame the reader never sized (one carried from before the loop) keeps the
+    client's own value under the key: every read takes only a real int, 0 up to a frame."""
+    f.note_pending({"id": 1, fab.WIRE_BYTES: spelled})
+    assert f.pending_total == counted
+    assert f.pending_max({"id": 2, fab.WIRE_BYTES: spelled}) == fab.FABRIC_PENDING_CALLS_MAX
+    boxed = f.wrap_call(lambda _n, _a: "x")("t", {fab.WIRE_BYTES: spelled})
+    assert boxed.held_bytes == counted
+
+
+def _carried(monkeypatch, *frames) -> None:
+    """*frames* as the loop's carried frames: read before the fabric's reader existed."""
+    early = listing.EarlyFrames()
+    early.pending.extend(frames)
+    state = listing._EarlyState()
+    state.served, state.frames = True, early
+    monkeypatch.setattr(mcp_shared, "_EARLY", state)
+
+
+def _spelled_call(req_id, name: str, spelled) -> dict:
+    frame = _call(req_id, name)
+    frame[fab.WIRE_BYTES] = spelled
+    frame["params"]["arguments"][fab.WIRE_BYTES] = spelled
+    return frame
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("spelled", ["12", -(10**6)], ids=["str", "neg"])
+def test_a_carried_frame_cannot_spell_its_size(monkeypatch, request, spelled):
+    """A string must not end the backend; a negative size must not open room under the bound."""
+    _carried(monkeypatch, _spelled_call(1, "slow", spelled))
+    harness, started, release = _held_loop(monkeypatch, request, True, offload_calls=True)
+    try:
+        assert started.wait(30.0)
+        harness.send(_call(2, "slow", "x" * 600))  # fits: call 1 counts 0
+        harness.send(_call(3, "b", "x" * 600))  # past the bytes: the full-table refusal
+        harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
+        assert _error(harness, 3) == {
+            "code": -32000,
+            "message": "Server busy: parked-call table is full; retry",
+        }
+        release.set()
+        harness.wait_for(lambda: {1, 2} <= {r[0] for r in harness.responses})
+        assert _error(harness, 1) is None and _error(harness, 2) is None
+    finally:
+        release.set()
+        harness.close()

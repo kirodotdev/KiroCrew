@@ -43,6 +43,12 @@ LIST_STEP_WORKERS = 16
 FABRIC_HELD_ARGS_BYTES_MAX = 2 * mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES
 
 
+def _size(held: Any) -> int:
+    """Wire bytes as an int from 0 to a frame; a carried frame keeps a client's own value."""
+    ok = type(held) is int and held >= 0
+    return min(held, mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES) if ok else 0
+
+
 class _Counted:
     """A stdin whose ``buffer`` counts what ``_read_message`` reads (it reads no other)."""
 
@@ -159,7 +165,7 @@ class LoopFabric:
         return 0 if self.pending_total + parked + size > FABRIC_HELD_ARGS_BYTES_MAX else cap
 
     def pending_max(self, req: Any) -> int:
-        return self._cap(FABRIC_PENDING_CALLS_MAX, req.get(WIRE_BYTES, 0))
+        return self._cap(FABRIC_PENDING_CALLS_MAX, _size(req.get(WIRE_BYTES, 0)))
 
     def parked_max(self, boxed: Any) -> int:
         return self._cap(FABRIC_DEFERRED_PARKED_MAX, getattr(boxed, "held_bytes", 0))
@@ -175,7 +181,7 @@ class LoopFabric:
         inner = call_tool_fn
 
         def offloaded(name: str, args: dict[str, Any]) -> "str | DeferredTool":
-            return OnStepPool(lambda: inner(name, args), args.pop(WIRE_BYTES, 0))
+            return OnStepPool(lambda: inner(name, args), _size(args.pop(WIRE_BYTES, 0)))
 
         return offloaded
 
@@ -212,7 +218,7 @@ class LoopFabric:
     # -- the buffered queue ----------------------------------------------------------
 
     def note_pending(self, req: Any) -> None:
-        self.pending_since[id(req)] = (time.monotonic(), req.get(WIRE_BYTES, 0))
+        self.pending_since[id(req)] = (time.monotonic(), _size(req.get(WIRE_BYTES, 0)))
         self.pending_total += self.pending_since[id(req)][1]
 
     def forget_pending(self, req: Any) -> float | None:
