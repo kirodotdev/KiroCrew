@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -76,6 +77,39 @@ def test_a_command_with_an_owner_is_dispatched_from_it(command: str) -> None:
     modules = _branch_imports()[command]
     assert _FACADE not in modules, f"{command} imports its handler through the facade"
     assert _OWNER_OF[command] in modules, f"{command} does not import from its owner"
+
+
+#: Command line -> the facade name its branch calls, for the commands with a one-word action.
+_FACADE_PATCHED = {
+    ("cron", "list"): "_cron",
+    ("spawn", "list"): "_spawn",
+    ("learn", "list"): "_learn",
+    ("artifact", "list"): "_artifact",
+    ("memory", "list"): "_memory_cmd",
+    ("security", "audit"): "_security",
+    ("policy", "show"): "_policy",
+    ("usage",): "_usage_report",
+    ("agent", "list"): "_handle_agent",
+    ("workspace", "list"): "_handle_workspace",
+    ("app", "list"): "_handle_app",
+}
+
+
+@pytest.mark.parametrize(("argv", "name"), sorted(_FACADE_PATCHED.items()))
+def test_a_patch_through_the_facade_still_reaches_the_branch(
+    argv: tuple[str, ...], name: str
+) -> None:
+    """The facade writes a patch of its name to the owner that holds it, so a test that
+    patches ``kiro_crew.cli_commands.<name>`` still stubs the handler ``main()`` calls."""
+    calls: list[str] = []
+    with (
+        patch.object(sys, "argv", ["kirocrew", *argv]),
+        patch(f"{_FACADE}.{name}", lambda _ns: calls.append(name)),
+    ):
+        from kiro_crew.cli import main
+
+        main()
+    assert calls == [name]
 
 
 def test_the_owners_leave_the_facade_unloaded() -> None:
