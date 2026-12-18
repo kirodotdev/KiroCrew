@@ -1,4 +1,4 @@
-"""The eleven computer-use tools and the single in-gateway dispatch chokepoint.
+"""The twelve computer-use tools and the single in-gateway dispatch chokepoint.
 
 **Everything in this module runs in the GATEWAY process**, never in the stdio MCP
 sidecar. :mod:`kiro_crew.mcp_computer` is a thin shim that resolves the caller's
@@ -137,7 +137,7 @@ import sys as _sys
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -180,6 +180,7 @@ from kiro_crew.computer_use.tools_args import (
 from kiro_crew.computer_use.tools_shape import (
     _render_apps,
     _render_snapshot,
+    _render_windows,
     _shape_desktop_sentence,
 )
 from kiro_crew.computer_use.types import (
@@ -199,6 +200,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -215,6 +217,7 @@ from kiro_crew.computer_use.types import (
     PolicyStateError,
     SnapshotRequest,
     StaleIndex,
+    WindowRef,
     with_resend_note,
 )
 from kiro_crew.platform.context import PlatformCompositionError
@@ -261,6 +264,7 @@ ERR_STOPPING = (
 # both are queried with ``requires_app_identity=False``.
 _APP_SCOPED_TOOLS: frozenset[str] = frozenset(
     {
+        TOOL_LIST_WINDOWS,
         TOOL_GET_STATE,
         TOOL_CLICK,
         TOOL_DRAG,
@@ -530,9 +534,12 @@ def _dispatch(
     #      caller's key was not attested while a desktop turn is live. One
     #      reading of the caller serves this step, the pointer rule and the target
     #      note. Static prose, refused in band here because a pre-authorized tool
-    #      skips the fail-open hooks gate. Reads still answer.
+    #      skips the fail-open hooks gate. Reads still answer, and
+    #      ``computer_list_windows`` is one: it is in ``MUTATING_TOOLS`` only to be
+    #      approved per call, so it never reaches the hold, the pointer rule or the
+    #      target note, and listing another app cannot move the takeover poll.
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
-    desktop = tool_name in MUTATING_TOOLS and caller.desktop
+    desktop = tool_name in MUTATING_TOOLS and tool_name != TOOL_LIST_WINDOWS and caller.desktop
     if desktop:
         held = desktop_agent.hold_refusal(tool_name, caller)
         if held:
@@ -867,6 +874,28 @@ def _run(
         return _render_apps(visible, session_key=session_key, agent=agent, app=app, note=note)
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
+
+    if tool_name == TOOL_LIST_WINDOWS:
+        # Window list only — no tree walk, no pixels. The target policy at step (5)
+        # already ran on the resolved app, and on macOS that resolution surfaces a
+        # denied window of the process if it saw one, so a process hosting Kiro
+        # Crew's own dashboard is refused before its other windows are enumerated.
+        # The listing reads the window list again, so a denied window that opened
+        # after the resolution is caught by the per-window check instead: each
+        # listed window is held to the same ``policy.check_app`` the app list
+        # applies, which also catches an operator's ``extra_denied_apps`` pattern
+        # that matches one window's title and not the resolved one's. That title is
+        # the content the denylist keeps out of the model's context.
+        listed_windows, said = svc.list_windows_noted(target)
+        return _render_windows(
+            target,
+            _permitted_windows(listed_windows, target, cfg, verify_anchor=verify_anchor),
+            session_key=session_key,
+            agent=agent,
+            app=app,
+            # A driver's sentence, so it passes the egress redaction like any other.
+            note=policy.redact_result(said) if said else "",
+        )
 
     if tool_name == TOOL_GET_STATE:
         req = service.snapshot_request(
@@ -1296,8 +1325,8 @@ def _refusal_with_state(
 def _declared_observations(tool_name: str) -> tuple[str, ...]:
     """The observation channels a tool's reply would carry, for the gate.
 
-    Only the MANDATORY channel of each observation tool is declared, and only for
-    the observation tools:
+    Only the MANDATORY channel of each reading tool is declared, and only for the
+    reading tools:
 
     * ``computer_get_state`` declares ``a11y_tree``. Denying it denies the call —
       correct, because "no accessibility tree" has no partial form. ``screenshot``
@@ -1306,18 +1335,51 @@ def _declared_observations(tool_name: str) -> tuple[str, ...]:
       succeeds with the image omitted and annotated) rather than by a gate denial.
     * ``computer_list_apps`` declares ``window_titles`` — the only user data it
       can disclose.
-    * A mutator declares nothing. Its refreshed tree is narrowed by the response
+    * ``computer_list_windows`` declares ``window_titles`` for the same reason. Its
+      ``mutate`` class records that it is meant to be approved per call; it
+      synthesizes no input.
+    * An input tool declares nothing. Its refreshed tree is narrowed by the response
       shaper; declaring a channel here would let "deny screenshots" silently
       become "deny clicking".
     """
     if tool_name == TOOL_GET_STATE:
         return (OBS_A11Y_TREE,)
-    if tool_name == TOOL_LIST_APPS:
+    if tool_name in (TOOL_LIST_APPS, TOOL_LIST_WINDOWS):
         return (OBS_WINDOW_TITLES,)
     return ()
 
 
 # ── Helpers ──
+
+
+def _permitted_windows(
+    windows: "Sequence[WindowRef]",
+    target: AppRef,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> "tuple[WindowRef, ...]":
+    """The windows of *target* in *windows* the target policy lets the model see.
+
+    Each window is judged by its own identity (``WindowRef.app``, else *target*'s) and
+    its own title, by the same ``policy.check_app``, with the same identity check, that
+    ``computer_list_apps`` applies, so a window the operator denies is left out and an
+    allowed-apps entry covers the windows it covers there.
+    """
+    return tuple(
+        win
+        for win in windows
+        if policy.check_app(
+            replace(
+                target if win.app is None else win.app,
+                window_id=win.window_id,
+                window_title=win.title,
+            ),
+            cfg,
+            verify_anchor=verify_anchor,
+        )
+        is None
+    )
 
 
 def _mutation_walk_budget(
@@ -1447,6 +1509,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _opt_point,
     )
     from kiro_crew.computer_use.tools_shape import (  # noqa: F401
+        _PAYLOAD_WINDOWS,
         _QUOTED_RUN_RE,
         _element_from_payload,
         _element_payload,

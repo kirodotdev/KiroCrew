@@ -94,6 +94,8 @@ _MOVED_SHAPE = frozenset(
         "_with_notes",
     }
 )
+#: Names the shaping owner defines that ``tools`` never held: the window list's shaping.
+_ADDED_SHAPE = frozenset({"_PAYLOAD_WINDOWS", "_render_windows"})
 #: Names ``tools`` imported only for the shaping code; the facade still answers them.
 _IMPORTED_FOR_SHAPE = frozenset(
     {
@@ -115,7 +117,7 @@ def test_every_moved_name_resolves_on_the_facade_as_the_owners_object(name: str)
     assert getattr(tools, name) is getattr(tools_args, name)
 
 
-@pytest.mark.parametrize("name", sorted(_MOVED_SHAPE | _IMPORTED_FOR_SHAPE))
+@pytest.mark.parametrize("name", sorted(_MOVED_SHAPE | _ADDED_SHAPE | _IMPORTED_FOR_SHAPE))
 def test_every_shaping_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
     assert getattr(tools, name) is getattr(tools_shape, name)
 
@@ -134,12 +136,12 @@ def _defined(path: Path) -> set[str]:
 
 def test_the_owner_defines_exactly_the_moved_names() -> None:
     assert _defined(Path(tools_args.__file__)) == _MOVED
-    assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE
+    assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE | _ADDED_SHAPE
 
 
 def test_the_facade_defines_none_of_them_again() -> None:
     """A second definition would be a second object, which the mirror refuses to serve."""
-    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE) == set()
+    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE | _ADDED_SHAPE) == set()
 
 
 def test_a_patch_through_the_facade_reaches_the_shaping_code(

@@ -435,7 +435,7 @@ Linux-only calls after it by that read.
 
 ---
 
-## The 11-tool contract
+## The 12-tool contract
 
 Server `kirocrew-computer` (slash-free: kiro-cli splits an agent `@server`
 reference on `/`). All tools prefixed `computer_` so the GUI plane is
@@ -444,6 +444,7 @@ namespace-distinct from every other server's tools.
 | Tool | Required | Optional | Class |
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
+| `computer_list_windows` | `app` | — | mutate |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
 | `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
@@ -554,7 +555,18 @@ review rather than a drift.**
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
-see [governance.md](governance.md).
+see [governance.md](governance.md). `computer_list_windows` only reads, yet carries
+`mutate` and sits in `MUTATING_TOOLS`. The row is an internal classification and
+changes no decision: its one live reader, `_cu_read_only_auto_approve`, runs only for
+a kind the gate has already auto-approved, and no governance scope reads Computer Use
+classes. The ACP `kind` decides the prompt, in
+`hook_runtime.gate_tiers._tier_read_only`: a call whose kind is `read` or `fetch`
+is auto-approved whatever the tool by the kind allow-list, before the Computer Use
+branch that reads this table, and a `kirocrew-computer` call with any other kind or
+none is never auto-approved there. kiro-cli stamps no kind on an MCP frame, so on
+it every Computer Use call, the listing included, reaches the prompt. Pinned by
+`test_the_gate_prompts_for_list_windows_without_a_read_only_kind` and
+`test_a_read_kind_auto_approves_a_listing_as_it_does_a_click`.
 
 All three spool writers (`service._persist_image`, `capture_macos.persist_jpeg`
 and `capture_windows.persist_jpeg`) name their files with `tempfile.mkstemp`, not
@@ -580,6 +592,66 @@ bundle id nor a display name is dropped because there is nothing to show. Termin
 and password managers appear in the list like everything else. Every listing ends
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
+
+### Window listing (`computer_list_windows`)
+
+`computer_list_windows(app)` lists the resolved app's on-screen windows, one line
+each with its `window_id`, title and screen rect (`render.render_windows`), front to
+back where the driver reads the stacking order; the tool description names the
+drivers that do not. The agent otherwise sees one window per app:
+`apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
+66x20 helper titled "Window" in front of a document window wins, and nothing tells
+the agent the document window exists. The `window_id` only identifies a window in
+the listing: no tool accepts it as an argument.
+
+- **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
+  resolved app before anything is listed; on macOS that resolution already surfaces
+  a denied window of the process (the `list_apps` collapse rule), so a process
+  showing Kiro Crew's own dashboard is refused outright when the resolution sees
+  that window. The resolution and the listing read the window list separately, so
+  a dashboard window that opens between the two reads is left out by the
+  per-window check instead, and the process's other windows are listed. Then
+  `tools._permitted_windows` holds each listed window to `policy.check_app` on its
+  own identity and title, with the dispatch's anchor verifier. The identity is
+  `WindowRef.app` where the driver reads one per window (the native Linux driver and
+  the open-source driver; on Linux one process can own windows of different
+  `WM_CLASS` values, as Chromium app windows do), and the resolved app's otherwise,
+  so a sibling an operator
+  `extra_denied_apps` pattern or the built-in floor denies is left out, as
+  `computer_list_apps` leaves it out, and an `allowed_apps` entry covers the same
+  windows it covers there (without the verifier, every anchored window would be
+  refused as unchecked). Every listing
+  ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
+  reads as every window the app has; the note names no hidden window and counts
+  none.
+- **Output.** The tool declares the `window_titles` channel, and its reply goes
+  through `gate.apply_observation_ceiling` (`tools_shape._render_windows`, the twin
+  of `_render_apps`) and ends with `policy.redact_result`, so a credential in a window
+  title is redacted. Each title, and the app label, is redacted before it is clipped
+  to 200 characters (`render._clip_field`): a cut through a credential leaves a prefix too short for the redaction
+  patterns to match, so the final pass over the whole listing could not catch it.
+- **Approval.** As described under the tool table: the ACP kind decides the prompt,
+  and the `mutate` row is an internal classification that decides nothing.
+- **The desktop agent.** `MUTATING_TOOLS` is also what `tools._dispatch` step 1c
+  reads for a desktop action, and the listing is left out there: in a desktop agent
+  run it answers like `computer_list_apps` while the run is paused or stopped, and it
+  never names its app to `desktop_agent.note_target`, so listing another app does not
+  move the takeover poll off the app the run drives. Pinned by
+  `test_a_desktop_sessions_window_listing_is_a_read_for_the_hold`.
+- `ComputerUseBackend.list_windows` is not abstract: its default refuses with
+  `backend.LIST_WINDOWS_UNSUPPORTED`, which names the tool and the platform, so a
+  driver that does not enumerate windows refuses by inheritance, as `live_frame`
+  does for one that does not stream. `UnsupportedBackend` refuses it like its
+  other methods.
+- **Where it is listed.** `mcp_computer._list_tools` offers the tool only where
+  `backend.driver_lists_windows()` is true: the platform and the keystone's `driver`
+  choice are one of `backend.WINDOW_LISTING_DRIVERS`, the drivers that override
+  `list_windows`, read without building a driver as `platform_could_be_supported`
+  is. Elsewhere every call would cost an approval and then refuse. No driver
+  overrides it yet, so the tool is listed nowhere; a call that still arrives is
+  refused in band. Pinned by
+  `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
+  `test_the_window_listing_drivers_are_the_ones_that_override_list_windows`.
 
 ### Result shape: text only, by construction
 
@@ -8492,7 +8564,7 @@ overlay built at the gateway's start, the answer the MCP tab gives. On every oth
 backend the line names only the Kiro CLI backend, routed or not. The projection's
 own withhold warnings are silenced for this one question: no session runs in it.
 
-### `call` is a harness, not an eleventh tool
+### `call` is a harness, not a thirteenth tool
 
 `call` runs the existing tools through `tools.dispatch_tool` — **the same ordered
 chokepoint an agent call traverses**. The fail-closed primary enable, the
@@ -8527,7 +8599,7 @@ reply carries the `Error: ` prefix.
 
 `call` has **no MCP twin**, and that is the MCP-first rule being followed rather
 than bent: the rule exists so the model gets a structured tool instead of being
-told to shell out, and the model already has all eleven tools. A tool that runs other
+told to shell out, and the model already has all twelve tools. A tool that runs other
 tools would let a model launder one per-call gate decision into many.
 
 ### Deliberately not ported from the reference implementation
@@ -8988,7 +9060,8 @@ the ending turn still holds the slot) ends the run as well, which is where a ret
 that did not start leaves it.
 
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
-  (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
+  (`MUTATING_TOOLS`, less `computer_list_windows`, which only reads and answers like
+  the other reads) runs only while the run is `running` and the caller's root is
   the run's own session. A caller with an unattested key has no root, and is a
   desktop caller while a desktop turn is live. A session whose root is another
   chat's (an earlier desktop chat and its sub-agents, after New started the next
@@ -10747,7 +10820,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
-| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
+| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list, window list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
 | `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |

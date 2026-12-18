@@ -73,6 +73,7 @@ DESKTOP_SLOTS = (DESK, DESK_B)
 PARENTS: dict[str, "str | None"] = {CHILD: DESK, CHILD_B: DESK_B, LOST: None}
 FILES = {"app": "Fake Files"}
 DRAW = {"app": "Fake Draw"}
+LOGIN = {"app": "Fake Login"}
 
 
 class Clock:
@@ -165,9 +166,10 @@ def _get_state(key: str) -> str:
 # ── the tool surface ──
 
 
-def test_the_tool_list_is_still_the_eleven_tools() -> None:
+def test_the_tool_list_is_still_the_twelve_tools() -> None:
     assert [tool["name"] for tool in mcp_computer._tool_definitions()] == [
         "computer_list_apps",
+        "computer_list_windows",
         "computer_launch_app",
         "computer_get_state",
         "computer_click",
@@ -347,6 +349,30 @@ def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, h
     )
     run = held.snapshot()
     assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
+
+
+@pytest.mark.parametrize("move", ["stop", "pause", "turn_ended"])
+def test_a_desktop_sessions_window_listing_is_a_read_for_the_hold(fake, held, move: str) -> None:
+    """``computer_list_windows`` is in ``MUTATING_TOOLS`` only to be approved per call.
+    Listing another app neither names that app as the run's target, which would move
+    the takeover poll off the app the run drives, nor is refused while the run is
+    stopped, paused or over: it answers like the other reads."""
+    _get_state(DESK)
+    held.start_run(DESK)
+    tools.dispatch_tool(
+        "computer_click", {**FILES, "element_index": 4}, session_key=DESK, attested=True
+    )
+    text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
+    assert "window_id 8802" in text, text
+    run = held.snapshot()
+    assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
+    if move == "turn_ended":
+        held.turn_ended(DESK)
+    else:
+        getattr(held, move)()
+    text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
+    assert "window_id 8802" in text, text
+    assert held.snapshot().target_app == "Fake Files"
 
 
 def test_the_person_moving_the_mouse_refuses_only_a_pointer_moving_click(
