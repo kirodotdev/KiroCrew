@@ -369,9 +369,9 @@ SEL allow row, and a branch that decides the caller's own mode answers at once, 
 TCP caller whose declared key no transport attests (`unattested_session_key`) is
 refused 403 `session_unattested` in either `dashboard.unattested_session_keys` mode, as
 the session ledger is; the trade-off is that such a host's agent cannot add a document.
-`dashboard:ui` is the browser's placeholder elsewhere, but this route has no browser
-caller, so here it names only a chat whose slot is `ui`: that slot's mode decides, and
-with no such slot it is 400 `unknown_session`. A user who wants a private chat's
+`dashboard:ui` is the browser's placeholder, which `token_auth` exempts from
+attestation, and this route has no browser caller, so it is refused 400
+`unknown_session` here, even when a chat's slot is `ui`. A user who wants a private chat's
 document kept adds it
 from the Library. Searching the library is unchanged: an incognito chat still uses it.
 

@@ -157,17 +157,18 @@ async def test_an_unattested_caller_is_refused_whatever_key_it_declares(key, add
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["incognito", "temporary"])
 async def test_a_private_chat_named_ui_is_refused(mode, add_doc):
-    """``dashboard:ui`` is also the browser's placeholder; here it names the chat."""
+    """``dashboard:ui`` is the browser's unattested placeholder; no chat is known by it."""
     status, body = await _post(_make_app({"ui": _slot(mode)}), "dashboard:ui")
-    assert (status, body["code"]) == (403, "restricted_session")
+    assert (status, body["code"]) == (400, "unknown_session")
     add_doc.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_persistent_chat_named_ui_stores_the_document(add_doc):
+async def test_a_persistent_chat_named_ui_is_unknown(add_doc):
+    """No transport attests ``dashboard:ui``, so even a persistent ``ui`` chat is unknown."""
     status, body = await _post(_make_app({"ui": _slot("persistent")}), "dashboard:ui")
-    assert (status, body["status"]) == (200, "added")
-    add_doc.assert_awaited_once()
+    assert (status, body["code"]) == (400, "unknown_session")
+    add_doc.assert_not_awaited()
 
 
 @pytest.mark.asyncio

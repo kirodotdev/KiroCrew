@@ -241,19 +241,13 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         _allowed(sk, operation, "cli_chat")
         return None
     if sk == "dashboard:ui":
-        # The browser's placeholder key never calls this agent-only route, so here it
-        # names only a chat whose slot is ``ui``, and that chat's own mode decides.
-        slot = getattr(state, "_slots", {}).get("ui")
-        if slot is None:
-            _denied(sk, operation, "unknown_session")
-            return web.json_response(
-                {"error": "unknown session", "code": "unknown_session"}, status=400
-            )
-        if slot.is_restricted:
-            _denied(sk, operation, "restricted_session_block")
-            return _restricted()
-        _allowed(sk, operation, "dashboard_slot_ui")
-        return None
+        # The browser's placeholder key never calls this agent-only route, and
+        # ``token_auth`` exempts it from attestation, so no chat is known by it here,
+        # not even one whose slot is ``ui``.
+        _denied(sk, operation, "unknown_session")
+        return web.json_response(
+            {"error": "unknown session", "code": "unknown_session"}, status=400
+        )
     sessions = getattr(state, "sessions", None)
     live = sessions is not None and sessions.has_session(sk) is True
     if live and sk.startswith(("cron:", "hook:")):
