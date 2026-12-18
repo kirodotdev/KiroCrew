@@ -16,8 +16,8 @@ authorization issues to an app, and judges it by the matched route's row in
 :data:`APP_SERVED_ROUTES` names and refuses it on every other. While the owner has
 paused its grant it is refused ``grant_paused`` there too, except on
 :data:`PAUSED_SERVED_ROUTES`. One grant gets :data:`REQUESTS_PER_MINUTE` requests a
-minute across those routes, outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited``
-past them.
+minute across those routes, or fewer when the owner lowered it (:func:`request_limit`),
+outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited`` past them.
 
 :func:`app_credential_refusal_now` judges an admitted app credential again, for a
 request that stays open (an event stream, a wait): the 401 or 403 the credential
@@ -224,8 +224,15 @@ _now = time.monotonic
 _requests: dict[str, deque[float]] = {}
 
 
-def _spend_request(grant_id: str) -> int | None:
-    """Count one request of *grant_id*, or the whole seconds to wait when it has none left."""
+def request_limit(lowered: int | None) -> int:
+    """A grant's requests a minute: the number the owner lowered it to, never more than
+    :data:`REQUESTS_PER_MINUTE`, which a grant never lowered (*lowered* ``None``) gets."""
+    return REQUESTS_PER_MINUTE if lowered is None else min(lowered, REQUESTS_PER_MINUTE)
+
+
+def _spend_request(grant_id: str, limit: int) -> int | None:
+    """Count one request of *grant_id*, or the whole seconds to wait when it has none of
+    its *limit* left."""
     now = _now()
     cutoff = now - REQUEST_WINDOW_SECS
     for stale in [key for key, kept in _requests.items() if kept[-1] <= cutoff]:
@@ -233,8 +240,9 @@ def _spend_request(grant_id: str) -> int | None:
     times = _requests.setdefault(grant_id, deque())
     while times and times[0] <= cutoff:
         times.popleft()
-    if len(times) >= REQUESTS_PER_MINUTE:
-        return max(1, math.ceil(times[0] + REQUEST_WINDOW_SECS - now))
+    if len(times) >= limit:
+        # Until fewer than *limit* are left in the window: after a lowering more may be.
+        return max(1, math.ceil(times[len(times) - limit] + REQUEST_WINDOW_SECS - now))
     times.append(now)
     return None
 
@@ -457,7 +465,7 @@ async def judge_app_credential(
     in is refused ``403 grant_paused`` instead, on every route but
     :data:`PAUSED_SERVED_ROUTES`: a new app route is covered by joining
     :data:`APP_SERVED_ROUTES`. A request let in is counted for its grant, once, off
-    :data:`OWN_LIMIT_ROUTES`; past :data:`REQUESTS_PER_MINUTE` it is
+    :data:`OWN_LIMIT_ROUTES`; past the grant's :func:`request_limit` it is
     ``429 rate_limited`` with ``Retry-After``. It is accepted only from this machine, like the
     routes that issued it, except an entry grant's token, which is accepted only on the
     entry port (:func:`_wrong_path`): anywhere else this returns ``None`` as well, so the
@@ -503,15 +511,16 @@ async def judge_app_credential(
     if refusal is None and found.paused and key not in PAUSED_SERVED_ROUTES:
         refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
     wait = None
+    limit = request_limit(found.rate_limit_per_minute)
     if refusal is None and first and key not in OWN_LIMIT_ROUTES:
-        wait = _spend_request(found.grant_id)
+        wait = _spend_request(found.grant_id, limit)
     audit = RATE_LIMITED if wait is not None else "" if refusal is None else refusal.audit
     await _audit_app_credential(request, caller, audit, resources)
     if wait is not None:
         return contract_error(
             429,
             RATE_LIMITED,
-            f"This grant made {REQUESTS_PER_MINUTE} requests in the last minute; "
+            f"This grant's request limit ({limit} a minute) is reached; "
             "retry after Retry-After seconds.",
             request_id_for(request),
             {"Retry-After": str(wait)},

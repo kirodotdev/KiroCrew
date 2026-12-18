@@ -955,7 +955,12 @@ made before this rule are left where they are. Pinned in
 
 `session_create` also takes an optional `model` — the model the child starts
 on, pinned as the person's own pick in the model dropdown would be (same
-`_model_rejected_reason` guard, same pick-generation bump) — and an optional
+pick-generation bump) and judged as `session_set_model` judges a pick
+(`_child_model_pin`): the `_model_rejected_reason` guard, then a Kiro CLI alias is
+stored as the harness's own id (`acp_id_correction`), then `_unserved_model_reason`
+refuses an id the child's harness does not serve (no cached list, a registry id,
+or a Claude Code child passes; an id the account cannot run is still withheld by
+the first turn's cold start) — and an optional
 `reasoning_effort`, one of the five canonical levels `session_set_model` takes,
 pinned through the slot's effort setter and applied by the first turn's cold
 start exactly as the effort dropdown's value is. An id the guard refuses fails
@@ -1012,7 +1017,7 @@ default, exactly as before. Nor does a child that is itself a Bot inherit:
 an explicit `agent` that selects a member runs that member's own profile through
 the crew-pin tier, and a copied pin would outrank it as a per-session pick. An
 explicit argument always wins. An inherited model runs the same guard an
-explicit one does (`_model_pin_refusal`, the picker's own), but a refusal there
+explicit one does (`_child_model_pin`), but a refusal there
 is DROPPED rather than raised: a profile pin goes stale (delisted, display-only,
 outside the account's entitlement, or an id only the Bot's own harness serves) without
 anyone looking at it, and a hard failure would stop every worker the Bot

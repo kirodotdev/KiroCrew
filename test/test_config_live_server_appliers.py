@@ -139,10 +139,10 @@ class TestServerAppliers:
         subs = self._register(state)
         w = live.watch()
         w.prime(KiroCrewConfig.load())
-        assert KiroCrewConfig.load().overnight_update is True
+        assert KiroCrewConfig.load().overnight_update is False
         _write(
             cfg_file,
-            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": False},
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": True},
         )
         change = await w.refresh_now()
         assert change is not None and change.changed == frozenset({"overnight_update"})

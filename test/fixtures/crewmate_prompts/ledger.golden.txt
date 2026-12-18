@@ -160,7 +160,7 @@ the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
-- Plan: the next 3-5 steps, each naming its item ids once they exist.
+- Plan: the next steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
 - Changed: a time and why for each of the two latest rewrites, newest last. A

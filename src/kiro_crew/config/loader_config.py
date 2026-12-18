@@ -549,12 +549,12 @@ class KiroCrewConfig:
             deprecated=True,
         ),
     )
-    #: A new key, not a rename of ``auto_update``: an install that turned the old
-    #: switch off still gets the overnight update (the maintainer's ruling), and only
-    #: a false written to this key turns it off. Parsed like the old key: absent is
-    #: ON, an unreadable value is OFF.
+    #: A new key, not a rename of ``auto_update``: the old switch's value never
+    #: carries over. Off by default (the maintainer's ruling, recorded in
+    #: docs/decisions): only a true written to this key turns the overnight
+    #: restart on. Absent is OFF, and an unreadable value is OFF.
     overnight_update: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Update overnight",
             "When an update is ready, Kiro Crew restarts onto it shortly after midnight "

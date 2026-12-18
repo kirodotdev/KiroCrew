@@ -4536,8 +4536,8 @@ either way: a file in the home directory does not show who wrote it.
 **`overnight_update` is validated on read and on write** (it replaced `auto_update`, which no code reads and whose old `false` does not carry over). Validation and the loader
 run it through `fields._coerce_bool(..., False)`: a recognized spelling is
 honoured (`"false"`/`"off"`/`"0"` read OFF, `"true"`/`"on"`/`"1"` read ON) and
-anything else unreadable reads OFF rather than being repaired to the ON
-default; an absent key still defaults ON. And `POST /api/update/auto` refuses a non-boolean
+anything else unreadable reads OFF; an absent key also reads OFF, the
+default. And `POST /api/update/auto` refuses a non-boolean
 `enabled` with 400 `invalid_enabled` (and a non-object body with 400
 `invalid_json`) instead of storing it. That endpoint writes `config.json`, which
 `config.local.json` deep-merges OVER, so when the overlay sets `overnight_update` it

@@ -1066,7 +1066,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     When *cap* is exceeded the rows are ordered by lexical overlap with
     *query_text* — the same ranking the lesson tiers use, so a preference that
     speaks to this request survives ahead of one that does not — and kept
-    whole until the next one would cross the cap. The omission notice is never
+    whole, skipping any row that would cross the cap. The omission notice is never
     dropped: a block that silently lost rows would read as "this user has
     fewer preferences", which is the failure the cap introduces and must
     therefore report. Below the cap the rendering is byte-identical to the
@@ -1109,7 +1109,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     for text in ranked:
         cost = len(text) + (1 if kept else 0)
         if spent + cost > room:
-            break
+            continue
         kept.append(text)
         spent += cost
     omitted = total - len(kept)

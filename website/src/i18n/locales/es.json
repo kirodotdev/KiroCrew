@@ -16997,7 +16997,7 @@
         "channel_publishes_older_version": "El canal {{channel}} publica actualmente la v{{version}}, más antigua que la compilación que estás ejecutando, así que no ofrece ninguna actualización. <link>Descarga la v{{version}}</link> para pasar a ese canal.",
         "switch_to_version": "Cambiar a la v{{version}}",
         "arm_status_poll_failing": "No se pudo actualizar el estado de aprobación desde el gateway.",
-        "auto_update_setting_unavailable": "No se pudo cargar el ajuste de actualizaciones automáticas. Hasta que se cargue, el interruptor muestra el valor predeterminado: activado.",
+        "auto_update_setting_unavailable": "No se pudo cargar el ajuste de actualizaciones automáticas. Hasta que se cargue, el interruptor muestra el valor predeterminado: desactivado.",
         "auto_update_refresh_failed": "No se pudo actualizar el ajuste de actualizaciones automáticas, así que muestra el último valor leído.",
         "auto_update_save_answer_shown": "No se pudo cargar el ajuste de actualizaciones automáticas, así que el interruptor muestra el valor que devolvió tu último guardado.",
         "auto_update_save_failed": "No se pudo guardar el ajuste de actualizaciones automáticas.",

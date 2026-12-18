@@ -902,6 +902,10 @@ export type Grant = {
     quota?: Quota & {
         consented_at?: Timestamp;
     };
+    /**
+     * The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     scopes: Array<string>;
     status: GrantStatus;
     usage_7d?: Array<{
@@ -1104,6 +1108,10 @@ export type GrantSelf = {
         reason?: string;
     } | null;
     quota?: Quota;
+    /**
+     * The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     scopes: Array<string>;
     /**
      * After a revocation the token stops working and this object cannot be read (401 token_revoked).
@@ -1793,7 +1801,7 @@ export type UpdateConversationRequest = {
 };
 
 /**
- * Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+ * Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
  */
 export type UpdateGrantRequest = {
     /**
@@ -1819,6 +1827,10 @@ export type UpdateGrantRequest = {
         max_turn_tokens?: number;
         max_turn_tool_calls?: number;
     };
+    /**
+     * The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).
+     */
+    rate_limit_per_minute?: number;
     /**
      * The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
      */

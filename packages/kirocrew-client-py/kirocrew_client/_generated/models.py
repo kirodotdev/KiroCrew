@@ -1980,7 +1980,7 @@ class ResponseStreamEvent(BaseModel):
 
 class UpdateGrantRequest(BaseModel):
     """
-    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
     """
 
     model_config = ConfigDict(
@@ -2011,6 +2011,10 @@ class UpdateGrantRequest(BaseModel):
     monitor: Monitor1 | None = None
     notify_per_hour: Annotated[int | None, Field(ge=0)] = None
     quota: Quota2 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1, le=600)] = None
+    """
+    The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).
+    """
     status: Literal["paused"] | None = None
     """
     The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
@@ -2145,6 +2149,10 @@ class Grant(BaseModel):
     Only when paused.
     """
     quota: Quota1 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
@@ -2194,6 +2202,10 @@ class GrantSelf(BaseModel):
     Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped.
     """
     quota: Quota | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
