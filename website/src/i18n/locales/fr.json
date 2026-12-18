@@ -3792,6 +3792,7 @@
       "office_preview_truncated": "L'aperçu ne montre que le début de ce document. Téléchargez l'original pour voir l'intégralité du contenu.",
       "open_in_new_tab": "Ouvrir dans un nouvel onglet",
       "pdf_preview": "Aperçu PDF",
+      "pdf_no_inline_viewer": "Ce navigateur ne peut pas afficher les PDF ici.",
       "pptx_outline_notice": "Plan textuel uniquement. La mise en page des diapositives, les images et les graphiques ne sont pas affichés dans ce panneau ; ouvre la présentation dans ton logiciel de présentation pour voir les diapositives.",
       "pptx_slide_label": "Diapositive {{n}}",
       "scroll_for_more_count": "Faites défiler pour en voir plus… ({{count}} lignes restantes)",

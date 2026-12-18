@@ -3638,6 +3638,7 @@
       "office_preview_truncated": "プレビューには文書の冒頭のみ表示されています。全文を表示するには元のファイルをダウンロードしてください。",
       "open_in_new_tab": "新しいタブで開く",
       "pdf_preview": "PDF プレビュー",
+      "pdf_no_inline_viewer": "このブラウザーはここに PDF を表示できません。",
       "pptx_outline_notice": "テキストのアウトラインのみです。スライドのレイアウト、画像、グラフはこのパネルには表示されません。スライドを見るには、プレゼンテーションアプリでこのファイルを開いてください。",
       "pptx_slide_label": "スライド {{n}}",
       "scroll_for_more_count": "スクロールしてさらに表示… （{{count}} 件残り）",

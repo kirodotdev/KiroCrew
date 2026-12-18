@@ -3792,6 +3792,7 @@
       "office_preview_truncated": "L'anteprima mostra solo l'inizio di questo documento. Scarica l'originale per vedere il contenuto completo.",
       "open_in_new_tab": "Apri in una nuova scheda",
       "pdf_preview": "Anteprima PDF",
+      "pdf_no_inline_viewer": "Questo browser non può mostrare i PDF qui.",
       "pptx_outline_notice": "Solo schema testuale. Layout delle diapositive, immagini e grafici non vengono visualizzati in questo pannello; apri la presentazione nella tua app di presentazione per vedere le diapositive.",
       "pptx_slide_label": "Diapositiva {{n}}",
       "scroll_for_more_count": "Scorri per altro… ({{count}} rimanenti)",

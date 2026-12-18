@@ -3792,6 +3792,7 @@
       "office_preview_truncated": "La vista previa muestra solo el principio de este documento. Descarga el original para ver el contenido completo.",
       "open_in_new_tab": "Abrir en una pestaña nueva",
       "pdf_preview": "Vista previa PDF",
+      "pdf_no_inline_viewer": "Este navegador no puede mostrar PDF aquí.",
       "pptx_outline_notice": "Solo esquema de texto. El diseño de las diapositivas, las imágenes y los gráficos no se muestran en este panel; abre la presentación en tu aplicación de presentaciones para ver las diapositivas.",
       "pptx_slide_label": "Diapositiva {{n}}",
       "scroll_for_more_count": "Desplázate para ver más… ({{count}} restantes)",
