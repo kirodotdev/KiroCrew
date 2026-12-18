@@ -16,7 +16,8 @@ from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 #: What a trimmed reply is cut down to, short of the cut so the reply keeps room
-#: for anything the tool layer adds after it.
+#: for anything the tool layer adds after it. A caller on KAS, whose cut is
+#: smaller, gets a smaller ``read_budget`` from the read route.
 MAX_READ_REPLY_CHARS = MAX_RESPONSE_LEN - 10_000
 
 #: What ends a row cut short to fit, as the local read marks a capped row.
@@ -30,6 +31,7 @@ def fit_read_reply(
     cursor_line: Callable[[int | None], str],
     *,
     since_read: bool,
+    budget: object = None,
 ) -> str:
     """Join *head*, *rows* and the cursor line, leaving rows out past the cut.
 
@@ -38,9 +40,17 @@ def fit_read_reply(
     Otherwise a tail read leaves out its oldest rows, keeping its cursor, and a
     ``since`` read its newest, resuming at the first row left out. One row always
     stays, cut short when it passes the cut by itself.
+
+    *budget* is the read route's ``read_budget``, named for a caller whose engine
+    cuts a tool result shorter. A positive whole number under
+    ``MAX_READ_REPLY_CHARS`` stands in for both figures: a reply longer than it
+    leaves rows out the same way until it is under it. Anything else is ignored.
     """
+    ceiling, limit = MAX_RESPONSE_LEN, MAX_READ_REPLY_CHARS
+    if isinstance(budget, int) and not isinstance(budget, bool) and 0 < budget < limit:
+        ceiling = limit = budget
     text = "\n".join([head, *rows, cursor_line(None)])
-    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+    if len(sanitize_string(text)) <= ceiling:
         return text
     # Each line is measured between newlines: sanitizing joins nothing across a
     # newline, so the sanitized reply is the sum of its sanitized lines.
@@ -55,7 +65,7 @@ def fit_read_reply(
     while hi - lo > 1:
         resume = indexes[hi - 1] if resumable else None
         cursor = cursor_line(resume + 1 if resume is not None else None)
-        if used + 1 + _sent_len(cursor) <= MAX_READ_REPLY_CHARS:
+        if used + 1 + _sent_len(cursor) <= limit:
             break
         if resumable:
             hi -= 1
@@ -66,7 +76,7 @@ def fit_read_reply(
     last = indexes[hi - 1] if resumable else None
     cursor = cursor_line(last + 1 if last is not None else None)
     kept = rows[lo:hi]
-    room = MAX_READ_REPLY_CHARS - _sent_len(head) - _sent_len(cursor) - 2
+    room = limit - _sent_len(head) - _sent_len(cursor) - 2
     if _sent_len(kept[0]) > room:
         # The one row left passes the cut alone (a crew row has no length cap). It
         # is cut as the sanitizer will send it, so a row sanitizing lengthens fits too.

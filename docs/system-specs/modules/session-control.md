@@ -3055,6 +3055,14 @@ is cut short to fit and ends `…[truncated]`. A crew tail read of a running ses
 its "no cursor" line. A reply the cut keeps whole is unchanged, and the HTTP read itself
 always returns every row in its window.
 
+KAS saves a tool result at or past its own cut to a file and shows the model its first
+and last 500 characters, and a default read of twenty full rows is past that cut. So
+for a caller whose session runs on KAS the read route adds `read_budget` to its answer,
+local or `crew` (`KAS_SKILL_READ_CAPACITY`, 29,000 characters, the bound
+`work_ledger_read` and skill reads use under that cut), and `fit_read_reply` leaves rows
+out the same way until the reply is under it. A caller on another engine gets no
+`read_budget`.
+
 `running` is what makes the loop terminable: `running: false` with an empty
 window means the target finished and went idle, which is different from "nothing
 new yet". `queue_depth` reports how much the target still owes.

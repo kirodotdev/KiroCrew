@@ -393,6 +393,30 @@ def test_a_tail_read_carries_indexes_and_a_cursor(env):
     assert env.peer.calls[0]["params"] == {"limit": "2"}
 
 
+@pytest.mark.parametrize("named", [{"read_budget": 29_000}, {}], ids=["on-kas", "another-engine"])
+def test_a_crew_read_carries_the_reply_budget_named_for_its_caller(env, monkeypatch, named):
+    """A crew read's answer is built here, so it carries what a local read's does: the
+    budget the shared helper names for the calling session's engine. No other verb does."""
+    asked: list[tuple[object, str]] = []
+
+    def _budget(sessions, session_key):
+        asked.append((sessions, session_key))
+        return dict(named)
+
+    monkeypatch.setattr("kiro_crew.skills_body_reads.kas_read_budget", _budget)
+    target = _create(env)
+    env.peer.reply("GET", f"api/chat/slots/{target}", 200, _page(4, 6, ["user", "assistant"]))
+
+    status, body = _call(env, "read", crew="lab", target=target, limit=2)
+    sent_status, sent = _call(env, "send", crew="lab", target=target, message="go")
+
+    assert (status, sent_status) == (200, 200), (body, sent)
+    assert asked == [(env.state.sessions, _key(env.caller))], "asked once, of the caller's session"
+    assert body.pop("read_budget", None) == named.get("read_budget")
+    assert [m["index"] for m in body["messages"]] == [4, 5]
+    assert "read_budget" not in sent, "only a read is fitted"
+
+
 def test_a_tail_read_of_a_running_session_issues_no_cursor(env):
     # [user, streaming, tool]: limit=1 sees only the tool. The later segment cut
     # deletes the chunk run and appends the reply at 2, so a cursor of 3 would

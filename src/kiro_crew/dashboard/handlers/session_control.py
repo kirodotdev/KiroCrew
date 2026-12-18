@@ -1418,9 +1418,10 @@ async def api_session_control_read(request: web.Request) -> web.Response:
             raise sc.SessionControlError(
                 "limit and since must be integers", code="invalid_pagination"
             )
+        caller_key = _read_session_key(request)
         result = sc.read_messages(
             state,
-            caller_session_key=_read_session_key(request),
+            caller_session_key=caller_key,
             target=target,
             limit=limit,
             since=since,
@@ -1428,7 +1429,15 @@ async def api_session_control_read(request: web.Request) -> web.Response:
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
-    return web.json_response(result)
+    # KAS saves a tool result at or past its cut to a file and shows the model only
+    # its first and last 500 characters, so a caller on KAS is told that engine's
+    # smaller bound, and the MCP tool fits the reply to it
+    # (``mcp_session_read_fit.fit_read_reply``). The read itself still returns every
+    # row in its window.
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(getattr(state, "sessions", None), caller_key)
+    return web.json_response({**result, **budget})
 
 
 @_counted("summary")
