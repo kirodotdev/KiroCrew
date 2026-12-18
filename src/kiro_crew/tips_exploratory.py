@@ -38,6 +38,7 @@ REQUIREMENT_KEYS: frozenset[str] = frozenset(
         "project_files",
         "microphone",
         "speech_playback",
+        "stash_shortcut",
     }
 )
 
@@ -67,7 +68,21 @@ def _clean(raw: object) -> dict[str, object] | None:
         return None
     if not isinstance(source, str) or not source.startswith("https://"):
         return None
-    return {"id": tip_id, "body": body, "requires": list(requires), "source": source}
+    tip: dict[str, object] = {
+        "id": tip_id,
+        "body": body,
+        "requires": list(requires),
+        "source": source,
+    }
+    # Optional: the shortcut action whose live chord the dashboard shows after
+    # the body. Only its slug form is checked: a malformed value drops the
+    # tip, and a name the dashboard does not know shows no chord.
+    shortcut = raw.get("shortcut")
+    if shortcut is not None:
+        if not isinstance(shortcut, str) or not _ID_RE.fullmatch(shortcut):
+            return None
+        tip["shortcut"] = shortcut
+    return tip
 
 
 @functools.lru_cache(maxsize=1)

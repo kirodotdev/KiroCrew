@@ -124,8 +124,10 @@ LIMIT_WAYLAND = (
     "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or "
     "clicks at a point and never captures a window."
 )
-#: Holds only while Linux ``auto`` selects the open-source driver, which a pin checks.
-_USE_AUTO = "Set the driver to auto to use the open-source driver, which captures Xwayland apps."
+#: The way back to the open-source driver. Every text that names it holds only while
+#: ``driver: upstream`` selects that driver on Linux, which a pin checks.
+_SET_UPSTREAM = 'set "driver": "upstream" in computer_use.json.'
+_USE_UPSTREAM = "The open-source driver captures Xwayland apps: " + _SET_UPSTREAM
 #: The one step that lifts :data:`LIMIT_WAYLAND`; the guide's Wayland entry names it too.
 _USE_X11 = "Log in with an X11 session for keystrokes, clicks at a point and window capture."
 #: W with no ``DISPLAY``: the limitation and the step that lifts it. There is no X
@@ -140,28 +142,34 @@ R_WAYLAND = LIMIT_WAYLAND + " " + _USE_X11
 R_WAYLAND_DISPLAY = (
     LIMIT_WAYLAND
     + " If DISPLAY {display} is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and "
-    "XDG_SESSION_TYPE=wayland for input. " + _USE_AUTO
+    "XDG_SESSION_TYPE=wayland for input. " + _USE_UPSTREAM
 )
 #: Route ``wx`` by XW: the X server itself is Xwayland, with no Wayland variable. A
 #: supported session's first limitation.
 R_XWAYLAND = (
     LIMIT_WAYLAND
     + " DISPLAY {display} is Xwayland, the X server of a Wayland desktop. "
-    + _USE_AUTO
+    + _USE_UPSTREAM
 )
 R_NO_DISPLAY = (
     "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your "
     "graphical session, so it sees DISPLAY."
 )
-R_TCP = (
+#: A network or socket path ``DISPLAY``, which the open-source driver takes and this
+#: driver does not. :data:`R_TCP` and :data:`R_PATH` add the way back to it;
+#: :func:`env_refusal` gives the cause alone, as its reader is on that driver already.
+_TCP_CAUSE = (
     "DISPLAY {display} names an X server over the network, which Kiro Crew does not use. "
     "Run Kiro Crew on the computer whose desktop it should control, with a local DISPLAY "
     "such as :0."
 )
-R_PATH = (
+_PATH_CAUSE = (
     "DISPLAY {display} names an X server by a socket path, which Kiro Crew does not use. "
     "Run Kiro Crew inside an X11 desktop session, with a local DISPLAY such as :0."
 )
+_TRY_UPSTREAM = " To try the open-source driver, " + _SET_UPSTREAM
+R_TCP = _TCP_CAUSE + _TRY_UPSTREAM
+R_PATH = _PATH_CAUSE + _TRY_UPSTREAM
 R_MALFORMED = (
     "DISPLAY {display} is not a display name Kiro Crew can read. Start Kiro Crew from "
     "inside your graphical session, so it sees a DISPLAY such as :0."
@@ -379,29 +387,36 @@ def _unsupported(
 # ---------------------------------------------------------------------------
 
 
-def _display_verdict(raw: str, *, kind: str) -> SessionVerdict | None:
+def _display_verdict(raw: str, *, kind: str, way_back: bool) -> SessionVerdict | None:
     """The refusal a ``DISPLAY`` that is not a local display gets, or ``None``.
 
     Only parses *raw*: a network, path or malformed form names no server this
-    computer's local socket reaches, so nothing connects to find that out.
+    computer's local socket reaches, so nothing connects to find that out. With
+    *way_back* false a network or path form gets its cause without the way back to
+    the open-source driver.
     """
     try:
         xw.parse_display(raw)
     except xw.X11DisplayError as exc:
         shown = _shown(raw)
         if exc.kind == xw.DISPLAY_TCP:
-            return _unsupported(R_TCP.format(display=shown), kind=kind, display=raw)
+            text = R_TCP if way_back else _TCP_CAUSE
+            return _unsupported(text.format(display=shown), kind=kind, display=raw)
         if exc.kind == xw.DISPLAY_PATH:
-            return _unsupported(R_PATH.format(display=shown), kind=kind, display=raw)
+            text = R_PATH if way_back else _PATH_CAUSE
+            return _unsupported(text.format(display=shown), kind=kind, display=raw)
         return _no_desktop(R_MALFORMED.format(display=shown), raw)
     return None
 
 
-def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
+def _env_verdict(
+    facts: desktop_session.EnvFacts, *, way_back: bool = True
+) -> SessionVerdict | None:
     """The refusal the environment alone gives, or ``None`` to go on.
 
     W with no ``DISPLAY`` is route ``wa``'s verdict: :func:`connect` refuses it,
     since there is no X server, and :func:`classify` asks the bus for it.
+    *way_back* reaches :func:`_display_verdict`.
     """
     raw = facts.display
     if not raw:
@@ -413,7 +428,7 @@ def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
             return _no_desktop(R_DISPLAY_SEARCH_CUT)
         return _no_desktop(R_NO_DISPLAY)
     kind = desktop_session.KIND_WAYLAND if facts.wayland else desktop_session.KIND_X11
-    return _display_verdict(raw, kind=kind)
+    return _display_verdict(raw, kind=kind, way_back=way_back)
 
 
 def env_route(env: Mapping[str, str]) -> Route | None:
@@ -429,6 +444,20 @@ def env_route(env: Mapping[str, str]) -> Route | None:
     if refused is not None:
         return ROUTE_WA if refused.route == ROUTE_WA else None
     return ROUTE_WX if facts.wayland else None
+
+
+def env_refusal(env: Mapping[str, str]) -> str:
+    """Why this driver refuses the session *env* names, from *env* alone, or ``""``.
+
+    Reads only *env* and opens nothing, like :func:`env_route`, so the open-source
+    driver's status can say which of its sessions this driver will not take. A
+    Wayland session with no ``DISPLAY`` is route ``wa``, which this driver reads.
+    Its reader is on the open-source driver, so the reason leaves out the way back.
+    """
+    refused = _env_verdict(desktop_session.env_facts(env), way_back=False)
+    if refused is None or refused.route == ROUTE_WA:
+        return ""
+    return refused.reason
 
 
 def _cmdline(proc_dir: str) -> list[bytes]:
@@ -965,21 +994,32 @@ def setup_session_info(
 ) -> desktop_session.SessionInfo:
     """The session as the setup document reports it for the built-in Linux driver.
 
-    *env* defaults to ``os.environ``, which is only read. When that names no display
-    server, ``x11_discovery.session_env`` adds the display and cookie of the user's
-    own desktop, as the driver does, within the same deadline. *inject* reaches
-    :func:`classify` (``proc_root``, ``uid``, ``open_display``, ``bus_state``), and its
-    ``proc_root`` and ``uid`` reach the discovery too.
+    *env* defaults to ``os.environ``, which is only read. While the keystone asks for
+    the private desktop, the session is that desktop's alone
+    (``private_desktop.Owner.session_env``) and nothing is discovered. Otherwise, when
+    ``os.environ`` names no display server, ``x11_discovery.session_env`` adds the
+    display and cookie of the user's own desktop, as the driver does, within the same
+    deadline. *inject* reaches :func:`classify` (``proc_root``, ``uid``,
+    ``open_display``, ``bus_state``), and its ``proc_root`` and ``uid`` reach the
+    discovery too.
 
     A supported session's ``check_identity`` names the desktop a passed desktop
     check holds for (:func:`_check_identity`), or is empty, with
-    :data:`LIMIT_UNNAMED_DESKTOP`, where its compositor's name could not be read.
+    :data:`LIMIT_UNNAMED_DESKTOP`, where its compositor's name could not be read. The
+    private desktop's names no display, since each start may get another number
+    (``private_desktop.check_identity``).
     """
     deadline = clock() + CLASSIFY_DEADLINE_SECS
     uid = inject.pop("uid", None)
     if uid is None:
         uid = platform_compat.effective_uid()
-    if env is None:
+    # Imported here, so importing this module loads no owner code.
+    from kiro_crew.computer_use import private_desktop
+
+    private = env is None and private_desktop.wanted()
+    if private:
+        environ: Mapping[str, str] = private_desktop.get_shared().session_env(os.environ)
+    elif env is None:
         # Imported here: x11_discovery builds on this module's /proc scan.
         from kiro_crew.computer_use import x11_discovery
 
@@ -1011,7 +1051,10 @@ def setup_session_info(
             limits.append(LIMIT_ATSPI_OFF)
         if verdict.route == ROUTE_X:
             limits.append(LIMIT_FOREGROUND_INPUT if verdict.xtest else LIMIT_NO_XTEST)
-        identity = _check_identity(verdict, environ, uid=uid, deadline=deadline, clock=clock)
+        if private:
+            identity = private_desktop.check_identity(uid)
+        else:
+            identity = _check_identity(verdict, environ, uid=uid, deadline=deadline, clock=clock)
         if not identity:
             limits.append(LIMIT_UNNAMED_DESKTOP)
         return desktop_session.SessionInfo(
@@ -1059,6 +1102,7 @@ __all__ = [
     "capabilities",
     "classify",
     "connect",
+    "env_refusal",
     "env_route",
     "refusal_text",
     "server_argvs",

@@ -103,7 +103,13 @@ def _write_metric_line(record: dict[str, Any]) -> None:
         return
     try:
         line = json.dumps(record, separators=(",", ":"))
-        with open(_METRICS_PATH, "a", encoding="utf-8") as fh:
+        # Windows: append-only access, so concurrent requests keep every line.
+        from kiro_crew.owner_only_files import open_append_only
+
+        metrics = open_append_only(_METRICS_PATH, "a", encoding="utf-8")
+        if metrics is None:
+            metrics = open(_METRICS_PATH, "a", encoding="utf-8")
+        with metrics as fh:
             fh.write(line + "\n")
     except OSError:
         # Disk full, permission denied, rotation race — drop silently.

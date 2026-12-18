@@ -249,6 +249,7 @@ def _attach_turn_stats(
     cache_rewrite: bool = False,
     cache_likely: bool = False,
     first_event_ms: int = 0,
+    first_visible_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -272,6 +273,9 @@ def _attach_turn_stats(
     ``first_event_ms`` is the prompt stream's open to its first event of any
     kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
     wait before the prompt went out and the wait for the model.
+    ``first_visible_ms`` has ``ttft_ms``'s start but stops at the first text or
+    tool call the runner receives, so a thought does not stop it
+    (``_FirstVisibleClock.mark_visible``).
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -300,6 +304,8 @@ def _attach_turn_stats(
         stats["ttft_ms"] = int(ttft_ms)
     if first_event_ms > 0:
         stats["first_event_ms"] = int(first_event_ms)
+    if first_visible_ms > 0:
+        stats["first_visible_ms"] = int(first_visible_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -329,18 +335,29 @@ class _FirstVisibleClock:
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
     The runner starts a second one at the prompt stream's open and stops it at
     the stream's first event, for ``first_event_ms``.
+    ``visible_ms`` is a second reading from the same start, stopped by
+    :meth:`mark_visible` at the first text or tool call the runner receives,
+    so a thought does not stop it (``first_visible_ms``). A model that thinks
+    for minutes before it writes reads fast on ``ms`` and slow here.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
     def __init__(self, t0: float | None, clock: Callable[[], float] = time.monotonic) -> None:
         self._t0 = t0
+        self._visible_t0 = t0
         self._clock = clock
         self.ms = 0
+        self.visible_ms = 0
 
     def mark(self, wire: str) -> None:
         if wire and self._t0 is not None:
             self.ms = int((self._clock() - self._t0) * 1000.0)
             self._t0 = None
+
+    def mark_visible(self) -> None:
+        if self._visible_t0 is not None:
+            self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
+            self._visible_t0 = None
 
 
 def _turn_clock(
@@ -390,12 +407,16 @@ def _session_selected_auto(slot: Any) -> str:
 def _turn_effort(turn: Any) -> str:
     """The reasoning effort this turn asked its session for, for the usage row.
 
-    Read off the allocation the turn built at admission (``_allocation_kwargs``),
-    never off the slot when the turn ends: a level picked while the reply
-    streams is written to the slot at once and the session takes it at the next
-    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
-    none: no level picked, or a turn that ended before its admission.
+    Read the successfully applied turn-kind level first, otherwise the allocation
+    the turn built at admission (``_allocation_kwargs``). Never read the slot when
+    the turn ends: a level picked while the reply streams is written to the slot
+    at once and the session takes it at the next turn, so the slot then names the
+    NEXT turn's. ``""`` when the turn named none: no level picked, or a turn that
+    ended before its admission.
     """
+    applied = getattr(turn, "_applied_turn_effort", "")
+    if isinstance(applied, str) and applied:
+        return applied
     asked = getattr(turn, "_allocation_kwargs", None) or {}
     return asked.get("reasoning_effort_override") or ""
 

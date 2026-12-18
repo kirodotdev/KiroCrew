@@ -140,10 +140,11 @@ async def test_without_routed_never_promotes_an_item_past_the_fenced_window() ->
         "semantic": [dict(PREF) for _ in range(cap - 1)] + [kept, overflow],
         "history_entry": "x",
     }
-    # Project labelling copies only the routed items inside the original window.
+    # Project labelling copies only the routed items inside the original window,
+    # and leaves out the one past it, which it never labelled.
     labelled = await mkr.label_enforce_kinds(answer, answer, _pref_labels)
-    assert labelled["semantic"][-2] is not kept
-    assert labelled["semantic"][-1] is overflow
+    assert labelled["semantic"][-1] is not kept
+    assert all(item is not overflow for item in labelled["semantic"])
     out = mpk.without_routed(labelled, answer)
     assert all(item is not overflow for item in out["semantic"])
     assert out == {"semantic": [{**kept, "kind": "fact"}], "history_entry": "x"}

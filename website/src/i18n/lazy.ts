@@ -37,6 +37,7 @@ const AUTHORED_LOADERS: Record<string, () => Promise<CatalogModule>> = {
   ru: () => import('./locales/ru.json'),
   de: () => import('./locales/de.json'),
   ja: () => import('./locales/ja.json'),
+  tr: () => import('./locales/tr.json'),
   ko: () => import('./locales/ko.json'),
   it: () => import('./locales/it.json'),
 }

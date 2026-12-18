@@ -431,6 +431,31 @@ def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(worl
     assert "start a new chat with the default agent" in f["fix"]["steps"][0]
 
 
+def test_a_left_out_server_switched_off_since_the_rebuild_is_not_named(world):
+    """The MCP page's toggle writes ``disabled`` into a scope and runs no rebuild.
+
+    So the record still names the server; the probe leaves it out, as doctor does. The
+    record keeps the raw ``npm:`` name and the toggle's stub is keyed by the alias.
+    """
+    from kiro_crew import mcp_dropped_servers
+
+    mcp_dropped_servers.record_rebuild_drops({"notes": "uvx", "npm:@acme/tasks": "npx"})
+    kiro_global = world["agents"].parent / "settings" / "mcp.json"
+    kiro_global.parent.mkdir(parents=True)
+    kiro_global.write_text(
+        json.dumps({"mcpServers": {"notes": {"disabled": True}}}), encoding="utf-8"
+    )
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dropped"] == [{"server": "npm:@acme/tasks", "program": "npx"}]
+
+    store = world["home"] / "mcp.json"
+    store.write_text(
+        json.dumps({"mcpServers": {"acme-tasks": {"disabled": True}}}), encoding="utf-8"
+    )
+    assert _run(world)["agent_spec_dead_paths"]["status"] == dp.OK
+
+
 def test_agent_spec_dead_path_set_in_the_users_mcp_file_names_that_file(world, tmp_path):
     # A restart rewrites the managed spec from this file, so it writes the dead
     # path back: the step must send the user to the file, not to a restart.

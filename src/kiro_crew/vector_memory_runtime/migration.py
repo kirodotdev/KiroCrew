@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.lesson_validation import authored_lesson_applies
+from kiro_crew.memory_history_stamps import is_history_stamp
 from kiro_crew.project_scope import scope_is_admissible
 from kiro_crew.user_json import strip_utf8_bom
 
@@ -106,6 +107,10 @@ def preference_bullets(files: MemoryFiles, path: Path) -> Iterator[str]:
             yield text
 
 
+#: The key :func:`parse_preference` maps every "I prefer X" bullet to, whatever X is.
+GENERAL_PREFERENCE_KEY = "pref.general"
+
+
 def parse_preference(text: str) -> tuple[str, str] | None:
     """Extract key-value from preference text with better heuristics."""
     # Pattern 1: "key: value"
@@ -119,14 +124,15 @@ def parse_preference(text: str) -> tuple[str, str] | None:
         return (key, match.group(2).strip())
     # Pattern 3: "I prefer X"
     if match := re.match(r"I prefer (.+)", text, re.IGNORECASE):
-        return ("pref.general", match.group(1).strip())
+        return (GENERAL_PREFERENCE_KEY, match.group(1).strip())
     return None
 
 
 def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, str]]:
-    """``("project", name, "")`` or ``("detail", text, project)`` per ``projects.md`` bullet.
+    """``("project", name, bullet)`` or ``("detail", text, project)`` per ``projects.md`` bullet.
 
-    A ``- name: ...`` bullet opens a project; a later plain bullet is a detail of
+    A ``- name: ...`` bullet opens a project (*bullet* is its whole text, for a
+    project the migration keeps as an episode); a later plain bullet is a detail of
     the most recent one. A plain bullet before any project yields nothing, and a
     detail bullet whose text is blank yields ``("detail", "", project)``, which the
     migration counts as skipped. One leading UTF-8 byte-order mark is dropped, as in
@@ -137,10 +143,15 @@ def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, 
         line = line.strip()
         if line.startswith("- ") and ":" in line:
             name = line[2:].split(":")[0].strip()
-            current_project = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-            yield "project", name, ""
+            current_project = project_slug(name)
+            yield "project", name, line[2:].strip()
         elif line.startswith("- ") and current_project:
             yield "detail", line[2:].strip(), current_project
+
+
+def project_slug(name: str) -> str:
+    """The tag a ``projects.md`` project's episodes carry."""
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
 def history_paragraphs(
@@ -159,10 +170,15 @@ def history_paragraphs(
         # read wholly and validly is SKIPPED, rather than imported into the
         # vector store with replacement characters standing in for its text.
         content = files.read_entry(md_file).content
-        # Split on timestamp-like paragraphs
-        paragraphs = re.split(r"\n(?=\[[\d-]+)", content)
+        # Split on timestamp-like paragraphs: the legacy ``[YYYY-MM-DD`` lines and the
+        # ``#### HH:MM`` stamps ``append_history`` writes today.
+        paragraphs = re.split(r"\n(?=\[[\d-]+|#### )", content)
         for para in paragraphs:
             text = para.strip()
+            if text.startswith("#### "):
+                head, _, body = text.partition("\n")
+                # A bare stamp names no work; a titled heading is part of the entry.
+                text = body.strip() if is_history_stamp(head) else text[len("#### ") :]
             # Skip markdown headers, HTML comments, short text
             if not text or text.startswith("#") or text.startswith("<!--"):
                 continue

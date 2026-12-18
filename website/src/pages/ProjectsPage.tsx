@@ -29,7 +29,6 @@ import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
 import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
-import { writeChatLaunch } from '../utils/navIntent'
 type Mode = 'compose' | 'spec' | 'yaml'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
@@ -808,14 +807,13 @@ export default function ProjectsPage() {
                 </label>
                 <button className="btn-sweep bg-accent text-accent-fg border-none rounded-lg px-4 h-8 text-[13px] font-semibold cursor-pointer hover:bg-accent-hover transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.executePlan(selectedRun.task_id, agent, autoApprove), load)}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.execute')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
-                  const res = await api.planContext(selectedRun.task_id)
-                  // A body without the context is a failed hand-off, not a
-                  // different kind of success — there is nothing to open chat with.
-                  if (!res.ok || !res.context) return { ok: false, error: res.error }
-                  if (!mayLeave()) return res
-                  // The plan is the task runner's text, not the person's, so it is launched
-                  // the way an app launches a chat: the routed chat sends it as context.
-                  writeChatLaunch({ message: "Let's optimize this plan:\n\n" + res.context }); navigate('/chat')
+                  // The plan is the task runner's text, not the person's words,
+                  // so the server writes it into the run's own chat and sends it
+                  // as context.
+                  const res = await api.taskRunToChat(selectedRun.task_id)
+                  if (!res.slot) return { ok: false, error: res.error }
+                  openCreatedSlot(dispatch, res.slot)
+                  if (mayLeave()) navigate('/chat')
                   return res
                 }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>

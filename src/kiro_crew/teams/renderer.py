@@ -60,6 +60,7 @@ from kiro_crew.messaging.renderer import (
     new_approval_nonce,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
@@ -305,6 +306,10 @@ class TeamsRenderer(Renderer):
     async def retract_text(self) -> None:
         # Buffered (the progress message shows tools, never text): nothing was sent.
         self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        # The refused text is still in the buffer, unsent.
+        return take_back_buffered(self._buf, text)
 
     async def on_thinking(self, text: str) -> None:
         # Teams does not surface reasoning inline: the edit budget is spent on tool

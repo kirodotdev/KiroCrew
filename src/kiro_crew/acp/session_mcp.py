@@ -130,6 +130,7 @@ from kiro_crew.agent import (
     session_agent_spec_path,
 )
 from kiro_crew.agent_discovery import _read_agent_spec, project_agent_files, project_agent_name
+from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.env import sanitize_spec_env
 from kiro_crew.mcp_cleanup import (
     CONTROL_PLANE_SERVERS,
@@ -357,27 +358,26 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
     pause. A stall that reaches the loop thread is left to the fail-closed
     contract rather than bought with a blocked loop.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes, validate_file_path
 
+    spelled = _share_as_drive(str(path))
     refusal = ("MCP settings could not be safely read", _UNREADABLE_UNOPENABLE)
-    if _on_loop_thread():
-        # One attempt, never a re-check or a pause: see the docstring.
-        schedule: tuple[float, ...] = (0.0,)
-    else:
-        schedule = (0.0, *_SETTINGS_READ_BACKOFF_SECS)
+    # On the loop thread one attempt, never a re-check or a pause: see the docstring.
+    schedule = (0.0,) if _on_loop_thread() else (0.0, *_SETTINGS_READ_BACKOFF_SECS)
     for pause in schedule:
         if pause:
             _sleep(pause)
         # Screen before even probing existence: a Windows link can name an untrusted share.
-        if validate_file_path(str(path)) is None:
+        if validate_file_path(spelled) is None:
             refusal = ("MCP settings path was refused", _UNREADABLE_REFUSED_PATH)
             continue
         try:
-            path.lstat()
+            Path(spelled).lstat()
         except FileNotFoundError:
             return {}
         try:
-            raw = safe_read_file_bytes(str(path))
+            raw = safe_read_file_bytes(spelled)
         except FileTooLargeError as exc:
             raise SettingsReadRefusal(
                 "MCP settings exceed the safe read limit", _UNREADABLE_TOO_LARGE
@@ -568,11 +568,10 @@ def _user_agent_spec(agent: str) -> dict[str, Any] | None:
         # The pinned claimant when ``agent.spec_pins`` chooses among several.
         path = session_agent_spec_path(agent)
     except ValueError:
-        # Two specs declare this name and no pin chooses one, so which one is
-        # live is undefined. No answer is the honest one; the control plane
-        # still loads below.
-        logger.warning("session MCP: ambiguous agent spec for %r", agent, exc_info=True)
-        return None
+        if is_mate_service_agent(agent):  # its folder is not the one the read below reads
+            logger.warning("session MCP: ambiguous agent spec for %r", agent, exc_info=True)
+            return None
+        path = None  # the parse read below takes identical copies as one spec
     if path is None:
         # Function-local: keeps member context off this module's import path.
         from kiro_crew.member_essential_context import linked_global_template_spec
@@ -1567,14 +1566,15 @@ def _settings_file_identity(path: Path, *, hold: contextlib.ExitStack | None = N
     moves the mtime or size once the last change is a tick old, so two equal
     identities of a settled file mean it was neither replaced nor rewritten in
     between (a file younger than :data:`_NATIVE_SETTLE_NS` is re-read instead).
-    Every sample goes through
-    :func:`kiro_crew.hooks.safe_file_identity`, which screens the path afresh
-    and reads the identity from a no-reparse descriptor, so no sample follows a
-    link swapped in after an earlier one. A refused or unopenable path returns
-    :data:`_IDENTITY_UNKNOWN`.
+    Every sample goes through :func:`kiro_crew.hooks.safe_file_identity`, which
+    screens the path afresh and reads the identity from a no-reparse descriptor,
+    so no sample follows a link swapped in after an earlier one. A refused or
+    unopenable path returns :data:`_IDENTITY_UNKNOWN`.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     try:
-        return _hooks.safe_file_identity(str(path), hold=hold)
+        return _hooks.safe_file_identity(_share_as_drive(str(path)), hold=hold)
     except OSError:
         return _IDENTITY_UNKNOWN
 

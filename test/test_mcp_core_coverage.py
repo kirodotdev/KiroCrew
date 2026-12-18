@@ -987,8 +987,13 @@ class TestWorkflowListCancelRerun:
         assert m.call_args[0][0] == "/api/workflows/runs/r1/cancel"
         assert "cancelled" in out
 
-        with patch.object(mcp_core, "_post", return_value={"cancelled": False}):
+        ended = {"run_id": "r1", "status": "finished"}
+        with (
+            patch.object(mcp_core, "_post", return_value={"cancelled": False}),
+            patch.object(mcp_core, "_get", return_value=ended) as read,
+        ):
             assert "not cancellable" in _call_tool("workflow_cancel", {"run_id": "r1"})
+        assert read.call_args[0][0] == "/api/workflows/runs/r1"
 
         with patch.object(mcp_core, "_post", return_value={"error": "unknown run"}):
             assert _call_tool("workflow_cancel", {"run_id": "r1"}) == "workflow_cancel: unknown run"
@@ -1332,7 +1337,7 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            lambda _p: SimpleNamespace(close=lambda: None),
         )
 
         def _sweep(_store: object, apply: bool) -> list[dict]:

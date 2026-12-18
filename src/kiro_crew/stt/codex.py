@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from kiro_crew import sandbox
+from kiro_crew.agent_sdk.backends import CODEX_ACP_TESTED_INSTALL
 from kiro_crew.stt import codex_media, codex_rpc
 from kiro_crew.stt.codex_rpc import (
     CODE_FAILED,
@@ -29,7 +30,7 @@ PROVIDER = "codex"
 CODE_MISSING = "stt_codex_missing"
 CODE_EXTRA = "stt_codex_extra_missing"
 _MISSING_DETAIL = (
-    "Install the Codex adapter with npm i -g @agentclientprotocol/codex-acp, "
+    f"Install the Codex adapter with {CODEX_ACP_TESTED_INSTALL}, "
     "or set CODEX_PATH, then sign in with codex login."
 )
 #: The adapter IS installed, but its bundled Codex CLI could not be located from it

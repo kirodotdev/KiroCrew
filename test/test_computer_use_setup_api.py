@@ -408,15 +408,16 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
 async def test_a_native_verify_step_reaches_the_browser_as_not_applicable(
     fake: FakeSetup, state: str, ready_status: str
 ) -> None:
-    # The built-in macOS and Windows drivers run no desktop check: shaping must
-    # keep that, never turn it into a pending check the rail would show as still
-    # to run.
+    # The built-in Windows driver runs no desktop check: shaping must keep that,
+    # never turn it into a pending check the rail would show as still to run.
     steps = [
         {"id": "verify", "status": "not_applicable"},
         {"id": "ready", "status": ready_status},
     ]
     fake.status = _doc(
         state,
+        platform="windows",
+        session={"kind": "windows_interactive", "detail": "interactive desktop session"},
         driver={"kind": "native", "version": "", "installed": True, "healthy": False},
         steps=steps,
     )

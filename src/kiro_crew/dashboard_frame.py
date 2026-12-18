@@ -69,7 +69,6 @@ one is still due, and the crewmate's turn block names the same fields
 
 from __future__ import annotations
 
-import decimal
 import json
 import logging
 import math
@@ -600,6 +599,7 @@ _MISSING_LABELS: Final[Mapping[str, str]] = {
     "ru": "не актуально",
     "de": "nicht aktuell",
     "ja": "最新ではありません",
+    "tr": "güncel değil",
     "ko": "최신 아님",
     "it": "non aggiornato",
 }
@@ -649,6 +649,10 @@ _STALE_LABELS: Final[Mapping[str, Mapping[str, str]]] = {
     "ja": {
         "aged": "{age}に更新 · Bot に更新を依頼済み",
         "plain": "古い可能性あり · Bot に更新を依頼済み",
+    },
+    "tr": {
+        "aged": "{age} güncellendi · Bot'tan güncellemesi istendi",
+        "plain": "güncel olmayabilir · Bot'tan güncellemesi istendi",
     },
     "ko": {
         "aged": "{age} 업데이트됨 · Bot에 업데이트를 요청함",
@@ -1403,6 +1407,8 @@ def _js_number(value: float) -> str:
         return "Infinity" if value > 0 else "-Infinity"
     if value == 0:
         return "0"
+    import decimal  # one call site; most processes that load this frame never reach it
+
     sign, digits, raw_exponent = decimal.Decimal(repr(value)).as_tuple()
     # NaN and the infinities returned above, so the exponent is an int here.
     exponent = cast(int, raw_exponent)

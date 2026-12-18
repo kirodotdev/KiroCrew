@@ -229,8 +229,11 @@ def get_retired_episodic(store: VectorMemoryStore, limit: int = 50, offset: int 
 
     Joined to ``memory_events`` on the ``conflict_retire`` / ``semantic_update``
     pair, so a user's own delete is NOT listed: those two paths mean different
-    things and only one of them was a guess. ``retired_at`` is the event's stamp,
-    which is when the row went rather than when it was written.
+    things and only one of them was a guess. A ``restore`` or ``delete`` event
+    newer than the row's last retirement means the tombstone it has now is not
+    the rule's, so a row restored and then deleted is not listed either.
+    ``retired_at`` is the event's stamp, which is when the row went rather than
+    when it was written.
 
     GROUPED BY episode, because the event log is append-only and a row that was
     retired, restored and retired again has one event per retirement — so an
@@ -248,6 +251,12 @@ def get_retired_episodic(store: VectorMemoryStore, limit: int = 50, offset: int 
         "JOIN memory_events v ON v.memory_key = e.id "
         "WHERE e.is_deleted = 1 AND v.event_type = 'conflict_retire' "
         "  AND v.memory_type = 'episodic' AND v.source = 'semantic_update' "
+        "  AND NOT EXISTS (SELECT 1 FROM memory_events w "
+        "    WHERE w.memory_key = e.id AND w.memory_type = 'episodic' "
+        "      AND w.event_type IN ('restore', 'delete') "
+        "      AND w.id > (SELECT MAX(x.id) FROM memory_events x "
+        "        WHERE x.memory_key = e.id AND x.memory_type = 'episodic' "
+        "          AND x.event_type = 'conflict_retire' AND x.source = 'semantic_update')) "
         "GROUP BY e.id "
         "ORDER BY retired_at DESC, e.id LIMIT ? OFFSET ?",
         (limit, offset),

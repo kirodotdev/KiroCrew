@@ -52,7 +52,7 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     carried_policy,
     carry_restrictions,
 )
-from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried
+from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
     MATE_CONDUCTOR_AGENT,
     MATE_WORKER_AGENT,
@@ -703,18 +703,16 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     """``(event, entry)`` for every hook *spec* declares, each entry canonical."""
     hooks = spec.get("hooks")
     if isinstance(hooks, list):
-        # The array form: each entry names its own event (``trigger``, or ``event``).
-        return {
-            (
-                (
-                    str(e.get("trigger") or e.get("event") or "hook")
-                    if isinstance(e, dict)
-                    else "hook"
-                ),
-                _canon(e),
-            )
-            for e in hooks
-        }
+        # An array entry the worker fires alike reads as its object-form entry, one
+        # switched off as none (``object_form_hooks``); any other names its own
+        # event (``trigger``, or ``event``).
+        found: set[tuple[str, str]] = set()
+        for e in hooks:
+            twin = object_form_hooks([e])
+            named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
+            raw = {(str(named or "hook"), _canon(e))}
+            found |= raw if twin is None else _hook_entries({"hooks": twin})
+        return found
     if not isinstance(hooks, dict):
         return set()
     out: set[tuple[str, str]] = set()

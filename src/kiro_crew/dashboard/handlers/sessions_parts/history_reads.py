@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 # fail mid-cycle. `import ... as` binds via sys.modules and defers attribute access to
 # call time, which also keeps tests' patches of ``handlers.<name>`` effective.
 import kiro_crew.dashboard.handlers as _h
-from kiro_crew.context import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
@@ -729,7 +729,8 @@ async def api_session_detail(request: web.Request) -> web.Response:
     NOT set it, so its behavior is unchanged.
 
     With ``max_messages=N`` that arm answers only the newest N rows a recall reads
-    (``RECALL_ROLES``, role and content), which is all the hub's crew read keeps.
+    (``REPLAY_ROLES`` less a steered wake, role and content), which is all the
+    hub's crew read keeps.
     It is then the read the local get_chat_session makes (``derive_recent``), so a
     long transcript costs its last rows and not its whole length.
 
@@ -775,7 +776,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 # The read the local get_chat_session makes: the newest recall rows
                 # from the end of the file, so the cost follows the count asked
                 # for and not the transcript's size.
-                guarded = await asyncio.to_thread(log.derive_recent, key, tail, RECALL_ROLES)
+                guarded = await asyncio.to_thread(log.derive_recent, key, tail, REPLAY_ROLES)
             else:
                 guarded = await asyncio.to_thread(log.derive_messages, key)
         except TranscriptBusy:
@@ -787,6 +788,8 @@ async def api_session_detail(request: web.Request) -> web.Response:
             )
         except TranscriptWithheld:
             return web.json_response([], headers={INCOGNITO_EXCLUDED_HEADER: "1"})
+        except UnicodeDecodeError:
+            return _detail_corpus_unreadable(key)
         return web.json_response(guarded, headers={INCOGNITO_EXCLUDED_HEADER: "1"})
     if request_app:
         # Re-judged with the read under one lock hold: the check above is a
@@ -795,6 +798,8 @@ async def api_session_detail(request: web.Request) -> web.Response:
             messages = await asyncio.to_thread(_app_owned_messages, log, request_app, key)
         except HistoryLockTimeout:
             return _app_transcript_busy()
+        except UnicodeDecodeError:
+            return _detail_corpus_unreadable(key)
         if messages is None:
             return _app_not_found(
                 request_app, "session_detail", f"session={key}", _NOT_TRANSCRIPT_OWNER
@@ -806,8 +811,20 @@ async def api_session_detail(request: web.Request) -> web.Response:
     # blocking file IO — on the event loop, stalling every other request. Off the
     # loop, like every other conversation_log read of the session routes
     # (list_sessions, get_metadata, session_mtime, search_sessions, delete_session).
-    messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
+    try:
+        messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
+    except UnicodeDecodeError:
+        return _detail_corpus_unreadable(key)
     return web.json_response(messages)
+
+
+def _detail_corpus_unreadable(key: str) -> web.Response:
+    """The 503 for a transcript that is not valid UTF-8, so no shorter list is served."""
+    # Imported here so the sessions facade does not mirror one more public name.
+    from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
+
+    logger.warning("session detail: transcript %s is not valid UTF-8", key)
+    return history_corpus_unreadable()
 
 
 def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict | None:

@@ -1023,6 +1023,46 @@ async def test_admission_carries_the_opening_row_and_the_clear_drops_it(tmp_path
     assert "turn_in_flight_prompt" not in state.conversation_log.get_metadata("dashboard:chat-1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opener", "on_line"),
+    [
+        ("x" * 66_000, False),
+        ("\u4e2d" * 11_000, False),
+        ("x" * 52_000, False),
+        ("x" * 1_000, True),
+    ],
+    ids=["ascii-66k", "cjk-11k", "ascii-52k", "ascii-1k"],
+)
+async def test_a_copy_too_long_for_the_header_readers_stays_off_the_line(tmp_path, opener, on_line):
+    from kiro_crew.pinned_memory import HEADER_MAX_BYTES
+
+    # The line is written with ASCII escapes, so 11,000 CJK characters take
+    # 66,000 bytes there. Past the bounded readers' 64 KiB the whole chat reads
+    # as unreadable to export, pins and /note, and past the pins' 56 KiB a pin is
+    # refused as full, so such a copy stays in memory.
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("assistant", "earlier answer", "msg msg-a")
+    assert await _save_off_loop(state, slot)
+    slot.append("user", opener, "msg msg-u")
+    slot._turn_generation = 3
+    assert state.conversation_log is not None
+    path = state.conversation_log._path("dashboard:chat-1")
+
+    await _begin_local_turn_marker(state, slot, _local_turn_generation_for(slot))
+
+    assert slot._turn_in_flight_prompt["content"] == opener
+    for _ in range(2):  # the admission merge, then a full save mid-turn
+        meta = state.conversation_log.get_metadata("dashboard:chat-1")
+        assert meta["turn_in_flight_generation"] == 3
+        stored = meta.get("turn_in_flight_prompt")
+        assert (stored == slot._turn_in_flight_prompt) if on_line else stored is None
+        with path.open("rb") as fh:
+            assert len(fh.readline()) <= HEADER_MAX_BYTES
+        assert await _save_off_loop(state, slot)
+
+
 def test_prompt_copy_key_is_slot_owned():
     assert "turn_in_flight_prompt" in SLOT_OWNED_META_KEYS
 

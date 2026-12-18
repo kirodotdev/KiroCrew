@@ -15,14 +15,13 @@ import contextlib
 import errno
 import json
 import os
-import shutil
 import stat
 import sys
 import time
 import urllib.parse
 from pathlib import Path
 
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew import seed as seed_mod
 from kiro_crew import user_json
 from kiro_crew.atomic_write import atomic_write_at
@@ -1538,9 +1537,13 @@ def _rmtree_bounded(unresolved: Path) -> bool:
     the reason the caller documents (a swap to a symlink mid-delete must make
     ``rmtree`` refuse rather than follow), and re-checks with ``lexists`` so an
     entry swapped to a dangling link is not mistaken for a clean reclaim.
+
+    Through :func:`platform_compat.rmtree_force`: a HOME holds the git clones its
+    gateway adopts apps from (``app-sources``), and Windows refuses to unlink git's
+    read-only packs.
     """
     for attempt in range(_HOME_RECLAIM_ATTEMPTS):
-        shutil.rmtree(unresolved, ignore_errors=True)
+        platform_compat.rmtree_force(unresolved, failures=[])
         if not os.path.lexists(unresolved):
             return True
         if is_link_or_junction(unresolved):
@@ -1566,9 +1569,9 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
     name and confirm the target is a direct child of pod_root before deleting, so
     teardown can never escape to ``$HOME`` or a parent.
 
-    Returns 0 only when the directory is gone afterwards. ``rmtree`` runs with
-    ``ignore_errors`` — it has to, since a partially-removed tree is still progress
-    — so the removal itself is silent, and it is RETRIED within a bounded window
+    Returns 0 only when the directory is gone afterwards. The removal never raises
+    — it must not, since a partially-removed tree is still progress — so it is
+    silent, and it is RETRIED within a bounded window
     because on Windows the handles of a process that has already exited are
     released asynchronously: the delete that runs immediately after a gateway goes
     away can fail on a tree nothing is using. A tree that survives the whole window
@@ -1617,7 +1620,7 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
         return 0
     # Verify by the ENTRY itself, never the resolved target: an entry swapped
     # to a DANGLING symlink during the delete makes rmtree refuse silently
-    # (suppressed by ignore_errors), and the resolved target of a dangling
+    # (rmtree_force never raises), and the resolved target of a dangling
     # link does not exist — so a target-existence check would report a clean
     # reclaim while the link remains as residue that orphan_homes (which
     # skips symlinks) can never surface again.

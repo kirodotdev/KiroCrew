@@ -115,7 +115,7 @@ async def _resolve_one(provider: _Provider, policy: ToolApprovalPolicy, hooks=No
             _event("r1"),
             policy,
             hooks,
-            on_decision=lambda o, m, r: decisions.append((o, m, r)),
+            on_decision=lambda o, m, r, _t: decisions.append((o, m, r)),
         )
     assert approved is False
     assert len(rows) == 1, rows

@@ -421,6 +421,31 @@ class TestScanSourceAndSummary:
         assert "symlink_rejected" in _reasons(scan)
         assert all(not items for items in scan.items.values())
 
+    @pytest.mark.parametrize(
+        ("prefix", "newline"),
+        [(b"", b"\n"), (b"\xef\xbb\xbf", b"\n"), (b"\xef\xbb\xbf", b"\r\n")],
+        ids=["no-bom", "bom", "bom-crlf"],
+    )
+    def test_a_codex_config_toml_imports_with_or_without_a_utf8_bom(
+        self, tmp_path: Path, prefix: bytes, newline: bytes
+    ) -> None:
+        # Windows editors and PowerShell 5.1 write the BOM; the table must be the
+        # same as for the plain file, as `_read_json` already gives a BOM-led JSON.
+        home = tmp_path / "home"
+        root = home / ".codex"
+        root.mkdir(parents=True)
+        lines = ["[mcp_servers.local]", 'command = "local-mcp"', 'args = ["--flag"]']
+        (root / "config.toml").write_bytes(
+            prefix + newline.join(s.encode() for s in lines) + newline
+        )
+
+        scan = onboarding_sources._scan_source("codex", root, home)
+
+        by_name = {item.payload["name"]: item.payload["spec"] for item in scan.items["mcp_servers"]}
+        assert by_name["local"]["command"] == "local-mcp"
+        assert by_name["local"]["args"] == ["--flag"]
+        assert "invalid_config" not in _reasons(scan)
+
     def test_duplicate_items_are_collapsed(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")
         scan.add("workspaces", "same", "/a")

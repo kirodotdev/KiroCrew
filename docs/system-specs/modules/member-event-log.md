@@ -534,9 +534,10 @@ after `ensure`, after two appends or after a read. An append the store REFUSES a
 claiming the lease (an entry over the size ceiling, a payload that cannot be
 serialized) leaves by the exception with no reload, so it releases the handle's lease
 itself before re-raising; a test asserts no lease is held after either refusal. An
-append whose write fails (`IndeterminateAppend`, an `OSError`) still keeps the lease
-until this process's next append or reload: the file may hold bytes no entry claims,
-and whether another process should be let in then is not settled. Retrying is safe because the
+append whose write fails (`IndeterminateAppend`, an `OSError`) releases it the same
+way. The file may then hold bytes no entry claims, and that is safe to hand on: every
+append scans the tail under the log's lock and truncates a torn one, and this
+process's own retry first undoes its leftover bytes. Retrying is safe because the
 store refuses before it writes, so no attempt can double-write, and exhausting the
 budget re-raises so the callers' reporting still runs.
 

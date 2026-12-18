@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { useCallback, useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { PIN_PREVIEW_INPUT_MAX_CHARS, pinsApi, type ChatPin, type PinMessageBody } from '../api/pins'
@@ -248,7 +249,7 @@ export function useChatPins(slotKey: string | undefined) {
       const fullBody: PinMessageBody = {
         ...body,
         slot_key: slotKey,
-        preview: body.preview.slice(0, PIN_PREVIEW_INPUT_MAX_CHARS),
+        preview: sliceCodePoints(body.preview, 0, PIN_PREVIEW_INPUT_MAX_CHARS),
       }
       // Register the in-flight promise so concurrent unpins can await it.
       // Keyed by (slot_key, mid): forked sessions can carry the same mid in

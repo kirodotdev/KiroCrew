@@ -60,7 +60,7 @@ def _finding_store_suffix(finding: dict) -> str:
     return f" (store {name})" if name else ""
 
 
-#: The facet columns a V2 export carries, LITERAL here for the same reason the
+#: The facet columns an export's rows carry, LITERAL here for the same reason the
 #: `memory carve` parser spells its choices out: `memory_schema` must stay off the
 #: `kirocrew gateway` boot path, which every launch pays for. Drift is caught rather
 #: than prevented -- a test asserts this equals ``memory_schema.FACET_NAMES``, so a
@@ -1061,14 +1061,36 @@ def _memory_shadow(args: argparse.Namespace) -> None:
         print(safe_terminal_line(line))
 
 
+def _memory_shown(args: argparse.Namespace) -> None:
+    """``kirocrew memory shown``: reads the receipts and the store's file ``mode=ro``."""
+    from kiro_crew import memory_lesson_exposure as exposure
+    from kiro_crew.injection_receipts import _receipt_dir
+    from kiro_crew.memory_shadow_report import parse_since
+
+    since = parse_since(getattr(args, "since", None))
+    store_name = getattr(args, "store", None) or DEFAULT_MEMORY_STORE
+    cfg = KiroCrewConfig.load()
+    db_path = _admitted_store_path(store_name, cfg, may_create=False)
+    if db_path is None:
+        sys.exit(1)
+    data = exposure.build_report(
+        store=store_name, receipt_dir=_receipt_dir(), db_path=db_path, since=since
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    for line in exposure.render_text(data, limit=getattr(args, "limit", 20)):
+        print(safe_terminal_line(line))
+
+
 def _refuse_v2_import_destination(store_name: str) -> None:
     """Exit 1 on stderr when *store_name* is a private V2 store, before anything opens.
 
     REFUSED BEFORE THE OPEN: ``import`` and ``import-text`` write rows through
     ``set_semantic`` and ``write_episodic`` with no ``facets=``, so a V2 destination
     would receive rows stripped of scope, surface, crew, session_key and derived_from
-    while reporting success. A named V1 destination still works; V1 has no facets to
-    lose.
+    while reporting success. A named V1 destination still takes the rows, without
+    their facets; the note after the import counts the rows that carried them.
 
     ``memory_store_version`` is the same resolver ``VectorMemoryStore.__init__``
     uses, so this does not depend on the store object being built.
@@ -1169,7 +1191,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     if action is None:
         print(
             "Usage: kirocrew memory {list|search|show|stats|audit|export|migrate|backup|"
-            "backups|restore|create-store|carve|retired|forget|import|import-text|dream|shadow}"
+            "backups|restore|create-store|carve|retired|forget|import|import-text|dream|shadow|shown}"
         )
         return
     # "dream" reads a store's file read-only, or only leaves a request for the gateway.
@@ -1179,6 +1201,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
     # "shadow" reads receipts and a store's file read-only, so nothing opens first.
     if action == "shadow":
         _memory_shadow(args)
+        return
+    if action == "shown":
+        _memory_shown(args)
         return
     cfg = KiroCrewConfig.load()
     # `export`, `import`, `list`, `search` and `stats` name a store here; every other
@@ -1230,12 +1255,17 @@ def _memory_verb(args: argparse.Namespace) -> None:
             if not path.is_file():
                 print(f"File not found: {import_file}", file=sys.stderr)
                 sys.exit(1)
+            from kiro_crew.cli_config import _wide_encoding_reason
+            from kiro_crew.user_json import loads_user_json
+
             try:
-                loaded = json.loads(safe_read_file(str(path)))
+                loaded = loads_user_json(safe_read_file(str(path)))
             except (OSError, ValueError) as exc:
                 # OSError as well as ValueError: `safe_read_file` re-raises a
                 # PermissionError or a mid-read truncation unchanged.
-                print(f"Error: {import_file} could not be read as JSON: {exc}", file=sys.stderr)
+                wide = _wide_encoding_reason(exc)
+                detail = f": {wide}" if wide else f" could not be read as JSON: {exc}"
+                print(f"Error: {import_file}{detail}", file=sys.stderr)
                 sys.exit(1)
             if not isinstance(loaded, dict):
                 # `import_memory` reads `data.get(...)`, so a top-level list or scalar
@@ -1350,7 +1380,10 @@ def _memory_verb(args: argparse.Namespace) -> None:
                             if isinstance(r.get("tags"), str)
                             else r.get("tags", [])
                         )
-                        print(f"  [{r.get('importance', 0):.1f}] {r['text'][:120]}")
+                        print(
+                            f"  [{r.get('importance', 0):.1f}] "
+                            f"{safe_terminal_line(r['text'][:120])}"
+                        )
                         if tags:
                             print(f"        tags: {', '.join(tags)}")
                 if layer == "all":
@@ -1398,9 +1431,10 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     print(f"⚠️  {len(findings)} suspicious entries:\n")
                     for f in findings:
                         print(
-                            f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}"
+                            f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                            f"{_finding_store_suffix(f)}: {f['warning']}"
                         )
-                        print(f"    {f['value'][:120]}\n")
+                        print(f"    {safe_terminal_line(f['value'][:120])}\n")
                 else:
                     print("✅ No suspicious content in memory.")
 
@@ -1436,6 +1470,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 # Read on both sides of the row read; see the vector block below.
                 space_before = store.recorded_embedding_space()
                 semantic = store.get_all_semantic()
+                store.attach_export_facets(semantic, episodic)
                 data: dict[str, object] = {
                     "semantic": semantic,
                     "episodic": episodic,
@@ -1504,8 +1539,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     if not rows:
                         print("No episodes were superseded by a semantic write.")
                     for row in rows:
-                        print(f"  {row['id']}  superseded by {row['superseded_by']}")
-                        print(f"    {row['text'][:120]}")
+                        winner = row["superseded_by"] or "a fact change (key not recorded)"
+                        print(f"  {row['id']}  superseded by {winner}")
+                        print(f"    {safe_terminal_line(row['text'][:120])}")
 
             elif action == "forget":
                 _memory_forget(store, args)
@@ -1526,7 +1562,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         continue
                     for entry in imported:
                         if isinstance(entry, dict) and any(
-                            entry.get(facet) is not None for facet in _IMPORT_FACET_KEYS
+                            entry.get(facet) for facet in _IMPORT_FACET_KEYS
                         ):
                             dropped += 1
                 print(f"Import complete:")  # noqa: F541
@@ -1541,14 +1577,14 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 ) and store.has_pending_embeddings():
                     print(_IMPORT_EMBED_NOTE)
                 if dropped and memory_store_version(store_name) != 2:
-                    # A V2 export's rows carry facets that a V1 store cannot hold, so
-                    # the rows land without their attribution; say so. Counted over
-                    # the PAYLOAD, which includes skipped rows, so the note does not
-                    # claim every counted row was written.
+                    # An export's rows carry facets this import does not write, so the
+                    # rows land without their attribution; say so. Counted over the
+                    # PAYLOAD, which includes skipped rows, so the note does not claim
+                    # every counted row was written. An empty facet attributes nothing.
                     print(
                         f"Note: {dropped} payload row(s) carried carve facets "
                         "(scope, surface, crew, session_key, derived_from). This "
-                        "destination does not store facets, so any of those rows "
+                        "import does not write facets, so any of those rows "
                         "that imported did so WITHOUT that attribution; the export "
                         "file still holds it."
                     )

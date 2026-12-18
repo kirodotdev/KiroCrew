@@ -43,6 +43,7 @@ from kiro_crew.computer_use import (
     apps_macos,
     apps_windows,
     effect,
+    lookup_drift,
     macos_driver,
     macos_ffi,
     macos_skylight,
@@ -764,7 +765,7 @@ class TestWindows:
 
             @contextmanager
             def gone(app, rec, req, *, for_write: bool = False):
-                yield None
+                yield lookup_drift.refused(rec.index, None)
 
             monkeypatch.setattr(snapshot_windows, "addressed", gone)
         else:

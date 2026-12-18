@@ -19,8 +19,10 @@ this file plants a corrupt database and drives a restore. Never call
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import threading
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,9 @@ import pytest
 from aiohttp import streams, web
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew import memory_backup, memory_stores
+from conftest import requires_symlinks
+from kiro_crew import memory_backup, memory_disk, memory_stores
+from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config import loader as loader_mod
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context import ContextBuilder
@@ -47,6 +51,7 @@ from kiro_crew.memory_stores import (
     owned_store_path,
     resolve_store_path,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Every test writes ``config.json`` into its own data home and drops the process-wide
@@ -1018,6 +1023,123 @@ class TestARestoreNameStaysInItsStoresBackupDirectory:
         assert set(rows[0]) == {"name", "size_bytes", "taken_at"}
         assert str(env.home) not in _text(resp)
         assert memory_stores.MEMORY_STORES_DIR_NAME not in _text(resp)
+
+
+def _semantic_keys(db_path: Path) -> set[str]:
+    with closing(sqlite3.connect(read_only_uri(db_path), uri=True)) as db:
+        return {k for (k,) in db.execute("SELECT key FROM semantic_memory WHERE is_deleted = 0")}
+
+
+class TestAListedBackupRestoresAfterTheReclaimCompressesIt:
+    """The heartbeat's disk reclaim gzips every V1 backup but the newest, so a plain
+    ``.db`` name a page listed before that pass now lives one suffix on: the same
+    stamp and the same rows, still the recovery point the person picked."""
+
+    _EARLIER = datetime(2026, 11, 1, 9, 0, 0, tzinfo=timezone.utc)
+
+    @pytest.mark.asyncio
+    async def test_the_listed_name_restores_its_compressed_copy(self, env) -> None:
+        env.declare()
+        db_path = env.seed_vector_file(DEFAULT_MEMORY_STORE, "project.before")
+        earlier = memory_backup.backup_store(db_path, now=self._EARLIER)
+        assert earlier is not None
+        env.seed_vector_file(DEFAULT_MEMORY_STORE, "project.after")
+        # "Back up now": the page re-reads its list, which shows both plain copies.
+        taken = await memory_admin.api_memory_backup(
+            _request("POST", "/api/memory/backup", env.state(), owner=True, body={})
+        )
+        assert _body(taken)["backed_up"] == 1
+        listed = await memory_admin.api_memory_backups(
+            _request("GET", "/api/memory/backups", env.state(), owner=True)
+        )
+        names = [row["name"] for row in _body(listed)["backups"]]
+        assert names[1:] == [earlier.name]
+        # The next heartbeat pass copies nothing inside the interval and still reclaims.
+        await asyncio.to_thread(memory_disk.reclaim_all_stores)
+        assert not earlier.exists()
+
+        resp = await memory_admin.api_memory_restore(
+            _request(
+                "POST", "/api/memory/restore", env.state(), owner=True, body={"name": names[1]}
+            )
+        )
+        assert resp.status == 200, _body(resp)
+        assert _body(resp)["pending"] is True
+        staged = memory_backup.pending_restore_status(db_path)["pending_restore"]
+        assert staged["backup_name"] == earlier.name + memory_backup.COMPRESSED_SUFFIX
+        assert DEFAULT_MEMORY_STORE in memory_backup.apply_pending_member_restores()
+        assert _semantic_keys(db_path) == {"project.before"}
+
+    @pytest.mark.asyncio
+    async def test_a_compression_landing_inside_the_restore_still_restores(
+        self, env, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The reclaim unlinks the plain copy after the restore checked it and before
+        SQLite opens it, so the open fails rather than the check."""
+        env.declare()
+        db_path = env.seed_vector_file(DEFAULT_MEMORY_STORE, "project.before")
+        earlier = memory_backup.backup_store(db_path, now=self._EARLIER)
+        assert earlier is not None
+        assert memory_backup.backup_store(db_path) is not None
+        prepare = memory_backup.prepare_owner_only_sqlite
+
+        def _compress_then_prepare(stage: Path) -> None:
+            if earlier.exists():
+                memory_backup.compress_old_backups(db_path)
+            prepare(stage)
+
+        monkeypatch.setattr(memory_backup, "prepare_owner_only_sqlite", _compress_then_prepare)
+        resp = await memory_admin.api_memory_restore(
+            _request(
+                "POST", "/api/memory/restore", env.state(), owner=True, body={"name": earlier.name}
+            )
+        )
+        assert resp.status == 200, _body(resp)
+        staged = memory_backup.pending_restore_status(db_path)["pending_restore"]
+        assert staged["backup_name"] == earlier.name + memory_backup.COMPRESSED_SUFFIX
+
+    @pytest.mark.asyncio
+    async def test_a_stamp_with_no_copy_in_either_form_is_still_a_404(self, env) -> None:
+        env.declare()
+        db_path = env.seed_vector_file(DEFAULT_MEMORY_STORE, "project.before")
+        earlier = memory_backup.backup_store(db_path, now=self._EARLIER)
+        assert earlier is not None
+        earlier.unlink()
+        resp = await memory_admin.api_memory_restore(
+            _request(
+                "POST", "/api/memory/restore", env.state(), owner=True, body={"name": earlier.name}
+            )
+        )
+        assert resp.status == 404
+        assert _body(resp)["code"] == "backup_not_found"
+        assert memory_backup.pending_restore_status(db_path)["pending"] is False
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_link_at_the_compressed_name_is_not_followed(self, env) -> None:
+        """The compressed name meets the identity rule a caller's own name meets: a link
+        planted there would restore another store's file under this store's name."""
+        env.declare(_FINANCE)
+        db_path = env.seed_vector_file(_FINANCE, _SILO_KEY)
+        listed = memory_backup.backup_store(db_path, now=self._EARLIER)
+        assert listed is not None
+        global_path = env.seed_vector_file(DEFAULT_MEMORY_STORE, _GLOBAL_KEY)
+        decoy = global_path.parent / "decoy.db.gz"
+        decoy.write_bytes(gzip.compress(global_path.read_bytes()))
+        listed.unlink()
+        listed.with_name(listed.name + memory_backup.COMPRESSED_SUFFIX).symlink_to(decoy)
+        resp = await memory_admin.api_memory_restore(
+            _request(
+                "POST",
+                "/api/memory/restore",
+                env.state(),
+                owner=True,
+                body={"store": _FINANCE, "name": listed.name},
+            )
+        )
+        assert resp.status == 404
+        assert _body(resp)["code"] == "backup_not_found"
+        assert memory_backup.pending_restore_status(db_path)["pending"] is False
 
 
 # ── 9. One damaged store must not hide the healthy ones ───────────────────────

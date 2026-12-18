@@ -27,6 +27,7 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
     STOP_REASON_END_TURN,
     AcpEvent,
     AcpPromptStats,
@@ -43,6 +44,10 @@ _SECOND_FALLBACK = "fb-2"
 
 def _text(text: str) -> AcpEvent:
     return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+def _tool_call() -> AcpEvent:
+    return AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="tc-read", title="read_file")
 
 
 def _end(credits: float = 2.0) -> AcpEvent:
@@ -168,6 +173,39 @@ async def test_a_throttle_during_the_continue_moves_the_live_session_to_the_fall
         "the sticky marker names the primary and the model that finished, "
         "so annotate_model_fallback and the usage row attribute the run"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_after_a_tool_call_and_before_any_text_gets_the_continue() -> None:
+    """The turn's only output so far is a tool call: the throttle gets the one
+    continue on the primary, a throttle on that continue moves the live session to
+    the fallback, and the fallback's continue finishes the run. The task is sent
+    once, so the tool that already ran is not run again."""
+    session = _Session(
+        {
+            _PRIMARY: [
+                [_tool_call(), _Throttled(_throttle(), credits=1.0)],
+                [_Throttled(_throttle(), credits=0.5)],
+            ],
+            _FALLBACK: [[_text("Two pull requests are open."), _end()]],
+        },
+        advertised=[_PRIMARY, _FALLBACK],
+    )
+
+    try:
+        text, carried = await _resume(session, (_FALLBACK,))
+    except AcpError as exc:
+        pytest.fail(f"the throttle after the tool call failed the run: {exc}")
+
+    assert text == "Two pull requests are open."
+    assert session.prompts == [
+        (_PRIMARY, "sweep the week"),
+        (_PRIMARY, _TRANSIENT_CONTINUE_MSG),
+        (_FALLBACK, _TRANSIENT_CONTINUE_MSG),
+    ], "a continue on each model, never the task again"
+    assert session.set_model_calls == [_FALLBACK]
+    assert carried == pytest.approx(1.5), "both interrupted prompts are billed"
+    assert getattr(session, TURN_FALLBACK_ATTR) == (_PRIMARY, _FALLBACK)
 
 
 @pytest.mark.asyncio

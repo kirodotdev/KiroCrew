@@ -38,6 +38,7 @@ from kiro_crew.members import select_provider_backend
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import redact, refuses
 from kiro_crew.sel import sel
+from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -146,6 +147,16 @@ async def set_model_target(
             )
         if not model:
             raise SessionControlError("model is required", code="model_rejected", status=400)
+        if not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(model):
+            # The pick is later handed to the target's harness, so it keeps to the
+            # charset of providers' own model catalogs. That is wider than
+            # ``session_create``'s grammar: an advertised id such as ``...-v1:0``
+            # stays a pick this verb takes.
+            raise SessionControlError(
+                "model id has characters a model id does not use; model not changed",
+                code="model_rejected",
+                status=400,
+            )
         if refuses(model, redact):
             # The pick is stored on the slot and broadcast to every dashboard, so a
             # credential-shaped argument is refused rather than persisted.
@@ -228,6 +239,13 @@ async def set_model_target(
         # as-is it would be withheld at session start and the target would stay
         # on the default. Other backends keep their own id namespace untouched.
         model_name = model_registry.acp_id_correction(model_name) or model_name
+    if model_name is not None and not is_claude_code(target_provider):
+        # Refused now, because the target's next turn would not run it: the cold
+        # start leaves a pin its harness does not serve unsent and runs the
+        # harness's default, while this reply would have said the switch is coming.
+        unserved = _unserved_model_reason(model_name, backend)
+        if unserved:
+            raise SessionControlError(unserved, code="model_rejected", status=400)
 
     with _audit_denials(
         caller_session_key=caller_session_key, operation="set_model", slot_key=slot_key
@@ -325,6 +343,63 @@ def _pick_audit_fields(model: str | None, reasoning_effort: str | None) -> dict[
     if reasoning_effort is not None:
         fields["reasoning_effort"] = reasoning_effort or "default"
     return fields
+
+
+#: How many of the harness's model ids a refusal lists.
+_UNSERVED_LISTED_IDS = 8
+
+
+def _unserved_model_reason(model_name: str, backend: str) -> str:
+    """Why *backend* would not run *model_name*, or ``""`` when it may.
+
+    The pick is judged on the harness's model list as the session factory and the
+    composer chip judge a pin: the ids the harness last advertised, cached per
+    registry namespace (for kiro-cli, its ``--list-models`` catalog). That is a
+    VOCABULARY, not the account's entitlement, which only a live session knows; a
+    model the account cannot run is still left to the cold start, which says so.
+
+    Refused when the cold start would leave the pin unsent and run the harness's
+    default (``apply_configured_model``):
+
+    * another harness's model list owns the id and this harness's does not
+      (``model_scope.pin_applies``, the cold start's own scope check);
+    * this harness has a list, the id is not in it under any spelling the cold
+      start folds (``namespace_vocabulary``, ``resolve_pin_spelling_on``), and the
+      model registry does not know it either.
+
+    With no list cached yet there is no evidence, and the pick is accepted.
+    """
+    if not model_name or model_name == "auto":
+        return ""
+    # Imported here, as the harness pins above are, so the session_control facade
+    # does not gain these names.
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+    from kiro_crew.crewmate_harness import harness_label
+
+    namespace = capabilities_for(backend).model_id_namespace
+    label = harness_label(backend or "kiro")
+    if not model_scope.pin_applies(model_name, namespace):
+        return (
+            f"{model_name!r} is a model id of another harness, not one the {label} "
+            "harness serves; model not changed."
+        )
+    served = model_registry.advertised_models(namespace)
+    if not served:
+        return ""
+    if model_registry.namespace_vocabulary(model_name, namespace):
+        return ""
+    if model_registry.registered_model_key(model_name) is not None:
+        # A registry key or alias: the cold start translates it for this harness.
+        return ""
+    if resolve_pin_spelling_on(model_name, served, backend):
+        return ""
+    listed = ", ".join(served[:_UNSERVED_LISTED_IDS])
+    more = ", ..." if len(served) > _UNSERVED_LISTED_IDS else ""
+    return (
+        f"{model_name!r} is not a model the {label} harness serves; model not changed. "
+        f"Its models include: {listed}{more}."
+    )
 
 
 @dataclass(frozen=True)

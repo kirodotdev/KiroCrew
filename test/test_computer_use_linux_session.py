@@ -16,13 +16,18 @@ from typing import Any
 import pytest
 from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer, connect_fake
 
-from kiro_crew.computer_use import atspi_bus, desktop_peer, desktop_session
+from kiro_crew import platform_compat
+from kiro_crew.computer_use import atspi_bus
+from kiro_crew.computer_use import backend as backend_mod
+from kiro_crew.computer_use import desktop_peer, desktop_session
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import setup, x11_windows
 from kiro_crew.computer_use import x11_wire as xw
+from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     DRIVER_AUTO,
+    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     PLATFORM_LINUX,
     REFUSAL_UNSUPPORTED,
@@ -180,17 +185,33 @@ def test_every_wayland_text_leads_with_the_one_limitation() -> None:
     assert "WAYLAND_DISPLAY" not in ls.R_WAYLAND + ls.R_XWAYLAND
 
 
-def test_the_auto_pointer_holds_only_while_linux_auto_is_the_downloaded_driver() -> None:
-    # The pointer is true only while Linux auto selects the open-source driver,
-    # which drives Xwayland apps; a session with no DISPLAY gets none, since that
-    # driver refuses it too.
-    pointing = [
-        text
-        for text in (ls.R_WAYLAND, ls.R_WAYLAND_DISPLAY, ls.R_XWAYLAND)
-        if "driver to auto" in text
-    ]
-    assert pointing == [ls.R_WAYLAND_DISPLAY, ls.R_XWAYLAND]
-    assert setup.effective_driver(PLATFORM_LINUX, DRIVER_AUTO) == DRIVER_UPSTREAM
+def test_the_upstream_pointer_holds_only_while_linux_upstream_is_the_downloaded_driver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The pointer is true only while driver: upstream selects the open-source
+    # driver on Linux, which drives Xwayland apps and takes a network or socket
+    # path DISPLAY. A session with no DISPLAY, or one no X client can read, gets
+    # none, since that driver refuses it too. Linux auto is the built-in driver, so
+    # no text points at auto.
+    texts = (
+        ls.R_WAYLAND,
+        ls.R_WAYLAND_DISPLAY,
+        ls.R_XWAYLAND,
+        ls.R_TCP,
+        ls.R_PATH,
+        ls.R_MALFORMED,
+        ls.R_NO_DISPLAY,
+    )
+    pointing = [text for text in texts if '"driver": "upstream"' in text]
+    assert pointing == [ls.R_WAYLAND_DISPLAY, ls.R_XWAYLAND, ls.R_TCP, ls.R_PATH]
+    assert not [text for text in texts if "to auto" in text]
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(backend_mod, "_driver_choice", lambda: DRIVER_UPSTREAM)
+    assert isinstance(backend_mod.select_default_backend(), CuaBackend)
+    assert setup.effective_driver(DRIVER_UPSTREAM) == DRIVER_UPSTREAM
+    assert setup.effective_driver(DRIVER_AUTO) == DRIVER_NATIVE
 
 
 def _fields(text: str) -> set[str]:

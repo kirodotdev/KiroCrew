@@ -129,23 +129,43 @@ def test_a_channel_schemeless_proxy_with_userinfo_fails_closed(
     )
 
 
-def test_a_schemeless_proxy_without_userinfo_is_returned_as_on_main(
+def test_schemeless_proxy_gets_an_http_scheme_only_for_aiohttp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _maps(monkeypatch, env={"all": "proxy.example:3128"}, os_map={})
-    assert http_proxy.resolve_proxy(_TARGET) == "proxy.example:3128"
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass_environment", lambda h: False)
+    assert http_proxy.resolve_proxy(_TARGET) == "http://proxy.example:3128"
+    assert http_proxy.proxy_for_url("proxy.example:3128", _TARGET) == "http://proxy.example:3128"
+    assert http_proxy.resolve_proxy(_TARGET, for_aiohttp=False) == "proxy.example:3128"
 
 
-def test_a_lone_no_proxy_stays_direct_without_reading_the_os(
+def test_a_lone_no_proxy_takes_the_os_route_and_keeps_both_bypass_lists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # As getproxies() on main: any proxy variable, NO_PROXY included, hides the OS map.
-    def _no_os_read() -> dict[str, str]:
-        raise AssertionError("the OS proxy settings were read")
+    # NO_PROXY lists bypass hosts and names no route; the route, and so the OS
+    # bypass list too, comes from the OS settings.
+    _maps(monkeypatch, env={"no": "internal.example"}, os_map={"https": _HTTP})
+    monkeypatch.setattr(
+        http_proxy.urllib.request, "proxy_bypass", lambda host: host.startswith("internal.")
+    )
+    monkeypatch.setattr(
+        http_proxy, "_os_bypass", lambda: lambda host: host.startswith("intranet."), raising=False
+    )
+    assert http_proxy.resolve_proxy(_TARGET) == _HTTP
+    assert http_proxy.resolve_proxy("https://internal.example/v1") is None
+    assert http_proxy.resolve_proxy("https://intranet.example/v1") is None
 
-    _maps(monkeypatch, env={"no": "internal.example"}, os_map={})
-    monkeypatch.setattr(http_proxy, "_system_proxies", _no_os_read)
-    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", _no_os_read)
+
+def test_another_proxy_variable_beside_no_proxy_keeps_the_environment_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only a lone NO_PROXY changes: a SOCKS_PROXY the HTTP clients cannot use
+    # still names the environment's route, which is direct for them, as before.
+    _maps(
+        monkeypatch,
+        env={"no": "internal.example", "socks": "socks5://socks.example:1080"},
+        os_map={"https": _HTTP},
+    )
     assert http_proxy.resolve_proxy(_TARGET) is None
 
 

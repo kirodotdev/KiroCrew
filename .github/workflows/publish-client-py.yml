@@ -1,0 +1,149 @@
+name: Publish kirocrew-client to PyPI
+
+# Builds packages/kirocrew-client-py and uploads it to PyPI as `kirocrew-client`.
+# Runs on a pushed tag `kirocrew-client-v<version>`, or by hand on such a tag
+# (workflow_dispatch with "Use workflow from" set to the tag). To retry a failed
+# upload, use "Re-run failed jobs" on the original run, which reuses the files
+# the build job checked; `skip-existing` makes a rerun skip files already on
+# PyPI and upload the rest.
+#
+# A tag push runs this file from the tagged commit, so no check in it can stop
+# a tag on an unmerged commit. Before the first tag, in this order (see
+# docs/build/release.md, the kirocrew-client section):
+#   1. the tag ruleset `release-tags-admin-only` covers
+#      `refs/tags/kirocrew-client-v*`, so only admins can create such a tag;
+#   2. the `pypi` environment admits only tags matching `kirocrew-client-v*`
+#      and has required reviewers;
+#   3. only then, the Trusted Publisher is added on PyPI.
+# With the publisher in place first, any user with push access could publish.
+#
+# The upload uses PyPI Trusted Publishing: PyPI trusts this repository, this
+# file name and the `pypi` environment, and the publish job proves that with a
+# short-lived OIDC token. No API token or secret is stored anywhere. The build
+# runs in a job without `id-token`, so the code that builds the package never
+# holds the publish credential; the publish job only uploads the files the build
+# job checked.
+
+on:
+  push:
+    tags: ["kirocrew-client-v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # One publish per tag at a time, and never cancel one half way through.
+  group: publish-client-py-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check kirocrew-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: packages/kirocrew-client-py
+    steps:
+      - name: Refuse a run that is not on a kirocrew-client tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        working-directory: .
+        run: |
+          case "$REF_TYPE:$REF_NAME" in
+            tag:kirocrew-client-v?*) ;;
+            *)
+              echo "::error::run this workflow on a kirocrew-client-v<version> tag, not $REF_TYPE '$REF_NAME'"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          # cache disabled: these are the bytes that go to PyPI, and an Actions
+          # cache is writable from any branch (zizmor cache-poisoning).
+
+      - name: Check the tag matches the package version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${REF_NAME#kirocrew-client-v}"
+          PKG_VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::tag version $TAG_VERSION does not match pyproject.toml version $PKG_VERSION"
+            exit 1
+          fi
+          echo "VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Copy the repository's LICENSE and NOTICE into the package
+        run: cp ../../LICENSE ../../NOTICE .
+
+      - name: Build the sdist and the wheel
+        run: |
+          python -m pip install --quiet build==1.3.0 twine==7.0.0
+          python -m build
+
+      - name: Check the built files
+        run: |
+          set -euo pipefail
+          # Exactly the two files of this version, so nothing else is uploaded.
+          ls dist
+          [ "$(find dist -type f | wc -l)" -eq 2 ]
+          [ -f "dist/kirocrew_client-${VERSION}-py3-none-any.whl" ]
+          [ -f "dist/kirocrew_client-${VERSION}.tar.gz" ]
+          python -m twine check --strict dist/*
+          # Both files must ship byte-identical to the repository's own.
+          python - <<'PY'
+          # A missing file raises KeyError, which fails the step too.
+          import os, pathlib, sys, tarfile, zipfile
+          v = os.environ["VERSION"]
+          want = {n: pathlib.Path("../..", n).read_bytes() for n in ("LICENSE", "NOTICE")}
+          with zipfile.ZipFile(f"dist/kirocrew_client-{v}-py3-none-any.whl") as whl:
+              got = {n: whl.read(f"kirocrew_client-{v}.dist-info/licenses/{n}") for n in want}
+          with tarfile.open(f"dist/kirocrew_client-{v}.tar.gz") as sdist:
+              for n in want:
+                  got[f"sdist {n}"] = sdist.extractfile(f"kirocrew_client-{v}/{n}").read()
+          bad = [k for k, b in got.items() if b != want[k.split()[-1]]]
+          if bad:
+              sys.exit(f"::error::license files missing or changed in the build: {bad}")
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kirocrew-client-dist
+          path: packages/kirocrew-client-py/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Upload kirocrew-client to PyPI
+    needs: build
+    # A fork's copy of this file has no Trusted Publisher on PyPI; skip it there.
+    if: github.repository == 'kirodotdev/KiroCrew'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # PyPI's Trusted Publisher for kirocrew-client names this environment.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/kirocrew-client/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kirocrew-client-dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A rerun uploads only the files PyPI does not have yet.
+          skip-existing: true

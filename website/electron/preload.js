@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
     // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
     remoteCrewUsage: (origins) =>
       ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
@@ -333,6 +339,149 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
   signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
+// Asks macOS for one of Computer Use's two grants, from a setup click, for
+// the gateway this app runs. One word in, one word back from a closed set: the
+// main process decides from the sender, the window's last real input and who
+// started the gateway (computer-use-grant.js). `state` reads this app's own
+// readings of both grants and takes no argument. `onChanged` hears that those
+// readings changed while a permission guide this document's Allow showed is
+// open, with no payload, and returns its unsubscribe. macOS only; absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
+  ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+  state: () => ipcRenderer.invoke("computer-use:grant-state"),
+  onChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("computer-use:grant-changed", handler);
+    return () => ipcRenderer.removeListener("computer-use:grant-changed", handler);
+  },
+});
+
+// The permission guide's page under System Settings (runtime/permission-guide/):
+// the tile's name and icon, the tile's drag and the close button, which take no
+// argument, and `handoff`, which takes the prompts the guide's "Ask the agent"
+// staged and resolves whether the main window staged them. Main answers only
+// the guide's own window. `onHandoff` is the main window's side: it hears those
+// prompts, which main sends only to the main window while it shows the
+// dashboard, answers (or resolves) true once it staged them, and returns its
+// unsubscribe. This document takes each request up with main first, and calls
+// its listeners only once main granted it, so main checks the request's time
+// and any newer hand-off there, once, before the page is asked to be left. It
+// answers main once its listener answered, and false with no listener, so main
+// closes the guide only on a yes; a request main did not grant gets no answer,
+// since main no longer waits on it. macOS only; absent in plain browsers and in
+// windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const handoffListeners = new Set();
+  const stageHandoff = async (prompts) => {
+    for (const cb of [...handoffListeners]) {
+      try {
+        if ((await cb(prompts)) === true) return true;
+      } catch {
+        /* a listener that threw staged nothing */
+      }
+    }
+    return false;
+  };
+  const answerHandoff = (id, staged) => ipcRenderer.send("permission-guide:handoff-answer", id, staged);
+  ipcRenderer.on("permission-guide:stage-handoff", (_event, request) => {
+    const asked = request !== null && typeof request === "object" ? request : {};
+    if (!handoffListeners.size) return answerHandoff(asked.id, false);
+    void ipcRenderer.invoke("permission-guide:handoff-take", asked.id).then(
+      (taken) => (taken === true ? stageHandoff(asked.prompts).then((staged) => answerHandoff(asked.id, staged)) : undefined),
+      () => {
+        /* not taken up: main no longer waits on it */
+      },
+    );
+  });
+  contextBridge.exposeInMainWorld("permissionGuideAPI", {
+    tile: () => ipcRenderer.invoke("permission-guide:tile"),
+    drag: () => ipcRenderer.send("permission-guide:drag"),
+    close: () => ipcRenderer.send("permission-guide:close"),
+    handoff: (prompts) => ipcRenderer.invoke("permission-guide:handoff", prompts),
+    onHandoff: (cb) => {
+      handoffListeners.add(cb);
+      return () => {
+        handoffListeners.delete(cb);
+      };
+    },
+  });
+}
+
+// The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
+// app, the panel's shortcut, Ask app summon and tray Stop, the panel's state,
+// mic claim and size, and the stop every other dashboard document hears when
+// the panel starts listening. The main process decides from the sender and the
+// gateway's owner; `offered` in `getConfig()` is false where it cannot work. A
+// shortcut press or summon that lands before the page subscribes is kept, once,
+// for its first subscriber. macOS only; absent in plain browsers and in windows
+// on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const subscribe = (channel, cb) => {
+    const handler = () => cb();
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  };
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for the first one. */
+  const keptForFirstSubscriber = (channel) => {
+    const listeners = new Set();
+    let pending = false;
+    ipcRenderer.on(channel, () => {
+      if (listeners.size === 0) {
+        pending = true;
+        return;
+      }
+      for (const cb of [...listeners]) cb();
+    });
+    return (cb) => {
+      const listener = () => cb();
+      listeners.add(listener);
+      if (pending) {
+        pending = false;
+        queueMicrotask(listener);
+      }
+      return () => listeners.delete(listener);
+    };
+  };
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut");
+  const onSummon = keptForFirstSubscriber("desktop-agent:summon");
+  contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
+    setConfig: (cfg) => {
+      const request = {};
+      if (cfg && typeof cfg === "object") {
+        if ("enabled" in cfg) request.enabled = cfg.enabled;
+        if ("hotkey" in cfg) request.hotkey = cfg.hotkey;
+      }
+      return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
+    },
+    // Starts the Ask app nested in this app; answers whether it opened.
+    openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
+    onShortcut: (cb) => onShortcut(cb),
+    onSummon: (cb) => onSummon(cb),
+    // What the panel is doing; the main process answers true once it has
+    // applied it. The panel asks for a run only after that answer.
+    reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {
+      live: s?.live === true,
+      listening: s?.listening === true,
+    }),
+    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
+    askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
+    onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
+    onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
+    claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
+    // The panel page's measured size; the main process clamps it and answers
+    // once the window has taken it.
+    setPanelSize: (size) => {
+      if (!size || typeof size !== "object") return Promise.resolve(false);
+      const { width, height } = size;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+    },
+  });
+}
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -397,6 +546,13 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
 contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   get: () => ipcRenderer.invoke("minimize-to-tray:get"),
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
 });
 
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands
@@ -469,18 +625,24 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
 });
 
 // Native folder chooser for the project picker's "Open system folder picker"
-// button. Neither call passes anything to the main process: the dialog's
-// options are fixed there. `available()` resolves whether this window's gateway
-// runs on this machine (the main process answers false for a connection window
-// pointed at a remote gateway).
-// `pick()` invokes `dashboard:pick-folder`, which runs the same checks and opens
-// the dialog; it resolves the chosen absolute folder, or null when the user
-// cancels, and rejects when the shell refuses or no dialog could be shown.
+// button. The dialog's options are fixed in the main process. `available()`
+// passes nothing and resolves whether this window's gateway runs on this
+// machine (the main process answers false for a connection window pointed at a
+// remote gateway).
+// `pick(startFolder)` invokes `dashboard:pick-folder` with one string at most:
+// the folder the dialog should start in, which the main process checks and
+// replaces with the home folder unless it is an existing local directory. It
+// runs the same checks as `available()` and opens the dialog; it resolves the
+// chosen absolute folder, or null when the user cancels, and rejects when the
+// shell refuses or no dialog could be shown.
 // Absent in a plain browser and in the PWA -- the picker hides the button there
 // and keeps its in-app browser as the only path.
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("folderPickAPI", {
   available: () => ipcRenderer.invoke("dashboard:can-pick-folder"),
-  pick: () => ipcRenderer.invoke("dashboard:pick-folder"),
+  pick: (startFolder) => ipcRenderer.invoke(
+    "dashboard:pick-folder",
+    typeof startFolder === "string" ? startFolder : undefined,
+  ),
 });
 
 // Connect with WakaTime from the desktop: `openInBrowser()` asks the main

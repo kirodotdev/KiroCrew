@@ -590,8 +590,8 @@ class TestAChatThatInheritsTheBotsModel:
 class TestAChatWhoseSessionStartedOnAuto:
     """The chat holds no model of its own and its live session started with the Bot on Auto.
 
-    That session recorded no start model, and a turn leaves a session with none
-    alone, so a save of the Bot's model has nothing later to move the chat onto it.
+    That session recorded no start model, so a save of the Bot's model queues the
+    restart that moves the chat onto it, as the chat's next turn would.
     """
 
     @pytest.fixture(autouse=True)
@@ -626,9 +626,10 @@ class TestAChatWhoseSessionStartedOnAuto:
         assert not bot.chat._pending_reset_history_key
 
     @pytest.mark.asyncio
-    async def test_a_chat_already_moved_onto_the_saved_model_is_not_restarted(self, bot):
+    async def test_a_chat_already_moved_onto_the_saved_model_is_left_to_the_next_turn(self, bot):
         # A model picked in the chat moved the live session in place, which leaves
-        # its start record empty; the save clears the pick the session already runs.
+        # its start record empty; the save clears the pick the session already runs
+        # and queues nothing (the chat's next turn restarts it once).
         bot.chat.model = NEW_MODEL
 
         await _put(bot.app, {"model": NEW_MODEL})

@@ -1,17 +1,19 @@
 """Build, lay out and quote the commands a prepare-pr script prints for the user to paste.
 
 Stdlib only, and loaded by path (the scripts directory is not a package).
-``local_review.py`` prints them in its stale-copy hint, and ``resolve_profile.py`` in
-its stale-profile refusal. ``base_copy_commands`` builds the commands that run the base
-commit's copy of a script, ``shell_lines`` lays each command out for the shell it will
-be pasted into, and the two word helpers quote each word so the pasted line runs as
-printed.
+``local_review.py`` prints them in its stale-copy hint, ``resolve_profile.py`` in
+its stale-profile refusal, ``push_guard.py`` in its refusals and ``regen_shared.py`` in
+its amend hint. ``base_copy_commands`` builds the commands that run the base commit's
+copy of a script, ``shell_lines`` lays each command out for the shell it will be pasted
+into, the two word helpers quote each word so the pasted line runs as printed, and
+``windows_word`` quotes a word printed alone for either Windows shell.
 """
 
 import os
 import shlex
 import sys
 import tempfile
+from typing import Optional
 
 #: Where this skill lives in the Kiro Crew repository. The copy that runs is often an
 #: installed one outside any checkout, so this is the path a base commit's copy of a
@@ -31,6 +33,25 @@ def cmd_quoted(word: str) -> str:
     # A backslash before the closing quote would escape it, so trailing ones are doubled.
     trailing = len(word) - len(word.rstrip("\\"))
     return '"{}{}"'.format(word, "\\" * trailing)
+
+
+#: What a double-quoted word may not hold for PowerShell and cmd.exe to both read it as
+#: itself: cmd.exe expands ``%`` and ``!`` inside quotes, PowerShell expands ``$`` and
+#: a backtick there, and a ``"`` ends the quoting in both.
+WINDOWS_DOUBLE_QUOTE_UNSAFE = frozenset('%!$`"')
+
+
+def windows_word(word: str) -> Optional[str]:
+    """``word`` double-quoted so PowerShell and cmd.exe both read it as itself, or None.
+
+    For a word printed alone, such as a path to name back after ``--``, where the
+    shell it is pasted into is not known. A non-ASCII word is refused because
+    PowerShell reads U+201C to U+201E as double quotes, and a trailing backslash
+    because cmd.exe's argument parser and PowerShell read it differently.
+    """
+    if not word.isascii() or word.endswith("\\") or WINDOWS_DOUBLE_QUOTE_UNSAFE.intersection(word):
+        return None
+    return '"{}"'.format(word)
 
 
 def base_copy_commands(

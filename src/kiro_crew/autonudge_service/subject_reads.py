@@ -10,7 +10,9 @@ place the observation gate never reaches:
   head that went conflicting waited out the whole interval before its loop saw
   it. ``sleep_until_cycle`` reads the subject every ``SUBJECT_READ_SECS`` while
   the loop sleeps and ends the sleep early, once per head, when the head
-  conflicts with its base. That is the only thing it may do: it never suppresses a cycle, never
+  conflicts with its base; a refused cycle leaves that wake owed and a delivered one
+  answers it (``settle_conflict_wake``), as does, for the next sleep, a tick cancelled
+  before its fire. That is the only thing it may do: it never suppresses a cycle, never
   acts on a terminal reading, and an unread subject only goes on sleeping.
 * **A held gated loop.** A loop paused for an unanswered approval fires nothing, which
   also left it blind: a pull request that merged during the hold kept its loop
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from copy import deepcopy
 from typing import TYPE_CHECKING
@@ -44,6 +47,7 @@ from kiro_crew.autonudge_service.model import (
 from kiro_crew.autonudge_service.subject import loop_subject
 from kiro_crew.autonudge_service.timers import _held_tick_rearms
 from kiro_crew.monitoring.models import MonitorOutcome
+from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.probes import gh_pr
 
 if TYPE_CHECKING:
@@ -51,10 +55,37 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.autonudge")
 
+#: Runtime-only marks on ``loop.__dict__``, as ``model``'s hold starts are, so neither
+#: is stored: the conflict a sleep last ended on, kept until a fire settles it, and a
+#: woken conflict whose cycle was refused, which ends the next sleep again. That sleep
+#: takes the owed mark back, so only another refused fire owes it once more.
+_WOKE_FOR = "_subject_woke_for"
+_WAKE_OWED = "_subject_wake_owed"
 
-async def _nap(secs: float) -> None:
-    """The sleep this module waits on: one seam, so a test counts sleeps without a clock."""
-    await asyncio.sleep(secs)
+
+#: The longest one stretch of a sleep runs before the wall clock is read again.
+_WALL_CHECK_SECS = 60.0
+
+
+async def _nap(secs: float, due: float = math.inf) -> None:
+    """The sleep this module waits on: one seam, so a test counts sleeps without a clock.
+
+    It sleeps *secs*, or until the wall clock reaches *due*, whichever comes first.
+    ``asyncio.sleep`` runs on ``time.monotonic()``, which stands still while the host
+    is suspended on Linux and macOS, so one long sleep begun before a suspend waits
+    out its whole remainder after the resume. There the nap is slept in stretches of
+    at most ``_WALL_CHECK_SECS``, each ending on a look at the wall clock, so it
+    outlives a resume by one stretch at most. The stretches still add up to *secs*:
+    a host that stays awake sleeps exactly that, and a wall clock stepped back never
+    lengthens the nap. Windows keeps the one sleep: on its coarser loop clock each
+    sleep can end a little early, which many stretches would add up.
+    """
+    while True:
+        stretch = secs if IS_WINDOWS else min(secs, _WALL_CHECK_SECS)
+        await asyncio.sleep(stretch)
+        secs -= stretch
+        if secs <= 0 or time.time() >= due:
+            return
 
 
 def _pr_message(loop: NudgeLoop) -> str:
@@ -85,14 +116,26 @@ async def sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float
     A loop with a monitor, a gated loop, a loop naming no single pull request and a
     sleep of at most one read interval each take one plain sleep. Time is
     counted from the sleeps themselves rather than a clock, so a cancelled or
-    patched sleep cannot leave this spinning. ``CancelledError`` propagates.
+    patched sleep cannot leave this spinning. The wall clock only ever ends the sleep
+    sooner, on a host that was suspended through part of it: once that clock has
+    passed both *delay* and the loop's own deadline. A sleep armed short of the
+    deadline (a runtime budget's wake) therefore still counts awake time until the
+    cycle is due, and so does a monitor waiting on its dispatched turn's report.
+    ``CancelledError`` propagates.
     """
+    due = max(time.time() + delay, loop.next_due_ts)
+    if loop.monitor is not None and loop.monitor.completion_evidence_deadline > 0:
+        # A dispatched turn does no work on a suspended host, so its time to
+        # report is counted awake.
+        due = math.inf
     if loop.gate or loop.monitor is not None or delay <= SUBJECT_READ_SECS or not _pr_message(loop):
-        await _nap(delay)
+        await _nap(delay, due)
         return
     remaining = delay
     while remaining > SUBJECT_READ_SECS:
-        await _nap(SUBJECT_READ_SECS)
+        await _nap(SUBJECT_READ_SECS, due)
+        if time.time() >= due:
+            return
         remaining -= SUBJECT_READ_SECS
         # Re-derived each read: an instruction edit can retarget the loop mid-sleep.
         message = _pr_message(loop)
@@ -108,16 +151,36 @@ async def sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float
                 svc._subject_wake_fp.pop(loop.id, None)
             continue
         fingerprint = _wake_fingerprint(observation)
-        if svc._subject_wake_fp.get(loop.id) == fingerprint:
+        if (
+            svc._subject_wake_fp.get(loop.id) == fingerprint
+            and loop.__dict__.get(_WAKE_OWED) != fingerprint
+        ):
             continue
         svc._subject_wake_fp[loop.id] = fingerprint
+        loop.__dict__[_WOKE_FOR] = fingerprint
+        loop.__dict__.pop(_WAKE_OWED, None)
         logger.info(
             "AutoNudge: loop %s's pull request %s conflicts with its base -- firing its cycle now",
             loop.id,
             observation.subject,
         )
         return
-    await _nap(max(0.0, remaining))
+    await _nap(max(0.0, remaining), due)
+
+
+def settle_conflict_wake(loop: NudgeLoop, delivered: bool) -> None:
+    """Settle the conflict wake *loop*'s sleep last ended on, once a fire returned.
+
+    A delivered cycle answers it, and any wake still owed. A refused or failed one
+    answered nothing: the wake stays owed, so the next sleep ends again at its first
+    read of that same conflict instead of waiting out the interval toward the
+    deadline a busy turn's end re-arms.
+    """
+    woke = loop.__dict__.pop(_WOKE_FOR, None)
+    if delivered:
+        loop.__dict__.pop(_WAKE_OWED, None)
+    elif woke is not None:
+        loop.__dict__[_WAKE_OWED] = woke
 
 
 def _wake_fingerprint(observation: gh_pr.PrObservation) -> str:

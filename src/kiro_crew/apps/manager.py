@@ -164,6 +164,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RECORDED_NAMES_SETTLE_NS,
         _SCOPE_WIDENING,
         _STALE_SIGNATURE,
+        _TOKEN_CUTOFF_STEP,
+        _TOKEN_FLOOR_MAX_LEAD,
         _TREE_SWAP_LAST_CAP,
         _VALID_LIFECYCLE,
         _VALID_ORIGIN,
@@ -179,6 +181,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         InstalledApp,
         InstalledRecordShapeError,
         SessionControlWidening,
+        _approved_grants,
         _approved_grants_after_manifest_change,
         _approved_grants_path,
         _approved_grants_row,
@@ -199,6 +202,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_app_tree_grants,
         _import_app_tree_grants_locked,
         _is_sidecar_entry,
+        _known_app_grants,
         _live_manifest,
         _manifest_reader,
         _next_token_cutoff,
@@ -221,6 +225,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _session_approval_consent_unrecorded,
         _session_approval_save_rule,
         _session_control_widening,
+        _staged_app_grants,
         _SwapState,
         _tree_swap,
         _tree_swap_guard,
@@ -244,6 +249,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_dir,
         app_record_lock,
         app_token_cutoff,
+        app_token_iat_floor,
         approved_manifest_permissions,
         apps_dir,
         get_app_manifest,
@@ -436,6 +442,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
+        fsync_dir,
         rename_with_retry,
         replace_with_retry,
     )

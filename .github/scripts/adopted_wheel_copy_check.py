@@ -211,7 +211,10 @@ def resurrected(
 
 
 def _shown(paths: list[str]) -> str:
-    return ", ".join(paths[:3]) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
+    # A decoded name may hold a newline; repr's escapes keep it on one line so
+    # it cannot start a workflow command such as ``::error::``.
+    names = ", ".join(repr(path)[1:-1] for path in paths[:3])
+    return names + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
 
 
 def named_slugs(body: str) -> set[str]:
@@ -307,20 +310,20 @@ def git_wheel_copy_drift(revision: str) -> Callable[[str, str], list[str]]:
     def compare(base: str, name: str) -> list[str]:
         if not revision:
             raise CannotCompare("BASE_TIP is not set, so there is no base tip to compare")
+        # Bytes, decoded below: text mode turns a CR inside a name into a newline.
         proc = subprocess.run(
             ["git", "diff-tree", "-r", "-z", "--name-only", "--no-renames"]
             + [f"{base}^{{commit}}", f"{revision}^{{commit}}", "--", *wheel_copy_dirs(name)],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             check=False,
         )
         if proc.returncode != 0:
             raise CannotCompare(
-                f"{name}: cannot read the wheel copy at {base} ({proc.stderr.strip()});"
-                " name a full commit sha on main"
+                f"{name}: cannot read the wheel copy at {base}"
+                f" ({proc.stderr.decode('utf-8', 'replace').strip()}); name a full commit sha on main"
             )
-        return sorted(p for p in proc.stdout.split("\0") if p and not _is_test_path(p))
+        names = proc.stdout.decode("utf-8").split("\0")
+        return sorted(p for p in names if p and not _is_test_path(p))
 
     return compare
 
@@ -354,18 +357,16 @@ def git_tree_ships(revision: str) -> Callable[[str], bool]:
 
 
 def _holds_non_test_file(revision: str, label: str, trees: tuple[str, ...]) -> bool:
+    # Bytes, decoded below: text mode turns a CR inside a name into a newline.
     proc = subprocess.run(
         ["git", "ls-tree", "-r", "-z", "--name-only", f"{revision}^{{commit}}", "--", *trees],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=False,
     )
     if proc.returncode != 0:
-        raise CannotCompare(
-            f"{label}: cannot read the wheel copy at {revision} ({proc.stderr.strip()})"
-        )
-    return any(p and not _is_test_path(p) for p in proc.stdout.split("\0"))
+        reason = proc.stderr.decode("utf-8", "replace").strip()
+        raise CannotCompare(f"{label}: cannot read the wheel copy at {revision} ({reason})")
+    return any(p and not _is_test_path(p) for p in proc.stdout.decode("utf-8").split("\0"))
 
 
 def check_bases(

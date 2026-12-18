@@ -17,14 +17,13 @@ import copy
 
 import pytest
 import test_aws_control_permission_parity as aws_control
-import test_dev_fleet_permission_parity as dev_fleet
 
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import manager, update_consent
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.dashboard import token_auth_app_scope as scope
 
-APPS = [aws_control, dev_fleet]
+APPS = [aws_control]
 
 
 @pytest.fixture(params=APPS, ids=lambda app: app.NAME)
@@ -57,8 +56,11 @@ def test_every_host_path_the_page_calls_is_declared(app):
 
 
 def test_a_registered_builtin_approves_what_the_wheel_ships(app, registered):
+    """Every entry but one the app's ``host_grants`` row holds for the owner, listed in
+    its file as ``OWNER_HELD_API`` (none when the file lists none)."""
+    held = getattr(app, "OWNER_HELD_API", [])
     grants = manager._read_approved_grants(app.NAME)
-    assert grants is not None and grants["api"] == app.OWN + app.HOST
+    assert grants is not None and grants["api"] == [e for e in app.OWN + app.HOST if e not in held]
 
 
 def test_the_repository_copy_adopts_without_widening(app, registered):

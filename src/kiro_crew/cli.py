@@ -89,6 +89,7 @@ from kiro_crew.platform import (  # noqa: F401
     current_context,
 )
 from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory
+from kiro_crew.port_env import refuse_unusable_port
 from kiro_crew.preflight import run_preflight_checks
 from kiro_crew.project_dir import PROJECT_MARKERS, detect_project_dir
 from kiro_crew.seed import seed_cmd
@@ -440,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(
@@ -491,24 +494,7 @@ def main() -> None:
     # unbindable port into a service definition and report success, leaving a
     # gateway that dies on every start. Rejecting here keeps ONE policy for
     # every entry point rather than a second one per consumer.
-    _raw_port = os.environ.get("KIROCREW_PORT")
-    if _raw_port is not None:
-        try:
-            _port_val = int(_raw_port)
-        except ValueError:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is not a valid integer.\n"
-                f"   Unset it or provide a numeric port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if not 1 <= _port_val <= 65535:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is outside the valid port range 1-65535.\n"
-                f"   Unset it or provide a bindable port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+    refuse_unusable_port()
 
     parser = argparse.ArgumentParser(
         prog="kirocrew",
@@ -592,6 +578,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -1123,7 +1112,7 @@ def main() -> None:
             url=getattr(args, "url", False),
         )
     elif args.command == "cron":
-        from kiro_crew.cli_commands import _cron
+        from kiro_crew.cli_commands_cron import _cron
 
         _cron(args)
     elif args.command == "resource-subs":
@@ -1131,7 +1120,7 @@ def main() -> None:
 
         resource_subs(args)
     elif args.command == "spawn":
-        from kiro_crew.cli_commands import _spawn
+        from kiro_crew.cli_commands_gateway_api import _spawn
 
         _spawn(args)
     elif args.command == "models":
@@ -1143,7 +1132,7 @@ def main() -> None:
 
         asyncio.run(_run_task(args))
     elif args.command == "learn":
-        from kiro_crew.cli_commands import _learn
+        from kiro_crew.cli_commands_learn import _learn
 
         _learn(args)
     elif args.command == "trace":
@@ -1160,11 +1149,11 @@ def main() -> None:
 
         _skills(args)
     elif args.command == "artifact":
-        from kiro_crew.cli_commands import _artifact
+        from kiro_crew.cli_commands_gateway_api import _artifact
 
         _artifact(args)
     elif args.command == "memory":
-        from kiro_crew.cli_commands import _memory_cmd
+        from kiro_crew.cli_commands_memory import _memory_cmd
 
         _memory_cmd(args)
     elif args.command == "mcp-cron":
@@ -1207,7 +1196,7 @@ def main() -> None:
         # _run_app_mcp_server is the same helper `kirocrew app mcp <name>` uses:
         # a clean stderr line + exit 1 on ImportError, never a raw traceback.
         from kiro_crew.apps.builtin_adoption import builtin_package_released
-        from kiro_crew.cli_commands import _run_app_mcp_server
+        from kiro_crew.cli_commands_app import _run_app_mcp_server
 
         if builtin_package_released(args.command[4:]):
             # The app now runs from its own repository; the wheel copy's server
@@ -1229,7 +1218,7 @@ def main() -> None:
     elif args.command == "eval":
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
         from kiro_crew.agent_sdk.host_auth import for_terminal
-        from kiro_crew.cli_commands import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.cli_commands_eval import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
         from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
         from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -1255,13 +1244,17 @@ def main() -> None:
             print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "security":
-        from kiro_crew.cli_commands import _security
+        from kiro_crew.cli_commands_security import _security
 
         _security(args)
     elif args.command == "tailnet":
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 
@@ -1271,7 +1264,7 @@ def main() -> None:
 
         _telemetry(args)
     elif args.command == "policy":
-        from kiro_crew.cli_commands import _policy
+        from kiro_crew.cli_commands_security import _policy
 
         _policy(args)
     elif args.command == "knowledge":
@@ -1292,11 +1285,11 @@ def main() -> None:
         _pod(args)
     elif args.command == "update":
         if getattr(args, "action", None) == "approve":
-            from kiro_crew.cli_server import _update_approve
+            from kiro_crew.cli_server_requests import _update_approve
 
             _update_approve()
         else:
-            from kiro_crew.cli_server import _update
+            from kiro_crew.cli_server_update import _update
 
             _update(force=args.force, release=args.release)
             # A manual update that finished is the fix for a failed boot apply.
@@ -1308,13 +1301,14 @@ def main() -> None:
                 pass  # the notice stays; the update itself succeeded
     elif args.command == "stop":
         from kiro_crew import kept_grants
-        from kiro_crew.cli_server import _stop
+        from kiro_crew.cli_server_stop import _stop
 
         if args.expect_pid is not None or getattr(args, "keeps_grants", False):
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home
@@ -1342,7 +1336,7 @@ def main() -> None:
 
             _restart_when_idle(args.port, max_wait_secs=args.max_wait)
         else:
-            from kiro_crew.cli_server import _restart
+            from kiro_crew.cli_server_restart import _restart
 
             _restart(args.port)
     elif args.command == "resume":
@@ -1350,7 +1344,7 @@ def main() -> None:
 
         resume_cmd(args)
     elif args.command == "gateway-pid":
-        from kiro_crew.cli_server import _gateway_pid
+        from kiro_crew.cli_server_stop import _gateway_pid
 
         _gateway_pid(args.port)
     elif args.command == "mcp":
@@ -1360,11 +1354,11 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "service":
-        from kiro_crew.cli_server import _service_cmd
+        from kiro_crew.cli_server_service import _service_cmd
 
         sys.exit(_service_cmd(args))
     elif args.command == "sandbox":
-        from kiro_crew.cli_server import _sandbox_cmd
+        from kiro_crew.cli_server_service import _sandbox_cmd
 
         sys.exit(_sandbox_cmd(args))
     elif args.command == "kas":
@@ -1381,15 +1375,17 @@ def main() -> None:
 
         sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
-        from kiro_crew.cli_server import _logs_cmd
+        from kiro_crew.cli_server_service import _logs_cmd
 
         _logs_cmd(args)
     elif args.command == "token":
-        from kiro_crew.cli_server import _token
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
 
         _token(args)
     elif args.command == "grants":
-        from kiro_crew.cli_server import _grants
+        from kiro_crew.cli_server_requests import _grants
 
         _grants(args)
     elif args.command == "connected-computer":
@@ -1401,7 +1397,7 @@ def main() -> None:
 
         sys.exit(cmd_open(args))
     elif args.command == "logout":
-        from kiro_crew.cli_server import _logout, resolve_client_port
+        from kiro_crew.cli_server_requests import _logout, resolve_client_port
 
         # An omitted --link (None) revokes everything and a given one, blank
         # included, is passed on for `_logout` to judge, so the two stay apart.
@@ -1412,11 +1408,12 @@ def main() -> None:
         else:
             _logout(port, link)
     elif args.command == "status":
-        from kiro_crew.cli_server import _status
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
 
         _status(args)
     elif args.command == "usage":
-        from kiro_crew.cli_commands import _usage_report
+        from kiro_crew.cli_commands_usage import _usage_report
 
         _usage_report(args)
     elif args.command == "consolidate":
@@ -1450,15 +1447,15 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "agent":
-        from kiro_crew.cli_commands import _handle_agent
+        from kiro_crew.cli_commands_agent import _handle_agent
 
         _handle_agent(args)
     elif args.command == "workspace":
-        from kiro_crew.cli_commands import _handle_workspace
+        from kiro_crew.cli_commands_workspace import _handle_workspace
 
         _handle_workspace(args)
     elif args.command == "app":
-        from kiro_crew.cli_commands import _handle_app
+        from kiro_crew.cli_commands_app import _handle_app
 
         _handle_app(args)
     elif args.command == "acceptance-check":
@@ -1612,6 +1609,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
         _forget_at_shutdown,
         _held_back_by,
         _kept_on_console,
@@ -1625,7 +1624,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_console_queue_listener,
         _stop_file_log_listener,
         _stop_log_queue_listener,
+        _under_kiro_crew,
         drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401

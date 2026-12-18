@@ -756,8 +756,10 @@ class TestErrorEndTurnFooter:
             assert (
                 stats.get("ttft_ms") == 250
             ), "the cut reply's footer lost the completion's ttft_ms"
+            assert stats.get("first_visible_ms") == 250
         else:
             assert "ttft_ms" not in stats
+            assert "first_visible_ms" not in stats
         assert slot.messages[-1]["meta"]["kind"] == td.TURN_TIMEOUT_KIND
         await async_wait_until(lambda: writes_done)
         # An acknowledged stop is billed by the completion it produced; an

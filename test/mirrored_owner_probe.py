@@ -27,6 +27,18 @@ SENTINEL = "kiro-crew-fresh-owner-sentinel"
 _ABSENT = object()
 
 
+def _holds(candidate: str, key: str) -> bool:
+    """Whether module *candidate* imports and really holds *key*, a value it owns."""
+    try:
+        owner = importlib.import_module(candidate)
+    except Exception:
+        return False
+    held = getattr(owner, key, _ABSENT)
+    if held is _ABSENT or isinstance(held, ModuleType):
+        return False
+    return type(held).__module__ != "__future__"
+
+
 def one_reexported_pair(module: ModuleType) -> tuple[str, str] | None:
     """Return one ``(attribute, owner module name)`` pair *module* re-exports.
 
@@ -35,7 +47,10 @@ def one_reexported_pair(module: ModuleType) -> tuple[str, str] | None:
     owner imports, lives in this same top-level package, and really holds that
     attribute. The three spellings a value can take are a dotted module name, a bare
     submodule name relative to the mirroring module or its parent, and an
-    ``(owner, symbol)`` pair; a module object is read for its own ``__name__``.
+    ``(owner, symbol)`` pair; a module object is read for its own ``__name__``. A
+    module with no such dict may serve a tuple of names from one owner it names by a
+    module-level dotted string (Dev Fleet's ``_host``: ``SDK_NAMES`` from ``SDK``),
+    which is read last.
 
     Keys are walked in sorted order, so the pair is the same on every run and a
     failure names the same attribute each time. Two kinds of value are passed over:
@@ -45,10 +60,15 @@ def one_reexported_pair(module: ModuleType) -> tuple[str, str] | None:
     """
     root = module.__name__.split(".")[0]
     parent = module.__name__.rpartition(".")[0]
+
+    def _in_package(candidate: str) -> bool:
+        return candidate.startswith(f"{root}.") and candidate != module.__name__
+
     # Snapshotted: importing a candidate below binds that submodule onto its parent,
     # which mutates this very namespace while it is being read.
-    for attribute, table in list(vars(module).items()):
-        if attribute.startswith("__") or not isinstance(table, dict):
+    namespace = [(a, v) for a, v in list(vars(module).items()) if not a.startswith("__")]
+    for _attribute, table in namespace:
+        if not isinstance(table, dict):
             continue
         for key in sorted(k for k in table if isinstance(k, str) and not k.startswith("__")):
             value = table[key]
@@ -61,18 +81,16 @@ def one_reexported_pair(module: ModuleType) -> tuple[str, str] | None:
             else:
                 continue
             for candidate in candidates:
-                if not candidate.startswith(f"{root}.") or candidate == module.__name__:
-                    continue
-                try:
-                    owner = importlib.import_module(candidate)
-                except Exception:
-                    continue
-                held = getattr(owner, key, _ABSENT)
-                if held is _ABSENT or isinstance(held, ModuleType):
-                    continue
-                if type(held).__module__ == "__future__":
-                    continue
-                return key, candidate
+                if _in_package(candidate) and _holds(candidate, key):
+                    return key, candidate
+    owners = [v for _a, v in namespace if isinstance(v, str) and _in_package(v)]
+    for _attribute, names in namespace:
+        if not isinstance(names, tuple):
+            continue
+        for key in sorted(k for k in names if isinstance(k, str) and not k.startswith("__")):
+            for candidate in owners:
+                if _holds(candidate, key):
+                    return key, candidate
     return None
 
 

@@ -148,6 +148,16 @@ export interface SessionActions {
   close: (slotKey: string) => void
 }
 
+/** Mark as read, the deliberate gesture: clears this window's badge (a manual
+ *  reminder and its marked reply included) and relays the read to other
+ *  windows (a deliberate "I've seen this"), watermarked at the slot's newest
+ *  known message ts. Shared by the session menu's Mark as read and a reply's. */
+export function markSlotReadHere(dispatch: AppDispatch, slotKey: string): void {
+  dispatch(markSlotRead(slotKey))
+  void dispatch(confirmOrphanUnread(slotKey))
+  emitSlotRead(slotKey, slotLastTsOf(store.getState().dashboard, slotKey))
+}
+
 export function useSessionActions(mode?: string, opts?: {
   /** The host's "a session was opened from here" callback (ChatSidebar's
    *  `onSelectSlot`). Duplicate reports the fork through it after switching, the
@@ -486,17 +496,11 @@ export function useSessionActions(mode?: string, opts?: {
   }, [forkMutate])
 
   const toggleRead = useCallback((slotKey: string) => {
-    const isUnread = store.getState().dashboard.unreadSlots.includes(slotKey)
-    dispatch(isUnread ? markSlotRead(slotKey) : markSlotUnread(slotKey))
-    if (isUnread) void dispatch(confirmOrphanUnread(slotKey))
-    // Read direction relays to other windows (a deliberate "I've seen this"),
-    // watermarked at the slot's newest known message ts. The unread direction
-    // stays window-local — markSlotUnread's string form records the manual
-    // sentinel, so no other window's relayed read can clear the reminder.
-    if (isUnread) {
-      const slotTs = slotLastTsOf(store.getState().dashboard, slotKey)
-      emitSlotRead(slotKey, slotTs)
-    }
+    // The unread direction stays window-local — markSlotUnread's string form
+    // records the manual sentinel, so no other window's relayed read can clear
+    // the reminder.
+    if (store.getState().dashboard.unreadSlots.includes(slotKey)) markSlotReadHere(dispatch, slotKey)
+    else dispatch(markSlotUnread(slotKey))
   }, [dispatch])
 
   const togglePin = useCallback((slotKey: string) => {

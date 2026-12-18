@@ -39,7 +39,9 @@ which every call reaches:
   session, was opened for this exact call (op and arguments, by digest), and was
   answered Allow; the ask is then spent, so one answer runs one call;
 * where nobody can answer (no dashboard slot, no open window, a Crew Mode worker),
-  the call is refused;
+  the call is refused; a sub-agent run's refusal (a ``subagent:`` key) says no
+  mode lifts it and to report the step to whoever started the run
+  (:data:`RUN_TEXT`);
 * the card shows the whole call (the script and the tab it runs in, the DevTools
   method and its params, the address with its query and headers, or the files), redacted as every question card is,
   so a call too long to show is refused rather than cut.
@@ -92,6 +94,12 @@ NOBODY_TEXT = (
     "or YOLO is on, and js and upload not on a site they trusted for reading, clicking, "
     "typing and uploading), and this session has no dashboard window that can show one, "
     "so the step was not run"
+)
+#: ``needs_person`` for a sub-agent run (a ``subagent:`` key): no chat's mode reaches it here.
+RUN_TEXT = (
+    "a sub-agent run cannot run js, cdp, http_get or upload, whatever mode the chat that "
+    "started the work is in, so the step was not run; do not try it again: report the "
+    "step and why you need it to whoever started this run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
 #: ``typed_answer``'s error: the person typed words on the card instead of a choice.
@@ -454,7 +462,9 @@ async def open_card(
     # Off the loop: an upload's entries are probed on disk (a folder, a pattern).
     shown = await asyncio.to_thread(_shown, op, args)
     # The cap is on the call as written; the summary below has its own bound.
-    if len(shown) > SHOWN_MAX:
+    # A run skips it: it gets RUN_TEXT below whatever the call's length.
+    run = session_key.startswith("subagent:")
+    if len(shown) > SHOWN_MAX and not run:
         return harness_ops.refusal(
             "too_long_for_card",
             f"the card shows the whole {op} call so the user sees all of it, and this one "
@@ -469,15 +479,13 @@ async def open_card(
             return preview
         groups = preview
         shown += "\n" + await asyncio.to_thread(upload.card_summary, preview[0])
-    from kiro_crew.dashboard.handlers.ask_question import (
-        _crew_worker_refusal,
-        _slot_key_from_session,
-    )
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+    from kiro_crew.dashboard.handlers.ask_question import _crew_worker_refusal
 
     slots = getattr(state, "_slots", None)
-    slot_key = _slot_key_from_session(session_key) if session_key.startswith("dashboard:") else ""
+    slot_key = dashboard_slot_key(session_key) if session_key.startswith("dashboard:") else ""
     if not slot_key or not isinstance(slots, dict) or slot_key not in slots:
-        return harness_ops.refusal("needs_person", NOBODY_TEXT)
+        return harness_ops.refusal("needs_person", RUN_TEXT if run else NOBODY_TEXT)
     if _crew_worker_refusal(state, slot_key, session_key) is not None:
         return harness_ops.refusal(
             "needs_person",
@@ -517,12 +525,12 @@ def approved_upload(state: Any, approval: str) -> tuple[list[Any], int] | None:
 
 def _person_slot(state: Any, session_key: str) -> Any:
     """The caller's own dashboard slot, or ``None`` (no slot, or an app's slot)."""
-    from kiro_crew.dashboard.handlers.ask_question import _slot_key_from_session
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
     if not session_key.startswith("dashboard:"):
         return None
     slots = getattr(state, "_slots", None)
-    slot = slots.get(_slot_key_from_session(session_key)) if isinstance(slots, dict) else None
+    slot = slots.get(dashboard_slot_key(session_key)) if isinstance(slots, dict) else None
     return None if slot is None or getattr(slot, "_app", None) else slot
 
 

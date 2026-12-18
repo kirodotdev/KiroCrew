@@ -2,6 +2,8 @@
 # `KAS_PIN_VERSION` in src/kiro_crew/acp/kas_pin.py) is still the newest
 # release of its major on nodejs.org. When it falls behind, this opens one
 # issue; packaging/kas-al2/README.md "When to rebuild" says how to move it.
+# The Run on AWS bootstrap's `NODE_V` (src/kiro_crew/cloud/templates/kirocrew-ec2.yaml)
+# is checked the same way, under its own `ec2-node-watch` label.
 # The same run checks each agent harness's pin against its release list (`ROWS` in
 # .github/scripts/kas_node_watch.py): one issue and one label each, titled for the pin.
 #
@@ -52,6 +54,7 @@ jobs:
             src/kiro_crew/acp/harness/antigravity.py
             src/kiro_crew/acp/harness/mimocode.py
             src/kiro_crew/agent_sdk/backends_launch.py
+            src/kiro_crew/cloud/templates/kirocrew-ec2.yaml
             packaging/kiro-cli-version
             test/real_adapters/package.json
           sparse-checkout-cone-mode: false
@@ -93,7 +96,7 @@ jobs:
             done
             if [ "$label" != kas-node-watch ]; then
               gh label create "$label" --repo "$REPO" --force --color 0E8A16 \
-                --description "A harness pin fell behind its releases; filed by kas-node-watch.yml" \
+                --description "A pin fell behind its releases; filed by kas-node-watch.yml" \
                 >/dev/null || echo "Could not ensure the $label label (continuing)."
             fi
             # DUE is empty when the pin is current; the body is written only for a

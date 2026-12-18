@@ -194,7 +194,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.61.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.62.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -364,6 +364,9 @@ async def _spawn(self: AcpClient) -> None:
             )
             missing.kiro_cli_missing = True
             raise missing
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
+
+        note_kiro_cli_session_started()
         # Self-heal (B): ensure the managed default agent file exists before
         # this --agent spawn, so kiro-cli registers the mode and step 4's
         # set_mode succeeds instead of faulting "Mode not found". Best-effort,
@@ -1217,7 +1220,7 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
         logger.info("ACP session created: %s (model=%s)", self._session_id, _model_log)
         if self._pins_starting_mode:
             await self._pin_starting_mode(session_resp)
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     # The session exists, so the pi process that read the MCP handoff file has
     # started; the file has no further reader and goes now.
     # Its own process then says which of those servers it registered, before the
@@ -1579,7 +1582,7 @@ async def ensure_ready(self: AcpClient) -> None:
                     # after a handshake: a claude spawn clears the flag, and a refusal
                     # Crew raised itself carries no code and names its own fix. Lazy: this
                     # module and client_turn_control are both loaded by the client facade.
-                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+                    from kiro_crew.acp.client_turn_control import startup_failure_hint
 
                     _key = str(getattr(self, "_session_key", None) or "")
                     _hint = ""
@@ -1589,7 +1592,7 @@ async def ensure_ready(self: AcpClient) -> None:
                         or (isinstance(exc, AcpError) and exc.startup_process_exit)
                     ):
                         _scheduled = _key.startswith(("cron:", "cron_"))
-                        _hint = untested_startup_hint(self, scheduled=_scheduled)
+                        _hint = startup_failure_hint(self, exc, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):

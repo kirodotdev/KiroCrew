@@ -96,9 +96,10 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
   // header and the switch name, and turning the switch off pins it, so a thumb
   // anywhere else both misreads the state and changes the level on the flip.
   // Only without a configured default is there nothing to point at (the model's
-  // own choice has no index), and the middle notch stands in. A remembered
-  // explicit pick survives while Default is on until the inheritance has
-  // persisted; from then on the thumb shows what is inherited.
+  // own choice has no index): the locked slider then names no level (see
+  // modelDecides), and the middle notch is only what turning the switch off
+  // pins. A remembered explicit pick survives while Default is on until the
+  // inheritance has persisted; from then on the thumb shows what is inherited.
   const [idx, setIdx] = useState(() => currentIdx >= 0 ? currentIdx : defaultIdx >= 0 ? defaultIdx : Math.min(2, maxIdx))
   useEffect(() => { if (currentIdx >= 0) setIdx(currentIdx) }, [currentIdx])
   // The default's index moves when the live level list replaces the cold-start
@@ -213,6 +214,9 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
         : i18nT('lib.effort.default'))
     : effortLabel(concrete[thumbIdx] ?? '')
   const atMax = !isDefault && thumbIdx >= maxIdx
+  // The same state the bare "Default" header names: the model picks its own
+  // level, so no notch is in force and the thumb must not claim one.
+  const modelDecides = isDefault && !defaultEffort
   // Turning the toggle on clears the per-slot override — which yields the
   // Settings default when one is configured, and only the model's own choice
   // when it is not. The row sits right under the model list, so the label
@@ -280,6 +284,7 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
           markerValue={showDefaultMarker ? defaultIdx : undefined}
           markerLabel={showDefaultMarker ? i18nT('components.reasoningEffortDropdown.configured_default_marker') : undefined}
           formatValue={v => effortLabel(concrete[v] ?? '')}
+          unsetLabel={modelDecides ? i18nT('components.reasoningEffortDropdown.model_own_short') : undefined}
         />
       </div>
       <div className={`relative mt-1 h-[14px] select-none text-[10px] text-muted transition-opacity ${isDefault ? 'opacity-40' : ''}`}>

@@ -1355,8 +1355,8 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
     Reports what the boot sweep would reclaim and deletes nothing
     (``dry_run=True``): a diagnostic run because something broke must not unlink
     recovery backups. Backups are counted only when ``agent.sweep_agents_backups``
-    is enabled (*sweep_backups*), mirroring the boot sweep, since Kiro Crew authors
-    none of them. Advisory only (never appended to ``issues``).
+    is enabled (*sweep_backups*), mirroring the boot sweep, since all but a deleted
+    template's recovery copy belong to another tool. Advisory only (never appended to ``issues``).
     """
     del issues  # advisory-only diagnostic; keeps the call-site signature uniform
     print("\nAgents Directory")

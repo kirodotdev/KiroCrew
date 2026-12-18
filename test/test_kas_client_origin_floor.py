@@ -16,26 +16,38 @@ import pytest
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import kas_bundle as kas_bundle_install
 from kiro_crew.acp.harness import kas as kas_harness
+from kiro_crew.acp.harness import kas_version_floors
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.acp import AcpProvider
 
+#: A kiro-cli Crew pins ahead of PATH (``kiro_cli.known_kiro_cli_dirs``).
+PINNED = "/home/u/.local/bin/kiro-cli"
+
+
+@pytest.fixture(autouse=True)
+def _posix_step(_floor_monkeypatch):
+    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+
 
 @pytest.mark.parametrize("version", [(2, 37, 1), (3, 1, 0), (3, 3, 0)])
-def test_an_older_kiro_cli_is_told_to_update_and_the_chat_still_runs(version):
-    issue = kas_harness.kas_client_origin_issue(version)
+def test_an_older_kiro_cli_is_named_by_path_with_the_step_that_updates_it(version):
+    issue = kas_harness.kas_client_origin_issue(version, PINNED, {})
     installed = ".".join(map(str, version))
-    assert f"kiro-cli {installed} is older than 3.4.0" in issue
-    assert "The chat still runs." in issue
-    assert "Update kiro-cli the way you installed it" in issue
-    for command in ("kiro-cli update", "toolbox update kiro-cli", "brew upgrade --cask kiro-cli"):
-        assert f"'{command}'" in issue
+    first, step = issue.split("\n")
+    assert first == (
+        "The Kiro service may not know this chat is Kiro Crew: "
+        f"kiro-cli {installed} at {PINNED} is older than 3.4.0. "
+        "To update that copy, run this, then restart Kiro Crew:"
+    )
+    assert step == f"{PINNED} update"
 
 
 @pytest.mark.parametrize("version", [(3, 4, 0), (3, 7, 0), (4, 0, 0), None])
 def test_the_floor_a_newer_release_and_an_unknown_version_are_silent(version):
-    assert kas_harness.kas_client_origin_issue(version) == ""
+    assert kas_harness.kas_client_origin_issue(version, PINNED, {}) == ""
 
 
 def _relay(monkeypatch, tmp_path, version):
@@ -67,6 +79,8 @@ async def test_the_relay_spawn_records_the_notice_for_the_kiro_cli_it_spawns(
     _relay(monkeypatch, tmp_path, version)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert bool(harness.client_origin_notice) is warns
+    if warns:
+        assert f" at {tmp_path / 'kiro-cli'} is older than " in harness.client_origin_notice
     handle = SimpleNamespace()
     harness.record_session_projection(handle, None, "a")
     assert handle.kas_client_origin_notice == harness.client_origin_notice
@@ -88,7 +102,7 @@ async def test_a_bundle_respawn_clears_the_relays_notice(monkeypatch, tmp_path):
 
 
 def test_a_new_chat_shows_the_notice_in_one_row(monkeypatch):
-    notice = kas_harness.kas_client_origin_issue((3, 1, 0))
+    notice = kas_harness.kas_client_origin_issue((3, 1, 0), PINNED, {})
     session = AcpSessionProvider.__new__(AcpSessionProvider)
     session._handle = SimpleNamespace(kas_client_origin_notice=notice)
     assert session.kas_client_origin_notice == notice
@@ -101,4 +115,6 @@ def test_a_new_chat_shows_the_notice_in_one_row(monkeypatch):
         object(), object(), SimpleNamespace(client_origin_notice=shown)
     )
     assert len(rows) == 1
-    assert rows[0][2] == "notice" and "kiro-cli 3.1.0 is older than 3.4.0" in rows[0][3]
+    assert (
+        rows[0][2] == "notice" and f"kiro-cli 3.1.0 at {PINNED} is older than 3.4.0" in rows[0][3]
+    )

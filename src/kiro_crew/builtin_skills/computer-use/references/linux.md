@@ -2,16 +2,17 @@
 
 Moved verbatim from the computer-use `SKILL.md` core ("Which driver runs").
 
-- **Linux**: X11, or apps running under XWayland on a Wayland desktop. With the
-  open-source driver, native Wayland windows are not visible. Without a virtual
-  input device, background key presses, scrolls and coordinate gestures are
-  refused (element clicks, typing and value changes still work), and there is no
-  foreground route to fall back on. With the built-in Linux driver
-  (`driver: native`) on X11, coordinate clicks are posted and unconfirmed, and key
-  presses and text-field clicks take keyboard focus. While a menu is open, keys
-  and `global` clicks are refused: pick the item by its `element_index`.
-  An error that says selected text was removed means that text is gone from the
-  field: read the field with `computer_get_state` before you retry.
+- **Linux**: with the built-in Linux driver (the default) on X11, coordinate
+  clicks are posted and unconfirmed, and key presses and text-field clicks take
+  keyboard focus. While a menu is open, keys and `global` clicks are refused: pick
+  the item by its `element_index`. An error that says selected text was removed
+  means that text is gone from the field: read the field with `computer_get_state`
+  before you retry.
+- **Open-source driver on Linux**: X11 apps only, which on a Wayland desktop are
+  the apps running under XWayland; native Wayland windows are not visible. Without
+  a virtual input device, background key presses, scrolls and coordinate gestures
+  are refused (element clicks, typing and value changes still work), and this
+  driver has no foreground route to fall back on.
 - **Built-in driver on a Wayland desktop**: windows are read through
   accessibility alone: native Wayland windows, and with `DISPLAY` set or on
   XWayland the apps running under XWayland too. Address every control by its
@@ -38,3 +39,18 @@ Moved verbatim from the computer-use `SKILL.md` core ("Which driver runs").
   desktop display was used and why. Start apps there with `computer_launch_app`
   rather than starting a display server of your own, and do not retry a refusal
   that says so.
+- **A Linux computer with no desktop session (the private desktop)**: on a gateway
+  that runs with no screen attached, such as one reached over SSH or run as a
+  service, the owner can start a private desktop in Settings > Computer Use. Only
+  the owner turns it on or off; you never start it, and you never start a display
+  server of your own in its place. While it is off, every call through the
+  built-in driver answers that no screen is attached: tell the user once that they
+  can start it in Settings > Computer Use (or install the programs it needs
+  first), and do not retry. While it is on, every call drives apps on the private
+  desktop and on no other display. Open apps there with `computer_launch_app`:
+  they are placed in the four quarters of its screen, at most 12 at once, and a
+  Flatpak or Snap app is refused, so open one installed from the system's own
+  packages. Its apps run outside your sandbox, nobody watches its screen, and each
+  start gives them an empty home folder, so an app keeps no settings between
+  starts. When it stops, every app on it closes: call `computer_list_apps` before
+  you assume a window is still there.

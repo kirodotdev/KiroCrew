@@ -222,6 +222,11 @@ if __name__ == "__main__":
     Server(("127.0.0.1", PORT), Handler).serve_forever()
 '''
 
+# The dashboard provides ``@kirocrew/app-sdk`` and ``lucide-react`` at runtime
+# (the build marks them external), and ``@kirocrew/app-sdk`` is not on the npm
+# registry. npm 7+ installs a REQUIRED peer dependency, so a plain peer entry
+# makes ``npm install`` fail with a 404; marking both optional keeps them
+# declared as host-provided without npm fetching them.
 _UI_PACKAGE_JSON_TEMPLATE = """\
 {{
   "name": "{name}-ui",
@@ -242,6 +247,14 @@ _UI_PACKAGE_JSON_TEMPLATE = """\
   "peerDependencies": {{
     "@kirocrew/app-sdk": "*",
     "lucide-react": "*"
+  }},
+  "peerDependenciesMeta": {{
+    "@kirocrew/app-sdk": {{
+      "optional": true
+    }},
+    "lucide-react": {{
+      "optional": true
+    }}
   }}
 }}
 """

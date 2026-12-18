@@ -155,9 +155,9 @@ async def test_a_reopened_origin_chat_wins_over_its_workflow_result_tab(tmp_path
     origin = state.get_or_create_slot("chat-closed-42")
     result = state.get_or_create_slot("workflow-r1", linked_session_key=key)
     try:
-        # Opened second, the result tab is the name the slot sync publishes for
-        # the key, so only the folded lookup going first sends the row to the origin.
-        assert dashboard_tab_name(key) == "workflow-r1"
+        # The result tab opened second, and the slot sync still publishes the chat
+        # its key's fold names: the published name and the lookup agree on the origin.
+        assert dashboard_tab_name(key) == "chat-closed-42"
         state.broadcast_ws = lambda kind, data: None
         state.wire_session_compact_callback()
         (on_compacted,) = state.sessions.set_compact_callback.call_args.args

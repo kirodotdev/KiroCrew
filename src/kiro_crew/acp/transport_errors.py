@@ -69,6 +69,12 @@ from kiro_crew.acp.proxy_refusal import (  # noqa: F401 - re-exported
     _proxy_refusal_line,
     drop_proxy_refusal_lines,
 )
+from kiro_crew.acp.registration_throttle import (  # noqa: F401 - re-exported
+    _RE_REGISTRATION_FAILED,
+    _RE_REGISTRATION_THROTTLE_MARK,
+    is_registration_throttle_output,
+    registration_throttle_line,
+)
 from kiro_crew.acp.runtime_models import (
     DEFAULT_MODEL,
     advertised_model_ids,
@@ -135,6 +141,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
 )
+from kiro_crew.acp.usage_limit_window import kiro_window_limit as _kiro_window_limit
 from kiro_crew.acp.user_rate_limit_errors import (
     USER_RATE_LIMIT_TEXT,
     is_user_rate_limit,
@@ -152,6 +159,9 @@ from kiro_crew.sandbox import (
     sandbox_init_remediation,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+if TYPE_CHECKING:
+    from kiro_crew.usage_limit_contract import UsageWindow
 
 # Logged under the ACP client's name: these are the client's diagnostics, and operator
 # log filters and level settings key on that name.
@@ -219,6 +229,9 @@ class AcpError(Exception):
         # "resets ..." clause at raise time. ``None`` when the frame names no clause
         # :func:`kiro_crew.limit_reset.parse_limit_reset` reads.
         self.usage_limit_reset_at: float | None = None
+        # Which Kiro window that limit is (``acp/usage_limit_window.py``); ``None``
+        # unless the ``usage_limit_windows`` preview is on and the harness is Kiro's.
+        self.usage_limit_window: UsageWindow | None = None
         # Structural-rejection tag, set by :func:`_raise_acp_error` when the raw
         # frame says the request shape is deterministic: malformed request, or
         # an unsupported image already embedded in the conversation. Unlike a
@@ -404,7 +417,7 @@ class AcpSandboxInitFailed(AcpError):  # noqa: N818
         said = f" -- {detail}" if detail.strip() else ""
         super().__init__(
             f"the {layer} sandbox failed to initialize, so the agent process could "
-            f"not start{said}. Retrying cannot fix this: {remediation}",
+            f"not start{said}. {remediation}",
             transient=False,
         )
 
@@ -846,57 +859,6 @@ async def sandbox_init_failure_for_runtime(runtime: Any) -> "AcpSandboxInitFaile
     )
 
 
-# A dynamic-registration call the endpoint throttled, read off the dead child's
-# stderr. Deliberately CONJUNCTIVE per line: a line must carry both the
-# registration context and an unambiguous too-many-requests marker before it
-# classifies, so neither a model-turn throttle (429 with no registration
-# context, which the provider-error path already classifies from its structured
-# frame) nor an unrelated registration failure (auth rejection, malformed
-# response — both terminal) can fire this. A bare ``429`` is deliberately NOT a
-# marker: a digit that lands in an exit code or a byte count must not upgrade a
-# crash to a throttle.
-#
-# Free-text stderr is an accepted evidence source here for the same reason it
-# is for :func:`is_auth_failure_output` and the sandbox latch: the child's
-# stderr is subprocess diagnostic output, not the structured frame the
-# compaction classifier insists on — but it is also the ONLY surface this
-# failure reaches, because the child dies before any frame can carry it. The
-# consequence of a false positive is bounded (a budgeted retry of a turn whose
-# replay safety is gated on observed activity by every consumer), which is why
-# the conjunctive signature above is the whole defence this needs.
-_RE_REGISTRATION_FAILED = re.compile(r"\bregistration failed\b", re.IGNORECASE)
-_RE_REGISTRATION_THROTTLE_MARK = re.compile(
-    r"\bHTTP 429\b|\btoo many requests\b|\brequested too many times\b", re.IGNORECASE
-)
-
-
-def registration_throttle_line(haystack: str) -> str | None:
-    """The first line of *haystack* showing a throttled registration, or ``None``.
-
-    *haystack* is a child's retained stderr (newline-joined lines). Matched per
-    LINE so the two tokens must describe the same event: a registration failure
-    early in the tail plus an unrelated throttle mention later must not combine
-    into a verdict neither line supports. Returns the line itself so the caller
-    can retain ONE sanitized cause instead of the tail's repeated copies.
-    """
-    for line in haystack.splitlines():
-        if _RE_REGISTRATION_FAILED.search(line) and _RE_REGISTRATION_THROTTLE_MARK.search(line):
-            return line.strip()
-    return None
-
-
-def is_registration_throttle_output(haystack: str) -> bool:
-    """True when *haystack* (a child's stderr) shows a throttled registration.
-
-    Shared by both ACP transports — ``AcpClient`` reads its own stderr ring
-    buffer, the shared-runtime death translations read
-    ``AcpRuntime.redacted_stderr_tail()`` — so the two cannot come to disagree
-    about what the signature IS, the same anti-drift reason
-    :func:`is_auth_failure_output` is one function.
-    """
-    return registration_throttle_line(haystack) is not None
-
-
 def registration_rate_limited_error(base: str, cause: str) -> "AcpRegistrationRateLimited":
     """Build the typed error for a death whose evidence shows a registration throttle.
 
@@ -1013,6 +975,9 @@ def _format_acp_error_worded(
         # string for both cases.
         unentitled = _model_is_unentitled(data, available_models)
         if unentitled:
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
             usable = [m.strip() for m in (available_models or []) if m and m.strip()]
             # Cap the list: an account with many models would otherwise bury the
             # message, and the picker shows the full set anyway.
@@ -1024,12 +989,10 @@ def _format_acp_error_worded(
                 # or not, misspelled or retired. Name it and the two places a
                 # pin lives; the picker already shows what can be chosen.
                 formatted = (
-                    f"The model '{unentitled}' is not available on your account. "
-                    f"Pick another model in the model picker for this session, and "
-                    f"change the default model under Settings → Chat (agent.model in "
-                    f"~/.kiro/crew/config.json) or the agent's own model if it is set "
-                    f"to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"The model '{unentitled}' is not available on your account. Pick another "
+                    "model in the model picker for this session, and change the default model "
+                    f"under Settings → Chat (agent.model in {config_file}) or the agent's own "
+                    f"model if it is set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
             elif unentitled.strip().lower() == DEFAULT_MODEL:
                 # The rejected id IS the "let the backend choose" sentinel: some
@@ -1048,7 +1011,7 @@ def _format_acp_error_worded(
                     f"the automatic model choice is not available on your account. "
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
-                    f"under Settings → Chat (agent.model in ~/.kiro/crew/config.json) "
+                    f"under Settings → Chat (agent.model in {config_file}) "
                     f"so new sessions do not start on 'auto' again. Retrying will "
                     f"not help."
                     f"{req_id_suffix}"
@@ -1063,7 +1026,7 @@ def _format_acp_error_worded(
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
                     f"under Settings → Chat if it is set to '{unentitled}' — set "
-                    f"agent.model to 'auto' in ~/.kiro/crew/config.json to let the "
+                    f"agent.model to 'auto' in {config_file} to let the "
                     f"backend choose a model your plan includes. Retrying will not help."
                     f"{req_id_suffix}"
                 )
@@ -1072,17 +1035,15 @@ def _format_acp_error_worded(
                 # ``auto`` either: recommending ``auto`` here would re-open the
                 # circle the branch above closes, so only the picker is offered.
                 formatted = (
-                    f"Your account does not have access to model '{unentitled}'. "
-                    f"Available to you: {shown}{more}. Pick one in the model picker "
-                    f"for this session, and change the default model under "
-                    f"Settings → Chat (agent.model in ~/.kiro/crew/config.json) if "
-                    f"it is set to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"Your account does not have access to model '{unentitled}'. Available to you: "
+                    f"{shown}{more}. Pick one in the model picker for this session, and change the "
+                    f"default model under Settings → Chat (agent.model in {config_file}) if it is "
+                    f"set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
         # Bedrock model alias resolved to a version that is currently
         # unavailable (capacity throttle, region rollout in progress,
         # deprecated, etc.).
-        elif _RE_USAGE_LIMIT.search(haystack):
+        elif _RE_USAGE_LIMIT.search(haystack) or _kiro_window_limit(error, backend):
             # Plan allowance exhausted. Quote the provider's own sentence rather
             # than paraphrasing it: it is the authoritative statement of WHICH
             # limit was hit, and the CLI shows exactly this, so the dashboard
@@ -1432,6 +1393,7 @@ def _raise_acp_error(
     if gateway_error is not None:
         raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
+    kiro_limit = _kiro_window_limit(error, backend)  # None unless the preview is on
     # Detect prompt-busy from the raw error (before formatting rewrites it)
     raw_data = ""
     if isinstance(error, dict):
@@ -1461,7 +1423,8 @@ def _raise_acp_error(
     else:
         err = AcpError(
             formatted,
-            transient=_is_transient_raw_error(error, available_models),
+            # A Kiro limit the shared pattern misses is as terminal as one it matches.
+            transient=kiro_limit is None and _is_transient_raw_error(error, available_models),
             user_worded=worded,
         )
     err.raw_detail = raw_detail
@@ -1556,11 +1519,12 @@ def _raise_acp_error(
     # happens to carry a 401/403 is not a Kiro sign-in problem. The card is gated on
     # a harness signing in through Crew (harness parity H6); the Kiro CLI harness
     # gets kiro-cli's commands, any other only ``sign_in_needed`` and its own remedy.
+    limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit is not None
     err.sign_in_needed = (
         not rejected
         and _is_session_expired(raw_data)
         and not _RE_AUTH.search(raw_data)
-        and not _RE_USAGE_LIMIT.search(raw_data)
+        and not limit_frame
     )
     err.auth_required = err.sign_in_needed and backend in ACP_BACKENDS_HOST_AUTH_CALLBACK
     err.kiro_cli_sign_in = err.sign_in_needed and backend == ACP_BACKEND_KIRO
@@ -1569,11 +1533,13 @@ def _raise_acp_error(
     # that happens to carry limit wording keeps its own (served-model) remedy.
     # The sign-in tag above already withholds itself for this wording, so the
     # two tags are exclusive and the row's kind is unambiguous.
-    if _RE_USAGE_LIMIT.search(raw_data) and not _model_is_unentitled(
-        raw_data_field, available_models
-    ):
+    if limit_frame and not _model_is_unentitled(raw_data_field, available_models):
         err.usage_limit = True
-        err.usage_limit_reset_at = parse_limit_reset(raw_data)
+        if kiro_limit is None:
+            err.usage_limit_reset_at = parse_limit_reset(raw_data)
+        else:
+            err.usage_limit_reset_at = kiro_limit.reset_at
+            err.usage_limit_window = kiro_limit.window
     # A stale-credential answer, read from the structured field (not the prose),
     # recycles the process instead of retrying it. Pinned non-transient: the
     # prose ends in "try again", and a retry would re-ask the one process that

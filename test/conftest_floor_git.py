@@ -88,6 +88,22 @@ def _git_global_config(_xdg_config_root, tmp_path_factory):
         patch.undo()
 
 
+#: Host settings that change how git reads a path or where ``git init`` copies hooks
+#: from: a caller's one-off ``-c`` config (see below), a template directory, and the
+#: four global pathspec modes, under which a fixture's ``*.py`` matches nothing or
+#: ``--literal-pathspecs`` exits 128.
+_HOST_GIT_MODES = frozenset(
+    {
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_TEMPLATE_DIR",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
+
+
 def _git_vars_to_strip() -> frozenset[str]:
     """The git variables the floor removes from every test's environment.
 
@@ -107,7 +123,7 @@ def _git_vars_to_strip() -> frozenset[str]:
     """
     from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
-    return (_GIT_LOCATION_VARS - {"GIT_CEILING_DIRECTORIES"}) | {"GIT_CONFIG_PARAMETERS"}
+    return (_GIT_LOCATION_VARS - {"GIT_CEILING_DIRECTORIES"}) | _HOST_GIT_MODES
 
 
 @floor_guard

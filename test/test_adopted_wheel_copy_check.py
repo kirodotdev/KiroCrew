@@ -122,6 +122,13 @@ class TestDetection:
         ).stdout
         assert mod.changed_apps(ns, mod.load_pins([_pins("papyrus")])) == {"papyrus": sorted(paths)}
 
+    def test_a_decoded_newline_stays_on_the_error_line(self) -> None:
+        """A git-quoted ``\\n`` in a name cannot start a second ``::error::`` line."""
+        ns = 'A\t"src/kiro_crew/apps/builtins/papyrus/x\\n::error::forged.py"\n'
+        errors = mod.check(ns, [_pins("papyrus")], "")
+        assert len(errors) == 1 and "\n" not in errors[0], errors
+        assert "papyrus/x\\n::error::forged.py" in errors[0]
+
     def test_deleting_the_wheel_copy_is_allowed(self) -> None:
         ns = _ns(
             ("D", "src/kiro_crew/apps/builtins/papyrus/app.json"),
@@ -350,13 +357,13 @@ class TestDeletedCopy:
         assert mod.check(ns, texts, f"App repo: {MEETINGS}#7", _unasked) == []
 
     def test_a_live_copy_keeps_the_app_repo_rule(self) -> None:
-        backend, _frontend = mod.wheel_copy_dirs("dev-fleet")
+        backend, _frontend = mod.wheel_copy_dirs("aws-control")
         ns = _ns(("M", f"{backend}server.py"), ("A", f"{backend}new.py"))
-        texts = [_table(_row("dev-fleet"))]
+        texts = [_table(_row("aws-control"))]
         assert mod.check_resurrections(ns, texts, _unasked) == []
         errors = mod.check(ns, texts, "", _unasked)
-        assert len(errors) == 1 and errors[0].startswith("dev-fleet:") and "new.py" in errors[0]
-        body = f"App repo: KiroCrewCaptain/kirocrew-app-dev-fleet@{SHA}"
+        assert len(errors) == 1 and errors[0].startswith("aws-control:") and "new.py" in errors[0]
+        body = f"App repo: KiroCrewCaptain/kirocrew-app-aws-control@{SHA}"
         assert mod.check(ns, texts, body, _unasked) == []
 
     def test_a_row_without_deleted_copy_is_unaffected(self) -> None:

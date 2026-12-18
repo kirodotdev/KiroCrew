@@ -142,6 +142,14 @@ def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
 
 
 @per_test_guard
+def _forget_hook_tool_regex_answers():
+    """No regex tool-matcher answer an earlier test kept (``kiro_crew.hooks._tool_regex_cache``)."""
+    cache = getattr(sys.modules.get("kiro_crew.hooks"), "_tool_regex_cache", None)
+    if cache is not None:
+        cache.clear()
+
+
+@per_test_guard
 def _fresh_harness_floor_warnings():
     """Clear the bad ``agent.harness_sandbox`` warn-once set before and after each test.
 
@@ -960,21 +968,6 @@ def _forget_app_turn_approver():
 
 
 @per_test_guard
-def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
-    """Stop dev-fleet's app-startup hook from starting its background loops.
-
-    A test that boots the real app via ``dev_fleet.server.create_app()`` (to
-    exercise middleware, for instance) otherwise starts ``_status_refresher``,
-    a genuine network ``git fetch``, as a fire-and-forget task. That task can
-    still be running when the test's client tears down, and cancelling it then
-    is what leaked into unrelated tests and flaked the macOS backend job. A
-    test that wants the real refresher overrides this itself
-    via ``monkeypatch.setattr(worktree_ops, "_background_tasks_disabled", lambda: False)``.
-    """
-    _floor_monkeypatch.setenv("KIROCREW_DEVFLEET_NO_BACKGROUND", "1")
-
-
-@per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
     """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
 
@@ -1234,12 +1227,16 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_LIVE_EXECUTIONS"),
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
+            ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)
             if module is not None:
                 getattr(module, attribute).clear()
+        # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
+        guards = sys.modules.get("kiro_crew.subagent_backend_guards")
+        getattr(guards, "_unreached", set()).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
@@ -1301,7 +1298,7 @@ def _reset_builtin_discovery_scan():
 
 @per_test_guard
 def _reset_subagent_not_due_memo():
-    """Start each test with no remembered not-yet-due runs from the tombstone sweep,
+    """Start each test with no remembered not-yet-due runs or run sessions from the sweep,
     and no run whose kept-folder warning was already given.
 
     The memo is keyed by agent id and a tombstone's inode, size and mtime. Tests
@@ -1316,6 +1313,7 @@ def _reset_subagent_not_due_memo():
             held = getattr(module, "_BACKFILL_HELD", None)
             if held is not None:
                 held.clear()
+            getattr(module, "_RUN_SESSIONS", {}).clear()
 
     clear()
     try:
@@ -1410,17 +1408,19 @@ def _reset_persisted_truncation_reports():
 
 @per_test_guard
 def _reset_chromium_opt_in_record():
-    """Start each test with no browser pid already opted in to page content.
+    """Start each test with no process already opted in or told to skip a wait.
 
     Tests reuse fake pids, so a record one test left would make the next test's
-    snapshot of a Chromium browser skip the opt-in it should run.
+    snapshot of a Chromium browser, or of a small window, skip the opt-in it should
+    run.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.snapshot_macos")
-        record = getattr(module, "_CHROMIUM_OPT_IN_RETRY_AT", None)
-        if record is not None:
-            record.clear()
+        for name in ("_CHROMIUM_OPT_IN_RETRY_AT", "_ELECTRON_STUB_RETRY_AT"):
+            record = getattr(module, name, None)
+            if record is not None:
+                record.clear()
 
     clear()
     try:
@@ -1906,6 +1906,15 @@ def _forget_shared_crew_capability_sources():
 
     yield
     capabilities._reset_capability_sources_for_tests()
+
+
+@per_test_guard
+def _forget_crew_api_grant_request_counts():
+    """Drop the per-grant request counts app requests left (``crew_api_auth._requests``)."""
+    yield
+    auth = sys.modules.get("kiro_crew.dashboard.crew_api_auth")
+    if auth is not None:
+        auth._requests.clear()
 
 
 @per_test_guard

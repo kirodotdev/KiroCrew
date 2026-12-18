@@ -11,6 +11,13 @@ from kiro_crew.agent_sdk.kas_step_identity import (
     NO_IDENTITY,
     StepToolCalls,
     payload_bound,
+    with_chat_session_rules,
 )
 
-__all__ = ["MAX_STEP_SESSIONS", "NO_IDENTITY", "StepToolCalls", "payload_bound"]
+__all__ = [
+    "MAX_STEP_SESSIONS",
+    "NO_IDENTITY",
+    "StepToolCalls",
+    "payload_bound",
+    "with_chat_session_rules",
+]

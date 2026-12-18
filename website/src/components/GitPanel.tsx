@@ -190,16 +190,17 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
   // is offered (a git that is missing or a dir that is not a repo is exactly
   // what it can diagnose).
 
-  // Refetch log when the branch changes or the branch moves ahead of its
-  // upstream (a new local commit) — otherwise the Commits list goes stale
-  // until the next manual refresh.
+  // Refetch log when the branch changes or HEAD moves to a new commit —
+  // otherwise the Commits list goes stale until the next manual refresh. The
+  // branch label and ahead count alone miss a commit on a detached HEAD (always
+  // branch `HEAD`) and on a branch with no upstream (no ahead count).
   useEffect(() => {
-    const marker = status?.branch ? `${status.branch}@${status.ahead ?? 0}` : undefined
+    const marker = status?.branch ? `${status.branch}@${status.ahead ?? 0}@${status.head ?? ''}` : undefined
     if (marker && prevBranch.current && marker !== prevBranch.current) {
       refetchLog()
     }
     prevBranch.current = marker
-  }, [status?.branch, status?.ahead, refetchLog])
+  }, [status?.branch, status?.ahead, status?.head, refetchLog])
 
   const fileCount = status?.files?.length ?? 0
   const isRepository = status?.repo === true

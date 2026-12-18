@@ -691,6 +691,7 @@ def test_the_human_fork_route_still_reports_its_full_body(tmp_path, monkeypatch)
         "key",
         "title",
         "messages",
+        "openers_omitted",
         "prompt",
         "folder_id",
         "pinned",

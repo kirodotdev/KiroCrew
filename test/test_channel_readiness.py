@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew.channels import ChannelReadiness, builtin_channel_descriptors, channel_readiness
 
@@ -244,6 +245,39 @@ class TestRequiredConfig:
             )
         }
         assert rows["weixin"].ready is True
+
+    @pytest.mark.parametrize(
+        ("token", "account_id", "want"),
+        [
+            ("tk", "", ["config"]),
+            ("", "acc", ["credential"]),
+            ("", "", ["credential", "config"]),
+        ],
+        ids=["config-only", "credential-only", "both"],
+    )
+    @pytest.mark.usefixtures("default_data_home")
+    def test_doctor_sends_each_missing_value_to_the_file_it_is_read_from(
+        self, capsys, token: str, account_id: str, want: list[str]
+    ) -> None:
+        # weixin.account_id is read from config.json only, so a remedy naming .env
+        # for it sends the operator to a file that cannot fix the channel.
+        from kiro_crew.doctor_checks.channels import _doctor_other_channels
+
+        lines = {
+            "credential": (
+                "Set WEIXIN_TOKEN in Settings > Messaging Channels, or in ~/.kiro/crew/.env"
+            ),
+            "config": (
+                "Set weixin.account_id in Settings > Messaging Channels (saved to config.json)"
+            ),
+        }
+        cfg = _cfg(weixin=SimpleNamespace(enabled=True, token=token, account_id=account_id))
+
+        _doctor_other_channels(cfg, {"WEIXIN_TOKEN": token} if token else {}, [])
+
+        out = capsys.readouterr().out
+        remedies = [line.strip() for line in out.splitlines() if line.strip().startswith("Set ")]
+        assert remedies == [lines[kind] for kind in want]
 
     def test_a_channel_with_no_required_config_is_unaffected(self) -> None:
         rows = {

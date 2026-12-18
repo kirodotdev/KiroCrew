@@ -322,8 +322,8 @@ class TestSttPrereqCommands:
         monkeypatch.setattr(core_mod.os, "name", "posix")
         cmds = core_mod._stt_prereq_commands("local")
         assert len(cmds) == 1
-        # The extra's own distributions, never `kirocrew[voice]`: this project is
-        # published on no index, so the extras form cannot resolve for anyone.
+        # The extra's own distributions, never `kirocrew[voice]`: Kiro Crew is not
+        # on PyPI, so the extras form can fetch a different project of that name.
         assert "kirocrew[" not in cmds[0]
         for req in extras.requirements_for_extra("voice"):
             assert f"'{req}'" in cmds[0]
@@ -1367,7 +1367,9 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_general_read_masks_both_fields(self, seeded_config) -> None:
+    async def test_the_general_read_masks_both_fields_for_the_owner_too(
+        self, seeded_config
+    ) -> None:
         _seed_stt(
             seeded_config,
             model=stt_models.CUSTOM_MODEL,
@@ -1376,7 +1378,7 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
         req = _req(
             app={"state": SimpleNamespace(owner_id="owner-1")},
-            user="messaging-user",
+            user="owner-1",
             app_token="",
         )
         req.method = "GET"

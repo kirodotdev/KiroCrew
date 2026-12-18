@@ -152,7 +152,7 @@ select, and it defaults a new session to `auto`. On engines 0.66.117 to 0.66.127
 `session/new` answer carries no `model` select: the engine sends it in a
 `config_option_update` about 0.3 s later. Engine 0.66.157 (measured) puts the select
 in the answer too and still sends the update, so the wait below has nothing to wait
-for. A config option update is read by one
+for. Engine 0.66.173 (measured) again sends it only in the update. A config option update is read by one
 reader, `absorb_config_options`, on the live stream and in the start path's
 notification drain; on KAS it runs `store_config_options` (served ids, served
 model, engine catalog). After its drain, KAS's managed-MCP start step
@@ -848,7 +848,14 @@ its own once the cache refreshes with a list that carries it.
   while the knowledge pool's zero-tool workers may run on another backend
   (`llm_pool._get_acp_backend` falls back to Kiro for codex and claude), so
   neither catalog can judge every id the picker offers. `decisions.nudge_wake.llm_model` keeps the bare-id
-  grammar, because the decision gate scrubs any model `is_model_id` refuses.
+  grammar, because the decision gate scrubs any model `is_model_id` refuses. Its picker
+  lists the same names less the ones its save refuses: every `GET /api/models` list marks
+  such a row `judge_pinnable: false` (`core_config_schema.judge_pin_takes`, the PATCH
+  spec's own type, length bound and pattern; `models_kas_bundle._picker_row` on the KAS
+  lists), and the Decisions card's judge picker leaves it out while every other picker
+  keeps it. The judge picker lists only a live answer's names, never the list the browser
+  saved (shown before the first answer and after a failed one), whose rows may predate the
+  mark.
 - Backends with `resolves_model_from_advertised_list` use their own advertised
   model namespace: their live session's model ids, then their persisted
   namespace cache (`_advertised_cc_models`), so "no session is up" is never read
@@ -1063,10 +1070,14 @@ its own once the cache refreshes with a list that carries it.
   (`allocation_requested_model`) with the model it inherits now (the Bot's model, else
   the default). When they differ
   it queues the same reset a model pick queues, consumed with `skip_if_busy`, so a
-  turn already streaming on that session is never cut. An empty stamp is unknown and
-  triggers nothing. A slot pin never triggers it. An engine fallback moves the live
-  session without moving its stamp, so it triggers nothing either: the thread runs on
-  the engine's model until its next fresh start, then on its Bot's model again. A
+  turn already streaming on that session is never cut. An empty stamp on a chat's
+  live session means it was allocated with no model, on Auto, so it takes the same
+  reset once the slot inherits a model. The stamp names only the start model, so a
+  session Auto or an in-place pick had already put on that model restarts once, as
+  one with a recorded start model does. A slot pin never triggers it. An engine
+  fallback moves the live session without moving its stamp, so it triggers nothing
+  either: the thread runs on the engine's model until its next fresh start, then on
+  its Bot's model again. A
   `slot.model` an
   earlier backfill stored is indistinguishable from a person's pick, so nothing
   clears it on its own: it stays until the user picks Auto in that chat, or presses
@@ -1130,8 +1141,8 @@ its own once the cache refreshes with a list that carries it.
   current catalog. Enabling the configured effort default moves the slider thumb to
   that level before the setting write completes.
 - **Pin a cheaper model** for the worker roles only through
-  `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`,
-  `optimizer`), read by `AgentConfig.resolve_model(role)` in
+  `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`, the
+  four task-kind roles `subagent_<kind>` below, `optimizer`), read by `AgentConfig.resolve_model(role)` in
   `config/sections_agent.py`; the prompt optimizer reads its `optimizer` pin
   directly, and unset leaves it on the model the `kirocrew-lite` spec
   resolves. Roles default to
@@ -1191,9 +1202,9 @@ its own once the cache refreshes with a list that carries it.
   compare the live session's start with (a session already on a concrete Default
   Model restarts once). So does any change of the Bot's model for a chat with no
   model of its own whose live session's allocation stamp is empty, because it
-  started with the Bot and the Default Model both on Auto: the turn's stamp check
-  leaves an empty stamp alone (a session Auto had already put on the saved model
-  restarts once). A save that also changes the Bot's harness
+  started with the Bot and the Default Model both on Auto, as the turn's stamp check
+  does (a session Auto had already put on the saved model restarts once). A save
+  that also changes the Bot's harness
   reloads the open chat onto the saved model and level, and that reload counts as
   the follow of both. A closed chat has its line patched, and a
   tab still open on it (a workflow result tab) is cleared as an open chat is. A
@@ -1309,7 +1320,7 @@ the member DM harness (`agent.member_acp_backend`) share a model-registry
 namespace, the default scopes the entitlement evidence; when they diverge the
 member backend does, because the DM thread runs on it. Entitlement evidence then
 comes only from live providers sharing that scoped backend's namespace: `kiro`
-(including the empty default backend) and `kas` share `acp`. Providers with
+(runtime id `""`) and `kas` share `acp`. Providers with
 unknown identity or another namespace supply no evidence, so a pin the scoped
 backend has no live catalog for is treated as unknown (allowed), never rejected
 by an unrelated harness's advertised ids. The one exception: when the scoped
@@ -1342,3 +1353,68 @@ No product path reads them.
 `_BACKGROUND_CC_MODEL` or a `_FALLBACK_` map. Tests live outside `src/kiro_crew/`,
 so they are out of its reach. It reads only the lines a change adds, so an existing
 literal elsewhere in a file does not exempt a new one.
+
+## Per-task-kind roles (`agent.role_models.subagent_<kind>`)
+
+An opt-in, owner-set default model and reasoning effort for a KIND of work. Each
+kind is a sub-agent role of its own: `subagent_coding`, `subagent_research`,
+`subagent_writing` and `subagent_review` in `agent.role_models` and
+`agent.role_efforts`, beside `subagent` and `subagent_light`
+(`config.sections.ROLE_MODEL_KEYS`). The kinds are a closed vocabulary
+(`config.sections.TASK_KINDS`: `coding`, `research`, `writing`, `review`), and
+`task_kind_role(kind)` names a kind's role. All four are empty by default, so
+nothing changes until the owner sets one. Either field of a kind may be left
+unset, and an unset field defers to the next tier. The code names no model and no
+level: values are whatever the owner sets, validated like every other role pin.
+
+**What names a kind.** Only an explicit signal: `spawn_run`'s `task_kind` (batch
+wide; a `tasks[]` object may override it), carried as `POST /api/spawn`
+`task_kind` into `SubagentInfo.task_kind`. A spawn takes its kind's role the way a
+`light` spawn takes `subagent_light`. There is no classifier, and no Decisions
+dimension.
+
+**Order, highest first.** A kind's role is the narrower sub-agent role, so for
+each field its pin comes before the plain `subagent` pin and before the
+`subagent_light` pin a light helper takes. Like those pins it is passed as the
+spawn's own pick, so it outranks a crew's, a template's and an app's pin. An app's
+background spawn is the one exception in practice: `resolve_app_spawn_model` fills
+that spawn's own `model` from `apps.<name>.model`, so there the app's pin is the
+caller's pick and still outranks the kind.
+
+| Tier (model) | Tier (effort) |
+|---|---|
+| explicit per-spawn / per-session `model` | explicit per-spawn / per-session effort |
+| **`agent.role_models.subagent_<kind>`** | **`agent.role_efforts.subagent_<kind>`** |
+| `agent.role_models.subagent_light` (a light spawn) | `agent.role_efforts.subagent_light` |
+| `agent.role_models.subagent` | `agent.role_efforts.subagent` |
+| the crew's own `model`, the template's `model` (spec pin), an app's `model` | the crew's own `reasoning_effort` |
+| `agent.model` | role default (background workers), else `agent.reasoning_effort` |
+| installed agent file / backend default | provider default |
+
+One reader applies the kind tier, `model_choice._kind_role_pins`, and every place
+that applies the plain role pin calls it first: the sharing plan
+(`run_start._sharing_plan`), which hands the provider factory the spawn's model
+and `reasoning_effort_override`; the spawn receipt
+(`model_choice._spawn_effective_model`); the light-tier fill in `/api/spawn`; and
+the `model.route` skip (`_task_kind_pins_model`). The factory, the session ladder
+and the session successor need no kind of their own: they carry the pin the spawn
+passed, as they carry the plain role pin. A kind's model outside the start
+backend's namespace reads as unset, so the plain role pin keeps its place. Before
+that judgment the spawn resolves the worker's start backend from its admitted
+execution off the gateway loop, which covers a crewmate worker whose own harness
+differs from the gateway default. The admission-only pricing probe cannot perform
+that blocking read, so it keeps the plain role model.
+
+**Safety.** The caller names a KIND, never a model or a level: `task_kind` is an
+allow-list (a model id or a level is refused), and what a kind runs on is the
+owner's pin. The pins are written through `agent.role_models.subagent_<kind>`
+(same grammar and entitlement check as the other role models, so an unserved id
+fails at write time) and `agent.role_efforts.subagent_<kind>` (the `EFFORT_LEVELS`
+enum). Both are card-editable and listed in `_CANNOT_WIDEN_SETTINGS`: they change
+which model runs, not what an agent may do. `model_owner_only` (`auto` /
+`Auto (decision model)`) is untouched.
+
+**Placement.** A kind's pins are placed like the plain role pins: a model shares
+the parent's runtime only where that runtime can put one session on it, and an
+effort starts the sub-agent in its own process. A pinned kind also keeps an
+otherwise unpinned start out of `model.route`'s derived tiers.

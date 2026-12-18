@@ -2,8 +2,9 @@
 
 A rejected permission reaches the model as kiro-cli's fixed "User denied tool
 execution". ``spine/agent_runner.py`` denies through ONE funnel
-(``SessionAgentRunner._reject``) from three sites (a governance verdict, the
-app-local shell denylist, the caller's allowlist) and refuses once more in
+(``SessionAgentRunner._reject``) from four sites (the agent spec's own PreToolUse
+hook, a governance verdict, the app-local shell denylist, the caller's allowlist)
+and refuses once more in
 ``_approve`` when the audit row its approval requires cannot be written. No person
 is attached to this surface, so every deny is a host deny and every one owes a
 notice, through core's ``llm_helpers._steer_host_deny``.
@@ -388,6 +389,7 @@ class _Site:
 _RUNNER_MODULE = pathlib.Path(R.__file__)
 #: ``SessionAgentRunner._reject`` funnel calls in ``_run_async``, by verdict.
 _RUNNER_FUNNEL_SITES = (
+    _Site("agent spec's own PreToolUse hook judged the call", "DENY_CAUSE_POLICY"),
     _Site("governance: %s", "gov_cause"),  # policy or hook_error, named by the gate
     _Site("shell denylist judged the command", "DENY_CAUSE_POLICY"),
     _Site("caller's allowlist is what this SURFACE permits", "DENY_CAUSE_SURFACE_POLICY"),

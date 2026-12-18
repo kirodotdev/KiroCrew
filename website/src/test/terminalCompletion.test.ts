@@ -4,7 +4,7 @@ import {
   extendsWord,
   isPlainWord, isSafeName, shellEscape, commonPrefix, buildInsertion, acceptSuffix,
   unescapeWord,
-  completionMode, commandArgv, commandSuffix, isCommandToken,
+  completionMode, commandArgv, commandSuffix, isCommandToken, isProbeArgv,
 } from '../utils/terminalCompletion'
 
 /* The prompt used across these cases mirrors a real oh-my-zsh (af-magic) line:
@@ -504,44 +504,102 @@ describe('completionMode', () => {
   it('keeps every word the path tier already owned', () => {
     // The two tiers are disjoint and path wins wherever it applied before, so this
     // change cannot regress a word that already produced a menu.
-    expect(completionMode('../', 'cd')).toBe('path')
-    expect(completionMode('', 'ls')).toBe('path')
-    expect(completionMode('src/', 'gh')).toBe('path')
-    expect(completionMode('~/w', 'echo')).toBe('path')
-    expect(completionMode('./x', 'anything')).toBe('path')
+    expect(completionMode('../', 'cd', ['cd'])).toBe('path')
+    expect(completionMode('', 'ls', ['ls'])).toBe('path')
+    expect(completionMode('src/', 'gh', ['gh'])).toBe('path')
+    expect(completionMode('~/w', 'echo', ['echo'])).toBe('path')
+    expect(completionMode('./x', 'anything', ['anything'])).toBe('path')
   })
 
   it('routes a non-path word under a non-path command to the command tier', () => {
-    expect(completionMode('', 'gh')).toBe('command')
-    expect(completionMode('cre', 'gh')).toBe('command')
-    expect(completionMode('commit', 'git')).toBe('command')
+    expect(completionMode('', 'gh', ['gh'])).toBe('command')
+    expect(completionMode('cre', 'gh', ['gh', 'pr'])).toBe('command')
+    expect(completionMode('commit', 'git', ['git'])).toBe('command')
   })
 
   it('routes a flag word to the command tier, which the path tier refuses', () => {
     expect(shouldComplete('--ti', 'gh')).toBe(false)
-    expect(completionMode('--ti', 'gh')).toBe('command')
-    expect(completionMode('-v', 'docker')).toBe('command')
+    expect(completionMode('--ti', 'gh', ['gh', 'pr', 'create'])).toBe('command')
+    expect(completionMode('-v', 'docker', ['docker'])).toBe('command')
   })
 
   it('leaves a path command on the path tier even where a tool might have answered', () => {
     // `python ⎸` must keep listing the cwd rather than start probing a tool that
     // has no completion protocol — the path tier's claim on these words is
     // stronger than the command tier's, so it is checked first and wins.
-    expect(completionMode('', 'python')).toBe('path')
-    expect(completionMode('foo', 'cat')).toBe('path')
+    expect(completionMode('', 'python', ['python'])).toBe('path')
+    expect(completionMode('foo', 'cat', ['cat'])).toBe('path')
   })
 
   it('stays shut with no command word and on shell expansions', () => {
-    expect(completionMode('gh', '')).toBe('none')
-    expect(completionMode('$HO', 'gh')).toBe('none')
-    expect(completionMode('`ls', 'gh')).toBe('none')
+    expect(completionMode('gh', '', [])).toBe('none')
+    expect(completionMode('$HO', 'gh', ['gh'])).toBe('none')
+    expect(completionMode('`ls', 'gh', ['gh'])).toBe('none')
   })
 
   it('leaves a word with a separator to the path tier, never the command tier', () => {
     // A word carrying a `/` cannot be a subcommand, so probing for one would
     // spend a subprocess to answer nothing.
-    expect(completionMode('o/r', 'gh')).toBe('path')
-    expect(completionMode('~/x', 'gh')).toBe('path')
+    expect(completionMode('o/r', 'gh', ['gh'])).toBe('path')
+    expect(completionMode('~/x', 'gh', ['gh'])).toBe('path')
+  })
+})
+
+describe('completionMode — an argv the server refuses', () => {
+  /** The argv and mode for the word ending `typed`, read the way the component reads them. */
+  const read = (typed: string) => {
+    const line = `${PROMPT}${typed}`
+    const { token, start } = extractToken(line, line.length)
+    const argv = commandArgv(line, start)
+    return { argv, mode: completionMode(token, commandWord(line, start), argv) }
+  }
+  const argvAt = (typed: string) => read(typed).argv
+  const modeAt = (typed: string) => read(typed).mode
+
+  it.each([
+    './gradlew bui', '../x y', 'bin/foo x', '/usr/bin/gh pr ',
+    'FOO=1 gh', 'env FOO=1 gh', 'sudo -u root gh pr ', 'café x', '(cd x', '_x y',
+    `gh ${'a '.repeat(24)}`,
+    `gh ${'x'.repeat(257)} `,
+  ])('keeps the menu shut for `%s`', (typed) => {
+    // `parse_argv` answers each of these argv with 400 `terminal_invalid_argv`.
+    expect(isProbeArgv(argvAt(typed))).toBe(false)
+    expect(modeAt(typed)).toBe('none')
+  })
+
+  it.each([
+    ['gh pr cre', ['gh', 'pr']],
+    ['echo hello', ['echo']],
+    ['sudo gh', ['sudo']],
+    ['  gh pr ', ['gh', 'pr']],
+    ['git2go x', ['git2go']],
+    [`gh ${'a '.repeat(23)}`, ['gh', ...Array(23).fill('a')]],
+  ])('still asks the command tier for `%s`', (typed, argv) => {
+    expect(argvAt(typed)).toEqual(argv)
+    expect(modeAt(typed)).toBe('command')
+  })
+
+  it('leaves the path tier untouched, whatever the command word', () => {
+    expect(modeAt('./gradlew ./x')).toBe('path')
+    expect(modeAt('FOO=1 ls ')).toBe('path')
+  })
+})
+
+describe('isProbeArgv', () => {
+  it('accepts a bare command name and its words', () => {
+    expect(isProbeArgv(['gh', 'pr', '--repo', 'o/r'])).toBe(true)
+    expect(isProbeArgv(['g'.repeat(64)])).toBe(true)
+    expect(isProbeArgv(['gh', 'x'.repeat(256)])).toBe(true)
+    // Counted in code points, as the server counts: 256 emoji are 512 UTF-16 units.
+    expect(isProbeArgv(['gh', '😀'.repeat(256)])).toBe(true)
+  })
+
+  it.each([
+    [[]], [['./gh']], [['-gh']], [['']], [['g'.repeat(65)]], [['gh;id']],
+    [['gh', 'x\n']], [['gh', 'x\u009b']], [['gh', '\ud800']],
+    [['gh', 'x'.repeat(257)]], [Array(25).fill('gh')],
+  ])('refuses %j', (argv) => {
+    expect(isProbeArgv(argv)).toBe(false)
   })
 })
 

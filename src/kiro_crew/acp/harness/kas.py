@@ -76,6 +76,8 @@ from kiro_crew.acp.harness.kas_version_floors import (
     KAS_AGENT_PROMPT_MIN_KIRO_CLI,
     kas_agent_prompt_issue,
     kas_client_origin_issue,
+    kas_jobs_floor_met,
+    kiro_cli_update_step,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
@@ -135,6 +137,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     KAS_CLIENT_CAPABILITIES,
+    KIRO_CLI_CLIENT_APPLICATION_ENV,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_SESSION_DELETE,
@@ -369,6 +372,9 @@ class KasHarness(MembershipHarness):
     #: :func:`kas_client_origin_issue` for the kiro-cli a relay spawn ran under, set
     #: at each spawn; "" on Crew's own bundle, whose pinned engine names its client.
     client_origin_notice = ""
+    #: Whether the kiro-cli a relay spawn ran under is at or past the background-jobs
+    #: floor (``kas_jobs_floor_met``); True on the bundle route and before a spawn.
+    jobs_floor_met = True
     #: The route the process this harness last spawned took, set at each spawn.
     #: The sign-in messages for THIS runtime read it, never the process-wide
     #: ``kas_route.last_spawn_route``, which another chat's spawn may have moved.
@@ -418,6 +424,7 @@ class KasHarness(MembershipHarness):
             LOCAL_AGENT_UNAVAILABLE,
             stored_sign_in_registered,
         )
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         self.spawn_sandbox_mode = ctx.sandbox_mode
         # Before any route is chosen: a sign-in on an edition's own start URL
@@ -441,6 +448,7 @@ class KasHarness(MembershipHarness):
         self.relay_engine_version = ""
         self.untested_version_notice = ""
         self.client_origin_notice = ""
+        self.jobs_floor_met = True
         self.engine_fallback_notice = ""
         # The route reason of this spawn's bundle plan ("" on the relay): the
         # runtime reads it when the start fails (``runtime_spawn_entry``).
@@ -546,7 +554,6 @@ class KasHarness(MembershipHarness):
         # ``--version`` spawn on the first call per binary, cached thereafter.
         kiro_cli_version = await asyncio.to_thread(installed_kiro_cli_version)
         warn_kas_vocabulary_drift(kiro_cli_version)
-        self.agent_prompt_notice = kas_agent_prompt_issue(kiro_cli_version)
         # Imported here: client_turn_control imports the harness package.
         from kiro_crew.acp.client_turn_control import untested_version_issue
 
@@ -556,14 +563,41 @@ class KasHarness(MembershipHarness):
         self.relay_engine_version = await asyncio.to_thread(
             _relay_engine_version_or_unknown, spawned_version
         )
+        # The three kiro-cli notices name the binary this relay spawns and read its
+        # version, so they cannot disagree, and their step updates that copy. Off the
+        # loop: the step reads the binary's real path.
         self.untested_version_notice = (
-            untested_version_issue(ACP_BACKEND_KIRO, ".".join(map(str, spawned_version)))
+            untested_version_issue(
+                ACP_BACKEND_KIRO,
+                ".".join(map(str, spawned_version)),
+                binary=kas_bin,
+                update_step=await asyncio.to_thread(
+                    partial(
+                        kiro_cli_update_step,
+                        kas_bin,
+                        ctx.environ,
+                        then="start a new chat",
+                    )
+                ),
+            )
             if spawned_version is not None
             else ""
         )
-        self.client_origin_notice = kas_client_origin_issue(spawned_version)
+        self.agent_prompt_notice = await asyncio.to_thread(
+            kas_agent_prompt_issue, spawned_version, kas_bin, ctx.environ
+        )
+        self.client_origin_notice = await asyncio.to_thread(
+            kas_client_origin_issue, spawned_version, kas_bin, ctx.environ
+        )
+        self.jobs_floor_met = kas_jobs_floor_met(spawned_version)
+        # A known spawned version decides, the one the agent-prompt notice reads,
+        # so the notice is shown only when the prompt travels in the first message
+        # instead. A spawned binary whose version is not known (its PATH probe
+        # pending or failed) is judged by the pin, so a prompt the engine applies
+        # is not sent twice.
+        prompt_version = spawned_version if spawned_version is not None else kiro_cli_version
         self.agent_prompt_applied = (
-            kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
+            prompt_version is not None and prompt_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )
         self.session_head_sent = self.agent_prompt_applied
 
@@ -583,6 +617,7 @@ class KasHarness(MembershipHarness):
                 crew_auth=bool(host_auth),
             )
         kas_route_mod.note_spawn_route(relay)
+        note_kiro_cli_session_started()
         self.spawn_route = relay
         # From the floor release an omitted --auth-method means cli, so a
         # Crew-owned spawn names client there and when the version is unknown.
@@ -825,6 +860,10 @@ class KasHarness(MembershipHarness):
             # After the operator's child_env_defaults, so a configured value wins.
             engine_malloc_arena_env(env)
         env.setdefault("KIRO_DISABLE_SESSION_TITLE_LLM", "true")
+        # Inherited from a Crew-run kiro-cli, this marker would keep a KAS stub up
+        # once its reconnect ends, so KAS never sees "Not connected" and never
+        # queues the re-attempt (``mcp_gateway.stub``, ``acp.mcp_reattempt``).
+        env.pop(KIRO_CLI_CLIENT_APPLICATION_ENV, None)
         apply_node_compile_cache(env, engine_bundle=engine_bundle)
 
     @property
@@ -1125,9 +1164,9 @@ class KasHarness(MembershipHarness):
                     # A Bot's own chat: the shared conductor plus the app servers its
                     # owner turned on for THIS Bot (``bot_chat_app_tools``), per
                     # session. Added before the held limits so they cover these too.
-                    from kiro_crew.bot_chat_app_tools import conductor_session_spec
+                    from kiro_crew.channel_host.bot_grant import bot_chat_spec
 
-                    spec = conductor_session_spec(spec, session_key)
+                    spec = bot_chat_spec(spec, session_key)
                 # A child a Bot started runs under the Bot's identity: its held
                 # limits ask here too (the worker's are applied in its own merge).
                 from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
@@ -1205,6 +1244,12 @@ class KasHarness(MembershipHarness):
                     stubbed = worker_stub_names
                 withdrawn = withdrawn_worker_stubs(spec, stubbed, scope_muted=scope_muted)
             else:
+                # The names ``session/new`` carries, when the caller captured them:
+                # the boot's first overlay rewrite can land between its lookup and
+                # the one above, which would then withhold servers the session is
+                # never handed.
+                if worker_stub_names is not None:
+                    stubbed = worker_stub_names
                 # A server this spec declares muted (a checkout's switch-off,
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.

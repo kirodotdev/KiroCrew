@@ -12,6 +12,12 @@ export function speakReply(dispatch: AppDispatch, slot: string, content: string)
     dispatch(setVoiceAudio(null))
     return
   }
+  speakText(dispatch, slot, content)
+}
+
+/** Read `content` aloud for `slot`, replacing whatever reading plays or loads.
+ *  The desktop agent panel speaks its finished replies through this. */
+export function speakText(dispatch: AppDispatch, slot: string, content: string): void {
   dispatch(setVoiceAudio(null))
   // A synthesis still loading its model has no playing audio yet, but owns
   // the same output channel. Replace it before starting a manual request.

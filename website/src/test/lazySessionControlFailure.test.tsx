@@ -4,7 +4,7 @@
  * composer row, where the transcript took their clicks.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 vi.mock('../components/SessionControlHost', () => {
   throw new Error('chunk failed to load')
@@ -30,7 +30,9 @@ describe('LazySessionControlHost load failure', () => {
       expect(container.contains(frame)).toBe(false)
       expect(frame.className).toContain('fixed')
       // Focus goes to Try Again; Escape and a press outside close it, a press inside does not.
-      expect(document.activeElement).toBe(retry)
+      // FrameDismiss focuses it in a passive effect, which React runs in a Scheduler task after
+      // the commit that put the button in the page, so the test waits for that effect.
+      await waitFor(() => expect(document.activeElement).toBe(retry))
       fireEvent.mouseDown(retry); fireEvent.mouseUp(retry)
       expect(onClose).not.toHaveBeenCalled()
       fireEvent.keyDown(document.body, { key: 'Escape' })

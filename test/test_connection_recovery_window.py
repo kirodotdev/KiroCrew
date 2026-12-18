@@ -9,6 +9,7 @@ from kiro_crew.acp.transport_errors import (
     PROVIDER_ERROR_CONNECTION,
     _raise_acp_error,
     classify_provider_error,
+    provider_data_text,
 )
 from kiro_crew.llm_helpers import (
     CONNECTION_RECOVERY_WINDOW_SECS,
@@ -20,9 +21,9 @@ from kiro_crew.llm_helpers import (
 )
 
 
-def _raised(data: str, message: str = "Internal error") -> AcpError:
+def _raised(data: object, message: str = "Internal error", code: int = -32603) -> AcpError:
     try:
-        _raise_acp_error({"code": -32603, "message": message, "data": data})
+        _raise_acp_error({"code": code, "message": message, "data": data})
     except AcpError as exc:
         return exc
     raise AssertionError("_raise_acp_error did not raise")
@@ -80,6 +81,49 @@ def test_tag_and_shared_classifier_agree():
     throttled = "ThrottlingException after connection reset"
     assert classify_provider_error(throttled).kind != PROVIDER_ERROR_CONNECTION
     assert _raised(throttled).connection_failure is False
+
+
+def _kas_data(error_type: str) -> dict:
+    """The ``data`` KAS sends with a failed model request (``uks`` in its acp-server.js)."""
+    return {"errorType": error_type, "retryErrorType": "TRANSIENT", "requestId": "r1"}
+
+
+@pytest.mark.parametrize(
+    ("error_type", "message"),
+    [
+        (
+            "ClientNetworkError",
+            "A network error occurred. Please check your connection and try again.",
+        ),
+        (
+            "NetworkUnreachableError",
+            "Kiro cannot reach the network. Check your connection and try again.",
+        ),
+    ],
+)
+def test_kas_network_error_types_are_network_drops(error_type, message):
+    exc = _raised(_kas_data(error_type), message, code=-32000)
+    assert exc.transient is True
+    assert exc.connection_failure is True
+    assert acp_error_is_connection_failure(exc)
+    assert str(exc) == message  # the card keeps KAS's own sentence
+    frame = {"code": -32000, "message": message, "data": _kas_data(error_type)}
+    haystack = f"{provider_data_text(frame)} {message}"
+    assert classify_provider_error(haystack).kind == PROVIDER_ERROR_CONNECTION
+
+
+def test_other_kas_transient_types_keep_their_verdict():
+    # ServerConnectionResetError (KAS's ECONNRESET or EPIPE) stays a 5xx: its sentence
+    # carries a retry hint, and its card and fallback row name a server error.
+    reset = _raised(
+        _kas_data("ServerConnectionResetError"),
+        "Your connection was interrupted. Please try again in a moment.",
+        code=-32000,
+    )
+    assert (reset.transient, reset.server_error, reset.connection_failure) == (True, True, False)
+    # retryErrorType TRANSIENT names no kind of failure, so it opens no window by itself.
+    other = _raised(_kas_data("OtherError"), "Something went wrong.", code=-32000)
+    assert (other.transient, other.connection_failure) == (False, False)
 
 
 def test_window_is_measured_from_the_first_retry():

@@ -152,11 +152,11 @@ def test_a_report_naming_a_different_bundle_is_refused(tmp_path: pathlib.Path) -
 
 @_posix_only
 def test_a_failed_promotion_leaves_no_report_behind(tmp_path: pathlib.Path, monkeypatch) -> None:
-    """A rename failure rolls the report back with the bundle.
+    """A rename failure leaves no report behind.
 
-    The report is written before the swap on purpose, so a report failure cannot land after
-    the previous bundle is gone. That ordering left the other hole: the swap failed, the
-    previous bundle came back, and the report still described the bundle that never landed.
+    Only the report's run-id temp is written before the swap. The report is published by
+    exclusive hard link after promotion, so when the swap fails the rollback removes the temp
+    and no report describes the bundle that never landed.
     """
     mod = load_build()
     home = make_crew(tmp_path / "home", skills={"faq": {"SKILL.md": "# FAQ\n"}})
@@ -182,10 +182,11 @@ def test_a_failed_promotion_leaves_no_report_behind(tmp_path: pathlib.Path, monk
 def test_a_failed_promotion_restores_a_previous_report_verbatim(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """The rollback puts the earlier bytes back rather than deleting them.
+    """A failed promotion leaves the previous build's report byte for byte.
 
-    Distinguishes the two branches: deleting unconditionally would pass the test above and
-    destroy the previous build's report here.
+    The report is published only after promotion, so a failed swap never replaces it. A
+    cleanup that deleted the report on every failure would pass the test above and destroy
+    the previous build's report here.
     """
     mod = load_build()
     home = make_crew(tmp_path / "home", skills={"faq": {"SKILL.md": "# FAQ\n"}})

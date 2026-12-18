@@ -97,15 +97,17 @@ def test_wecom_file_send_cell_follows_the_document_channels():
 
 
 def test_linux_computer_use_is_documented_as_supported():
-    # Linux runs on the open-source driver by default; ``driver: native`` selects
-    # the built-in X11 driver.
+    # Linux runs on the built-in driver by default; ``driver: upstream`` keeps the
+    # open-source driver as the way back.
     from kiro_crew.computer_use import backend as backend_mod
 
     assert backend_mod.PLATFORM_LINUX in backend_mod._SUPPORTED_PLATFORM_IDS
     assert not issubclass(LinuxBackend, UnsupportedBackend)
     doc = _read("computer-use.md")
     assert "## Linux" in doc
-    assert "Linux uses the open-source driver" in doc
+    assert "Linux uses Kiro Crew's built-in driver" in doc
+    assert "Linux uses the open-source driver" not in doc
+    assert '"driver": "upstream"' in doc
     assert "XWayland" in doc
     assert '"not\nsupported on this platform" refusal' in doc
     assert "### The built-in Linux driver" in doc
