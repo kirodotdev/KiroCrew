@@ -271,7 +271,7 @@ def test_an_approval_never_replaces_a_live_body_changed_after_the_review(
 def test_an_approved_skill_is_written_without_line_ending_translation(
     loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Windows' by-name floor once wrote CRLF, so the app's hash no longer matched."""
+    """The by-name floor Windows takes writes LF as given, so the app's hash matches."""
     from kiro_crew import skills as sk
 
     monkeypatch.setattr(sk, "_DIR_FD_SUPPORTED", False)
