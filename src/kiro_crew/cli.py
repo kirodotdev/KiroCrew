@@ -1112,7 +1112,7 @@ def main() -> None:
             url=getattr(args, "url", False),
         )
     elif args.command == "cron":
-        from kiro_crew.cli_commands import _cron
+        from kiro_crew.cli_commands_cron import _cron
 
         _cron(args)
     elif args.command == "resource-subs":
@@ -1120,7 +1120,7 @@ def main() -> None:
 
         resource_subs(args)
     elif args.command == "spawn":
-        from kiro_crew.cli_commands import _spawn
+        from kiro_crew.cli_commands_gateway_api import _spawn
 
         _spawn(args)
     elif args.command == "models":
@@ -1132,7 +1132,7 @@ def main() -> None:
 
         asyncio.run(_run_task(args))
     elif args.command == "learn":
-        from kiro_crew.cli_commands import _learn
+        from kiro_crew.cli_commands_learn import _learn
 
         _learn(args)
     elif args.command == "trace":
@@ -1149,11 +1149,11 @@ def main() -> None:
 
         _skills(args)
     elif args.command == "artifact":
-        from kiro_crew.cli_commands import _artifact
+        from kiro_crew.cli_commands_gateway_api import _artifact
 
         _artifact(args)
     elif args.command == "memory":
-        from kiro_crew.cli_commands import _memory_cmd
+        from kiro_crew.cli_commands_memory import _memory_cmd
 
         _memory_cmd(args)
     elif args.command == "mcp-cron":
@@ -1196,7 +1196,7 @@ def main() -> None:
         # _run_app_mcp_server is the same helper `kirocrew app mcp <name>` uses:
         # a clean stderr line + exit 1 on ImportError, never a raw traceback.
         from kiro_crew.apps.builtin_adoption import builtin_package_released
-        from kiro_crew.cli_commands import _run_app_mcp_server
+        from kiro_crew.cli_commands_app import _run_app_mcp_server
 
         if builtin_package_released(args.command[4:]):
             # The app now runs from its own repository; the wheel copy's server
@@ -1218,7 +1218,7 @@ def main() -> None:
     elif args.command == "eval":
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
         from kiro_crew.agent_sdk.host_auth import for_terminal
-        from kiro_crew.cli_commands import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.cli_commands_eval import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
         from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
         from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -1244,7 +1244,7 @@ def main() -> None:
             print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "security":
-        from kiro_crew.cli_commands import _security
+        from kiro_crew.cli_commands_security import _security
 
         _security(args)
     elif args.command == "tailnet":
@@ -1264,7 +1264,7 @@ def main() -> None:
 
         _telemetry(args)
     elif args.command == "policy":
-        from kiro_crew.cli_commands import _policy
+        from kiro_crew.cli_commands_security import _policy
 
         _policy(args)
     elif args.command == "knowledge":
@@ -1413,7 +1413,7 @@ def main() -> None:
 
         _status(args)
     elif args.command == "usage":
-        from kiro_crew.cli_commands import _usage_report
+        from kiro_crew.cli_commands_usage import _usage_report
 
         _usage_report(args)
     elif args.command == "consolidate":
@@ -1447,15 +1447,15 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "agent":
-        from kiro_crew.cli_commands import _handle_agent
+        from kiro_crew.cli_commands_agent import _handle_agent
 
         _handle_agent(args)
     elif args.command == "workspace":
-        from kiro_crew.cli_commands import _handle_workspace
+        from kiro_crew.cli_commands_workspace import _handle_workspace
 
         _handle_workspace(args)
     elif args.command == "app":
-        from kiro_crew.cli_commands import _handle_app
+        from kiro_crew.cli_commands_app import _handle_app
 
         _handle_app(args)
     elif args.command == "acceptance-check":
