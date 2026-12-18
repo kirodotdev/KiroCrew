@@ -1,7 +1,8 @@
 /**
  * The permission guide's page (`/desktop-agent/guide?grant=<word>`): a heading
- * naming the grant, the app's tile with a caption naming that grant's list in
- * System Settings, and a close button. The tile's drag is the desktop app's own
+ * naming the grant, the app's tile with a caption that says to turn on the
+ * app's switch in that grant's list in System Settings, or to drag the tile in
+ * when the list does not show the app, and a close button. The tile's drag is the desktop app's own
  * (`permissionGuideAPI.drag`, which takes no argument), so the page's own drag
  * is dropped. A failed tile read offers "Ask the agent", which this window's
  * hard exit hands to the main window (`permissionGuide.handoff`).
@@ -41,13 +42,15 @@ describe('PermissionGuidePage', () => {
   it.each([
     ['accessibility', 'Turn on Accessibility'],
     ['screen_recording', 'Turn on Screen Recording'],
-  ])('for %s, names the grant, and its tile says where it goes, on a clear document', async (grant, heading) => {
+  ])('for %s, names the grant, and its tile says to turn on its switch, or to drag it in, on a clear document', async (grant, heading) => {
     withGuide()
     renderWithProviders(<PermissionGuidePage />, { route: `/desktop-agent/guide?grant=${grant}` })
     const tile = await screen.findByTestId('permission-guide-tile')
     expect(screen.getByTestId('permission-guide-heading')).toHaveTextContent(new RegExp(`^${heading}$`))
-    // The guide sits docked under the System Settings window, so the list is above it.
-    expect(tile).toHaveTextContent(/^Kiro CrewDrag Kiro Crew into the list above$/)
+    // The guide sits docked under the System Settings window, so the list is
+    // above it, and macOS has already listed the app there, switched off: the
+    // switch comes first, and the drag only when the list does not show the app.
+    expect(tile.textContent).toBe('Kiro CrewTurn on its switch above. Not listed? Drag this in.')
     expect(tile).toHaveAttribute('draggable', 'true')
     const img = tile.querySelector('img')
     expect(img).toHaveAttribute('src', ICON)

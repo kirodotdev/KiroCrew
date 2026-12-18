@@ -9106,10 +9106,14 @@ on the dashboard origin through `loadDashboardWithToken`, navigates nowhere else
 admits its page as a local surface while it is open. The page
 (`PermissionGuidePage.tsx`) holds a heading that names the grant (Turn on
 Accessibility, Turn on Screen Recording), one tile (this app's bundle name and Finder
-icon) with a caption that says where the tile goes: the guide sits under the System
-Settings window, so it reads Drag Kiro Crew into the list above (one key per pane,
-`drag_accessibility` and `drag_screen_recording`), in at most the two lines the window
-is sized for in every catalog, and a close button. The tile reads as something to pick up and
+icon) with a caption that says what to do in the list above the guide, and a close
+button. By the time the guide shows, the app is usually already in that list,
+switched off: macOS adds it when the app asks, and so does Kiro Crew's first trust
+check (above). So the caption leads with the switch and keeps the drag for an app the
+list does not show. It reads Turn on its switch above. Not listed? Drag this in. One
+key per pane carries it (`turn_on_or_drag_accessibility` and
+`turn_on_or_drag_screen_recording`), in at most the two lines the window is sized for
+in every catalog. The tile reads as something to pick up and
 adds no words: a grip at its leading edge, a raised card (`bg-elevated` with a strong
 border and a shadow on the window's `bg` surface) whose border and grip take the
 accent under the pointer, never moving (the dashboard's hover only repaints), and

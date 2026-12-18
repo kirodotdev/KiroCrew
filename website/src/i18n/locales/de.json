@@ -23125,8 +23125,8 @@
     "guide": {
       "heading_accessibility": "Bedienungshilfen einschalten",
       "heading_screen_recording": "Bildschirmaufnahme einschalten",
-      "drag_accessibility": "Zieh {{productName}} in die Liste oben",
-      "drag_screen_recording": "Zieh {{productName}} in die Liste oben",
+      "turn_on_or_drag_accessibility": "Aktiviere oben seinen Schalter. Fehlt es? Zieh es hinein.",
+      "turn_on_or_drag_screen_recording": "Aktiviere oben seinen Schalter. Fehlt es? Zieh es hinein.",
       "tile_failed": "Das Symbol zum Ziehen konnte nicht geladen werden"
     }
   }

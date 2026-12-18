@@ -23652,8 +23652,8 @@
     "guide": {
       "heading_accessibility": "Activer l’accessibilité",
       "heading_screen_recording": "Activer l’enregistrement de l’écran",
-      "drag_accessibility": "Glisse {{productName}} dans la liste ci-dessus",
-      "drag_screen_recording": "Glisse {{productName}} dans la liste ci-dessus",
+      "turn_on_or_drag_accessibility": "Active son interrupteur en haut. Pas dans la liste ? Glisse ceci.",
+      "turn_on_or_drag_screen_recording": "Active son interrupteur en haut. Pas dans la liste ? Glisse ceci.",
       "tile_failed": "Impossible de charger l’icône à faire glisser"
     }
   }

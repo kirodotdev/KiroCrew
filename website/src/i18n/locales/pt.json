@@ -23652,8 +23652,8 @@
     "guide": {
       "heading_accessibility": "Ativar Acessibilidade",
       "heading_screen_recording": "Ativar Gravação de tela",
-      "drag_accessibility": "Arraste o {{productName}} para a lista acima",
-      "drag_screen_recording": "Arraste o {{productName}} para a lista acima",
+      "turn_on_or_drag_accessibility": "Ative a chave dele acima. Não aparece? Arraste-o.",
+      "turn_on_or_drag_screen_recording": "Ative a chave dele acima. Não aparece? Arraste-o.",
       "tile_failed": "Não foi possível carregar o ícone para arrastar"
     }
   }

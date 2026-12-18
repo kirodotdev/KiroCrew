@@ -270,8 +270,9 @@ the local-dashboard check. The panel's links open only web pages and the same
 two panes, from the one list in `external-scheme.js`.
 
 `runtime/permission-guide/` is the guide: a small window under System
-Settings' window that names the grant and holds this app's tile, for the person
-to drag into that grant's list. `index.js` composes the rest; `main.js` composes it once and disposes it
+Settings' window that names the grant, says to turn on this app's switch in that
+grant's list, and holds this app's tile, for the person to drag into that list
+when it does not show the app. `index.js` composes the rest; `main.js` composes it once and disposes it
 at `will-quit`. It shows only on macOS, and only when a `.app` holds this
 process.
 

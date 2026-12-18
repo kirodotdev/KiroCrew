@@ -23125,8 +23125,8 @@
     "guide": {
       "heading_accessibility": "Erişilebilirlik iznini açın",
       "heading_screen_recording": "Ekran Kaydı iznini açın",
-      "drag_accessibility": "{{productName}} uygulamasını yukarıdaki listeye sürükleyin",
-      "drag_screen_recording": "{{productName}} uygulamasını yukarıdaki listeye sürükleyin",
+      "turn_on_or_drag_accessibility": "Yukarıdaki anahtarını açın. Listede yoksa bunu sürükleyin.",
+      "turn_on_or_drag_screen_recording": "Yukarıdaki anahtarını açın. Listede yoksa bunu sürükleyin.",
       "tile_failed": "Sürüklenecek simge yüklenemedi"
     }
   }

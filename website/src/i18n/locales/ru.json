@@ -24179,8 +24179,8 @@
     "guide": {
       "heading_accessibility": "Включить универсальный доступ",
       "heading_screen_recording": "Включить запись экрана",
-      "drag_accessibility": "Перетащи {{productName}} в список выше",
-      "drag_screen_recording": "Перетащи {{productName}} в список выше",
+      "turn_on_or_drag_accessibility": "Включи переключатель выше. Нет в списке? Перетащи его.",
+      "turn_on_or_drag_screen_recording": "Включи переключатель выше. Нет в списке? Перетащи его.",
       "tile_failed": "Не удалось загрузить значок для перетаскивания"
     }
   }
