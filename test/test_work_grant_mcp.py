@@ -1447,28 +1447,35 @@ async def test_a_clear_whose_write_loses_raises_and_keeps_the_grant(records, mon
     assert _granted(records) == ("slack",)
 
 
-async def test_a_close_whose_clear_loses_still_lands_and_is_audited(
-    records, delivered, monkeypatch
+@pytest.mark.parametrize("fails", ["write", "read"])
+async def test_a_close_whose_clear_fails_still_lands_and_is_audited_once(
+    records, delivered, monkeypatch, fails
 ):
     _with_github(monkeypatch)
     item_id = _open_item()
     assert (await _call({"item_id": item_id, "servers": ["slack"]}))[0] == 200
     audits: list[tuple] = []
     monkeypatch.setattr(routes, "_audit", lambda *a, **k: audits.append((*a, k)))
-    real = records.bind
+    real_bind = records.bind
 
     def lose(key, execution, **kw):
         if not execution.mcp_granted:
             raise ValueError("session changed during admission")
-        real(key, execution, **kw)
+        real_bind(key, execution, **kw)
 
-    monkeypatch.setattr(execution_context, "bind_session_execution", lose)
+    def unreadable(key, **kw):
+        raise ValueError("unreadable metadata line")
+
+    if fails == "write":
+        monkeypatch.setattr(execution_context, "bind_session_execution", lose)
+    else:
+        monkeypatch.setattr(execution_context, "read_session_execution", unreadable)
 
     body = {"action": "close", "item_id": item_id, "state": "abandoned"}
     resp = await asyncio.wait_for(_record_route(monkeypatch, body), timeout=30)
 
     assert resp.status == 200, resp.text
     assert wl.read_work_item(CONDUCTOR, item_id).is_terminal
-    assert _granted(records) == ("slack",)
+    assert records.by_key[WORKER_KEY].mcp_granted == ("slack",)
     row = (WORKER_KEY, grant.OPERATION, "error", f"grants_not_dropped {WORKER_KEY}", {})
-    assert row in audits, audits
+    assert [a for a in audits if a[2] == "error"] == [row], audits
