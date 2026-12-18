@@ -327,6 +327,8 @@ class AcpRuntime:
         native_skill_projection: bool = True,
         harness_pin: str = "",
         governance_scope: tuple[str, str] | None = None,
+        founder_session_key: str = "",
+        founder_hosts_other_sessions: bool = False,
         forward_ssh_auth_sock: bool | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool | None = None,
@@ -382,6 +384,15 @@ class AcpRuntime:
         # setting it inherits (see create_session).
         self._tool_search = tool_search
         self._tool_search_wire: dict[str, Any] = {}
+        # The chat this process is started for, ``""`` for any other start, and
+        # whether its provider starts a process other sessions run on (a task run's,
+        # ``hosts_other_sessions``). Only the KAS handshake reads them: a dashboard
+        # chat's own process may defer behind KAS's loader (``kas_engine_loader``).
+        # Whether this spawn's handshake did, which keeps other chats, sub-agents and
+        # run steps off the process.
+        self._founder_session_key = founder_session_key
+        self._founder_hosts_other_sessions = founder_hosts_other_sessions
+        self.defers_mcp_tools = False
         # The ``telemetryEnabled`` this KAS process's ``initialize`` carried
         # (``kas_cli_settings``); None before a KAS handshake.
         self._kas_telemetry_sent: bool | None = None
