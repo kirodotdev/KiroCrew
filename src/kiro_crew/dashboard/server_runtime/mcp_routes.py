@@ -884,9 +884,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # Literal, so registered before {ask_id}: one long-poll over many parked cards.
     # The runtime fabric's route: main has none, so off it is not registered.
     if fabric:
-        from kiro_crew.dashboard.handlers.agent_ask_watch import api_agent_ask_watch
-
-        app.router.add_post("/api/agent-ask/watch", api_agent_ask_watch)
+        app.router.add_post(
+            "/api/agent-ask/watch", _deferred("agent_ask_watch", "api_agent_ask_watch")
+        )
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
 

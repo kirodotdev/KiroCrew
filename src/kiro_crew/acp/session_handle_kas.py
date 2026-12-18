@@ -273,10 +273,14 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
         result: dict[str, Any] = {"hooks": []}
         if params.get("trigger") == kas_wire.ACP_TRIGGER_POST_TOOL_USE:
             from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+            from kiro_crew.turn_class import holds_binding  # noqa: PLC0415 -- on only
 
             key = self._session_key or ""
-            # Only a held kind reaches the budget; the kind is asked only if it could take it.
-            held = AGENT_BUDGET.could_take(key) and _held_kind(self, key)
+            # Only a held kind reaches the budget; the kind is asked only if it could take it,
+            # the binding's stat last and off the loop (takes_return asks could_take again).
+            held = AGENT_BUDGET.could_take(key) and (
+                _held_kind(self, key) or await asyncio.to_thread(holds_binding, key)
+            )
             future = AGENT_BUDGET.takes_return(key) if held else None
             if future is not None:
                 task = asyncio.create_task(AGENT_BUDGET.await_return(key, future))
@@ -299,17 +303,14 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
 
 
 def _held_kind(handle: AcpSessionHandle, key: str) -> bool:
-    """Whether *key*'s turn is one the return gate holds: a sub-agent's or a workflow
-    step's, a Bot's worker, or a work-item-bound worker. The binding's stat runs last."""
+    """Whether *key*'s turn is one the return gate holds by memory: a sub-agent's or a
+    workflow step's, or a Bot's worker. A work-item-bound worker is the caller's stat."""
     if not runtime_fabric_on():
         return False  # the return gate is the runtime fabric's
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
     from kiro_crew.runtime_spread import is_busy_key
-    from kiro_crew.turn_class import holds_binding
 
-    if is_busy_key(key) or handle.kas_projected_agent == MATE_WORKER_AGENT:  # what it runs now
-        return True
-    return holds_binding(key)
+    return is_busy_key(key) or handle.kas_projected_agent == MATE_WORKER_AGENT  # what it runs now
 
 
 def _release_held_list(self: AcpSessionHandle, request_id: Any, future: Any) -> None:

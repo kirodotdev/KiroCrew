@@ -1,7 +1,7 @@
 """The folder of a session that joins a shared process founded in another folder.
 
-Split out of ``kiro_crew.acp.runtime_session_setup``, which imports both functions and calls
-them before a session start; neither is an ``AcpRuntime`` member. The module logs as
+Split out of ``kiro_crew.acp.runtime_session_setup``, whose fabric half calls them before
+a session start, off the loop; neither is an ``AcpRuntime`` member. The module logs as
 ``kiro_crew.acp.runtime``, the name the runtime's owners use.
 """
 
@@ -15,7 +15,8 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 
 def _may_be_crew_folder(path: str | Path) -> bool:
-    """Whether *path*'s parent names the workspace root, by text: no file is read."""
+    """Whether *path*'s parent names the workspace root, by text. Reading the root
+    (``workspace_root``) stats and reads a file: off the loop (:func:`_join_crew_folder`)."""
     try:
         from kiro_crew.config.loader_locations import workspace_root
 
@@ -24,6 +25,12 @@ def _may_be_crew_folder(path: str | Path) -> bool:
         )
     except Exception:  # noqa: BLE001 - an unreadable root makes no folder
         return False
+
+
+def _join_crew_folder(path: str | Path) -> None:
+    """:func:`_ensure_joined_session_folder` for a :func:`_may_be_crew_folder`, in one call."""
+    if _may_be_crew_folder(path):
+        _ensure_joined_session_folder(path)
 
 
 def _ensure_joined_session_folder(path: str | Path) -> None:

@@ -359,9 +359,9 @@ class _Recovery:
         turns = getattr(slot, "_turns_started", 0)
         fresh, self.stop_turns[name] = self.stop_turns.get(name) != turns, turns
         if self.due.pop(name, None) is None and name not in self.signed_out and not held:
-            if fresh and is_bound(_session_key(slot)):  # a death being read: told now, on disk
+            if fresh:  # a death being read, if bound: told now, on disk; the stat off the loop
                 told = asyncio.get_running_loop().create_task(
-                    self._resume(name, "stopped", _last_error_text(slot))
+                    self._tell_stop_if_bound(name, _session_key(slot), _last_error_text(slot))
                 )
                 _track(self.state, told)
             return None
@@ -375,6 +375,10 @@ class _Recovery:
         # Its tell may end before any mark (no dead turn to mark): nothing to save.
         task.add_done_callback(functools.partial(_answer, saved, True))
         return saved
+
+    async def _tell_stop_if_bound(self, name: str, key: str, detail: str) -> None:
+        if await asyncio.to_thread(is_bound, key):
+            await self._resume(name, "stopped", detail)
 
     def hold(self, name: str, until: float) -> None:
         self.holds[name] = until
@@ -1101,7 +1105,9 @@ async def hold_instead_of_sleep(
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if not runtime_fabric_on() or not is_bound(getattr(turn, "session_key", "")):
+    if not runtime_fabric_on():
+        return False
+    if not await asyncio.to_thread(is_bound, getattr(turn, "session_key", "")):
         return False
     until = time.monotonic() + delay * random.uniform(1.0, 1.5)
     rec = recovery(turn.state)

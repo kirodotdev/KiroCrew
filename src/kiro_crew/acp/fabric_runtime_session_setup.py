@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import child_spawn_record
 from kiro_crew.acp import claude_strict_fabric as strict_fabric
-from kiro_crew.acp.joined_session_folder import _ensure_joined_session_folder, _may_be_crew_folder
+from kiro_crew.acp.joined_session_folder import _join_crew_folder
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HTTP_CREW_MCP
 from kiro_crew.mcp_gateway import http_listener
 from kiro_crew.mcp_gateway.crew_placement import (
@@ -29,10 +29,11 @@ if TYPE_CHECKING:
 async def ensure_joined_folder(runtime: AcpRuntime, resolved: str | Path) -> None:
     """Make the folder of a session joining a process founded elsewhere.
 
-    The spawn never made it; one under the workspace root is made.
+    The spawn never made it; one under the workspace root is made. Both the check and
+    the make read the root's file, so both run in the one thread hop.
     """
-    if str(resolved) != str(runtime._work_dir) and _may_be_crew_folder(resolved):
-        await asyncio.to_thread(_ensure_joined_session_folder, resolved)
+    if str(resolved) != str(runtime._work_dir):
+        await asyncio.to_thread(_join_crew_folder, resolved)
 
 
 def grants_nothing(kas_agents: list[dict[str, Any]], active_agent: str) -> bool:
