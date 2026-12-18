@@ -813,30 +813,19 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 subprocess_executor(),
                 functools.partial(WindowsPty, argv, cwd=cwd, env=env, cols=80, rows=24),
             )
-            try:
+
+            async def _end_cancelled_spawn() -> None:
                 try:
-                    wp = await asyncio.shield(spawn)
-                except asyncio.CancelledError:
-                    while not spawn.done():
-                        try:
-                            await asyncio.wait((spawn,))
-                        except asyncio.CancelledError:
-                            pass
-                    if not spawn.cancelled() and spawn.exception() is None:
-                        sess.winpty = spawn.result()
-                    raise
+                    sess.winpty = await spawn
+                except Exception:
+                    return  # the spawn failed: no shell was started
+                await _kill_session(sess)
+
+            try:
+                wp = await asyncio.shield(spawn)
             except asyncio.CancelledError:
-                cleanup = asyncio.create_task(_kill_session(sess))
-                while not cleanup.done():
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        pass
-                if not cleanup.cancelled() and cleanup.exception() is not None:
-                    logger.warning(
-                        "terminal: ending a cancelled ConPTY spawn failed",
-                        exc_info=cleanup.exception(),
-                    )
+                # The reservation stays held until the shell is gone.
+                await platform_compat._run_cleanup_shielded(_end_cancelled_spawn())
                 raise
             except Exception as exc:
                 registry.pop(session_id, None)
