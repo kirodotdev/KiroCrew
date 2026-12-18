@@ -1133,6 +1133,41 @@ def test_one_bot_whose_chat_cannot_be_resolved_does_not_stop_the_others(
     assert got == {"momo": "dashboard:momo"}
 
 
+@pytest.mark.asyncio
+async def test_a_bot_whose_add_failed_is_added_on_the_next_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Listed at start but given no keys (its chat could not be resolved): the
+    # next add must try again, not take it as known.
+    sessions: dict[str, str | None] = {"Scout": None}
+    monkeypatch.setattr(bot_messaging, "_bot_chat_session", lambda cfg, name: sessions[name])
+    server = SimpleNamespace(action_keys={}, starts=0)
+
+    async def restarted(before: int) -> bool:
+        return server.starts > before
+
+    server.restarted = restarted
+    added: list[str] = []
+
+    def add_bot(name: str, bot: Any) -> bool:
+        added.append(bot.name)
+        server.action_keys[bot.name] = "k"
+        server.starts += 1
+        return True
+
+    chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+    chat.bots = {"scout": "Scout"}
+    chat.host = SimpleNamespace(server=lambda name: server, add_bot=add_bot)
+    with pytest.raises(OSError):
+        await chat.ensure_bot("scout", "Scout")
+    assert added == [] and server.action_keys == {}
+    sessions["Scout"] = "dashboard:scout"
+    await chat.ensure_bot("scout", "Scout")
+    assert added == ["scout"] and chat.bots["scout"] == "Scout"
+    await chat.ensure_bot("scout", "Scout")  # known now: no second add
+    assert added == ["scout"]
+
+
 class _FakeChat:
     """The running bot messaging, with the server's UI tools answered from memory."""
 

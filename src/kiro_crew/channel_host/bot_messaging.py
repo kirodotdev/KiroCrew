@@ -517,18 +517,24 @@ class BotMessaging:
     async def ensure_bot(self, slug: str, name: str) -> None:
         """Give the server a Bot made since it started, and wait for its restart."""
         server = self.host.server(SERVER) if self.host is not None else None
-        if slug in self.bots or server is None:
+        if server is None:
             return
-        self.bots[slug] = name
+        # Known means the server holds its keys, not that it is in self.bots: a
+        # Bot whose add failed is tried again on the next call.
+        if slug in server.action_keys:
+            self.bots.setdefault(slug, name)
+            return
         before = server.starts
         from kiro_crew.config.loader import KiroCrewConfig
 
         session = await asyncio.to_thread(lambda: _bot_chat_session(KiroCrewConfig.load(), name))
         if not session:
             raise OSError(f"{name} has no chat of its own to post from")
-        self.host.add_bot(SERVER, bot_spec(slug, session))
+        if not self.host.add_bot(SERVER, bot_spec(slug, session)):
+            raise OSError("the chat server is not running")
         if not await server.restarted(before):
             raise OSError("the chat server did not come back after adding a Bot")
+        self.bots[slug] = name
 
     async def refresh_members(self) -> dict[str, list[str]]:
         """Write which Bot is in which channel, read from the server. The tools follow it.
