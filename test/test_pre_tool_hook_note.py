@@ -528,3 +528,21 @@ async def test_a_note_cut_at_the_stream_cap_is_reported_not_dropped(tmp_path) ->
     (steer,) = _hook_notes_steered(client)
     assert "'lint-report'" in steer.args[0]
     assert "was cut, so the note could not be read" in steer.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_note_max_output_size_cut_names_no_wrong_limit(tmp_path) -> None:
+    """``max_output_size`` clips stdout with the stream cap's marker: the notice must
+    not claim a 64 KiB limit, and the feed says only a cut notice was sent."""
+    from kiro_crew.hooks import _HOOK_TRUNCATION_MARKER
+
+    full = _note_stdout("lint " * 200)
+    clipped = (
+        full.encode("utf-8")[:256].decode("utf-8", "ignore") + _HOOK_TRUNCATION_MARKER
+    ).strip()
+    state, client, _ = await _run(tmp_path, _result("lint-report", 0, clipped))
+    (steer,) = _hook_notes_steered(client)
+    assert "this hook's output limit" in steer.args[0]
+    assert "64 KiB" not in steer.args[0]
+    texts = [str(c.args) for c in state.broadcast_ws.call_args_list]
+    assert any("only a notice that it was cut was sent" in t for t in texts), texts
