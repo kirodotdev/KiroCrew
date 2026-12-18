@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from dataclasses import replace
 from typing import Any
 
@@ -62,6 +63,10 @@ NOW = "now"
 AT_TURN_END = "at_turn_end"
 AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
+#: The refusal when the item changed between the grant's read and its ``decide``.
+ITEM_CHANGED = "item_changed"
+#: One lock per (conductor, item); weak values, so an idle key keeps nothing.
+_ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 #: The attribute on the gateway state holding ``{slot key: [notices owed at the reload]}``.
 _OWED_NOTICES = "_work_grant_owed_notices"
@@ -155,9 +160,15 @@ def _grant_record(
 
 
 def _restore_record(session_key: str, before: Any, after: Any) -> None:
+    """Take back only this grant's names, on the record as it is now. Blocking."""
     from kiro_crew import mcp_grant_record
+    from kiro_crew.execution_context import read_session_execution
 
-    mcp_grant_record.restore(session_key, mcp_grant_record.Grant(before, after, (), ()))
+    now = read_session_execution(session_key)
+    assert now is not None  # a record gone mid-grant: the caller answers outcome_unknown
+    mine = set(after.mcp_granted) - set(before.mcp_granted)
+    back = replace(now, mcp_granted=tuple(n for n in now.mcp_granted if n not in mine))
+    mcp_grant_record.restore(session_key, mcp_grant_record.Grant(back, now, (), ()))
 
 
 def _tell(state: Any, slot: Any, notice: str) -> None:
@@ -269,91 +280,113 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
     _record, refusal = await routes._own_ledger(key, OPERATION)
     if refusal is not None:
         return refusal
-    try:
-        item = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
-    except OSError:
-        return routes._refuse_503(
-            "ledger_unreadable", "The item could not be read right now; retry."
-        )
-    if item is None:
-        return routes._refuse_404("item_not_found", f"No item {item_id!r} on your ledger.")
-    if item.is_terminal:
-        return routes._refuse_409("item_not_open", f"Item {item_id!r} is {item.state}.")
-    state = request.app["state"]
-    slot, session_key = (None, "")
-    if item.worker_session_key and not getattr(item, "worker_instance_id", None):
-        slot, session_key = _live_worker(state, item.worker_session_key)
-    if slot is None:
-        return routes._refuse_409(
-            "item_not_bound", f"Item {item_id!r} is bound to no open session on this gateway."
-        )
-    try:
-        before, after, added, held, backend = await asyncio.to_thread(
-            _grant_record, session_key, slot, names, granter
-        )
-    except sel.SelectionRefused as exc:
-        routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
-        return routes._refuse_409(exc.code, str(exc))
-    except DerivedSpecStale:
-        # As spawn, continue and create answer it: the worker's servers are unknown.
-        routes._audit(key, OPERATION, "denied", resources=item_id, error=sel.STALE_CODE)
-        return routes._refuse_409(sel.STALE_CODE, f"{sel.STALE_TEXT}; nothing was granted")
-    except (OSError, ValueError) as exc:
-        routes._audit(
-            key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
-        )
-        return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
-    if not added:
-        return web.json_response(
-            {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
-        )
-    failure: web.Response | None = None
-    try:
-        recorded = await grant_routes.record_decision(
-            state, key, item_id, _decision(added, item.decision or ""), operation=OPERATION
-        )
-        if recorded.status != 200:
-            failure = recorded
-    except Exception as exc:  # noqa: BLE001 - every failure puts the record back
-        code = getattr(exc, "code", "") or "ledger_write_failed"
-        failure = routes._refuse_409(
-            code, f"Nothing was granted: the item could not be written ({exc})."
-        )
-    if failure is not None:
+    # Grants on one item (so on its one worker) run one at a time, from the item read to
+    # the notice or the rollback: no write or rollback of one lands inside another's.
+    async with _ITEM_LOCKS.setdefault(f"{key}/{item_id}", asyncio.Lock()):
         try:
-            await asyncio.to_thread(_restore_record, session_key, before, after)
-        except Exception:  # noqa: BLE001
-            logger.warning("grant on %s could not be put back", item_id, exc_info=True)
+            item = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
+        except OSError:
             return routes._refuse_503(
-                "outcome_unknown",
-                "The ledger write failed and the worker's record could not be put back; "
-                "read the item before granting again.",
+                "ledger_unreadable", "The item could not be read right now; retry."
             )
-        return failure
-    note = ""
-    try:
-        delivery = await deliver(
-            state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
+        if item is None:
+            return routes._refuse_404("item_not_found", f"No item {item_id!r} on your ledger.")
+        if item.is_terminal:
+            return routes._refuse_409("item_not_open", f"Item {item_id!r} is {item.state}.")
+        state = request.app["state"]
+        slot, session_key = (None, "")
+        if item.worker_session_key and not getattr(item, "worker_instance_id", None):
+            slot, session_key = _live_worker(state, item.worker_session_key)
+        if slot is None:
+            return routes._refuse_409(
+                "item_not_bound", f"Item {item_id!r} is bound to no open session on this gateway."
+            )
+        try:
+            before, after, added, held, backend = await asyncio.to_thread(
+                _grant_record, session_key, slot, names, granter
+            )
+        except sel.SelectionRefused as exc:
+            routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
+            return routes._refuse_409(exc.code, str(exc))
+        except DerivedSpecStale:
+            # As spawn, continue and create answer it: the worker's servers are unknown.
+            routes._audit(key, OPERATION, "denied", resources=item_id, error=sel.STALE_CODE)
+            return routes._refuse_409(sel.STALE_CODE, f"{sel.STALE_TEXT}; nothing was granted")
+        except (OSError, ValueError) as exc:
+            routes._audit(
+                key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
+            )
+            return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
+        if not added:
+            return web.json_response(
+                {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
+            )
+        failure: web.Response | None = None
+
+        async def unchanged() -> web.Response | None:
+            # Under the board lock: a decide or an ask written since the read is never replaced.
+            now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
+            seen = (item.decision, item.decided_at, item.ask)
+            if now is not None and (now.decision, now.decided_at, now.ask) == seen:
+                return None
+            return routes._refuse_409(
+                ITEM_CHANGED,
+                f"Nothing was granted: item {item_id!r} changed while granting; read it and retry.",
+            )
+
+        try:
+            recorded = await grant_routes.record_decision(
+                state,
+                key,
+                item_id,
+                _decision(added, item.decision or ""),
+                operation=OPERATION,
+                before_write=unchanged,
+            )
+            if recorded.status != 200:
+                failure = recorded
+        except Exception as exc:  # noqa: BLE001 - every failure puts the record back
+            code = getattr(exc, "code", "") or "ledger_write_failed"
+            failure = routes._refuse_409(
+                code, f"Nothing was granted: the item could not be written ({exc})."
+            )
+        if failure is not None:
+            try:
+                await asyncio.to_thread(_restore_record, session_key, before, after)
+            except Exception:  # noqa: BLE001
+                logger.warning("grant on %s could not be put back", item_id, exc_info=True)
+                return routes._refuse_503(
+                    "outcome_unknown",
+                    "The ledger write failed and the worker's record could not be put back; "
+                    "read the item before granting again.",
+                )
+            return failure
+        note = ""
+        try:
+            delivery = await deliver(
+                state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
+            )
+        except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
+            logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
+            delivery = NOT_DELIVERED
+            note = (
+                "the grant stands and reaches the worker at its next start; the notice was "
+                "not delivered, so tell the worker yourself if it is waiting"
+            )
+        routes._audit(
+            key, OPERATION, "ok", resources=f"{item_id} {','.join(added)} {reason}".strip()
         )
-    except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
-        logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
-        delivery = NOT_DELIVERED
-        note = (
-            "the grant stands and reaches the worker at its next start; the notice was "
-            "not delivered, so tell the worker yourself if it is waiting"
+        return web.json_response(
+            {
+                "ok": True,
+                "item_id": item_id,
+                "servers_added": added,
+                "already_granted": held,
+                "delivery": delivery,
+                **({"note": note} if note else {}),
+                **({"reason": reason} if reason else {}),
+            }
         )
-    routes._audit(key, OPERATION, "ok", resources=f"{item_id} {','.join(added)} {reason}".strip())
-    return web.json_response(
-        {
-            "ok": True,
-            "item_id": item_id,
-            "servers_added": added,
-            "already_granted": held,
-            "delivery": delivery,
-            **({"note": note} if note else {}),
-            **({"reason": reason} if reason else {}),
-        }
-    )
 
 
 async def drop_grants(state: Any, worker_key: str) -> None:

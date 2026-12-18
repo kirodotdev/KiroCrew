@@ -1284,7 +1284,11 @@ never passes on (`unknown_mcp_server`, the dispatch check); the
 backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). Names already held
 answer `already_granted` and write nothing. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
-`decide` naming them ahead of the earlier decision, through the record route's
+`decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
+decision, decision time or ask changed, or it is gone, since the grant read it: only this
+grant's names are taken off the record, other grants' stay, no notice is sent, and the
+conductor retries; grants on one item run one at a time, from the item read to the
+notice or the rollback, under a per-item lock), through the record route's
 one commit-and-record path (`_record_conductor_write`: the board lock and the
 crew-log entry the ledger is rebuilt from, so a rebuild keeps it; refused
 `crew_log_off` with the crew log off, as every ledger write); a failed ledger write,

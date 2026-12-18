@@ -38,6 +38,7 @@ _ACCEPT = {"kind": "human_approval"}
 WORKER = "kirocrew-worker"
 #: The route's own backend reader, before the autouse fixture replaces it.
 _REAL_SLOT_BACKEND = grant._slot_backend
+_REAL_GRANT_RECORD = grant._grant_record
 
 
 def _spec() -> dict:
@@ -977,3 +978,188 @@ async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
 
     assert fabric_work_ledger_grant.holds_open_item(WORKER_KEY)
     assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)
+
+
+# ── a write that lands while the grant is off the loop ───────────────
+
+
+def _in_the_gap(monkeypatch, write) -> None:
+    """Run *write* after the grant read the item and before its ``decide``."""
+    real = grant._grant_record
+
+    def gapped(*a: Any, **k: Any):
+        out = real(*a, **k)
+        write()
+        return out
+
+    monkeypatch.setattr(grant, "_grant_record", gapped)
+
+
+async def test_a_decide_in_the_gap_is_not_overwritten(records, delivered, monkeypatch):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
+    _in_the_gap(
+        monkeypatch,
+        lambda: wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D1"),
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert "Nothing was granted" in json.dumps(body) and "retry" in json.dumps(body)
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == "D1"
+    # Nothing of the grant took effect: the record, the selection, no notice owed.
+    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
+    assert delivered == []
+
+    monkeypatch.setattr(grant, "_grant_record", _REAL_GRANT_RECORD)
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and body["servers_added"] == ["puppeteer"], body
+    assert "Earlier decision: D1" in wl.read_work_item(CONDUCTOR, item_id).decision
+
+
+async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkeypatch):
+    item_id = _open_item()
+    _in_the_gap(monkeypatch, lambda: wl.apply_ask_record(CONDUCTOR, item_id, what="Pick one"))
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert wl.read_work_item(CONDUCTOR, item_id).ask is not None
+    assert _granted(records) == () and delivered == []
+
+
+async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
+    item_id = _open_item()
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200, body
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    assert decision == grant.granted_text(["puppeteer"]) + "\n\nEarlier decision: D0"
+
+
+def _meet_after_record(monkeypatch, records: _Records, order: list[str]) -> None:
+    """Let *parties* grants meet after their record write and again inside a rollback,
+    between its re-read and its write, so unserialized grants interleave there. A
+    barrier that times out (grants run one at a time) lets each through alone."""
+    import threading
+
+    after_record = threading.Barrier(len(order), timeout=1)
+    recorded = {name: threading.Event() for name in order}
+    in_rollback = threading.Barrier(2, timeout=1)
+    real_grant, real_read, real_restore = grant._grant_record, records.read, grant._restore_record
+    rolling_back = threading.local()
+
+    def meet(barrier: Any) -> None:
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+
+    def gated_grant(session_key, slot, names, granter):
+        # Record writes in *order*, each after the one before it (or alone, on a timeout).
+        i = order.index("+".join(names))
+        if i:
+            recorded[order[i - 1]].wait(1)
+        out = real_grant(session_key, slot, names, granter)
+        recorded[order[i]].set()
+        meet(after_record)
+        return out
+
+    def gated_read(key: str, **kw: Any):
+        out = real_read(key, **kw)
+        if getattr(rolling_back, "on", False):
+            meet(in_rollback)
+        return out
+
+    def gated_restore(*a: Any) -> None:
+        rolling_back.on = True
+        try:
+            real_restore(*a)
+        finally:
+            rolling_back.on = False
+
+    monkeypatch.setattr(grant, "_grant_record", gated_grant)
+    monkeypatch.setattr(execution_context, "read_session_execution", gated_read)
+    monkeypatch.setattr(grant, "_restore_record", gated_restore)
+
+
+def _with_github(monkeypatch) -> None:
+    # One live worker for every call: ``_grant`` swaps it per call, which races here.
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
+    spec = _spec()
+    spec["mcpServers"]["github"] = {}
+    spec["tools"].append("@github")
+    monkeypatch.setattr(worker_mcp_servers, "_child_spec", lambda *a, **_k: spec)
+
+
+async def _call(body: dict[str, Any]):
+    resp = await grant.api_work_grant_mcp(_req(body))
+    return resp.status, json.loads(resp.text)
+
+
+async def test_three_grants_on_one_worker_run_one_at_a_time(records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    _meet_after_record(monkeypatch, records, ["puppeteer", "github", "slack"])
+
+    out = await asyncio.gather(
+        *(_call({"item_id": item_id, "servers": [n]}) for n in ("puppeteer", "slack", "github"))
+    )
+
+    assert [status for status, _ in out] == [200, 200, 200], out
+    assert _granted(records) == ("github", "puppeteer", "slack")
+    told = sorted(n for _k, _b, n in delivered)
+    assert told == sorted(grant.granted_text([n]) for n in ("puppeteer", "slack", "github"))
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    for n in ("puppeteer", "slack", "github"):
+        assert decision.count(grant.granted_text([n])) == 1, decision
+
+
+async def test_four_overlapping_grants_each_name_told_once(records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    asks = (["puppeteer"], ["slack"], ["puppeteer", "github"], ["slack", "github"])
+    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+
+    out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
+
+    assert [status for status, _ in out] == [200] * 4, out
+    added = [n for _s, body in out for n in body["servers_added"]]
+    assert sorted(added) == ["github", "puppeteer", "slack"], out
+    assert _granted(records) == ("github", "puppeteer", "slack")
+    told = [n for _k, _b, text in delivered for n in ("github", "puppeteer", "slack") if n in text]
+    assert sorted(told) == ["github", "puppeteer", "slack"], delivered
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    for _s, body in out:
+        if body["servers_added"]:
+            assert decision.count(grant.granted_text(body["servers_added"])) == 1, decision
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        (["puppeteer"], ["slack", "puppeteer"]),
+        (["slack", "puppeteer"], ["puppeteer"]),
+        (["puppeteer"], ["slack", "puppeteer"], ["github", "puppeteer"], ["github"]),
+    ],
+)
+async def test_an_already_granted_answer_stays_true(asks, records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+
+    out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
+
+    assert all(status == 200 for status, _ in out), out
+    held = {n for _s, body in out for n in body["already_granted"]}
+    assert held <= set(_granted(records)), (out, _granted(records))
