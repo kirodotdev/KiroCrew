@@ -412,3 +412,44 @@ def test_the_adopted_checker_refuses_a_temporary_directory_inside_the_checkout(
     assert rc == 2
     assert "temporary directory inside the work tree" in out
     assert ds.ADOPTED_CHECK in out
+
+
+def test_an_unreadable_pin_table_is_exit_2_not_an_absent_table(
+    tmp_path: Path,
+    check_body: CheckBody,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_run = ds.run
+
+    def failing_ls_tree(argv, *args, **kwargs):
+        if "ls-tree" in argv and ds.ADOPTION_PINS in argv:
+            return 128, "", "fatal: unable to read tree"
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(ds, "run", failing_ls_tree)
+    rc, out = check_body(_pinned_no_line, tmp_path, ".")
+
+    assert rc == 2, out
+    assert "unable to read tree" in out
+
+
+def test_a_failed_scratch_write_is_exit_2_not_a_traceback(
+    tmp_path: Path,
+    check_body: CheckBody,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FullTemp:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise OSError(28, "No space left on device")
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(ds.tempfile, "TemporaryDirectory", FullTemp)
+    rc, out = check_body(_pinned_no_line, tmp_path, ".")
+
+    assert rc == 2, out
+    assert "cannot run {}".format(ds.ADOPTED_CHECK) in out

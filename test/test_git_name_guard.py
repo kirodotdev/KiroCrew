@@ -106,6 +106,9 @@ SAFE_SITES: dict[str, str] = {
     f"{_PREPARE_PR}diff_signals.py::_pins_text::names:ls-tree": (
         "existence only; ls-tree takes its paths literally"
     ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Read in line form, each name unquoted.
     "scripts/ci_test_map.py::git_name_status::names:diff": "parse_name_status unquotes each name",
     "src/kiro_crew/dashboard/file_api/git_panel.py::api_project_git_status._run::names:status": (

@@ -903,18 +903,18 @@ def sibling_check(body, base):
     except OSError as exc:
         print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
         return 0
-    with tempfile.TemporaryDirectory() as tmp:
-        script_path = os.path.join(tmp, "sibling_list_check.py")
-        with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(script)
-        # The base script drops GIT_DIR and GIT_WORK_TREE before it runs git, so a
-        # gitfile here is what points its git at this repository; it reads only
-        # commits and trees, never the work tree.
-        with open(os.path.join(tmp, ".git"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("gitdir: {}\n".format(os.path.abspath(gitdir)))
-        env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
-        env.pop("PR_CREATED_AT", None)
-        try:
+    env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
+    env.pop("PR_CREATED_AT", None)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "sibling_list_check.py")
+            with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(script)
+            # The base script drops GIT_DIR and GIT_WORK_TREE before it runs git, so a
+            # gitfile here is what points its git at this repository; it reads only
+            # commits and trees, never the work tree.
+            with open(os.path.join(tmp, ".git"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("gitdir: {}\n".format(os.path.abspath(gitdir)))
             p = subprocess.run(
                 [sys.executable, script_path],
                 cwd=tmp,
@@ -924,11 +924,9 @@ def sibling_check(body, base):
                 encoding="utf-8",
                 errors="replace",
             )
-        except OSError as exc:
-            print(
-                "WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc)
-            )
-            return 0
+    except OSError as exc:  # the temp folder, a write, or the child's start
+        print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
+        return 0
     for line in p.stdout.splitlines():
         print(line)
     if p.returncode == 1:
@@ -994,6 +992,9 @@ def proof_check(body, base, gitdir):
 def _pins_text(top, revision):
     """``ADOPTION_PINS`` at ``revision``, or "" when that revision has no such table."""
     listed = run(["git", "-C", top, "ls-tree", "--name-only", revision, "--", ADOPTION_PINS])
+    if listed[0] != 0:
+        # An unreadable tree is not an absent table: the check would pass unpinned.
+        raise OSError("git ls-tree {}: {}".format(revision, listed[2].strip()))
     if not listed[1].strip():
         return ""
     rc, text, stderr = run(["git", "-C", top, "show", "{}:{}".format(revision, ADOPTION_PINS)])
@@ -1016,9 +1017,17 @@ def adopted_wheel_copy_check(body, base):
     the runner. When the script runs, it starts from its extracted directory with git
     pinned to the repository, so its nested program lookup never starts in the checkout.
     """
-    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), ADOPTED_CHECK)])
+    rc, script, stderr = run(["git", "show", "{}:{}".format(remote_ref(base), ADOPTED_CHECK)])
     if rc != 0:
-        return 0
+        listed = run(["git", "ls-tree", "--name-only", remote_ref(base), "--", ADOPTED_CHECK])
+        if listed[0] == 0 and not listed[1].strip():
+            return 0  # absent on the base
+        err(
+            "ERROR: cannot read {} from {}: {}".format(
+                ADOPTED_CHECK, remote_ref(base), stderr.strip()
+            )
+        )
+        return 2
     merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
     tip = run(["git", "rev-parse", remote_ref(base)])[1].strip()
     head = run(["git", "rev-parse", "HEAD"])[1].strip()
@@ -1052,20 +1061,20 @@ def adopted_wheel_copy_check(body, base):
     except OSError as exc:
         err("ERROR: cannot read {} for {}: {}".format(ADOPTION_PINS, ADOPTED_CHECK, exc))
         return 2
-    with tempfile.TemporaryDirectory() as tmp:
-        if _inside_work_tree(tmp, top):
-            err(
-                "ERROR: cannot run {} from a temporary directory inside the work tree: {}".format(
-                    ADOPTED_CHECK, os.path.realpath(tmp)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            if _inside_work_tree(tmp, top):
+                err(
+                    "ERROR: cannot run {} from a temporary directory inside the work tree: "
+                    "{}".format(ADOPTED_CHECK, os.path.realpath(tmp))
                 )
-            )
-            return 2
-        script_path = os.path.join(tmp, "adopted_wheel_copy_check.py")
-        files = [os.path.join(tmp, name) for name in ("changes", "pins-0", "pins-1", "pins-2")]
-        for path, text in [(script_path, script), *zip(files, [changes, *pin_texts])]:
-            with open(path, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-        try:
+                return 2
+            script_path = os.path.join(tmp, "adopted_wheel_copy_check.py")
+            names = ("changes", "pins-0", "pins-1", "pins-2")
+            files = [os.path.join(tmp, name) for name in names]
+            for path, text in [(script_path, script), *zip(files, [changes, *pin_texts])]:
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
             p = subprocess.run(
                 [sys.executable, script_path, *files],
                 cwd=tmp,
@@ -1075,9 +1084,9 @@ def adopted_wheel_copy_check(body, base):
                 encoding="utf-8",
                 errors="replace",
             )
-        except OSError as exc:
-            err("ERROR: cannot run {} ({})".format(ADOPTED_CHECK, exc))
-            return 2
+    except OSError as exc:  # the temp folder, an input write, or the child's start
+        err("ERROR: cannot run {} ({})".format(ADOPTED_CHECK, exc))
+        return 2
     for line in p.stdout.splitlines():
         if line.startswith(_WORKFLOW_ERROR):
             line = "ADOPTED APP: " + line[len(_WORKFLOW_ERROR) :]
