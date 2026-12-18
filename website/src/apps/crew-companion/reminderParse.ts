@@ -390,9 +390,15 @@ export function parseReminder(input: string, now: Date, fallbackText = 'Reminder
 
   const text = cleanText(original, spans) || fallbackText
 
+  // A typed time that is not one ("13pm") must be corrected, whatever else the
+  // text schedules; no default, interval or delay may stand in for it.
+  if (hasOutOfRangeMeridiem(masked.join(''))) {
+    return { text, fireAt: null, recurrence: null, needsSchedule: true }
+  }
+
   // "buy milk tomorrow" names a day but no time — a bare `tomorrow` is a one-time
   // reminder at a conventional morning hour rather than an unschedulable input.
-  if (!interval && !delay && !clock && tomorrowSpan && !hasOutOfRangeMeridiem(masked.join(''))) {
+  if (!interval && !delay && !clock && tomorrowSpan) {
     const d = atClock(now, DEFAULT_HOUR, 0)
     d.setDate(d.getDate() + 1)
     return { text, fireAt: d.toISOString(), recurrence: null, needsSchedule: false }
