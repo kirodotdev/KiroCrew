@@ -203,14 +203,14 @@ describe('session-expired banner: scan QR code', () => {
     expect((banner()!.querySelector('input') as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('says not accepted for a code that is neither a sign-in URL nor a token', async () => {
+  it('says not a sign-in link for a code that is neither a sign-in URL nor a token', async () => {
     installDetector()
     installCamera()
     await raiseBanner()
     // A URL with no `token` parses, yields nothing to send, and must still get an
     // answer: a scanned code that silently does nothing reads as a broken button.
     await scan('https://example.org/menu')
-    await vi.waitFor(() => expect(failureText()).toContain('sign-in URL was not accepted'))
+    await vi.waitFor(() => expect(failureText()).toContain('That URL is not a sign-in link'))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(overlay()).toBeNull()
   })
