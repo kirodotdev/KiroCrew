@@ -2169,7 +2169,10 @@ for the literal string `"own"`; any other present value grants nothing and sets
 `format_permissions_summary`, and `update_consent.widened_permissions` and
 `builtin_adoption_checks` hold an update that turns it on. The grant is read on every
 call (`app_owned_skills.grant_refusal`): the live manifest declares it, then
-`host_exec_grants.host_exec_granted` (the owner's enable), failing closed.
+`host_exec_grants.host_exec_granted` (the owner's enable), failing closed. The routes read it
+once before the body and again inside `app_record_lock(<app>)`, which every enable,
+disable, update and uninstall takes, and hold that lock through the store call, so a
+write that began before the owner withdrew the grant cannot land after it.
 
 **The routes** (`apps/app_owned_skills_routes.py`), in the app's own namespace
 (`token_auth_app_scope._app_owns_path`, so no `permissions.api` entry; `skills` is in

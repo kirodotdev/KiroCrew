@@ -607,6 +607,41 @@ async def test_a_bad_body_is_refused_with_its_code(client: TestClient) -> None:
     assert resp.status == 400 and (await resp.json())["code"] == "enabled_required"
 
 
+@pytest.mark.asyncio
+async def test_a_grant_withdrawn_after_the_first_check_stops_the_write(
+    client: TestClient, loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = iter(["", store_mod.NOT_ENABLED])
+    monkeypatch.setattr(store_mod, "grant_refusal", lambda name: next(answers))
+    resp = await client.post(
+        f"/api/apps/{APP}/skills",
+        json={"slug": "weekly", "content": _body("weekly")},
+        headers=_as(APP),
+    )
+    assert resp.status == 403
+    assert (await resp.json())["code"] == "skills_permission_required"
+    assert store_mod.AppSkillStore(loader, APP).entry("weekly") is None
+
+
+@pytest.mark.asyncio
+async def test_the_store_runs_under_the_apps_record_lock(
+    client: TestClient, granted: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import manager_records
+
+    held: list[int] = []
+    real = store_mod.AppSkillStore.list
+
+    def spy(self: store_mod.AppSkillStore) -> list[dict[str, Any]]:
+        state = getattr(manager_records._record_lock_state, "held", {}) or {}
+        held.append(state.get(APP, 0))
+        return real(self)
+
+    monkeypatch.setattr(store_mod.AppSkillStore, "list", spy)
+    resp = await client.get(f"/api/apps/{APP}/skills", headers=_as(APP))
+    assert resp.status == 200 and held == [1]
+
+
 def test_skills_is_a_core_segment_of_the_apps_namespace() -> None:
     assert "skills" in CORE_APP_ROUTE_SEGMENTS
 

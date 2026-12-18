@@ -49,6 +49,8 @@ OPERATION_PREFIX = "apps.skills"
 #: its UTF-8 size; the content cap itself is :func:`store_mod.validate_content`'s.
 _MAX_BODY_BYTES = store_mod.MAX_CONTENT_BYTES * 3 + 4096
 
+_GRANT_REFUSED_MESSAGE = 'This app needs permissions.skills: "own" and the owner\'s approval.'
+
 
 def _app_claim(request: web.Request) -> str:
     from kiro_crew.dashboard.handlers.artifacts import creating_app  # noqa: PLC0415
@@ -96,15 +98,24 @@ async def _read_json(request: web.Request) -> dict[str, Any]:
 
 
 def _run_locked(request: web.Request, app: str, fn: Callable[[Any], Any]) -> Any:
-    """Run *fn(store)* under the skill write lock: every SKILL.md writer takes it."""
+    """Run *fn(store)* under the app's record lock and the skill write lock.
+
+    The grant is read again under the app's record lock, which every enable, disable,
+    update and uninstall takes, so a write that passed the first check cannot land
+    after the owner withdrew the grant. Every SKILL.md writer takes the skill lock.
+    """
+    from kiro_crew.apps.manager import app_record_lock  # noqa: PLC0415
     from kiro_crew.dashboard.handlers._shared import _get_skills  # noqa: PLC0415
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: PLC0415
         _SKILL_WRITE_LOCK,
     )
 
     loader = _get_skills(request.app["state"])
-    with _SKILL_WRITE_LOCK:
-        return fn(store_mod.AppSkillStore(loader, app))
+    with app_record_lock(app):
+        if store_mod.grant_refusal(app):
+            raise store_mod.AppSkillError("skills_permission_required", 403, _GRANT_REFUSED_MESSAGE)
+        with _SKILL_WRITE_LOCK:
+            return fn(store_mod.AppSkillStore(loader, app))
 
 
 async def _handle(
@@ -121,11 +132,7 @@ async def _handle(
     refusal = await asyncio.to_thread(store_mod.grant_refusal, name)
     if refusal:
         _audit(app, operation, "denied", slug, refusal)
-        return _refused(
-            "skills_permission_required",
-            'This app needs permissions.skills: "own" and the owner\'s approval.',
-            403,
-        )
+        return _refused("skills_permission_required", _GRANT_REFUSED_MESSAGE, 403)
     try:
         status, payload = await action(request, app, slug)
     except store_mod.AppSkillError as exc:
