@@ -284,9 +284,14 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _masked_leaf_alias_search_hint,
         _masked_leaf_multilink_detail,
         _masked_leaf_pathonly_alias_detail,
+        _may_have_another_name,
+        _name_check_targets,
         _referent_identity,
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
+        _same_entry,
+        _tree_holds,
+        credential_alias_refused,
         masked_credential_leaf_aliases,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401

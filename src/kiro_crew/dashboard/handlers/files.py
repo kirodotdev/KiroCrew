@@ -443,6 +443,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
 )
 from kiro_crew.sandbox import (  # noqa: F401
     cgroup_scope_argv,
+    credential_alias_refused,
     popen_limited,
     sandboxed_spawn_argv,
     wrap_argv,

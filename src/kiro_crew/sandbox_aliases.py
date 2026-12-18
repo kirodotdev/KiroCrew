@@ -1105,3 +1105,157 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
                 }
                 found.append((target, info.st_nlink, root, len(located) + 1 == info.st_nlink))
     return found
+
+
+def _name_check_targets() -> tuple[list[str], list[str]]:
+    """Every path a dashboard read refuses by name, in on-disk case: targets and artifact parents.
+
+    Two sources, neither restated here: the read gate's own
+    (:func:`kiro_crew.security.read_gate_disk_targets`), and the leaves the spawn-time
+    refusal judges (:func:`_hardlink_refused_leaves`, app-declared masks included) under
+    :func:`_masked_crew_home_roots`. Raises when the gate's sources cannot be read, so the
+    caller refuses rather than judge a partial set.
+    """
+    from kiro_crew.security import read_gate_disk_targets
+
+    gate = read_gate_disk_targets()
+    targets = [
+        os.path.join(root, leaf)
+        for root in _masked_crew_home_roots()
+        for leaf in _hardlink_refused_leaves()
+    ]
+    targets.extend(gate.targets)
+    return targets, list(gate.artifact_parents)
+
+
+def _may_have_another_name(info: os.stat_result, path: str) -> bool:
+    """Whether the file opened as *path* (fstat *info*) may have a name besides *path*.
+
+    ``st_nlink`` alone misses an alias unlinked between the open and the fstat: the
+    descriptor then counts one link, the credential's own. So *path* is looked up again
+    after the fstat. Gone, another file, or two links there: the file may have another
+    name. Only a file that still sits at *path* with one link on both reads has none.
+    """
+    if info.st_nlink > 1:
+        return True
+    try:
+        now = os.lstat(path)
+    except (OSError, ValueError):
+        return True
+    return (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino) or now.st_nlink > 1
+
+
+def credential_alias_refused(info: os.stat_result, path: str) -> bool:
+    """Whether the regular file opened as *path* (fstat *info*) is a refused file's other name.
+
+    A name check cannot see a hard link, so a reader in the gateway, which no mask covers,
+    compares the file it opened with every file the name check refuses
+    (:func:`_name_check_targets`). A file target matches by ``(st_dev, st_ino)``, its stat
+    following a symlinked leaf (a dotfile manager's ``.env``) to the referent. A directory
+    target (``~/.ssh``, ``~/.aws``, an app's mask directory) is walked (:func:`_tree_holds`,
+    following symlinked members and subdirectories), and an artifact
+    parent's direct ``.tmp`` / ``.lock`` children are compared.
+
+    Only a file that may have another name (:func:`_may_have_another_name`) can match, so
+    the common case reads one ``lstat``. Past that, every doubt refuses: a source list that
+    cannot be read, a target that exists but cannot be stat'ed, a directory that cannot be
+    listed. Only a target that is not there (``FileNotFoundError``, ``NotADirectoryError``)
+    is skipped. The walk holds one entry at a time and has no file cap.
+    """
+    if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
+        return False
+    wanted = (info.st_dev, info.st_ino)
+    try:
+        targets, parents = _name_check_targets()
+    except Exception:
+        logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
+        return True
+    walked: set[tuple[int, int]] = set()
+    for target in targets:
+        try:
+            found = os.stat(target)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        except OSError:
+            return True
+        if stat.S_ISREG(found.st_mode):
+            if (found.st_dev, found.st_ino) == wanted:
+                return True
+            continue
+        if stat.S_ISDIR(found.st_mode) and _tree_holds(target, found, wanted, walked):
+            return True
+    from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES as suffixes
+
+    for parent in parents:
+        try:
+            names = os.listdir(parent)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        except OSError:
+            return True
+        for name in names:
+            if name.casefold().endswith(suffixes) and _same_entry(
+                os.path.join(parent, name), wanted
+            ):
+                return True
+    return False
+
+
+def _tree_holds(
+    top: str, top_info: os.stat_result, wanted: tuple[int, int], walked: set[tuple[int, int]]
+) -> bool:
+    """Whether the directory *top* holds *wanted*, or might: an unlistable directory answers yes.
+
+    Every entry is compared by its own inode and, for a symlink, its referent's
+    (:func:`_same_entry`), and a symlinked subdirectory is followed, so a dotfile-managed
+    ``~/.ssh/id_ed25519`` or ``~/.ssh/keys -> ~/dotfiles/keys`` is judged by the file it
+    names. *walked* holds each directory's ``(st_dev, st_ino)``, which ends a symlink cycle
+    and visits a directory reached twice once. One directory is listed at a time.
+    """
+    pending = [(top, top_info)]
+    while pending:
+        folder, folder_info = pending.pop()
+        identity = (folder_info.st_dev, folder_info.st_ino)
+        if identity in walked:
+            continue
+        walked.add(identity)
+        try:
+            names = os.listdir(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            return True
+        for name in names:
+            entry = os.path.join(folder, name)
+            if _same_entry(entry, wanted):
+                return True
+            try:
+                referent = os.stat(entry)
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # gone, or a dangling link: names no file
+            except (OSError, ValueError):
+                return True
+            if stat.S_ISDIR(referent.st_mode):
+                pending.append((entry, referent))
+    return False
+
+
+def _same_entry(entry: str, wanted: tuple[int, int]) -> bool:
+    """Whether *entry*, or the file it links to, is *wanted*; an unreadable entry is."""
+    try:
+        member = os.lstat(entry)
+    except FileNotFoundError:
+        return False  # removed since the listing, so not a name in the directory
+    except (OSError, ValueError):
+        return True
+    if (member.st_dev, member.st_ino) == wanted:
+        return True
+    if not stat.S_ISLNK(member.st_mode):
+        return False
+    try:
+        referent = os.stat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # a dangling link names no file
+    except (OSError, ValueError):
+        return True
+    return (referent.st_dev, referent.st_ino) == wanted
