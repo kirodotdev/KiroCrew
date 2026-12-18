@@ -541,7 +541,6 @@ class TestTheKasWorkerStubSetIsOneLookup:
         assert seen[0]["session_key"] == "chat-1"
         assert seen[1]["worker_stub_names"] == frozenset({SERVER})
 
-    @pytest.mark.usefixtures("runtime_fabric_on")  # handed names for "a" are the fabric's
     @pytest.mark.asyncio
     async def test_kas_subtracts_the_handed_names_for_the_worker(self, monkeypatch, tmp_path):
         from kiro_crew import agent as agent_mod
