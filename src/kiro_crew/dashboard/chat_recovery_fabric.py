@@ -23,7 +23,7 @@ def turn_account(turn: Any) -> str:
     from kiro_crew.learned_throttle_cap import account_of
 
     try:
-        return account_of(turn.state.sessions.get_provider(turn.slot.key))
+        return account_of(turn.state.sessions.get_provider(turn.session_key))
     except Exception:  # noqa: BLE001 - an unreadable stamp is the gateway's own sign-in
         return ""
 
