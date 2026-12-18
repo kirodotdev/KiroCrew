@@ -141,7 +141,13 @@ def test_a_fork_of_a_session_with_an_unlinked_pr_shows_the_chips_it_shows_today(
     child.append("assistant", f"opened {PR} and filed https://github.com/acme/widgets/issues/5")
     child.drain()
     _shape_fork_child(
-        child, parent, direction="head", jev_route_allowed=False, folders=[], folder_principal=""
+        child,
+        parent,
+        direction="head",
+        jev_route_allowed=False,
+        folders=[],
+        folder_principal="",
+        fork_point_row={},
     )
     # The unlinked PR stays out of the fork's list...
     assert list(child._tracked_changes) == [_key(8)]
