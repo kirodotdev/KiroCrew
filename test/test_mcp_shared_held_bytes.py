@@ -10,7 +10,6 @@ import io
 import json
 import random
 import threading
-import time
 import types
 
 import pytest
@@ -72,23 +71,30 @@ def test_a_frame_counts_its_wire_length_whatever_it_holds(f, unit):
     assert req["params"]["arguments"][fab.WIRE_BYTES] == len(line) + 1
 
 
-def test_taking_the_size_adds_under_5_ms_for_a_16_mib_frame(f):
+class _NoWalk:
+    """A payload the cap must not walk: any read of it fails the test."""
+
+    def _walked(self, *_a):
+        pytest.fail("the payload was walked")
+
+    __len__ = __iter__ = __getitem__ = __contains__ = __str__ = __repr__ = _walked
+    keys = items = values = get = _walked
+
+
+def test_taking_the_size_reads_the_frame_once_and_the_cap_reads_no_payload(f, monkeypatch):
+    """The size is the bytes the one parse read, not a second pass over a 16 MiB frame,
+    and the pending cap reads only that size."""
     line = json.dumps(_call(1, "t", "x" * (16 * MIB)))
+    reads = []
     real = f._read
+    monkeypatch.setattr(f, "_read", lambda stdin: reads.append(1) or real(stdin))
+    monkeypatch.setattr(json, "dumps", lambda *a, **k: pytest.fail("the frame was re-encoded"))
     stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
-    began = time.perf_counter()
-    real(stdin)
-    plain = time.perf_counter() - began
-    stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
-    began = time.perf_counter()
-    f._sized_read(stdin)
-    sized = time.perf_counter() - began
-    # Recorded for the hand-over; a loose bound so a busy host does not flake.
-    print(f"plain {plain * 1000:.2f} ms, sized {sized * 1000:.2f} ms")
-    assert sized - plain < 0.25
-    began = time.perf_counter()
-    f.pending_max(_read(f, _call(2, "t")))
-    assert time.perf_counter() - began < 0.25
+    msg = f._sized_read(stdin)
+    assert reads == [1]
+    assert msg[fab.WIRE_BYTES] == len(line) + 1
+    req = {"jsonrpc": "2.0", "id": 2, "params": _NoWalk(), fab.WIRE_BYTES: len(line) + 1}
+    assert f.pending_max(req) == fab.FABRIC_PENDING_CALLS_MAX
 
 
 def test_many_tiny_calls_are_admitted_up_to_the_count(f):
@@ -258,7 +264,8 @@ def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
     def call_tool(name, args):
         if name == "slow":
             started.set()
-            release.wait(timeout=10.0)
+            if not release.wait(timeout=30.0):  # answered as an error the test asserts on
+                raise TimeoutError("the test never released the slow call")
         return f"done:{name}"
 
     harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs=loop_kwargs)
@@ -288,6 +295,7 @@ def test_the_pending_queue_refuses_past_the_bytes_only_with_it_on(monkeypatch, r
             assert _outcomes(harness, "rejected_busy") == ["3"]
         release.set()
         harness.wait_for(lambda: {1, 4} <= {r[0] for r in harness.responses})
+        assert _error(harness, 1) is None
         assert 2 not in {r[0] for r in harness.responses}
     finally:
         release.set()
@@ -309,6 +317,7 @@ def test_the_parked_table_refuses_past_the_bytes_and_frees_them(monkeypatch, req
         assert _outcomes(harness, "failed") == ["2"]
         release.set()
         harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
+        assert _error(harness, 1) is None
         harness.send(_call(3, "c", "x" * 600))  # call 1's bytes are free again
         harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
         assert _error(harness, 3) is None
