@@ -238,15 +238,22 @@ def _close_in_the_gap(monkeypatch, loop, item_id: str, then_bind: str = "") -> l
 
 @pytest.mark.asyncio
 async def test_a_close_after_the_read_refuses_the_grant(recs, monkeypatch):
-    """P1 (r35b check): the close is before the write, so nothing is written."""
+    """P1 (r35b check): the close is before the write, so nothing is written, and the
+    refusal is audited as denied like the refusals before it."""
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
     _with_github(monkeypatch)
     item_id = _open_item()
+    audits: list[tuple] = []
+    monkeypatch.setattr(routes, "_audit", lambda *a, **k: audits.append((*a, k)))
     done = _close_in_the_gap(monkeypatch, asyncio.get_running_loop(), item_id)
 
     status, body = await asyncio.wait_for(_call({"item_id": item_id, "servers": ["slack"]}), _WAIT)
 
     assert done == [200] and (status, body["code"]) == (409, grant.ITEM_CHANGED), body
     assert recs.by_key[WORKER_KEY].mcp_granted == ()
+    denied = {"resources": item_id, "error": grant.ITEM_CHANGED}
+    assert (CONDUCTOR, grant.OPERATION, "denied", denied) in audits, audits
 
 
 @pytest.mark.asyncio
