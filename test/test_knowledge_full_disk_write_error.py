@@ -1,7 +1,8 @@
 """A knowledge write that runs out of room reports why, not "cannot rollback".
 
-Every writer in ``knowledge/store_parts/item_rows.py`` opens ``BEGIN IMMEDIATE`` and
-rolls back when its body raises. On a full disk or an I/O error SQLite may already have
+Every writer in ``knowledge/store_parts/item_rows.py``, and each source-row writer in
+``source_rows.py`` that takes its own write lock, opens ``BEGIN IMMEDIATE`` and rolls
+back when its body raises. On a full disk or an I/O error SQLite may already have
 rolled the whole transaction back before the error reaches Python. A ``ROLLBACK`` then
 fails with "cannot rollback - no transaction is active", and raised from the ``except``
 block that error replaces the one that names the cause.
@@ -80,7 +81,11 @@ def _seed(store) -> SimpleNamespace:
         )
         for i in range(4)
     ]
-    return SimpleNamespace(sid=sid, ids=ids)
+    # A folder an older build registered by itself: the scan funnel retires it.
+    auto = store.add_source(
+        "Workspace Documents", "local_folder", "auto-folder", properties={"auto_added": True}
+    )
+    return SimpleNamespace(sid=sid, ids=ids, auto=auto)
 
 
 def _rows(store) -> list[tuple]:
@@ -113,6 +118,11 @@ _WRITES = {
     "delete_items_batch": lambda s, r: s.delete_items_batch(r.ids),
     "delete_group_unless_edited": _replace_group,
     "delete_source_cascade": lambda s, r: s.delete_source_cascade(r.sid),
+    "merge_source_properties": lambda s, r: s.merge_source_properties(
+        r.sid, set_keys={"scan_paused": True}, sync_status="paused"
+    ),
+    "revise_source_properties": lambda s, r: s.revise_source_properties(r.sid, lambda p: "error"),
+    "retire_auto_registered_folder": lambda s, r: s.retire_auto_registered_folder(r.auto),
 }
 
 
@@ -151,6 +161,22 @@ def test_an_update_with_no_room_left_reports_a_full_disk(store):
     assert _rows(store) == before
 
 
+def test_saving_ignore_patterns_with_no_room_left_reports_a_full_disk(store):
+    """The same through a source row: the Knowledge page saves a long ignore list."""
+    r = _seed(store)
+    before = _rows(store)
+    _no_room_to_grow(store)
+    raised = []
+    for n in range(3):
+        patterns = [f"build-output-{n}-{i}/**" for i in range(1000)]
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            store.merge_source_properties(r.sid, set_keys={"ignore_patterns": patterns})
+        raised.append(str(caught.value))
+    assert raised == [FULL] * 3
+    assert not store.db.in_transaction
+    assert _rows(store) == before
+
+
 def _rename_to_null(store, r):
     store.update_item(r.ids[0], title=None)
 
@@ -167,14 +193,23 @@ def _insert_too_big(store, r):
     store.add_item("big", "zz " * 40000, "document", source_id=r.sid)
 
 
+def _revise_fails(store, r):
+    def revise(props):
+        props["half"] = "written"
+        raise ValueError("the revision failed")
+
+    store.revise_source_properties(r.sid, revise)
+
+
 @pytest.mark.parametrize(
     "write, error, message",
     [
         (_rename_to_null, sqlite3.IntegrityError, "NOT NULL constraint failed: items.title"),
         (_caller_write_fails, RuntimeError, "the caller's write failed"),
         (_insert_too_big, sqlite3.OperationalError, FULL),
+        (_revise_fails, ValueError, "the revision failed"),
     ],
-    ids=["constraint", "caller-raise", "statement-full"],
+    ids=["constraint", "caller-raise", "statement-full", "revise-raise"],
 )
 def test_an_error_with_the_transaction_open_is_rolled_back_and_raised(store, write, error, message):
     """Left alone: each fails inside the transaction and leaves it for the writer to end."""
