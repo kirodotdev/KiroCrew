@@ -315,6 +315,7 @@ class TestConfigLoaderProperties:
             config.agent.default_agent,
             loaded.default_agent,
             {name: dataclasses.asdict(row) for name, row in loaded.agents.items()},
+            writer_stamp=(d.get("meta") or {}).get("lastTouchedVersion"),
         )
         expected_template = (
             dispatch_kiro_agent(carried) if carried is not None else config.agent.default_agent
