@@ -23131,8 +23131,8 @@
     "guide": {
       "heading_accessibility": "सुगम्यता चालू करो",
       "heading_screen_recording": "स्क्रीन रिकॉर्डिंग चालू करो",
-      "drag_accessibility": "{{productName}} को ऊपर वाली सूची में खींचो",
-      "drag_screen_recording": "{{productName}} को ऊपर वाली सूची में खींचो",
+      "turn_on_or_drag_accessibility": "ऊपर इसका स्विच चालू करो। सूची में नहीं है? इसे वहाँ खींचो।",
+      "turn_on_or_drag_screen_recording": "ऊपर इसका स्विच चालू करो। सूची में नहीं है? इसे वहाँ खींचो।",
       "tile_failed": "खींचने के लिए आइकन लोड नहीं हो सका"
     }
   }

@@ -22604,8 +22604,8 @@
     "guide": {
       "heading_accessibility": "アクセシビリティをオンにする",
       "heading_screen_recording": "画面収録をオンにする",
-      "drag_accessibility": "{{productName}} を上のリストにドラッグ",
-      "drag_screen_recording": "{{productName}} を上のリストにドラッグ",
+      "turn_on_or_drag_accessibility": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
+      "turn_on_or_drag_screen_recording": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
       "tile_failed": "ドラッグするアイコンを読み込めませんでした"
     }
   }

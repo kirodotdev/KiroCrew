@@ -22604,8 +22604,8 @@
     "guide": {
       "heading_accessibility": "开启辅助功能",
       "heading_screen_recording": "开启屏幕录制",
-      "drag_accessibility": "将 {{productName}} 拖到上方的列表中",
-      "drag_screen_recording": "将 {{productName}} 拖到上方的列表中",
+      "turn_on_or_drag_accessibility": "开启上方它的开关。不在列表中？把它拖进去。",
+      "turn_on_or_drag_screen_recording": "开启上方它的开关。不在列表中？把它拖进去。",
       "tile_failed": "无法加载要拖动的图标"
     }
   }

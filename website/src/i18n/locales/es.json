@@ -23658,8 +23658,8 @@
     "guide": {
       "heading_accessibility": "Activar Accesibilidad",
       "heading_screen_recording": "Activar Grabación de pantalla",
-      "drag_accessibility": "Arrastra {{productName}} a la lista de arriba",
-      "drag_screen_recording": "Arrastra {{productName}} a la lista de arriba",
+      "turn_on_or_drag_accessibility": "Activa su interruptor arriba. ¿No aparece? Arrástralo.",
+      "turn_on_or_drag_screen_recording": "Activa su interruptor arriba. ¿No aparece? Arrástralo.",
       "tile_failed": "No se pudo cargar el icono para arrastrar"
     }
   }

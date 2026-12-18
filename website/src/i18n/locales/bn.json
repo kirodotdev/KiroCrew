@@ -23131,8 +23131,8 @@
     "guide": {
       "heading_accessibility": "সহজগম্যতা চালু করো",
       "heading_screen_recording": "স্ক্রিন রেকর্ডিং চালু করো",
-      "drag_accessibility": "{{productName}} উপরের তালিকায় টেনে আনো",
-      "drag_screen_recording": "{{productName}} উপরের তালিকায় টেনে আনো",
+      "turn_on_or_drag_accessibility": "উপরে এর সুইচ চালু করো। তালিকায় নেই? এটি টেনে আনো।",
+      "turn_on_or_drag_screen_recording": "উপরে এর সুইচ চালু করো। তালিকায় নেই? এটি টেনে আনো।",
       "tile_failed": "টেনে আনার আইকনটি লোড করা যায়নি"
     }
   }

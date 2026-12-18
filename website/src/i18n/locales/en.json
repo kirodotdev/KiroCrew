@@ -10382,8 +10382,8 @@
     "guide": {
       "heading_accessibility": "Turn on Accessibility",
       "heading_screen_recording": "Turn on Screen Recording",
-      "drag_accessibility": "Drag {{productName}} into the list above",
-      "drag_screen_recording": "Drag {{productName}} into the list above",
+      "turn_on_or_drag_accessibility": "Turn on its switch above. Not listed? Drag this in.",
+      "turn_on_or_drag_screen_recording": "Turn on its switch above. Not listed? Drag this in.",
       "tile_failed": "Could not load the icon to drag"
     }
   }
