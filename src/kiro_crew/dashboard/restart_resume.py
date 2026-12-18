@@ -714,8 +714,8 @@ async def resume_after_restart(state: DashboardState) -> None:
                 state, [name for name in cut_by_update if name not in planned]
             )
         # Each record in the order it was written (running turns by when their run
-        # started): the planned restart's chats, then the stop's (the desktop app's
-        # overnight install and a service manager's restart stop the gateway, which
+        # started): the planned restart's chats, then the stop's (a service
+        # manager's stop or restart and a host reboot stop the gateway, which
         # writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
         names = frozenset(ordered)
