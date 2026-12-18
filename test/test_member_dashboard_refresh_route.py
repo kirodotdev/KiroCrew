@@ -160,3 +160,23 @@ def test_the_state_read_is_the_owners_or_a_teammates(monkeypatch) -> None:
     monkeypatch.setattr(route, "_teammate_reader", teammate)
     response = asyncio.run(route.api_member_dashboard_refresh_read(request))
     assert response.status == 200
+
+
+def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    package = {
+        "model": {"types": {}},
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "tickets", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    # The ci job wrote a tickets record, then failed: the fold marks that row failed.
+    row = {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}
+    value = {"latest": {"tickets": {**row, "failed_at": "2026-12-17T18:01:00+00:00"}}}
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "tickets"})}
+    assert rows["tickets"]["at"] and rows["tickets"]["failed_at"] is None

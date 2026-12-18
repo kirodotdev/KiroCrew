@@ -109,9 +109,9 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     for entry in entries:
         row = dict(latest.get(entry["type"]) or {})
         writer = str(row.get("writer") or "").removeprefix("cron:")
-        if job_types is not None and writer and writer not in job_types:
-            # Written by a retired job (an older script): its data stands, but its
-            # failure is not the current script's.
+        if job_types is not None and writer and job_types.get(writer) != entry["type"]:
+            # Written by a retired job (an older script) or by another source's job:
+            # its data stands, but its failure is not this source's script's.
             row.pop("failed_at", None)
             row.pop("last_error", None)
         failure = failed_by_type.get(entry["type"])

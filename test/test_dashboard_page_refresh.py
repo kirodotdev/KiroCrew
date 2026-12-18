@@ -527,3 +527,19 @@ def test_a_removal_that_fails_part_way_still_stops_the_runs_it_removed(
     with pytest.raises(RuntimeError):
         asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert stopped == [[first]]
+
+
+def test_a_job_deleted_during_the_reschedule_is_added_again(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+
+    async def gone(job_id, **_kw):
+        store.jobs = [j for j in store.jobs if j.id != job_id]  # the owner deleted it
+        return None
+
+    monkeypatch.setattr(store, "update_job_async", gone)
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 30, "script": _SRC}])
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert counts["kept"] == 0 and counts["added"] == 1
+    assert [j.schedule.every_secs for j in store.jobs] == [1800]

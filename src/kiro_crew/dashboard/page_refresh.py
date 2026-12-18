@@ -463,8 +463,10 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
             if not _matches(job, *want):
                 # Same script, new interval: rescheduled in place, so the job keeps
-                # its id, run history and the owner's on/off state.
-                await crons.update_job_async(job.id, every_secs=want[1])
+                # its id, run history and the owner's on/off state. A job deleted
+                # meanwhile is not kept: it is added again below.
+                if await crons.update_job_async(job.id, every_secs=want[1]) is None:
+                    continue
             kept.add(type_name)
             counts["kept"] += 1
             continue
