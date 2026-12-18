@@ -1,6 +1,6 @@
 ---
 title: A team Crew on the Kiro relay names people without the Shared Crew preview
-status: implemented
+status: partial
 author: buluoray
 created: 2026-12-09
 last-audited: 2026-12-18
@@ -13,7 +13,7 @@ superseded-by: []
 ---
 # RFC: A team Crew on the Kiro relay names people without the Shared Crew preview
 
-**Status:** implemented. The names without the preview are on main from
+**Status:** partial. The names without the preview are on main from
 `0003d6bbda`: `showsTeamAttribution` holds on `previewOn || relayTeam`
 (`website/src/api/sharedCrewMode.ts`). One part of §7 item 2 is not built: no
 browser stores the last good mode answer. The mode-failure notices rest on a
