@@ -416,6 +416,11 @@ def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
     (ui / "build").mkdir(parents=True)
     (ui / "build" / "index.mjs").write_bytes(INSTALLED)
     make_dir_link(ui / "dist", ui / "build")
+    (ui / "vendor").mkdir()
+    make_dir_link(ui / "vendor" / "dist", ui / "build")
+    (ui / "node_modules").mkdir()
+    (ui / "node_modules" / "dep.mjs").write_bytes(CHANGED)
+    make_dir_link(ui / "deps", ui / "node_modules")
     make_dir_link(ui / "build" / "loop", ui)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -428,6 +433,8 @@ def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
 
     assert (dest / "dist" / "index.mjs").read_bytes() == INSTALLED
     assert (dest / "build" / "index.mjs").read_bytes() == INSTALLED
+    assert (dest / "vendor" / "dist" / "index.mjs").read_bytes() == INSTALLED
+    assert not (dest / "deps").exists()
     assert not (dest / "escape").exists()
     assert not (dest / "build" / "loop").exists()
 

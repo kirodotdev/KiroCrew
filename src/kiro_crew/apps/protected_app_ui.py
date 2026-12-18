@@ -119,23 +119,31 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     # The facade, not the owner: only the manager family imports its owners.
     from kiro_crew.apps.manager import _COPY_IGNORE, _DEPS_STAGING_SWEEP_RE
 
-    walked: set[str] = set()
-
     def _skipped_dir(dir_path: str, name: str) -> bool:
         # The same names an install leaves out of the app tree (build inputs,
         # dependency trees, VCS data).
-        if name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None:
+        if _excluded(name):
             return True
         path = Path(dir_path) / name
         if not is_link_or_junction(path):
             return False
-        # A link or junction is followed only to a directory inside the tree that
-        # has not been walked yet, which also stops a loop.
+        # A link or junction is followed only to a directory inside the tree whose
+        # resolved path holds no excluded name and is not a directory already being
+        # walked above it, which would loop.
         real = os.path.realpath(path)
-        return not _inside(real, kernel_root) or real in walked
+        if not _inside(real, kernel_root):
+            return True
+        if any(_excluded(part) for part in Path(real).relative_to(kernel_root).parts):
+            return True
+        here = Path(os.path.realpath(dir_path))
+        return here == Path(real) or here.is_relative_to(real)
+
+    def _excluded(name: str) -> bool:
+        return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
 
     for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=True):
-        walked.add(os.path.realpath(dir_path))
+        # shortcut: links that fan out to one another are walked once per path, so a
+        # hostile tree of many cross links costs time; cap the walk if one shows up.
         # A Windows junction is not a symlink to os.walk, so it is pruned by name.
         dirs[:] = [d for d in dirs if not _skipped_dir(dir_path, d)]
         rel_dir = Path(dir_path).relative_to(src_root)
