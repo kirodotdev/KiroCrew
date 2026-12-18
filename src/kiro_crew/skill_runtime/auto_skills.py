@@ -361,8 +361,15 @@ def _is_pending_slug_safe(slug: str) -> bool:
 
     Rejects empty, ``.``/``..``, leading-dot, and any separator/traversal —
     so e.g. ``dismiss_pending_skill(".")`` can't collapse to the pending
-    root and wipe the whole queue.
+    root and wipe the whole queue. On Windows it also rejects a drive spec
+    such as ``Q:work``: it has no separator, yet joining it onto the pending
+    folder names a directory on another drive.
     """
+    if os.name == "nt":
+        import ntpath
+
+        if ntpath.splitdrive(slug)[0]:
+            return False
     return (
         bool(slug)
         and slug not in (".", "..")
