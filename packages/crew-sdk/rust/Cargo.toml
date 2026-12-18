@@ -1,6 +1,6 @@
 [package]
 name = "kiro-crew"
-version = "1.0.0-preview.1"
+version = "1.0.0-preview.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -9,10 +9,11 @@ repository = "https://github.com/kirodotdev/KiroCrew"
 readme = "README.md"
 keywords = ["kiro", "kiro-crew", "agent", "api-client"]
 categories = ["api-bindings", "web-programming::http-client"]
-# Not on crates.io yet: the first release, its owners and its trusted publisher
-# come in a later change.
-publish = false
-include = ["src/**/*.rs", "src/generated/spec.sha256", "Cargo.toml", "README.md"]
+# Released to crates.io by .github/workflows/publish-crew-sdk-rs.yml on a
+# kiro-crew-rs-v<version> tag. That workflow copies the repository's LICENSE and
+# NOTICE into this folder before it packages the crate.
+publish = ["crates-io"]
+include = ["src/**/*.rs", "src/generated/spec.sha256", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 
 [features]
 default = ["rustls"]

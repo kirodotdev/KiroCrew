@@ -356,6 +356,7 @@ concurrency group, and their version derivation.
 | `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
 | `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-crew-sdk-rs.yml` | independent publish | Tests and packages `packages/crew-sdk/rust`, checks the `.crate` and publishes it to crates.io as `kiro-crew` with crates.io trusted publishing (`crates-io` environment, no stored token). Triggered by a pushed `kiro-crew-rs-v<version>` tag that matches the crate's `Cargo.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 
 Release-adjacent, deliberately outside the release path:
 
@@ -723,6 +724,47 @@ workflow can stop a tag on an unmerged commit. Setup, once, before the first
 Done the other way round, there is a window in which PyPI trusts this workflow
 while any user with push access can still push such a tag, and so publish a
 version of `kirocrew-client`.
+
+### The `kiro-crew` crate is on crates.io
+
+The Rust Crew API client in `packages/crew-sdk/rust/` is published to
+crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
+by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
+equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
+which holds only `contents: read`, runs the offline tests, copies the
+repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
+the only uncommitted files and the crate holds only the library sources, the
+spec stamp and the top-level files, packages it (which also builds the packaged
+copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
+`crates-io` environment with `id-token: write`. It packages the same commit
+again with `--no-verify`, so no build script runs, fails unless the SHA-256
+matches, and only then trades its OIDC token for a 30-minute crates.io token
+through `rust-lang/crates-io-auth-action` and runs `cargo publish`. The action
+revokes the token when the job ends. crates.io refuses a version it already
+has, so a `workflow_dispatch` run on the same tag retries only a publish that
+failed.
+
+crates.io lets a trusted publisher be added only to a crate that already
+exists; `kiro-crew` 0.0.0 holds the name. Setup, once, before the first
+`kiro-crew-rs-v*` tag, in this order:
+
+1. A repository admin extends the tag ruleset `release-tags-admin-only` to
+   `refs/tags/kiro-crew-rs-v*`, so only admins can create such a tag.
+2. A repository admin creates the `crates-io` environment, limits its
+   deployments to tags matching `kiro-crew-rs-v*`, and adds required reviewers.
+3. Only then, an owner of `kiro-crew` on crates.io opens the crate's Settings,
+   Trusted Publishing, adds a GitHub publisher: repository owner `kirodotdev`,
+   repository name `KiroCrew`, workflow filename `publish-crew-sdk-rs.yml`,
+   environment `crates-io`.
+4. A maintainer pushes the first tag, `kiro-crew-rs-v1.0.0-preview.0`, on the
+   merged commit, and a reviewer approves the `crates-io` deployment.
+5. Optional, once trusted publishing has worked: on the same page, tick
+   "Require trusted publishing for all new versions", so an API token can no
+   longer publish the crate.
+
+Done the other way round, there is a window in which crates.io trusts this
+workflow while any user with push access can still push such a tag, and so
+publish a version of `kiro-crew`.
 
 ### Platform wheels carry the KAS engine
 
