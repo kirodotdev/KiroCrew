@@ -337,9 +337,9 @@ changes that one setting in place and keeps the lesson's wording and history.
 
 ### Pinned memory
 
-Pinned memory is a preview: it is off until you turn it on with the switch in
-**Settings → Memory**, which carries a Preview badge.
-With it on, a chat can pin memories it already has: a fact, a lesson or a past
+Pinned memory is on by default; the switch in **Settings → Memory**, which carries
+a Preview badge, turns it off.
+While it is on, a chat can pin memories it already has: a fact, a lesson or a past
 event from the chat's own memory (Global memory for an ordinary chat, the bot's own
 memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
 chat; it pins that memory, or saves it first and then pins it. Every time the chat is
