@@ -3,7 +3,8 @@
 ``GET /api/sessions`` (paginated, with opt-in filters that drop open-slot and machine-run
 rows and a lookup by short slot name), ``GET /api/sessions/search``,
 ``GET /api/sessions/{key}`` and its ``/meta`` probe, each judged per resource for an app
-caller through :mod:`.app_scope`, and the consolidated archive (``GET /api/session/archive``
+caller through :mod:`.app_scope`, the owner-only ``/preview`` page the Older Sessions
+pane reads, and the consolidated archive (``GET /api/session/archive``
 and ``/api/session/archive/{name}``), redacted before it is served. New read-only history
 routes go here.
 """
@@ -901,6 +902,169 @@ async def api_session_meta(request: web.Request) -> web.Response:
     if request_app:
         _audit_app_allow(request_app, "session_meta", f"session={key}")
     return web.json_response({"key": row.get("key", key), "title": row.get("title", key)})
+
+
+#: Rows the Older Sessions preview shows: the newest page of the transcript.
+SESSION_PREVIEW_LIMIT = 200
+
+
+def _unindexed_signature(log: ConversationLog, key: str) -> tuple:
+    """A revision of *key*'s chain for the full-reader fallback, from public reads only.
+
+    The indexed probe (``read_messages_chained_page(key, limit=0)``) frames every
+    row, so it raises the same ``OversizedRecord`` or ``SplitlinesBoundaryRecord``
+    that sent the read here and cannot pin it. This signature is the chain
+    membership, each member's file size and mtime from its ``list_sessions`` row
+    (one ``stat``), and the metadata. An append or a rotation changes a size, and
+    a metadata-only write changes the metadata. The size carries the append case
+    because two writes inside one filesystem timestamp tick share an mtime.
+    """
+    members = log.chained_keys(key) or [key]
+    return (
+        tuple(members),
+        tuple(
+            tuple(
+                (row.get("size_bytes"), row.get("modified")) for row in log.list_sessions(keys=(m,))
+            )
+            for m in members
+        ),
+        log.get_metadata(key),
+    )
+
+
+def _preview_read(log: ConversationLog, key: str) -> tuple[dict, list[dict], bool]:
+    """*key*'s metadata, its newest ``SESSION_PREVIEW_LIMIT`` rows and whether older rows exist.
+
+    Blocking file IO. The metadata and the rows come from one revision of the
+    chain. The indexed path takes the reader's ``limit=0`` probe revision, reads
+    the metadata, then reads the page with ``expected_revision`` set to that
+    probe, so a write between the two reads raises ``TranscriptRevisionChanged``.
+    The page comes from :class:`archived_prefix.CorpusPages`, the paging corpus
+    slot detail serves: each chain member's rotated rows, then its live rows. A
+    page that lies wholly in the live rows is read from the live chain and moved
+    up by the rotated-row count; any other page, or one whose count is not known
+    (a chain member after the first rotated), is cut from the whole corpus. So
+    the page holds the archived rows that fit on it, in order, and ``has_more``
+    is the page's own.
+
+    The indexed reader refuses a row past the record cap or one holding a
+    boundary only the full reader's ``splitlines()`` honours, and that refusal is
+    deterministic for the bytes on disk. ``CorpusPages`` probes the live chain
+    with the same reader, so it raises the same refusal. Those reads go to the
+    full reader, which includes the rotated archive, between two
+    :func:`_unindexed_signature` reads. Slot detail
+    (``chat_api/slot_detail.py``) answers the same refusal with the same full
+    read, so a preview reads no more than the Resume it offers, and the preview
+    keeps none of the rows after it answers. A signature that moved raises
+    ``TranscriptRevisionChanged``.
+    """
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.history_projection import TranscriptRevisionChanged
+    from kiro_crew.jsonl_util import OversizedRecord, SplitlinesBoundaryRecord
+
+    try:
+        probe = log.read_messages_chained_page(key, limit=0).revision
+        meta = log.get_metadata(key)
+        page = archived_prefix.CorpusPages(log).read_messages_chained_page(
+            key, limit=SESSION_PREVIEW_LIMIT, expected_revision=probe
+        )
+    except (OversizedRecord, SplitlinesBoundaryRecord):
+        logger.debug("session preview hit an unframeable row for %s", key)
+    else:
+        return meta, page.messages, page.has_more
+    before = _unindexed_signature(log, key)
+    full = log.read_messages_chained_full(key)
+    if _unindexed_signature(log, key) != before:
+        raise TranscriptRevisionChanged(f"{key} changed while its full corpus was read")
+    rows = full[-SESSION_PREVIEW_LIMIT:]
+    return before[2], rows, len(full) > len(rows)
+
+
+def _session_preview_payload(log: ConversationLog, key: str) -> dict | None:
+    """The preview answer for *key*, or None when no transcript exists.
+
+    Blocking file IO; call it off the event loop. ``_prepare_messages`` is the
+    render a resumed tab gets: display redaction, the blocked-link records and the
+    wire shape. ``live_child`` is empty because a closed session has no ACP child,
+    which also withdraws an OAuth banner recorded for a child that is gone.
+    Nothing here writes the transcript or its metadata, and no slot or process is
+    made.
+    """
+    from kiro_crew.dashboard.chat_utils import _prepare_messages, _redact_for_display
+
+    if not log.has_log(key):
+        return None
+    meta, rows, has_more = _preview_read(log, key)
+    # A delete after the check above and before the probe reads as a stable,
+    # empty revision, so the answer would be an empty preview of a gone session.
+    if not log.has_log(key):
+        return None
+    workspace = meta.get("workspace")
+    title = meta.get("title")
+    return {
+        "key": key,
+        # A stored title can be model-written text, so it gets the display
+        # redaction the rows beside it get.
+        "title": _redact_for_display(title) if isinstance(title, str) else "",
+        "messages": _prepare_messages(
+            rows,
+            False,
+            live_child="",
+            workspace=workspace if isinstance(workspace, str) and workspace else None,
+        ),
+        "has_more": has_more,
+    }
+
+
+async def api_session_preview(request: web.Request) -> web.Response:
+    """GET /api/sessions/{key}/preview: the newest page of a stored session, read-only.
+
+    The Older Sessions preview reads this instead of resuming, because a resume
+    clears the transcript's ``closed`` flag and publishes a live tab. Answers
+    ``{key, title, messages, has_more}``. ``GET /api/sessions/{key}`` keeps its bare
+    message array for every caller, so this is a separate route.
+
+    An owner surface: the module guard refuses a private member and a non-owner
+    dashboard session, and an app token gets the uniform 404 here, because the
+    preview is the owner's own dashboard read and no app owns it. With no
+    conversation log the answer is 400 ``no_conversation_log``: an empty array is
+    not a page the dialog can draw. A transcript that changes during the read
+    answers the retryable 503 ``transcript_changed``, and the dialog's Try again
+    is the retry.
+    """
+    state: DashboardState = request.app["state"]
+    key = request.match_info["key"]
+    request_app = str(request.get("app") or "")
+    if request_app:
+        return _app_not_found(request_app, "session_preview", f"session={key}", "owner-only route")
+    log = state.conversation_log
+    if log is None:
+        return web.json_response(
+            {"error": "no conversation log", "code": "no_conversation_log"}, status=400
+        )
+    from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
+    from kiro_crew.history_projection import TranscriptRevisionChanged
+
+    try:
+        payload = await asyncio.to_thread(_session_preview_payload, log, key)
+    except TranscriptRevisionChanged:
+        return web.json_response(
+            {"error": "transcript changed while reading", "code": "transcript_changed"},
+            status=503,
+        )
+    except (UnicodeDecodeError, RecursionError, ValueError, OSError):
+        # Undecodable bytes, a row nested past the parser's depth, a row
+        # ``json.loads`` refuses, an archive that cannot be listed, a lock that
+        # timed out, or a transcript deleted during the read: a shorter page would
+        # hide rows, so answer the retryable corpus 503 the slot detail answers.
+        # After a delete, Try again finds no transcript and gets the 404.
+        logger.warning("session preview could not read %s", key, exc_info=True)
+        return history_corpus_unreadable()
+    if payload is None:
+        return web.json_response(
+            {"error": "session not found", "code": "session_not_found"}, status=404
+        )
+    return web.json_response(payload)
 
 
 async def api_session_archive_list(request: web.Request) -> web.Response:

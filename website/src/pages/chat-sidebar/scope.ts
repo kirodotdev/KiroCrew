@@ -374,6 +374,9 @@ export interface SidebarScope {
   historyHeight: ReturnType<typeof useHistoryPane>['historyHeight']
   historyDragging: ReturnType<typeof useHistoryPane>['historyDragging']
   historyResize: ReturnType<typeof useHistoryPane>['historyResize']
+  historyPreview: ReturnType<typeof useHistoryPane>['historyPreview']
+  setHistoryPreview: ReturnType<typeof useHistoryPane>['setHistoryPreview']
+  resumeHistoryRow: ReturnType<typeof useHistoryPane>['resumeHistoryRow']
 
   // From `useSessionCleanup`
   sessionCleanup: ReturnType<typeof useSessionCleanup>

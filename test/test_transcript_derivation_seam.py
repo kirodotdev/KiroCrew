@@ -130,6 +130,12 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # list_sessions(summarize=true) leg goes through the seam (derive_recent).
         ("kiro_crew/dashboard/handlers/sessions_parts/app_scope.py", "read_messages"),
         ("kiro_crew/dashboard/handlers/sessions_parts/history_reads.py", "read_messages"),
+        # The Older Sessions preview showing the owner their own closed session:
+        # the full reader is its fallback when the row index refuses a record.
+        (
+            "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
+            "read_messages_chained_full",
+        ),
         # Search all chats: excerpts of the owner's own transcripts on the same
         # dashboard history surface, read in the paging corpus the jump addresses.
         (

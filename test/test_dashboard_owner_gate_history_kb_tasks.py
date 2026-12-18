@@ -321,12 +321,13 @@ async def test_the_owner_summarizes_a_transcript(state, summarizer):
 
 
 #: The other history reads behind the same module-level guard: the list, the
-#: search, a transcript's meta, the archive list and an archive read, and the
-#: clearable count.
+#: search, a transcript's meta and its Older Sessions preview, the archive list
+#: and an archive read, and the clearable count.
 OTHER_HISTORY_READS = [
     "/api/sessions",
     "/api/sessions/search?q=secret",
     "/api/sessions/dashboard:owner-chat/meta",
+    "/api/sessions/dashboard:owner-chat/preview",
     "/api/session/archive",
     "/api/session/archive/dashboard_owner-chat.jsonl",
     "/api/sessions/clearable/count",
