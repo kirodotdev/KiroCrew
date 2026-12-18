@@ -4,13 +4,13 @@ All notable changes to KiroCrew are documented in this file.
 
 ## [0.16.1] - 2026-12-18
 
-In this hot patch for 0.16.0, remote MCP servers that need an OAuth sign-in connect again on the KAS engine with kiro-cli 3.10 and later. Two small safety fixes for the Git panel and the browser come with it.
+Hotfix for 0.16.0.
 
-### Notable fixes
+### Fixed
 
-- **MCP sign-in on KAS**: remote MCP servers that need an OAuth sign-in sign in and connect again on the KAS engine with kiro-cli 3.10 and later, and a sign-in saved before the update is still found.
-- **Git panel**: the Git panel refuses a repository whose submodule declares its own content filter, as it already refused one declared in the top repository.
-- **Browser**: when the gateway cannot look up a host name, the browser tool's `http_get` no longer opens a loopback, unspecified, IPv4 link-local or cloud metadata address.
+- **MCP OAuth on KAS**: With kiro-cli 3.10 or later, remote MCP servers that use OAuth could not sign in on the KAS engine. They now sign in, and sign-ins saved before the update still work. (#55019)
+- **Git panel**: The Git panel now refuses a repository whose submodule declares its own content filter. It already refused a filter declared in the top-level repository. (#54946)
+- **Browser**: If the gateway cannot resolve a host name, the browser tool's `http_get` no longer connects to loopback, unspecified, IPv4 link-local or cloud metadata addresses. (#55165)
 
 ## [0.16.0] - 2026-12-10
 
