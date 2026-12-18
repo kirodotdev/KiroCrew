@@ -274,6 +274,8 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert key is not None
+    if routes._code_channel_caller(request):  # its replies are published fields only
+        return routes._refuse_403("code_channel", "a code channel's conductor cannot grant")
     # The caller as ``_caller_key`` authenticated it: the history key its MCP process
     # presents, which is the spelling its execution record is stored under. *key* is
     # that same identity folded for the ledger only (``session_ledger.ledger_key``

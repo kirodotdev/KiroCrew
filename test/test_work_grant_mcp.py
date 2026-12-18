@@ -175,6 +175,31 @@ async def test_another_conductors_item_reads_as_not_found(records, delivered):
     assert _granted(records) == () and delivered == []
 
 
+@pytest.mark.parametrize("via_code_channel", [True, False])
+async def test_a_code_channels_conductor_is_refused_before_anything_is_read(
+    via_code_channel, records, delivered
+):
+    from kiro_crew.dashboard.handlers.work_ledger_caller import _CODE_CHANNEL_CALLER
+
+    item_id = _open_item()
+    req = _req({"item_id": item_id, "servers": ["nonesuch"]})
+    if via_code_channel:
+        req[_CODE_CHANNEL_CALLER] = True
+    original = grant._live_worker
+    grant._live_worker = lambda state, key: (_worker_slot(), WORKER_KEY)  # type: ignore[assignment]
+    try:
+        resp = await grant.api_work_grant_mcp(req)
+    finally:
+        grant._live_worker = original  # type: ignore[assignment]
+
+    if via_code_channel:
+        assert resp.status == 403 and json.loads(resp.text)["code"] == "code_channel", resp.text
+        assert not any(n in resp.text for n in _spec()["mcpServers"]), resp.text
+    else:  # the refusal that names the worker's servers, as before
+        assert resp.status == 409 and "slack" in resp.text, resp.text
+    assert _granted(records) == () and delivered == []
+
+
 async def test_a_closed_item_is_refused(records, delivered):
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")

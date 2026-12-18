@@ -1277,7 +1277,9 @@ record write are `mcp_grant_record.grant`, shared with `spawn_continue(mcp_serve
 servers to a running narrowed worker. It is listed, like every `mcp_servers` argument
 and `work_dispatch`'s batch, only with the Runtime Fabric on (`mcp.md`, "With the
 Runtime Fabric off"). It names an item, never a session. Its fence,
-in order, each refusal writing nothing: the caller's own ledger (`no_ledger`), the
+in order, each refusal writing nothing: a caller that is not a code channel's
+conductor (`code_channel`, 403, before anything is read, since such a caller is answered
+with published fields only), the caller's own ledger (`no_ledger`), the
 item on it (`item_not_found`, also for another conductor's item), open
 (`item_not_open`) and bound to an open local session (`item_not_bound`); each name
 one the worker's own spec gives, narrowed by the conductor's own selection without
