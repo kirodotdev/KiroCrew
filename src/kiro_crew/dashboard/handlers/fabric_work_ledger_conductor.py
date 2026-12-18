@@ -412,7 +412,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         finally:
             PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
-        landed = item_id or await asyncio.to_thread(_landed, key, minted[index])
+        landed: str | bool | None = item_id or await asyncio.to_thread(_landed, key, minted[index])
         if landed is None:  # not known: its spec stays stored, as when nothing was read
             unknown[minted[index]] = spec
             payload["error"] = f"{payload.get('error') or status}; its create could not be read"
@@ -429,8 +429,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         created[item_id] = spec
     if len(created) < len(minted):  # the stored file keeps only the items that exist
         try:
-            kept = created | unknown
-            await asyncio.to_thread(batch.store_specs, board, batch_id, template, kept)
+            await asyncio.to_thread(batch.store_specs, board, batch_id, template, created | unknown)
         except OSError:  # the untrimmed plan holds no item that does not exist: harmless
             logger.warning("batch dispatch: the stored plan was not trimmed", exc_info=True)
     if created:
