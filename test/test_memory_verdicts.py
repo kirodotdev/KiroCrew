@@ -681,7 +681,7 @@ def test_a_redacted_snapshot_leaves_the_version_key_behind(v2, tmp_path):
     redact._redact_database(copy, redact.RedactionReport(), "memory.db", product=True)
     conn = sqlite3.connect(str(copy))
     try:
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
     finally:
         conn.close()
     assert "memory_verdict_key" not in tables
