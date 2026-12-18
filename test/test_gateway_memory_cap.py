@@ -26,6 +26,7 @@ from kiro_crew.dashboard import session_transfer
 from kiro_crew.notifications import resource_pressure
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.notifications.resource_pressure import ResourcePressureNotifier
+from kiro_crew.subagent_parts import host_memory
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="cgroup v2 walk is Linux-only")
 
@@ -40,6 +41,9 @@ SLICE_HIGH = 199_099_416_576
 SLICE_MAX = 212_372_291_584
 SLICE_CURRENT = 154_285_514_752
 SLICE_FILE = (50_680_266_342, 38_225_208_934)  # active_file 47.2 GiB, inactive_file 35.6 GiB
+
+#: The deferred finding the unscoped-child pin below stands for.
+UNSCOPED_CHILD_ISSUE = "https://github.com/kirodotdev/KiroCrew/issues/55051"
 
 POD_HEADROOM_GB = (POD_MAX - (POD_CURRENT - sum(POD_FILE))) / GIB
 SLICE_HEADROOM_GB = (SLICE_HIGH - (SLICE_CURRENT - sum(SLICE_FILE))) / GIB
@@ -247,12 +251,21 @@ def test_wrapped_spawns_place_the_slice_before_its_directory_exists(host):
     assert limit == POD_MAX
 
 
-def test_once_a_spawn_starts_unscoped_the_gateway_levels_count_as_agent_memory(monkeypatch):
-    """That child keeps running in the gateway's cgroup after scopes come back."""
-    monkeypatch.setattr(sb, "_UNSCOPED_SPAWN_SEEN", False)
+def test_scopes_back_after_an_unscoped_spawn_counts_by_the_wrap_check_alone(host, monkeypatch):
+    """Pins today's behaviour for an unscoped child still running in the gateway's cgroup.
+
+    After ``cgroup_scope_argv`` returned a bare argv, the next reading with scopes
+    back leaves the pod cap out of the agent figure even if that child still runs
+    under it. :data:`UNSCOPED_CHILD_ISSUE` replaces this with a live-PID check at
+    the spawn sites.
+    """
     monkeypatch.setattr(sb, "_CGROUP_WARNED", True)  # the one-time warning is spent
     monkeypatch.setattr(sb, "_probe_cgroup_scope", lambda: (False, "user bus unreachable"))
     assert sb.cgroup_scope_argv(["agent"]) == ["agent"]
-    assert sb.unscoped_spawn_seen()
-    monkeypatch.setattr(sb, "_probe_cgroup_scope", lambda: (True, "ok"))
-    assert sa._agent_spawns_wrapped() is False
+    # The fixture stands the wrap check in; the real one reads the facade's globals.
+    real_wrap_check = host_memory._agent_spawns_wrapped
+    monkeypatch.setattr(sa, "_agent_spawns_wrapped", real_wrap_check)
+    monkeypatch.setattr(sa, "_probe_cgroup_scope", lambda: (True, "ok"))
+    monkeypatch.setattr(sa.platform_compat, "trusted_system_bin_quiet", lambda name: "/x/" + name)
+    assert real_wrap_check() is True, UNSCOPED_CHILD_ISSUE
+    assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)

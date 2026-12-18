@@ -655,7 +655,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SLICE_THROTTLE_EDGE_AT,
         _SLICE_THROTTLE_EDGE_HOLD_SECS,
         _SLICE_THROTTLE_PROBE_SEEN,
-        _UNSCOPED_SPAWN_SEEN,
         _USER_MANAGER_CGROUP_BASE,
         _WINDOWS_INERT_LIMITS_WARNED,
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS,
@@ -698,7 +697,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         read_cgroup_int,
         reclaim_agents_slice_page_cache,
         scope_unit_name,
-        unscoped_spawn_seen,
     )
     from kiro_crew.sandbox_spawn import (  # noqa: F401
         _AWS_KEY_ENV_NAMES,

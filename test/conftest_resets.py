@@ -142,20 +142,6 @@ def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
 
 
 @per_test_guard
-def _no_unscoped_spawn_seen(_floor_monkeypatch):
-    """Start every test with no unscoped spawn on record (``sandbox._UNSCOPED_SPAWN_SEEN``).
-
-    ``cgroup_scope_argv`` sets it for the rest of the process when it returns an argv
-    without its scope, and the memory walk then counts every level of this process's
-    cgroup as agent memory, so an earlier test's fallback would change a later
-    test's reading. Set through the facade, which writes the owner that reads it.
-    """
-    sandbox = sys.modules.get("kiro_crew.sandbox")
-    if sandbox is not None:
-        _floor_monkeypatch.setattr(sandbox, "_UNSCOPED_SPAWN_SEEN", False)
-
-
-@per_test_guard
 def _forget_hook_tool_regex_answers():
     """No regex tool-matcher answer an earlier test kept (``kiro_crew.hooks._tool_regex_cache``)."""
     cache = getattr(sys.modules.get("kiro_crew.hooks"), "_tool_regex_cache", None)

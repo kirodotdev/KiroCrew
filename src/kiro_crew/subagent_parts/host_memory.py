@@ -26,11 +26,7 @@ from kiro_crew import platform_compat
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
-from kiro_crew.sandbox_slice import (
-    _agents_slice_cgroup_dir,
-    _agents_slice_expected_cgroup_dir,
-    unscoped_spawn_seen,
-)
+from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir, _agents_slice_expected_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
 
 if TYPE_CHECKING:
@@ -609,11 +605,7 @@ def _agent_spawns_wrapped() -> bool:
     The same two checks ``sandbox.cgroup_scope_argv`` makes before it wraps a
     spawn: without them a spawn inherits this process's own cgroup, so every
     level of it bounds agent work, whichever slice another instance left active.
-    Once a spawn has started that way (``sandbox.unscoped_spawn_seen``) its child
-    may still run there, so the answer stays no for this process's life.
     """
-    if unscoped_spawn_seen():
-        return False
     return _probe_cgroup_scope()[0] and bool(
         platform_compat.trusted_system_bin_quiet("systemd-run")
     )

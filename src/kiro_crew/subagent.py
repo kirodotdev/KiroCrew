@@ -178,11 +178,10 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.resource_status import pressure_level_held, read_memory_pressure_level
-from kiro_crew.sandbox import (  # noqa: F401 - the last three read by host_memory
+from kiro_crew.sandbox import (  # noqa: F401 - the last two read by host_memory
     _agents_slice_cgroup_dir,
     _agents_slice_expected_cgroup_dir,
     _probe_cgroup_scope,
-    unscoped_spawn_seen,
 )
 from kiro_crew.security import (
     redact_and_truncate,
