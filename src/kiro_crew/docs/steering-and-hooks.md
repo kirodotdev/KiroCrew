@@ -251,7 +251,8 @@ note. Any other stdout gives no note, as before.
 
 The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
 Crew runs at its approval request, and only on an engine that takes a note
-mid-turn; the activity feed says when one was not shown. It is not shown for a
+mid-turn: kiro-cli or the KAS engine. On any other engine the call still
+runs, and the activity feed says the note was not shown. It is not shown for a
 hook kiro-cli runs itself, for a folder's `.kiro/hooks` file the KAS engine runs
 itself, on a channel, cron or heartbeat turn, or at the informational run
 described below.
