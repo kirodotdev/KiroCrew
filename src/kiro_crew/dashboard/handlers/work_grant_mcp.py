@@ -65,6 +65,9 @@ AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
 #: The refusal when the item changed between the grant's read and its ``decide``.
 ITEM_CHANGED = "item_changed"
+ASKED_TEXT = (
+    "Nothing was granted: item {item_id!r} has an open ask; record its decision, then grant."
+)
 #: One lock per (conductor, item); weak values, so an idle key keeps nothing.
 _ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 #: One per worker session, taken after its item's: always in that order, so no cycle.
@@ -338,6 +341,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 # Under the board lock: every premise read above still holds (open, the same
                 # worker), and a decide or an ask written since the read is never replaced.
                 now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
+                if now is not None and _premises(now) == _premises(item) and now.ask:
+                    # A decide clears an ask (``work_ledger_writes``): the person's comes first.
+                    return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
                 if now is not None and _premises(now) == _premises(item):
                     return None
                 return routes._refuse_409(

@@ -1076,6 +1076,22 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
     assert _granted(records) == () and delivered == []
 
 
+async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, delivered):
+    """A grant's decide would clear the ask to the person: the grant is refused."""
+    item_id = _open_item()
+    wl.apply_ask_record(CONDUCTOR, item_id, what="Pick one")
+    asked = wl.read_work_item(CONDUCTOR, item_id).ask
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == "item_asked", body
+    assert "Nothing was granted" in body["error"], body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.ask == asked and not item.decision, item
+    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
+    assert delivered == []
+
+
 async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(
     records, delivered, monkeypatch
 ):

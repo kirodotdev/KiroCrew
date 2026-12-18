@@ -1288,7 +1288,8 @@ answer `already_granted` and write nothing. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
 `decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
 decision, decision time or ask changed, it closed, its worker or instance changed,
-or it is gone, since the grant read it: only this
+or it is gone, since the grant read it, and `item_asked` when the item carries an open
+ask, since the decide would clear the person's ask: only this
 grant's names are taken off the record, other grants' stay, no notice is sent, and the
 conductor retries; grants on one item run one at a time, from the item read to the
 notice or the rollback, under a per-item lock, and grants on one worker from its record
