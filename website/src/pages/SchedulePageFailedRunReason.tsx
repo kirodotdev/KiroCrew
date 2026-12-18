@@ -3,13 +3,22 @@ import { Btn } from '../components/ui'
 import type { CronJob } from '../types'
 import { i18nT } from '../i18n/t'
 
-/** The line of a failed run's `last_error` that names the failure. A Python
- *  traceback opens with "Traceback (most recent call last):", which says
- *  nothing, and ends with the exception, so it reads the last line there. */
+/** A script cron's failure as `cron_script._script_exit_error` words it:
+ *  "Script exited with code N." and then the end of the script's stderr. */
+const SCRIPT_EXIT = /^Script exited with code -?\d+\./
+
+/** The line of a failed run's `last_error` that names the failure. The
+ *  runner's closing "Next: ..." hint names no failure, so it is skipped. A
+ *  Python traceback opens with "Traceback (most recent call last):", which
+ *  says nothing, and ends with the exception, so it reads the last line there.
+ *  A script's exit header is followed by the end of its stderr, which ends
+ *  with what it raised, so that last line is read; with no stderr kept, the
+ *  header itself. */
 export function failedRunReasonLine(lastError: string): string {
-  const lines = lastError.split('\n').map(l => l.trim()).filter(Boolean)
+  const lines = lastError.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('Next: '))
   if (lines.length === 0) return ''
-  return /^Traceback \(/.test(lines[0]) ? lines[lines.length - 1] : lines[0]
+  if (SCRIPT_EXIT.test(lines[0])) return lines.length > 1 ? lines[lines.length - 1] : lines[0]
+  return lines.some(l => /^Traceback \(/.test(l)) ? lines[lines.length - 1] : lines[0]
 }
 
 /** Under a failed job's status badge: why its last run failed, and the way to

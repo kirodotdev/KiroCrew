@@ -49,6 +49,17 @@ describe('failedRunReasonLine', () => {
     expect(failedRunReasonLine('Traceback (most recent call last):\n  File "x.py", line 1\nValueError: bad input\n')).toBe('ValueError: bad input')
     expect(failedRunReasonLine('  \n')).toBe('')
   })
+
+  it('reads a script exit error\'s exception, not its header or its next step', () => {
+    // The shape `cron_script._script_exit_error` stores as `last_error`.
+    const next = 'Next: fix what it reports, or run `kirocrew cron preview <script>:<function>` to see all of it.'
+    expect(failedRunReasonLine(`Script exited with code 1. The end of its error output:\nTraceback (most recent call last):\n  File "disk.py", line 3, in <module>\n    import psutil\nModuleNotFoundError: No module named 'psutil'\n\n${next}`))
+      .toBe("ModuleNotFoundError: No module named 'psutil'")
+    expect(failedRunReasonLine(`Script exited with code 2. The end of its error output:\ndisk.py: free space under 2G\n\n${next}`))
+      .toBe('disk.py: free space under 2G')
+    expect(failedRunReasonLine(`Script exited with code 1. It wrote no error output.\n${next}`))
+      .toBe('Script exited with code 1. It wrote no error output.')
+  })
 })
 
 describe('SchedulePage — a job whose last run failed', () => {
