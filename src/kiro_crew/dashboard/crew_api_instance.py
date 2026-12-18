@@ -70,11 +70,13 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
 
 def _agent() -> dict[str, Any]:
     """One agent's abilities: text and text files in (``input_file``, read by the
-    gateway into the prompt, so every agent takes them), plain text out, no
-    reasoning summary. No image: no turn takes ``input_image`` yet."""
+    gateway into the prompt, so every agent takes them), plain text or a
+    ``json_schema`` result out (the gateway gives every such turn its result tool,
+    ``crew_api_structured_output``), no reasoning summary. No image: no turn takes
+    ``input_image`` yet."""
     return {
         "input_modalities": ["text", "file"],
-        "structured_output": False,
+        "structured_output": True,
         "reasoning_summary": [],
     }
 
