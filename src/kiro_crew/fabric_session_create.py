@@ -206,12 +206,8 @@ async def spend_create_rate(
     approval asks no one, so the agent budget and the host are what bound it there.
     A dry run spends nothing. False only when the caller cannot be identified.
     """
-    from kiro_crew.dashboard.create_rate_limit import (
-        SESSION_CREATE,
-        _buckets,
-        _lock,
-        wait_for_create,
-    )
+    from kiro_crew.dashboard import create_rate_limit_fabric as rlf
+    from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create
 
     _EXEMPT_TAKEN.set(None)
     _SPENT_AT.set(None)
@@ -223,12 +219,11 @@ async def spend_create_rate(
     if await _ledger_dispatch_exempt(rate_key, ledger_item_id):
         _EXEMPT_TAKEN.set((rate_key, ledger_item_id))
         return True
+    rlf.TOOK.set(None)
     if not await wait_for_create(SESSION_CREATE, rate_key):
         return False
-    with _lock:  # no await since the place was taken, so the newest place is this one
-        bucket = _buckets.get((SESSION_CREATE, rate_key))
-        if bucket:
-            _SPENT_AT.set((rate_key, bucket[-1]))
+    if (took := rlf.TOOK.get()) is not None:  # only a place this call appended
+        _SPENT_AT.set((rate_key, took))
     return True
 
 
