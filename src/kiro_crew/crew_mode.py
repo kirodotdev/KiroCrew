@@ -400,20 +400,55 @@ def _creator_edge(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return creator_edge(row.get("parent"))
 
 
+def _let_go(key: object, created_by: object) -> bool:
+    """Whether ``session_release`` let *key* go from the creator its birth stamp names.
+
+    Only on the settled session tree's own word (:func:`lineage_is_settled`): its raw
+    node for *key* cites no parent, and its creation record, which a release leaves
+    standing, names *created_by*. So the tree knew this edge and has since cleared it.
+    A node on a cycle keeps its citation and is no release, and neither is a stamp the
+    tree does not confirm (a cron's, the unverified sentinel, a creation it never
+    recorded). One keyed reading of the shared fold. In memory; never raises.
+    """
+    if not isinstance(key, str) or not key or not isinstance(created_by, str):
+        return False
+    if not lineage_is_settled():
+        return False
+    try:
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        tree = projection()
+        node = tree.nodes().get(key)
+        if node is None or node.parent_slot:
+            return False
+        held = tree.created().get(key)
+    except Exception:
+        return False
+    return held is not None and held[0] == created_by
+
+
 def _row_is_root(row: Mapping[str, Any]) -> bool:
     """Whether *row* (a slot payload) is a Crew Mode root.
 
     Root means no creator by either reading the sidebar nests on: ``created_by``
     (the session-control create stamp) and the crew log's ``parent`` edge (which also
     carries an adoption). App-owned and remote rows never conduct here.
+
+    The stamp is a birth record and ``session_release`` never rewrites it, so a
+    stamped row the session tree let go (:func:`_let_go`) is not refused for it: the
+    callers' creator readings then decide, as they do for the same session reopened.
     """
-    if row.get("created_by") or _creator_edge(row) or row.get("app") or row.get("instance_id"):
+    if _creator_edge(row) or row.get("app") or row.get("instance_id"):
         return False
     if (row.get("memory_mode") or "persistent") != "persistent":
         return False
-    return runs_crew_mode(
+    if not runs_crew_mode(
         row.get("agent"), row.get("agent_kind"), row.get("mode"), row.get(STAMP_FIELD)
-    )
+    ):
+        return False
+    # Last, so only a stamped row on a conductor reads the tree.
+    created_by = row.get("created_by")
+    return not created_by or _let_go(row.get("key"), created_by)
 
 
 def _row_is_mate_root(row: Mapping[str, Any]) -> bool:
@@ -626,16 +661,18 @@ def stamp_rows(
             creator = creator_of(creator, above)
 
 
-def saved_row_is_root(meta: Mapping[str, Any]) -> bool:
+def saved_row_is_root(meta: Mapping[str, Any], key: str = "") -> bool:
     """Whether a saved session's metadata (a closed session) describes a Crew Mode root.
 
     The same rule a live row meets (:func:`_row_is_root`), read off the fields a
     session's metadata line keeps: no creator, not an app's, Persistent, and on a
     conductor template or on the agent its Crew Mode stamp names. A metadata line
-    carries no ``parent`` edge, so the birth stamp alone says whether it had a creator.
+    carries no ``parent`` edge, so the birth stamp says whether it had a creator,
+    unless the session tree let the session *key* (its slot key) go.
     """
     return _row_is_root(
         {
+            "key": key,
             "created_by": meta.get("created_by"),
             "app": meta.get("app"),
             "instance_id": meta.get("instance_id"),
