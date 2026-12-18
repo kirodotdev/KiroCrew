@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { useKeyboardChatViewport } from './useKeyboardChatViewport'
+import { applyViewportScale, __resetViewportScaleForTests } from '../utils/viewportScale'
 
 const motion = vi.hoisted(() => ({
   touch: true, reduced: false,
@@ -227,6 +228,30 @@ describe('shared chat keyboard viewport', () => {
     viewport.offsetTop = 0
     viewportHeight(394)
     expect(view.inner.style.height).toBe('332px')
+  })
+
+  it('keeps tracking the keyboard at a Zoom Level page scale, which is not a pinch', () => {
+    const meta = document.createElement('meta')
+    meta.name = 'viewport'
+    meta.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+    document.head.appendChild(meta)
+    __resetViewportScaleForTests()
+    applyViewportScale(150)
+    try {
+      motion.reduced = true
+      const view = mount()
+      viewport.scale = 1.5
+      viewport.offsetTop = 165
+      viewportHeight(394)
+      expect(view.inner.style.height).not.toBe('')
+      // A pinch on top of the page scale still hands the view back to the browser.
+      viewport.scale = 3
+      viewportHeight(200)
+      expect(view.inner.style.height).toBe('')
+    } finally {
+      __resetViewportScaleForTests()
+      meta.remove()
+    }
   })
 
   it('uses the page height after blur even if the visible viewport has not expanded', () => {

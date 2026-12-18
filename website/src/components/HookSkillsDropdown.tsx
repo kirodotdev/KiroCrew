@@ -89,10 +89,11 @@ export default function HookSkillsDropdown({
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- container-level Escape dismissal, which IS the keyboard path, not a mouse-only affordance
     <div
       ref={dropdownRef}
-      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-xl p-1 w-72 max-h-60 overflow-y-auto"
+      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-xl p-1 w-[min(18rem,calc(100vw-16px))] max-h-60 overflow-y-auto"
       style={{
         top: rect.bottom + 4,
-        left: rect.left,
+        // Kept on screen: the box is at most 18rem and the screen less 16px wide.
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.min(288, window.innerWidth - 16) - 8)),
       }}
       onKeyDown={e => { if (e.key === 'Escape') { onClose(); restoreFocusIfSafe(anchorRef.current) } }}
     >

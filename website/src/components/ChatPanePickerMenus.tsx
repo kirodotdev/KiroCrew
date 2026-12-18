@@ -56,8 +56,8 @@ export function ChatPaneAgentMenu({ paneSlot, models, actions, navigate }: Omit<
           aria-label={i18nT('components.chatPane.agent_list')}
           tabIndex={-1}
           onKeyDown={onAgentListKeyDown}
-          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[260px] max-w-[340px] flex flex-col p-1 gap-0.5 animate-slide-up"
-          style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left } })()}
+          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[min(260px,calc(100vw-16px))] max-w-[min(340px,calc(100vw-16px))] flex flex-col p-1 gap-0.5 animate-slide-up"
+          style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left, maxHeight: Math.max(0, agentBtnRect.top - 12) } })()}
         >
           <div className="px-1.5 pt-1.5 pb-1">
             <input
@@ -74,7 +74,7 @@ export function ChatPaneAgentMenu({ paneSlot, models, actions, navigate }: Omit<
               className={ddInputCls}
             />
           </div>
-          <div role="listbox" aria-label={i18nT('components.chatPane.agent_list')} className="overflow-y-auto max-h-[280px]">
+          <div role="listbox" aria-label={i18nT('components.chatPane.agent_list')} className="min-h-0 flex-1 overflow-y-auto max-h-[280px]">
             <AgentDropdownList agents={agentDD.filtered} activeAgent={paneAgentName} activeKind={paneSlot?.agent_kind} defaultAgent={defaultAgent} onSelect={(name, kind) => { switchAgent(name, kind); agentDD.setOpen(false) }} />
           </div>
           {/* The default for new sessions is a template; a crewmate's chat offers no such write. */}
@@ -106,7 +106,7 @@ export function ChatPaneModelMenu({ slotKey, paneSlot, models, actions, navigate
           aria-label={i18nT('components.chatPane.model_list')}
           tabIndex={-1}
           onKeyDown={event => routeModelPickerKeys(event, modelDialogIme.claimKey, onModelListKeyDown)}
-          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[252px] max-w-[348px] flex flex-col p-1 overflow-hidden animate-slide-up"
+          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[min(252px,calc(100vw-16px))] max-w-[min(348px,calc(100vw-16px))] flex flex-col p-1 overflow-hidden animate-slide-up"
           /* Capped to the space above the chip, like ModelEffortDropdown: the
              effort block below the list adds height, and a short split pane
              would otherwise let the dialog grow past the viewport top. The

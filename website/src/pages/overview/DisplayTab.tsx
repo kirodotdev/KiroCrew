@@ -33,7 +33,7 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
 }
 
 export default function DisplayTab() {
-  const { zoom, zoomSupported, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
   const { preference, setTheme, colorTheme, setColorTheme, allThemes, prewarmThemeSheets } = useTheme()
   // The colour theme buttons are on this tab: ready the installed packs once it is idle.
   useThemeSheetsPrewarm(prewarmThemeSheets)
@@ -44,7 +44,8 @@ export default function DisplayTab() {
   return (
     <div className="grid grid-cols-2 gap-4 max-[900px]:grid-cols-1">
       <Card>
-        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} /></CardTitle>
+        {/* A touch browser's page scale has no keyboard shortcut to explain. */}
+        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} {!pageZoom && <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} />}</CardTitle>
         {zoomSupported ? (
           <div className="flex items-center gap-2">
             <button className={BTN + ' ' + active(false)} onClick={zoomOut}>−</button>

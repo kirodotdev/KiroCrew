@@ -260,6 +260,36 @@ when its example obeys it. All three viewers share `hooks/usePinchZoom.ts`
 gesture by using the hook rather than by re-deriving the math. `touch-none` on the
 transform target is what opts it out of the root's `pan-x pan-y`.
 
+**Zoom Level on a touch browser scales the page through the viewport meta.** With
+pinch off and no native zoom a page can drive, the person still needs a way to make the
+whole shell bigger. On a touch-first device with no desktop zoom bridge
+(`isTouchFirst()`, no `window.zoomAPI`, and the top-level window: a framed page, such
+as a remote Crew pane or a framed `/embed` page, keeps the hint, because browsers
+ignore an iframe's viewport meta), Settings > Display > Zoom Level (100% to
+200%) rewrites the viewport meta (`utils/viewportScale.ts`): `initial-scale`,
+`minimum-scale` and `maximum-scale` all set to the factor, `width=device-width`
+dropped, every other key kept. The browser then lays the page out on a viewport
+`1 / factor` as large and draws it `factor` times bigger, so `100dvh` and
+`innerHeight` read the smaller viewport with no compensation. The pinch stays off
+(`minimum-scale` equals `maximum-scale`, `user-scalable=no` kept).
+`scripts/capture-viewport-scale.mjs` measures it in mobile-emulated Chromium at
+390x844: at 150% and 200% a `100dvh` shell frame, the message box and an
+`innerHeight`-sized panel end at the screen bottom, nothing overflows sideways, and a
+two-finger spread leaves the scale where it was. The same run has two controls that
+must fail: keeping `width=device-width` leaves the layout at the device size, so the
+shell ends 844px down on a 563px visible screen; and CSS `zoom` on `#root` scales
+`100dvh` and `innerHeight` panels with it (a 1266px shell on an 844px screen). CSS
+`zoom` was the page-side `mc-zoom` path that #225 removed. Not measured: WebKit (the
+iOS engine) and focus zoom on small fields, both left to a check by hand on an iPhone.
+
+**Code that asks "did the person pinch?" divides the page scale out.**
+`visualViewport.scale` reads the Zoom Level factor when nobody pinched, so
+`pinchZoomed()` (`hooks/useVisualViewport.ts`), the keyboard lift
+(`hooks/useKeyboardLift.ts`) and the chat keyboard viewport
+(`hooks/useKeyboardChatViewport.ts`) compare against `pageScale()` from
+`utils/viewportScale.ts`, never against 1. A new reader of the scale does the same.
+The desktop app keeps native zoom and never takes this path, so the two never stack.
+
 **A trackpad is a third input class, not a touchscreen.** A trackpad pinch emits no
 pointer events at all, so it reaches none of the contact-tracking code: Blink
 reports it as a `wheel` carrying `ctrlKey`, WebKit as
@@ -352,10 +382,12 @@ every render, so `user-scalable=no` reports a critical WCAG 1.4.4 finding on eve
 Do not add a waiver for it. The argument for waiving is that a permanent finding nobody
 can action trains contributors to ignore the console —
 but the finding *is* actionable, because it is a decision, and a decision does not stop
-being owed because a scanner keeps asking for it. That recurring report is currently the
-only automated reminder that suppressing page zoom is an accessibility trade with no
-in-app text-size control substituting for it. Revisit the waiver only once that decision
-is recorded, and then record the decision rather than the silence.
+being owed because a scanner keeps asking for it. That recurring report is the
+automated reminder that suppressing page zoom is an accessibility trade. A touch browser
+now has an in-app control in its place: Settings > Display > Zoom Level scales the
+whole page through the viewport meta (see "Zoom Level on a touch browser" above). The
+decision is asked for on issue #49712. Revisit the waiver only once a maintainer has
+accepted it there, and then record the decision rather than the silence.
 
 **Use the line-length cap in reverse to tell "ugly" from "broken".** WCAG 1.4.8 caps a
 reading measure at 80 characters, 40 for CJK. Run it backwards and a squeezed pane stops

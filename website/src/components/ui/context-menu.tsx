@@ -118,12 +118,13 @@ const ContextMenuSub = React.forwardRef<
 const ContextMenuContent = React.forwardRef<
   React.ComponentRef<typeof ContextMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Content>
->(({ className, ...props }, ref) => {
+>(({ className, collisionPadding = 8, ...props }, ref) => {
   const trustRoot = useGuideTrustRootAttrs()
   return (
   <ContextMenuPortal>
     <ContextMenuPrimitive.Content
       ref={ref}
+      collisionPadding={collisionPadding}
       {...trustRoot}
       className={cn(
         // Cap the height to the space Radix measured between the anchor and the

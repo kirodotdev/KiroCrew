@@ -83,7 +83,7 @@ export default function McpInfoButton({ agent, slot }: { agent?: string; slot?: 
         // is over it; the popover is presentational (its trigger button owns all
         // interaction), so it is not a keyboard/interactive target itself.
         // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-        <div ref={popoverRef} role="tooltip" onMouseEnter={handleEnter} onMouseLeave={handleLeave} className="fixed z-[9999] bg-card border border-border rounded-lg shadow-lg p-3 min-w-[240px] max-w-[300px] max-h-[320px] overflow-y-auto" style={(() => { const r = btnRef.current!.getBoundingClientRect(); const top = r.bottom + 4 + 320 > window.innerHeight ? r.top - 320 - 4 : r.bottom + 4; const left = Math.max(8, Math.min(r.left, window.innerWidth - 308)); return { top, left } })()}>
+        <div ref={popoverRef} role="tooltip" onMouseEnter={handleEnter} onMouseLeave={handleLeave} className="fixed z-[9999] bg-card border border-border rounded-lg shadow-lg p-3 min-w-[min(240px,calc(100vw-16px))] max-w-[min(300px,calc(100vw-16px))] max-h-[320px] overflow-y-auto" style={(() => { const r = btnRef.current!.getBoundingClientRect(); const top = r.bottom + 4 + 320 > window.innerHeight ? r.top - 320 - 4 : r.bottom + 4; const left = Math.max(8, Math.min(r.left, window.innerWidth - 308)); return { top, left } })()}>
           <div className="text-[12px] uppercase tracking-wider text-muted font-semibold mb-2">{i18nT('pages.chat.mcpInfoButton.mcp_servers_count', { count: servers.filter(s => s.enabled !== false).length, total: servers.length })}</div>
           <div className="flex items-center gap-1.5 text-[11px] mb-0.5">
             <Zap size={11} className={toolSearchOn ? 'text-ok' : 'text-[var(--warn)]'} />
