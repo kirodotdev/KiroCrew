@@ -202,6 +202,54 @@ def test_a_manager_with_no_configuration_has_no_turn_limit_and_no_deadline() -> 
     assert manager._effective_turn_limit(SubagentInfo(id="x", task="t")) == 0
 
 
+def test_the_gateway_builds_its_manager_with_no_turn_limit(tmp_path, monkeypatch) -> None:
+    """A spawn with no explicit limit ignores the retired value on gateway startup."""
+    from kiro_crew.config import loader
+    from kiro_crew.recovery import ladder
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    cfgp = tmp_path / "config.json"
+    cfgp.write_text(
+        '{"agent":{"subagent_max_turns":200,"task_queue_enabled":false}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(loader, "config_path", lambda: cfgp)
+    monkeypatch.setattr(loader, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(loader, "config_local_path", lambda: tmp_path / "config.local.json")
+    monkeypatch.setattr(ladder, "configure_default_ladder", lambda cfg: None)
+    monkeypatch.setattr(SubagentManager, "start_reaper", lambda self: None)
+
+    gateway = GatewayOrchestrator.__new__(GatewayOrchestrator)
+    gateway._cfg = loader.KiroCrewConfig.load()
+    gateway.sessions = _mock_sessions()
+    gateway.ctx_builder = _mock_ctx_builder()
+    gateway._init_subagents()
+
+    spawn = SubagentInfo(id="x", task="t", started=0.0)
+    assert gateway.subagent_mgr._effective_turn_limit(spawn) == 0
+
+
+@pytest.mark.parametrize("stored", [0, 100, 200, 1000])
+def test_a_stored_turn_limit_never_reaches_the_manager(tmp_path, monkeypatch, stored) -> None:
+    """Whatever ``agent.subagent_max_turns`` the file holds, loading and applying the
+    config leaves a gateway-built manager with no turn limit."""
+    import json
+
+    from kiro_crew.config import loader as L
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfgp = tmp_path / "config.json"
+    cfgp.write_text(json.dumps({"agent": {"subagent_max_turns": stored}}), encoding="utf-8")
+    monkeypatch.setattr(L, "config_path", lambda: cfgp)
+    monkeypatch.setattr(L, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(L, "config_local_path", lambda: tmp_path / "config.local.json")
+    cfg = KiroCrewConfig.load()
+
+    manager = SubagentManager(sessions=_mock_sessions(), ctx_builder=None)
+    manager.apply_limits(cfg, max_concurrent=4)
+    assert manager._default_turn_limit == 0
+    assert manager._effective_turn_limit(SubagentInfo(id="x", task="t")) == 0
+
+
 @pytest.mark.asyncio
 async def test_a_run_goes_past_the_old_turn_default_and_finishes_on_its_own() -> None:
     manager, info, model, provider = _manager_and_run(

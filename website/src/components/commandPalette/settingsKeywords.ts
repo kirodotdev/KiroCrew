@@ -38,7 +38,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'agent.kept-ready': ['warm pool', 'pool size', 'pre-started sessions', 'prestarted sessions', 'keep agents ready', 'faster new chat'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
   'agent.max-concurrent-subagents': ['subagent concurrency', 'parallel subagents', 'how many subagents at once', 'max subagents', 'subagent limit'],
-  'agent.max-turns-per-subagent': ['subagent max turns', 'subagent turn limit', 'turn limit', 'max turns', 'tool call budget', 'subagent stops at 100 turns', 'raise subagent turns'],
   'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
   'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
   'agent.retire-after': ['warm pool ttl', 'pool ttl', 'pool expiry', 'restart waiting agent'],

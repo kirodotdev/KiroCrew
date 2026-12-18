@@ -4,8 +4,8 @@ A Bot that spawned a worker with ``max_turns=2`` and then queued a follow-up cor
 on it gets the follow-up run as "a normal new run" on the same conversation. The watcher
 (``_deliver_followups``) dispatches it with the run's own ``max_turns``, as the restart
 resume of the same conversation (``subagent_restart_resume``) and the dashboard retry
-do, so the follow-up stays inside the budget its Bot set rather than the configured
-default (``agent.subagent_max_turns``).
+do, so the follow-up stays inside the budget its Bot set rather than the manager's
+default turn limit.
 
 Driven in-process through the real ``follow_up_run``, its watcher, the continuation
 prelude and the follow-up run's own ``_run_inner``; only the provider is doubled. The

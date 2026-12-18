@@ -267,10 +267,9 @@ def _session_sort_from(raw: object, default: str) -> str:
 # (``subagent._LEGACY_DEFAULT_MAX`` — the auto-size minimum), so a value < 3 is
 # clamped UP to 3 with a warning, mirroring the > ceiling clamp. max_subagents
 # keeps a 0 floor here (0 = auto sentinel) — its 0-or-(>=3) rule is applied as a
-# special case after the generic loop. subagent_max_turns and
-# subagent_timeout_secs are not here: each is 0 (no limit) or a positive limit the
-# operator chose, with no upper bound, and the timeout's floor for a positive value
-# is its own special case below. Only out-of-range values are altered.
+# special case after the generic loop. subagent_timeout_secs is
+# not here: it is 0 (no deadline) or a positive limit the operator chose, with no
+# upper bound, and its floor for a positive value is its own special case below. Only out-of-range values are altered.
 # The dashboard's generic write rule for a listed key with no `_EDITABLE_CONFIG`
 # rule reads this table (`config_all_settings._security_bounds`), so a save from
 # Settings -> Advanced stays inside the same range and never trips the clamp.
@@ -1071,7 +1070,6 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             if section.get("interactive_command_policy") == "wait"
             else section.default("interactive_command_policy")
         ),
-        subagent_max_turns=section.read("subagent_max_turns", _safe_int, 0),
         subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),

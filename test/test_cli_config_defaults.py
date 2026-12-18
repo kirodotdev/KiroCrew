@@ -125,11 +125,11 @@ def test_adopt_leaves_a_value_that_moved_to_another_old_default_of_its_key(home)
     from kiro_crew.cli_config import _config_cmd
 
     (home / "config.json").write_text(
-        json.dumps({"agent": {"subagent_max_turns": 1000}}), encoding="utf-8"
+        json.dumps({"agent": {"subagent_timeout_secs": 10800}}), encoding="utf-8"
     )
 
     def _steal(existing: dict) -> dict:
-        existing["agent"]["subagent_max_turns"] = 100
+        existing["agent"]["subagent_timeout_secs"] = 1800
         return existing
 
     real = SD.superseded_default_drift
@@ -154,9 +154,9 @@ def test_adopt_leaves_a_value_that_moved_to_another_old_default_of_its_key(home)
         patch("kiro_crew.cli_config.sel"),
         patch.object(cli_config, "superseded_default_drift", _drift),
     ):
-        _config_cmd(_args(keys=["agent.subagent_max_turns"], adopt=True))
+        _config_cmd(_args(keys=["agent.subagent_timeout_secs"], adopt=True))
 
-    assert _stored(home)["agent"]["subagent_max_turns"] == 100
+    assert _stored(home)["agent"]["subagent_timeout_secs"] == 1800
 
 
 def test_keep_records_the_stored_values_and_silences_the_report(home, capsys):

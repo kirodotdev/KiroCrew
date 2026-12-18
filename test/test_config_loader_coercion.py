@@ -699,19 +699,13 @@ class TestSecurityBoundClamping:
             assert _load_from_dict({"agent": {"max_subagents": 3}}).agent.max_subagents == 3
             assert _load_from_dict({"agent": {"max_subagents": 8}}).agent.max_subagents == 8
 
-    def test_subagent_max_turns_has_no_upper_bound(self) -> None:
-        """A limit is the operator's own: 0 is no limit, a large value is kept, a negative is 0."""
+    def test_a_stored_subagent_max_turns_is_not_read_or_clamped(self) -> None:
+        """The key is retired: whatever an older build stored, nothing reads it and the
+        clamp never names it."""
         with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event") as mock_event:
-            assert (
-                _load_from_dict({"agent": {"subagent_max_turns": 99999}}).agent.subagent_max_turns
-                == 99999
-            )
-            assert (
-                _load_from_dict({"agent": {"subagent_max_turns": 0}}).agent.subagent_max_turns == 0
-            )
-            assert (
-                _load_from_dict({"agent": {"subagent_max_turns": -5}}).agent.subagent_max_turns == 0
-            )
+            for stored in (99999, 0, -5, "lots"):
+                agent = _load_from_dict({"agent": {"subagent_max_turns": stored}}).agent
+                assert not hasattr(agent, "subagent_max_turns"), stored
         mock_event.assert_not_called()
 
     def test_subagent_timeout_zero_sentinel_survives_the_clamp(self) -> None:
@@ -891,27 +885,16 @@ class TestSecurityBoundClamping:
             {
                 "agent": {
                     "max_subagents": "8",
-                    "subagent_max_turns": "150",
+                    "subagent_stall_idle_secs": "150",
                     "subagent_auto_max": "32",
                 },
                 "session": {"pool_size": "4"},
             }
         )
         assert cfg.agent.max_subagents == 8
-        assert cfg.agent.subagent_max_turns == 150
+        assert cfg.agent.subagent_stall_idle_secs == 150
         assert cfg.agent.subagent_auto_max == 32
         assert cfg.session.pool_size == 4
-
-    def test_subagent_max_turns_as_string_no_longer_crashes_a_turn_limit_check(
-        self,
-    ) -> None:
-        """The concrete downstream failure this bug caused: subagent.py compares
-        ``turns > turn_limit`` where turns is always a real int -- a string
-        subagent_max_turns reaching that comparison raised TypeError on the
-        first tool call of every subagent. Assert the loaded value is always
-        int-comparable."""
-        cfg = _load_from_dict({"agent": {"subagent_max_turns": "50"}})
-        assert not (cfg.agent.subagent_max_turns > 999)  # must not raise TypeError
 
     def test_in_range_values_unchanged(self) -> None:
         with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event") as mock_event:
@@ -920,14 +903,14 @@ class TestSecurityBoundClamping:
                     "agent": {
                         "subagent_auto_max": 32,
                         "max_subagents": 8,
-                        "subagent_max_turns": 150,
+                        "subagent_stall_idle_secs": 150,
                     },
                     "session": {"pool_size": 4},
                 }
             )
         assert cfg.agent.subagent_auto_max == 32
         assert cfg.agent.max_subagents == 8
-        assert cfg.agent.subagent_max_turns == 150
+        assert cfg.agent.subagent_stall_idle_secs == 150
         assert cfg.session.pool_size == 4
         mock_event.assert_not_called()
 
@@ -935,12 +918,12 @@ class TestSecurityBoundClamping:
         with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event") as mock_event:
             cfg = _load_from_dict(
                 {
-                    "agent": {"subagent_auto_max": 64, "subagent_max_turns": 1000},
+                    "agent": {"subagent_auto_max": 64, "max_subagents": 64},
                     "session": {"pool_size": 10},
                 }
             )
         assert cfg.agent.subagent_auto_max == 64
-        assert cfg.agent.subagent_max_turns == 1000
+        assert cfg.agent.max_subagents == 64
         assert cfg.session.pool_size == 10
         mock_event.assert_not_called()
 
@@ -966,10 +949,10 @@ class TestSecurityBoundClamping:
         deterministic regardless of jsonschema availability."""
         from kiro_crew.config.loader import _clamp_security_bounds
 
-        data = {"agent": {"subagent_max_turns": "lots"}}
+        data = {"agent": {"subagent_auto_max": "lots"}}
         with unittest.mock.patch("kiro_crew.config.loader._log_config_clamp_event") as mock_event:
             _clamp_security_bounds(data)
-        assert data["agent"]["subagent_max_turns"] == "lots"
+        assert data["agent"]["subagent_auto_max"] == "lots"
         mock_event.assert_not_called()
 
     def test_bool_value_not_clamped(self) -> None:

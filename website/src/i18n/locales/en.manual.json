@@ -8071,7 +8071,7 @@
       "kiroCrewCfgTab": {
         "inherited_provider": "inherited ({{provider}})",
         "ceiling_on_the_auto_sized_concurrent_subagent_co": "Ceiling on the auto-sized concurrent subagent count (only applies when Max Concurrent Subagents = 0). The host memory/CPU formula never exceeds this. Range 3–64. Default: 32.",
-        "controls_how_many_subagents_can_run_concurrently": "Sets how many subagents can run at once and how many tool calls each one gets. Press Save. Changes apply to the next subagent.",
+        "controls_how_many_subagents_can_run_concurrently": "Sets how many subagents can run at once. Press Save. Changes apply to the next subagent.",
         "default_agent": "default agent",
         "maximum_subagents_running_at_once": "Maximum subagents running at once. 0 = auto-size from host memory/CPU (capped at {{cap}}). A fixed value must be 3 or more (up to {{cap}}). Default: 0 (auto).",
         "named_agent_definitions": "Named bots that bind a custom agent, workspace, and memory store together. Edit config.json to add or modify bots.",
@@ -8079,7 +8079,6 @@
         "named_workspace_directories_each_agent_binds_to": "Named workspace directories. Each agent binds to one workspace.",
         "save": "Save",
         "saving": "Saving…",
-        "tool_call_limit_per_subagent_0_is_no_limit": "How many tool calls one subagent may make before it stops. A turn is one tool call. 0 means no limit. Default: 0.",
         "max_age_for_pooled_processes_0_disables_expiry": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it.",
         "number_of_pre_spawned_processes_0_disables": "How many agents to keep started and waiting. 0 turns this off.",
         "agent_for_pool_processes_empty_uses_default_agent": "Which bot the waiting agents start as. Empty uses the default bot.",

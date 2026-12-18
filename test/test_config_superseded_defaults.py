@@ -92,48 +92,66 @@ def _superseded_warnings(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if "superseded default" in r.getMessage()]
 
 
-def test_unset_subagent_turn_budget_uses_long_task_default(tmp_path, monkeypatch):
+def test_unset_subagent_budget_has_no_deadline_and_no_turn_limit_setting(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == 0
+    assert not hasattr(cfg.agent, "subagent_max_turns")
     assert cfg.agent.subagent_timeout_secs == 0
     cfg.save()
-    assert KiroCrewConfig.load().agent.subagent_max_turns == 0
+    assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
 
 
 @pytest.mark.parametrize("turns", [25, 100, 400, 1000])
-def test_stored_subagent_turn_budget_is_never_automatically_adopted(tmp_path, monkeypatch, turns):
+def test_a_stored_subagent_turn_limit_is_dropped_never_adopted(tmp_path, monkeypatch, turns):
+    """The retired key has no superseded-default row: a stored value is neither
+    reported nor adopted, it is ignored at load and dropped on the next save."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {"subagent_max_turns": turns}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == turns
+    assert not hasattr(cfg.agent, "subagent_max_turns")
     cfg.save()
-    assert _on_disk(tmp_path)["agent"]["subagent_max_turns"] == turns
-    assert KiroCrewConfig.load().agent.subagent_max_turns == turns
+    assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
     assert "agent.subagent_max_turns" not in SD.adopted_superseded()
 
 
-def test_subagent_turn_budget_overlay_wins_over_new_default(tmp_path, monkeypatch):
+def test_an_overlay_subagent_turn_limit_has_no_effect(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {}})
     _write_local(tmp_path, {"agent": {"subagent_max_turns": 100}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == 100
+    assert not hasattr(cfg.agent, "subagent_max_turns")
     cfg.save()
     assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
-    assert KiroCrewConfig.load().agent.subagent_max_turns == 100
 
 
-def test_stored_old_subagent_turn_default_is_reported_without_rewriting(tmp_path, monkeypatch):
+def test_a_stored_old_subagent_turn_default_is_not_reported(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
-    stored = {"agent": {"subagent_max_turns": 100}}
-    entries = superseded_default_drift(stored, acked={})
-    assert len(entries) == 1
-    assert entries[0].new_default == 0
-    assert entries[0].auto_adopt is False
-    assert SD.auto_adoptable(stored) == []
-    assert stored == {"agent": {"subagent_max_turns": 100}}
+    assert not [e for e in SD.SUPERSEDED_DEFAULTS if e.dotted_key == "agent.subagent_max_turns"]
+    for turns in (100, 1000):
+        stored = {"agent": {"subagent_max_turns": turns}}
+        assert superseded_default_drift(stored, acked={}) == []
+        assert SD.auto_adoptable(stored) == []
+        assert stored == {"agent": {"subagent_max_turns": turns}}
+
+
+def test_a_ledger_record_for_the_retired_turn_limit_cannot_raise(tmp_path, monkeypatch):
+    """An acknowledgment or adoption an older build recorded for the key outlives its
+    rows. Reading it, judging drift with it and describing it all keep working."""
+    _point_home(tmp_path, monkeypatch)
+    SD.write_acked_superseded({"agent.subagent_max_turns": 1000})
+    SD.record_adoptions({"agent.subagent_max_turns": 100})
+    assert SD.acked_superseded() == {"agent.subagent_max_turns": 1000}
+    assert SD.adopted_superseded() == {"agent.subagent_max_turns": 100}
+
+    stored = {"agent": {"subagent_max_turns": 1000, "subagent_timeout_secs": 10800}}
+    drift = superseded_default_drift(stored)
+    assert [(e.dotted_key, e.old_default) for e in drift] == [
+        ("agent.subagent_timeout_secs", 10800)
+    ]
+    line = SD.adoption_summary("agent.subagent_max_turns", 100)
+    assert "no restore command is offered" in line
+    assert "kirocrew config set" not in line
 
 
 # What a 0.6.0 install materialized for two of the defaults 0.7.0 moved without a row.
@@ -1090,7 +1108,6 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         "mcp_gateway.forward_declared_env",
         "instances.warm_set_cap",
         "agent.session_control",
-        "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
         "skills.lazy_load",
         "agent.subagent_spawn_stagger_secs",
@@ -1918,32 +1935,25 @@ def test_the_ledger_and_the_acks_share_one_file_without_erasing_each_other(tmp_p
 
 
 def test_an_acknowledgment_answers_the_one_value_it_was_given_for():
-    """A key can have a row per old default, so keeping an old 100 affirms nothing about
-    a 1000 stored later: the listing, ``doctor`` and a bare ``--keep`` read the value."""
+    """A key can have a row per old default, so keeping an old 1800 affirms nothing about
+    a 10800 stored later: the listing, ``doctor`` and a bare ``--keep`` read the value."""
     rows = {
         (e.dotted_key, e.old_default): e
         for e in SD.SUPERSEDED_DEFAULTS
-        if e.dotted_key in ("agent.subagent_max_turns", "agent.subagent_timeout_secs")
+        if e.dotted_key == "agent.subagent_timeout_secs"
     }
     assert set(rows) == {
-        ("agent.subagent_max_turns", 100),
-        ("agent.subagent_max_turns", 1000),
         ("agent.subagent_timeout_secs", 1800),
         ("agent.subagent_timeout_secs", 10800),
     }
-    acked: dict[str, object] = {
-        "agent.subagent_max_turns": 100,
-        "agent.subagent_timeout_secs": 10800,
-    }
+    acked: dict[str, object] = {"agent.subagent_timeout_secs": 1800}
 
     assert {key for key, row in rows.items() if SD.drift_is_acked(row, acked)} == {
-        ("agent.subagent_max_turns", 100),
-        ("agent.subagent_timeout_secs", 10800),
-    }
-    stored = {"agent": {"subagent_max_turns": 1000, "subagent_timeout_secs": 1800}}
-    assert [(e.dotted_key, e.old_default) for e in superseded_default_drift(stored, acked)] == [
         ("agent.subagent_timeout_secs", 1800),
-        ("agent.subagent_max_turns", 1000),
+    }
+    stored = {"agent": {"subagent_timeout_secs": 10800}}
+    assert [(e.dotted_key, e.old_default) for e in superseded_default_drift(stored, acked)] == [
+        ("agent.subagent_timeout_secs", 10800),
     ]
 
 

@@ -732,7 +732,6 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
-        "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
         "agent.subagent_max_credits",
         "agent.subagent_stall_idle_secs",

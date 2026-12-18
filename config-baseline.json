@@ -146,7 +146,6 @@
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
         "subagent_memory": "full",
-        "subagent_max_turns": 0,
         "subagent_timeout_secs": 0,
         "subagent_max_credits": 5000.0,
         "subagent_stall_idle_secs": 120,
@@ -2358,20 +2357,6 @@
         "withhold"
       ],
       "defaultValue": "full"
-    },
-    {
-      "path": "agent.subagent_max_turns",
-      "kind": "core",
-      "type": "integer",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "SubAgent Max Turns",
-      "help": "Tool-call limit per subagent; 0 is no limit.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": 0
     },
     {
       "path": "agent.subagent_timeout_secs",

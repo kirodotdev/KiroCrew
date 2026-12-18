@@ -7041,7 +7041,6 @@
         "max_channel_agents": "Max Channel Agents",
         "max_channels": "Max Channels",
         "max_concurrent_subagents": "Max Concurrent Subagents",
-        "max_turns_per_subagent": "Max Turns per Subagent",
         "mcp_tool_search": "MCP Tool Search",
         "memory_store": "Memory Store",
         "memory_stores": "Memory Stores",
