@@ -8779,12 +8779,15 @@ changed while the panel shows places it again as a show does, at the top center 
 display under the pointer, so an undocked display never keeps it. On macOS it draws the
 window's shadow again after every fit, a size the window already has included,
 because the surface changes shape inside it. Kiro Crew keeps its Dock tile, which a
-person clicks to show the main window, while the panel shows and after it hides: on
-macOS the call that puts the panel on every Space and over full-screen apps
-(`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) makes Electron take the app
-out of the Dock, so the shell makes it Regular and shows its tile again right after
-that call (`keep-in-dock.js`, which the desktop window host's overlays and panels use
-too). Showing, focusing and hiding the panel do not take the tile away.
+person clicks to show the main window, and stays the active app while the panel shows
+and after it hides: on macOS the call that puts the panel on every Space and over
+full-screen apps (`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) would make
+Electron turn the app into an accessory, which takes its tile out of the Dock and makes
+an active app hand activation to the next one, so a panel summoned from the main window
+would lose the keys. The panel passes `skipTransformProcessType`, so the process type
+never changes; the `type: "panel"` style alone keeps it over full-screen apps. The
+desktop window host's overlays and panels still make the call without it and put the
+app back in the Dock right after (`keep-in-dock.js`).
 The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
@@ -9051,9 +9054,8 @@ It takes the keys only while the app in front as the link arrived is still in fr
 when the panel shows (`runtime/desktop-agent/front-app.js`, `lsappinfo front` read
 at both points); a cold launch can show it many seconds later, so after a switch, or
 a read that fails, it shows without key focus and a click focuses it. The second
-read comes after the panel's window exists, so after its Dock put-back
-(`keep-in-dock.js`): a put-back that moved the front would leave the keys with the
-app in front. The keys go only to the panel the latest ask showed, still on screen, and never while the panel
+read comes after the panel's window exists; making that window never changes the
+process type, so it never moves the front. The keys go only to the panel the latest ask showed, still on screen, and never while the panel
 reports it is listening: a check that answers after Escape, after a newer ask or
 once dictation started gives none, and a panel window that went away takes its
 listening report with it. The shortcut and the tray's Ask take the keys at once.
