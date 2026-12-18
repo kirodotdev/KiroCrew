@@ -50,6 +50,9 @@ PENDING_PREFIX = "route-pending:"
 
 #: The queue file's entry for moves under way: ``{new session: old session}``.
 MOVING_KEY = "__moving__"
+#: The queue file's entry for events a full queue took without queueing:
+#: ``{session: {bot, count, event}}``, so a restart still tells the session.
+SKIPPED_KEY = "__skipped__"
 MOVING_TEXT = "waiting for the closed session's earlier messages to move here"
 #: ``last_error`` while a delivered event's removal from the queue file is not on
 #: disk yet: it is written again, not delivered again.
@@ -218,6 +221,13 @@ class Routes:
         return key
 
 
+def _dropped() -> str:
+    """``host.DROPPED``, imported late: :mod:`host` imports this module."""
+    from kiro_crew.channel_host.host import DROPPED
+
+    return DROPPED
+
+
 def _remove(queue: list[dict[str, Any]], item: dict[str, Any]) -> None:
     """Take *item* itself (not an equal one) out of *queue*."""
     for i, q in enumerate(queue):
@@ -252,7 +262,12 @@ class Delivery:
 
     def _file(self, queues: dict[str, Any], moving: dict[str, str] | None = None) -> str:
         moving = self.moving if moving is None else moving
-        return json.dumps({**queues, MOVING_KEY: moving} if moving else queues)
+        out: dict[str, Any] = dict(queues)
+        if moving:
+            out[MOVING_KEY] = moving
+        if self.skipped:
+            out[SKIPPED_KEY] = self.skipped
+        return json.dumps(out)
 
     async def _commit(self, add: tuple[str, dict[str, Any]] | None = None) -> None:
         """Write every queue, one write at a time, off the event loop.
@@ -294,6 +309,16 @@ class Delivery:
             logger.warning("channel host: queue of %r is full; an event is skipped", session_key)
             skipped = self.skipped.setdefault(session_key, {"bot": bot, "count": 0, "event": event})
             skipped["count"] += 1
+            try:
+                # On disk before it is taken: the shim moves its cursor past it,
+                # and a restart must still tell the session it missed it.
+                await self._commit()
+            except Exception:  # noqa: BLE001 - refused, so the shim offers it again
+                logger.exception("channel host: queue write for %r failed", session_key)
+                skipped["count"] -= 1
+                if not skipped["count"]:
+                    self.skipped.pop(session_key, None)
+                return False
             return True
         item = {"bot": bot, "event": event, "queued_at": time.time()}
         self._writing.add(event_id)
@@ -324,6 +349,9 @@ class Delivery:
         row = self.status.setdefault(
             session_key, {"last_delivery": None, "last_error": None, "pending": 0}
         )
+        if not queue and session_key in self.skipped:
+            # Read back from before a restart with nothing else queued: tell it now.
+            await self._queue_skipped_note(session_key)
         while queue:
             item = queue[0]
             row["pending"] = len(queue)
@@ -343,14 +371,13 @@ class Delivery:
                 # Nothing is reported, and nothing after it delivered, until the
                 # removal is on disk: a restart before then would deliver it again.
                 await self._save_until_written(session_key, row, len(queue) + 1)
-                now = time.time()
-                queued = float(item.get("queued_at") or now)
-                row.update(
-                    last_delivery=now,
-                    latency_ms=int((now - queued) * 1000),
-                    last_error=None,
-                    pending=len(queue),
-                )
+                row.update(last_error=None, pending=len(queue))
+                if taken is not _dropped():
+                    # A policy drop leaves the queue too, but reached no Bot: it is
+                    # no delivery, so the delivery time and delay stay as they were.
+                    now = time.time()
+                    queued = float(item.get("queued_at") or now)
+                    row.update(last_delivery=now, latency_ms=int((now - queued) * 1000))
                 delay = RETRY_FIRST_SECS
                 if not queue:
                     await self._queue_skipped_note(session_key)
@@ -419,11 +446,18 @@ class Delivery:
         moving = raw.pop(MOVING_KEY, None)
         if isinstance(moving, dict):
             self.moving = {str(k): str(v) for k, v in moving.items()}
+        skipped = raw.pop(SKIPPED_KEY, None)
+        if isinstance(skipped, dict):
+            for k, v in skipped.items():
+                if isinstance(v, dict) and isinstance(v.get("event"), dict):
+                    self.skipped[str(k)] = v
+                    # Its note goes out when the queue drains, even an empty one.
+                    self.queues.setdefault(str(k), [])
         for k, v in raw.items():
             if isinstance(v, list):
                 self.queues.setdefault(str(k), [])[:0] = [e for e in v if isinstance(e, dict)]
         for session_key, queue in self.queues.items():
-            if queue:
+            if queue or session_key in self.skipped:
                 self._start(session_key)
 
     def wake(self, session_key: str) -> None:

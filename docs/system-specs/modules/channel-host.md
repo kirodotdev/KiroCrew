@@ -169,7 +169,10 @@ longer its parent.
   A full queue (`routing.QUEUE_MAX`) takes the event without queueing it, since a
   refusal would stop the Bot's one feed and every other channel with it; once the
   queue drains the session gets one note of how many it missed, which its
-  `read_history` holds. An event
+  `read_history` holds. The count is written to the queue file (`__skipped__`)
+  before the event is taken, so a restart still sends the note. An event the
+  policy drops at delivery leaves the queue but is no delivery: the status keeps
+  its last delivery time and delay. An event
   is routed and queued as one step under its channel's lock (`Routes.admit`), the
   lock a replacement holds, so channel order holds across a replacement. A channel
   no session can be opened for yet (the Bot at its session cap) queues under a

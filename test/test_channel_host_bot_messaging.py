@@ -767,6 +767,55 @@ class TestRouting:
         assert len(delivery.queues["dashboard:a"]) == 0
         await delivery.stop()
 
+    @pytest.mark.asyncio
+    async def test_a_skipped_count_survives_a_restart_and_is_still_told(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The shim's cursor moved past the skipped event: only the file keeps it.
+        from kiro_crew.channel_host import routing
+
+        monkeypatch.setattr(routing, "QUEUE_MAX", 1)
+        held = asyncio.Event()
+
+        async def stuck(bot: str, session: str, event: dict[str, Any]) -> bool:
+            await held.wait()
+            return False
+
+        path = tmp_path / "q.json"
+        first = Delivery(path, stuck)
+        assert await first.put("dashboard:a", "momo", _event("a", 1)) is True
+        assert await first.put("dashboard:a", "momo", _event("a", 2)) is True  # skipped
+        await first.stop()
+        got: list[str] = []
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
+            data = event["data"]
+            got.append(data["text"] if data.get("kind") == "notice" else event["eventId"])
+            return True
+
+        again = Delivery(path, deliver)
+        await again.resume()
+        await asyncio.wait_for(again._running["dashboard:a"], 5)
+        assert got[0] == "bot-messaging:default:1"
+        assert "1 messages arrived while this session was busy" in got[1]
+        assert routing.SKIPPED_KEY not in json.loads(path.read_text())
+        await again.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_policy_drop_leaves_the_queue_but_is_no_delivery(self, tmp_path: Path) -> None:
+        from kiro_crew.channel_host.host import DROPPED
+
+        async def drop(bot: str, session: str, event: dict[str, Any]) -> str:
+            return DROPPED
+
+        delivery = Delivery(tmp_path / "q.json", drop)
+        assert await delivery.put("dashboard:a", "momo", _event("a", 1)) is True
+        await asyncio.wait_for(delivery._running["dashboard:a"], 5)
+        row = delivery.status["dashboard:a"]
+        assert delivery.queues["dashboard:a"] == [] and row["pending"] == 0
+        assert row["last_delivery"] is None and "latency_ms" not in row
+        await delivery.stop()
+
 
 class TestGrants:
     def _home(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
