@@ -199,7 +199,8 @@ longer its parent.
   While a closed session's backlog
   moves, the new session is held (`Delivery.begin_move`, kept in the queue file
   so a restart keeps it): it may queue newer events but hears nothing until the
-  backlog lands ahead of them. A queue
+  backlog lands ahead of them; a backlog that empties another way (the policy
+  dropped it) lifts the hold, retried with back-off and again on resume. A queue
   or route file that is there but cannot be read stops bot messaging's start
   rather than reading as empty, so no write replaces it. A channel
   session the owner closed is not waited on: the channel gets a new session

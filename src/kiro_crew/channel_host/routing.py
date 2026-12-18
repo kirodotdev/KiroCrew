@@ -359,6 +359,9 @@ class Delivery:
         if not queue and session_key in self.skipped:
             # Read back from before a restart with nothing else queued: tell it now.
             await self._tell_skipped(session_key, row)
+        if not queue:
+            # Read back with a hold waiting on this empty queue: lift it now.
+            await self._release_waiting_on(session_key)
         while queue:
             item = queue[0]
             row["pending"] = len(queue)
@@ -422,9 +425,18 @@ class Delivery:
         A backlog the policy dropped, or one drained some other way, never moves:
         the held session would otherwise hear nothing from that channel again.
         """
-        for new, old in list(self.moving.items()):
-            if old == session_key and not self.queues.get(session_key):
-                await self.move(session_key, new)
+        delay = RETRY_FIRST_SECS
+        while not self.queues.get(session_key):
+            waiting = [new for new, old in self.moving.items() if old == session_key]
+            if not waiting:
+                return
+            try:
+                for new in waiting:
+                    await self.move(session_key, new)
+            except Exception:  # noqa: BLE001 - tried again; the hold must not stay on disk
+                logger.exception("channel host: releasing the hold on %r failed", session_key)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RETRY_CAP_SECS)
 
     async def _tell_skipped(self, session_key: str, row: dict[str, Any]) -> None:
         """Queue the skipped-events note, retrying a failed write with back-off.
@@ -493,8 +505,11 @@ class Delivery:
         for k, v in raw.items():
             if isinstance(v, list):
                 self.queues.setdefault(str(k), [])[:0] = [e for e in v if isinstance(e, dict)]
+        holding = set(self.moving.values())
+        for session_key in holding:
+            self.queues.setdefault(session_key, [])
         for session_key, queue in self.queues.items():
-            if queue or session_key in self.skipped:
+            if queue or session_key in self.skipped or session_key in holding:
                 self._start(session_key)
 
     def wake(self, session_key: str) -> None:

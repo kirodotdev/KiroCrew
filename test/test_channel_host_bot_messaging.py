@@ -814,6 +814,47 @@ class TestRouting:
         await delivery.stop()
 
     @pytest.mark.asyncio
+    async def test_a_failed_hold_release_is_tried_again_and_a_restart_releases_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.channel_host import routing
+        from kiro_crew.channel_host.host import DROPPED
+
+        monkeypatch.setattr(routing, "RETRY_FIRST_SECS", 0.01)  # flake-ok: speeds retries only
+
+        async def drop(bot: str, session: str, event: dict[str, Any]) -> str:
+            return DROPPED
+
+        path = tmp_path / "q.json"
+        delivery = Delivery(path, drop)
+        await delivery.begin_move("dashboard:old", "dashboard:new")
+        real = routing.atomic_write
+        fail = {"left": 2}
+
+        def failing_move_once(*a: Any, **k: Any) -> None:
+            text = a[1]
+            if fail["left"] and MOVING_KEY not in json.loads(text):
+                fail["left"] -= 1
+                raise OSError("disk full")
+            real(*a, **k)
+
+        monkeypatch.setattr(routing, "atomic_write", failing_move_once)
+        assert await delivery.put("dashboard:old", "momo", _event("a", 1)) is True
+        await await_until(delivery._running["dashboard:old"], what="the old drain")
+        assert fail["left"] == 0 and delivery.moving == {}
+        await delivery.stop()
+        # A hold read back over an empty queue (a restart after a failed release).
+        monkeypatch.setattr(routing, "atomic_write", real)
+        path.write_text(
+            json.dumps({"dashboard:old": [], MOVING_KEY: {"dashboard:new": "dashboard:old"}})
+        )
+        again = Delivery(path, drop)
+        await again.resume()
+        await await_until(again._running["dashboard:old"], what="the release on resume")
+        assert again.moving == {} and MOVING_KEY not in json.loads(path.read_text())
+        await again.stop()
+
+    @pytest.mark.asyncio
     async def test_a_policy_drop_leaves_the_queue_but_is_no_delivery(self, tmp_path: Path) -> None:
         from kiro_crew.channel_host.host import DROPPED
 
