@@ -2254,8 +2254,10 @@ sentence gets.
 On macOS, "is the target frontmost" has one answer, `apps_macos.is_frontmost`: the
 app's own `AXFrontmost`, or `None` when that cannot be read (any AX error, including
 `kAXErrorCannotComplete` from a busy app past the 2 s messaging timeout, a missing or
-non-boolean value, or an exception). It never reads the window order, because the
-owner of the front layer-0 window is not always the active app. Click the desktop and
+non-boolean value, or an exception). Without the Accessibility grant it is `None`
+with no accessibility request: its application element is `macos_ffi.AX_NOT_GRANTED`
+(see "Permission probes are ADVISORY, never a gate"). It never reads the window
+order, because the owner of the front layer-0 window is not always the active app. Click the desktop and
 Finder becomes active with no normal window, so the last app's window stays first in
 the list; Cmd-Tab to an app whose windows are all closed does the same. The other way
 round, an active app can show a window owned by another process, such as a sandboxed
@@ -3815,16 +3817,19 @@ Capture and encode are **100% in-process ctypes** —
 `AddImage` / `Finalize` with exactly two option keys
 (`kCGImageDestinationImageMaxPixelSize`, `kCGImageDestinationLossyCompressionQuality`).
 No subprocess on the observation or input path, and therefore no Pillow
-dependency (Pillow is declared in neither `setup.cfg` nor `pyproject.toml`). The
-package has exactly four spawn sites outside `driver_runtime/`, each with a
-`test_spawn_audit.py::BENIGN_SPAWNS` entry and each structurally bounded: `overlay.py`
+dependency (Pillow is declared in neither `setup.cfg` nor `pyproject.toml`). Every
+spawn site in the package outside `driver_runtime/` has a
+`test_spawn_audit.py::BENIGN_SPAWNS` entry and is structurally bounded: `overlay.py`
 launches the cursor renderer (`sys.executable -m <module>`, no agent-supplied
-argument), and the three `launch_*.py::spawn_detached` sites (Windows, macOS and
+argument), the three `launch_*.py::spawn_detached` sites (Windows, macOS and
 Linux) are `computer_launch_app`'s whole purpose, because opening an application IS
-creating a process. None of the four carries an agent-supplied argv:
-`test_computer_use_unsupported.py` pins the exemptions and the Windows and macOS argv
-by source, and `test_computer_use_launch_linux.py` pins the Linux argv, the Exec line
-of a root-owned desktop entry. All of
+creating a process, `private_desktop.py` starts the private desktop's programs, and
+`ax_trust_probe.py` runs the send gate's fresh Accessibility read
+(`sys.executable -P -m <module>`, no argument). None of them carries an agent-supplied
+argv: `test_computer_use_unsupported.py` pins the exemptions, the overlay's and the
+grant read's argv, and the Windows and macOS argv by source, and
+`test_computer_use_launch_linux.py` pins the Linux argv, the Exec line of a
+root-owned desktop entry. All of
 `img`/`data`/`dest`/`opts` and every CFNumber/CFString are released in a
 `finally`, including when `Finalize` returns `False` (which degrades to a
 tree-only result rather than raising).
@@ -4146,6 +4151,9 @@ attached leaves on the walk after it (`floors.capture_between_walks`), so a pass
 field that appeared before the capture pauses the stream `secure_field` with that frame
 unsent, and that walk is kept as the walk before the next frame's capture. The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
 pointer, and a fault in the walk or the read is a held frame, not an exception.
+Without the Accessibility grant the walk sends no request (its application element is
+`macos_ffi.AX_NOT_GRANTED`) and fails as a refused read did, so the frame is held
+`window_unavailable`.
 `MacOSBackend.live_capture_needs_consent` (from `MacOSLiveFrame`) is true, because a window capture can be the
 first one that raises the system's screen-capture question; the hub waits
 (`consent_pending`) until a model capture in this gateway run returned an image.
@@ -7712,6 +7720,95 @@ clear therefore has to name that page, as `REFUSAL_DISABLED` does.
 system dialog from a background process. `test_computer_use_ffi_argtypes.py`
 refuses both in the binding table and as a call in any Computer Use module.
 
+**No AX request leaves a process while its grant read says it does not hold the
+Accessibility grant, except the setup step's Run check.** A read that cannot answer
+counts as the grant held (below). A process reaches macOS's Accessibility alert
+service once, at its first trust check, whatever that check is (measured on macOS 26
+from the unified log). When that first check is an accessibility request from a
+process without the grant, macOS shows its "Accessibility Access" alert; when it is a
+plain `AXIsProcessTrusted()` read, macOS shows nothing and lists the app in System
+Settings > Accessibility, switched off. No later check in that process shows anything.
+So an ungated request is a prompt source of its own, and only the person's click on a
+setup step may raise that alert. The trust read answers for the process that would send (the gateway, or
+`kirocrew computer call`, which runs its tools in its own process; the MCP server
+sends none), never the probe child's reading on the card. `macos_ffi_ax` holds the
+one gate, at the two functions that make a root element: `ax_app_element` (and
+`ax_application` over it) and `ax_system_wide`. Each reads `accessibility_trusted()`
+once per element it makes, and without the grant each creates nothing and hands out
+`AX_NOT_GRANTED`. All AX traffic starts at a root element, and every
+`macos_ffi_ax` function answers that element `kAXErrorAPIDisabled` (`-25211`) with no
+call, the answer macOS gives each request from such a process, so every reader answers
+what it answered a refused request. A snapshot or an element action says the window
+exposed no accessible window (`AX error -25211`); `find_menu_item` and the hit test
+find nothing, so the point guard refuses; `is_frontmost` is `None`, so the desktop
+agent's summon names the first app in window order that is not Kiro Crew from the
+window list alone and its takeover poll reads the target as unknown; the live stream
+holds its frame `window_unavailable`. It adds no refusal, scope or capability, and no
+tool reply changes.
+
+`accessibility_trusted()` never asks and never raises. It reads `AXIsProcessTrusted()`
+in the process that would send first, and a true reading is the answer: HIServices
+asks TCC with this process's own audit token, which answers for the responsible app
+macOS checks each request against. A false reading is not the answer. HIServices keeps
+its first answer, true or false, for the life of the process, and clears it only when
+its `com.apple.accessibility.api` distributed notification arrives, which macOS
+delivers only while the process's main run loop runs. The gateway's main thread runs
+asyncio, never a CF run loop, so a gateway that read false before the grant would read
+false until it restarts. On a false reading, or when the read fails,
+`ax_trust_probe.fresh_reading()` asks a child spawned as the permission probe child is
+(this interpreter, `-P`, no sandbox, no disclaim), which runs only
+`AXIsProcessTrusted()` and prints one token (`granted`, `missing` or `unknown`). A
+plain child running its parent's interpreter keeps its parent's responsible process,
+so the child answers for the app macOS checks the sender's requests against, without
+the answer the sender kept (measured below). A `granted` stands for the life of the
+process, as an in-process true does; any other answer stands for 2 s. At most one
+child runs at a time, and a caller that arrives while it runs waits for that answer, at
+most 4 s. The child is stopped after 3 s, and a ctypes fault ends the child and not the
+gateway. A child result that cannot be read (a spawn error, a timeout, `unknown` or any
+other output) falls back to the behaviour before the gate existed: the gate sends for
+2 s, then asks again. So does a caller past its 4 s wait, for the root element it
+asked for. Failing closed would leave a gateway that holds the grant but kept a stale
+false refusing every request whenever the child cannot answer, until it restarts.
+So a grant made while the gateway runs opens the gate at the first root element made
+2 s or more after the last child read, and that child is the last one; without the
+grant, at most one child runs per 2 s while root elements are made; granted at start,
+no child runs.
+One in-process read costs about 0.4 µs (median, 0.6 µs p99, measured on macOS 26),
+one per root element: one per snapshot. The residual: after a revoke while the
+gateway runs, a true reading, in-process or a child's `granted`, stays until the gateway
+restarts, so its requests go out and macOS refuses them (`-25211`) with no alert,
+because that true reading was the gateway's first trust check. Measured on macOS 26, the in-process read
+and the answer to a real request agreed for the gateway under a terminal app and for
+one a disclaiming launcher made responsible for itself, and the in-process read and a
+direct TCC read agreed in the packaged app's own tree. Measured on macOS 26.7.3 with
+`AXIsProcessTrusted()` and `responsibility_get_pid_responsible_for_pid` alone: the
+reading follows the responsible process, not the program (Apple's developer Python
+read false as its own responsible process and true as a plain child of a terminal app
+holding the grant), and a plain child running its parent's interpreter kept the
+parent's responsible pid and read what the parent read, under that terminal app (true,
+true) and in a tree a disclaiming launcher made responsible for itself (false, false),
+and a reader in the other tree read the other answer.
+
+The Run check is the exception: `setup._macos_verify` runs `desktop_check.run` inside
+`macos_ffi.ax_setup_click()`, a scope local to the check's worker, so its requests go
+out whatever the grant reads, while a tool call on another thread stays gated. macOS
+shows its alert after that click only when the check's request is the gateway
+process's first trust check. Once the gate has read the grant in that process (at its
+first root element: a summon, a poll or a tool call), the app is already listed in
+System Settings > Accessibility, switched off, so the check fails `-25211` with no
+alert, and the person turns the switch on from Open System Settings. Measured on
+macOS 26 with a build never granted: the gate's first read came at a summon, and a Run
+check five minutes later sent a real request, which the target app's accessibility
+server checked and refused (`-25211`), with no alert. The desktop app's **Ask macOS
+for Accessibility** asks from the desktop app's own process and is not affected. The State read, the facts read,
+`backend.status()`, the doctor checks, the probe child, the window list (`list_apps`)
+and the setup status read send no accessibility request at all. Pinned by
+`test_computer_use_no_accessibility_prompt.py` (the read, the two creators, every
+`macos_ffi_ax` function against `AX_NOT_GRANTED`, the Run check, and a scan that fails
+an element creator outside the gate or an `AXUIElement*` call outside `macos_ffi_ax`)
+and `test_computer_use_no_accessibility_prompt_paths.py` (each tool path answers
+without the grant as it answered a refused request).
+
 Only the macOS desktop app asks, and only for Accessibility
 (`website/electron/computer-use-grant.js`). The one other place macOS may show a
 question is its own reaction to a capture: the owner's Run check on the built-in
@@ -7757,9 +7854,19 @@ by `website/electron/test/computer-use-grant.test.js` and
 `ComputerUseSetupStatus.grant.test.tsx`.
 
 macOS attributes a TCC grant to the process it holds **responsible**
-for the tree, so both probes read `missing` while a full-fidelity capture
-succeeds; that was observed live. The feature is **never** gated on the result,
-and the guide says the readings are advisory.
+for the tree, and each probe answers for the responsible process of the process that
+reads it. The live observation this rule rests on, both probes reading `missing` while
+a full-fidelity capture succeeded, was recorded with the native driver (#644), when the
+probe was `kirocrew computer doctor --json`, a command a person also runs by hand. The
+doctor reads both grants in its own process, so run from a terminal it answers for that
+terminal's app, while a gateway another app started reads and captures under that app's
+grant. The record does not name the layout it was seen in, and the mechanism it names
+gives that answer only to a reader whose responsible process is not the sender's. The
+probes stay advisory: the feature is **never** gated on them, and the guide says the
+readings are advisory. The send gate above consults none of them, neither the probe
+child's answer, the card's rows nor the doctor's: it reads the grant in the process that
+sends and, on a false, in its own child, which keeps that process's responsible
+process.
 
 The app a user should actually grant is `permissions.responsible_app(pid)`, sent
 as `responsible: {kind, name}`. It reads macOS's own responsibility record
@@ -8462,7 +8569,9 @@ that did not start leaves it.
   and no panel mark explains it; input decided while another app is frontmost is
   passed over. The target is the app of the last mutating call, or the app a
   desktop session's `computer_launch_app` just started (launch is the one mutating
-  verb with no target before it runs). Nothing pauses before a target is named, and
+  verb with no target before it runs). Without the Accessibility grant the frontmost
+  read is `None` with no accessibility request, the answer a refused read gave.
+  Nothing pauses before a target is named, and
   input made before it was named never does: a click from before the first mutating
   call is not the target taken back. A call that names a different app re-arms from
   that naming; naming the same app again changes nothing, so input still settling on
@@ -8859,7 +8968,10 @@ is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off ma
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
 else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
 `null` while Computer Use is off, the session cannot be driven, or the target policy
-refuses the app. It keeps the app for the next ask. Two summons can read at once (the
+refuses the app. Without the Accessibility grant every frontmost probe answers
+unknown with no accessibility request, so the summon names the first app in window
+order that is not Kiro Crew from the window list alone and never makes macOS show
+its Accessibility alert. It keeps the app for the next ask. Two summons can read at once (the
 dispatch pool runs four calls) and the older read can finish last, so a summon drops
 the app it replaces before its read and keeps its own only while no newer summon has
 arrived (`DesktopAgent.summons`, read and written on the loop only): an ask never
@@ -8969,7 +9081,7 @@ grants no capability and applies live.
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
-| `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
+| `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
@@ -8994,6 +9106,7 @@ grants no capability and applies live.
 | `computer_use/permissions.py` | Advisory TCC probe + `responsible_app()`, the app macOS holds responsible for the grants |
 | `computer_use/responsible.py` | The responsible app's wire vocabulary: the closed kind set, the name cleaning and cap, the tolerant parse the config route applies to the probe child's answer. No native import |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
+| `computer_use/ax_trust_probe.py` | The send gate's fresh Accessibility read: the CHILD (`python -P -m …ax_trust_probe`, one token from `AXIsProcessTrusted()`) and the gateway side that spawns it when this process reads no grant (`fresh_reading`: a `granted` kept for the process life, any other answer for 2 s, one child at a time, 3 s timeout, a child that cannot answer counts as the grant held) |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |

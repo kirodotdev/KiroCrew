@@ -265,11 +265,22 @@ def parse_tasks(text: str) -> list[Task]:
             if not isinstance(deps, list):
                 deps = []
             valid_deps = dep_indices(deps, i)
+            raw_description = item.get("description")
+            if item["title"] is None:
+                # A null title is named from the first line of the description, else by
+                # position, so the step stays in the plan, the steps that depend on it keep
+                # it, and the title stays one line.
+                text = "" if raw_description is None else str(raw_description)
+                first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+                title = first_line or f"Step {i}"
+            else:
+                title = str(item["title"])
+            # A null description reads as the title, as when the key is absent.
             tasks.append(
                 Task(
                     index=i,
-                    title=str(item["title"]),
-                    description=str(item.get("description", item["title"])),
+                    title=title,
+                    description=title if raw_description is None else str(raw_description),
                     requires_approval=bool(item.get("requires_approval")),
                     force_approval=bool(item.get("force_approval")),
                     depends_on=valid_deps,

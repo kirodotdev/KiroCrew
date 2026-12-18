@@ -5789,7 +5789,9 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "servers": {}
+        "servers": {},
+        "auto_event_subscriptions": {},
+        "auto_event_sessions": []
       }
     },
     {
@@ -5818,6 +5820,64 @@
       "label": "*",
       "help": "",
       "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.auto_event_subscriptions",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Auto event subscriptions",
+      "help": "Read only while the mcp_events Feature Preview is on. Kit server name -> [{name, arguments}]: for a Bot whose harness has no MCP events, each listed subscription of a server in the Bot's kit that offers MCP events wakes the Bot. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.auto_event_subscriptions.*",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.auto_event_sessions",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Auto event sessions",
+      "help": "Read only while the mcp_events Feature Preview is on. Session keys the auto events shim serves beside the open Bot threads, while their chat is open. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [],
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.auto_event_sessions.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
     },
@@ -12433,20 +12493,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.channel_servers",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: channel_servers",
-      "help": "Turn on the 'channel_servers' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.chat_runtime_sharing",
       "kind": "core",
       "type": "boolean",
@@ -12643,6 +12689,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.mcp_events",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: mcp_events",
+      "help": "Turn on the 'mcp_events' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.pod_host_sign_in",
       "kind": "core",
       "type": "boolean",
@@ -12694,6 +12754,20 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.slack_v2",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: slack_v2",
+      "help": "Turn on the 'slack_v2' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

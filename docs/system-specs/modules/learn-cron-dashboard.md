@@ -5038,7 +5038,13 @@ whose stream has yielded an event and has no prompt in flight has had its answer
 and is not held for, nor is a turn still waiting for fair admission
 (`admission_pending`), which a steer must not join. A peer or automation steer is not held: it keeps its own
 hold (`deferred_steer`) or queue path.
-Pinned by `test_steer_hold_until_prompt.py`.
+The POST stays open for the whole hold, so the composer waits `STEER_SEND_ABORT_MS`
+(`sendTurn.ts`) for a steer's answer instead of the plain `SEND_ABORT_MS`. That
+deadline is a whole plain deadline longer than the hold plus the take-back clear gate
+(`CLEAR_GATE_WAIT_SECS`). A shorter one would settle a held steer as `response-late`:
+the bubble would drop and the text would come back to the composer while the steer
+still landed.
+Pinned by `test_steer_hold_until_prompt.py` and `chatCoreTransport.contract.test.ts`.
 
 ### Wait countdown and early end (`/api/session-keepalive` as a control channel)
 
