@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import time
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -179,6 +180,90 @@ class TestCoalescer:
         assert len(all_frames) == 1 and len(sub_frames) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "before",
+        [
+            [("subagent_tool", {"tool": "Read", "tool_count": 3})],
+            [("subagent_tool", {"tool": "Read x", "tool_call_id": "c1", "is_update": True})],
+            [
+                ("subagent_tool", {"tool": "Read", "tool_call_id": "c1"}),
+                ("subagent_tool", {"tool": "Read f.py", "tool_call_id": "c1", "is_update": True}),
+            ],
+            [
+                ("subagent_retrying", {"attempt": 1, "max": 3}),
+                ("subagent_tool", {"tool": "Grep", "tool_count": 4}),
+            ],
+        ],
+        ids=["call", "refinement", "call-then-refinement", "retry-then-call"],
+    )
+    async def test_retrying_flushes_a_buffered_tool_first(self, before):
+        """A retry between ticks must reach the client AFTER the agent's older
+        buffered tool update. The client applies a merged entry's `attempt`
+        before its `tool`, and a tool means work resumed, so one entry holding
+        both shows the agent working through its whole retry backoff."""
+        c, all_frames, _ = _coalescer(active=50, tick=5.0)
+        for etype, extra in before:
+            c.handle(etype, {"id": "a1", "slot": "s", **extra})
+        assert c.handle("subagent_retrying", {"id": "a1", "slot": "s", "attempt": 2, "max": 3})
+        # Flushed synchronously at the retry, before any tick.
+        assert [t for t, _ in all_frames] == ["subagent_batch_update"]
+        (entry,) = all_frames[0][1]["updates"]
+        assert entry["tool"] == before[-1][1]["tool"] and "attempt" not in entry
+        c.close()
+        retry = {"id": "a1", "slot": "s", "attempt": 2, "max": 3}
+        assert all_frames[1:] == [("subagent_batch_update", {"updates": [retry]})]
+
+    @pytest.mark.asyncio
+    async def test_a_retry_sends_only_its_own_agents_tool_early(self):
+        """Only the retrying agent's own buffered tool goes out early: another
+        agent's buffered tool, and a retry with no tool before it, wait for the
+        tick and still ride one frame."""
+        c, all_frames, _ = _coalescer(active=50, tick=5.0)
+        c.handle("subagent_tool", {"id": "a2", "slot": "s", "tool": "Write", "tool_count": 1})
+        assert c.handle("subagent_retrying", {"id": "a3", "slot": "s", "attempt": 1, "max": 3})
+        assert all_frames == []
+        c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read", "tool_count": 2})
+        assert c.handle("subagent_retrying", {"id": "a1", "slot": "s", "attempt": 1, "max": 3})
+        c.close()
+        ids = [[u["id"] for u in data["updates"]] for _, data in all_frames]
+        assert ids == [["a1"], ["a2", "a3", "a1"]]
+
+    @pytest.mark.asyncio
+    async def test_no_order_of_an_agents_updates_merges_a_retry_with_a_tool(self):
+        """The client applies an entry's `attempt` before its `tool`, so an entry
+        holding both shows a retrying agent as working. No order of one agent's
+        updates within a tick builds one; each order runs on an agent of its own."""
+        events = [
+            ("subagent_tool", {"tool": "Read", "tool_call_id": "c1"}),
+            ("subagent_tool", {"tool": "Read x", "tool_call_id": "c1", "is_update": True}),
+            ("subagent_retrying", {"attempt": 1, "max": 3}),
+            ("subagent_stalled", {"stalled": True, "idle_secs": 9}),
+            ("subagent_stalled", {"stalled": False}),
+            ("subagent_chunk", {"text": "x"}),
+        ]
+        c, all_frames, _ = _coalescer(active=50, tick=5.0)
+        for n, order in enumerate(itertools.product(events, repeat=4)):
+            for etype, extra in order:
+                c.handle(etype, {"id": f"a{n}", "slot": "s", **extra})
+        c.close()
+        entries = [u for _, data in all_frames for u in data["updates"]]
+        assert entries
+        assert [u for u in entries if "attempt" in u and "tool" in u] == []
+
+    def test_at_the_threshold_a_tool_and_its_retry_pass_through(self):
+        """With as many agents active as the default threshold, nothing is held back."""
+        frames: list[tuple[str, dict]] = []
+        c = SubagentEventCoalescer(
+            lambda t, d: frames.append((t, d)),
+            lambda t, d: frames.append((t, d)),
+            lambda: c._threshold,
+        )
+        assert c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read"}) is False
+        assert c.handle("subagent_retrying", {"id": "a1", "slot": "s", "attempt": 1}) is False
+        c.close()
+        assert frames == []
+
+    @pytest.mark.asyncio
     async def test_close_flushes_and_stops(self):
         c, all_frames, _ = _coalescer(active=50, tick=5.0)
         c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read"})
@@ -269,6 +354,27 @@ class TestCoalescerHoldsACallResultBehindItsRow:
         c.close()
         results = [d["tool_call_id"] for _, t, d in sent if t == "subagent_tool_result"]
         assert results == [f"tc-{n}" for n in range(2, _HELD_RESULTS_CAP + 2)]
+
+    @pytest.mark.asyncio
+    async def test_a_retry_sends_the_row_first_and_its_held_result_with_the_flush(self):
+        c, sent = _ordered_coalescer([50], tick=5.0)
+        c.handle("subagent_tool", {"id": "a1", "slot": "s", "tool": "Read", "tool_call_id": "c"})
+        held = _tool_result("a1", "c")
+        assert c.handle("subagent_tool_result", held) is True
+        assert c.handle("subagent_retrying", {"id": "a1", "slot": "s", "attempt": 1, "max": 3})
+        # The row goes out alone at the retry; the result still waits behind it.
+        assert [(t, d["updates"][0]["tool_call_id"]) for _, t, d in sent] == [
+            ("subagent_batch_update", "c")
+        ]
+        c.close()
+        assert [t for _, t, _ in sent] == [
+            "subagent_batch_update",
+            "subagent_batch_update",
+            "subagent_tool_result",
+        ]
+        (retry,) = sent[1][2]["updates"]
+        assert retry["attempt"] == 1 and "tool" not in retry
+        assert sent[2][2] == held
 
 
 # ── 2. Batch identity ────────────────────────────────────────────────

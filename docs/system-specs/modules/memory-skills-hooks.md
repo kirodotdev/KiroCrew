@@ -7528,7 +7528,13 @@ where it is off is not told to pin anything.
   bot's chat the answer is `not_in_bot_memory` whether or not Global holds the id, with
   the way forward (copy a Global memory into the bot's memory, then pin the copy).
   A record's text is shown (listing, unpin row) only while its incarnation matches the
-  pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
+  pin; otherwise only the kind and id are. The one exception is a lesson replaced in
+  the pinned life: `list` shows it, under the pinned id, as the live lesson the next
+  send carries its rule as, the one the pin moves to or the pin the chat already holds
+  it under (`pinned_memory.preview`, one `_settle` pass that writes no list or notice,
+  after which the chat's binding, and for a starter's list the starter's too, is
+  checked again), so the agent is not told a rule it is still sent is gone.
+  `remember_and_pin` runs every refusal the pin
   can give (mode, chat, transcript, store, memory writes off, room on the metadata
   line for one more pin) before anything is written, as well as the refusal for memory
   writes the `task` profile of an agent the caller's session runs as turns off (see
