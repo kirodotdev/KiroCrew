@@ -174,7 +174,8 @@ longer its parent.
   lock a replacement holds, so channel order holds across a replacement. A channel
   no session can be opened for yet (the Bot at its session cap) queues under a
   pending key (`routing.pending_key`), whose drain retries the opening, so the
-  Bot's one feed and its other channels never wait on it; while that queue holds
+  Bot's one feed and its other channels never wait on it (the status lists such a
+  queue while it holds events, with no session and its error); while that queue holds
   anything, the channel's new events join it, so none overtakes it. A membership event is
   taken before routing and opens no session. The channels policy is asked before
   routing too (`ChannelHost(pre_route=...)`, `boot.admit`): a conversation it refuses

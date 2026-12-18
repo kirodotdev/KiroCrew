@@ -327,7 +327,9 @@ class TestRouting:
         # restart: it is written again, and the status says so until it lands.
         from kiro_crew.channel_host import routing
 
-        monkeypatch.setattr(routing, "RETRY_FIRST_SECS", 0.01)
+        # The back-off is shortened only so retries come quickly; the test waits on
+        # counted writes, never on time.
+        monkeypatch.setattr(routing, "RETRY_FIRST_SECS", 0.01)  # flake-ok: speeds retries only
         delivered: list[str] = []
 
         async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
@@ -981,6 +983,27 @@ class TestNeverOpenedBot:
         await bot_messaging.settle_channel_seat(None, "dashboard:chat-8-1")  # no dashboard yet
 
 
+def test_status_shows_a_channel_still_waiting_for_its_first_session() -> None:
+    # A Bot at its session cap queues a new channel under a pending key with no
+    # route; the status would otherwise read "no error" while nothing is answered.
+    from kiro_crew.channel_host.routing import pending_key
+
+    chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+    rows = {
+        pending_key("momo", "launch"): {"last_error": "busy", "pending": 2, "last_delivery": None},
+        pending_key("momo", "done"): {"last_error": "stale", "pending": 0, "last_delivery": None},
+    }
+    chat.host = SimpleNamespace(
+        server=lambda name: None,
+        deliveries={bot_messaging.SERVER: SimpleNamespace(status=rows)},
+    )
+    out = chat.status()
+    assert [(s["bot"], s["channel"], s["session"], s["pending"]) for s in out["sessions"]] == [
+        ("momo", "launch", "", 2)
+    ]
+    assert out["last_error"] == "busy"
+
+
 class _FakeChat:
     """The running bot messaging, with the server's UI tools answered from memory."""
 
@@ -1236,6 +1259,19 @@ class TestRoutes:
         assert r.status == 204
         assert [t for t, _a in client.chat.calls if t == "add_member"] == []
         assert client.chat.refreshed == 1
+
+    @pytest.mark.asyncio
+    async def test_a_lone_surrogate_in_a_message_is_a_400_and_nothing_is_posted(
+        self, client: Any
+    ) -> None:
+        # JSON keeps half an emoji a client cut; no UTF-8 write takes it.
+        r = await client.post(
+            "/v1/crew/bot-messaging/conversations/launch/messages",
+            data='{"text": "hi \\ud83d"}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
+        assert not [t for t, _a in client.chat.calls if t == "post_as_person"]
 
     @pytest.mark.asyncio
     async def test_a_listen_mode_that_is_not_a_string_is_a_400(self, client: Any) -> None:

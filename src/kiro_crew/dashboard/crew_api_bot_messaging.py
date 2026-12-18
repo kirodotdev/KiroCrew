@@ -214,6 +214,12 @@ async def _post_message(request: web.Request) -> web.Response:
     text = (await _body(request)).get("text")
     if not isinstance(text, str) or not text.strip():
         raise _Refused(400, "invalid_request", "text must be a non-empty string")
+    try:
+        # JSON keeps a lone surrogate (half an emoji a client cut), which no
+        # UTF-8 write takes: refused here, before anything is announced or posted.
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _Refused(400, "invalid_request", "text must be valid Unicode") from None
     chat = _chat()
     # Announced first: the event can reach a Bot before this call returns. The
     # announcement ends with the call, bound to the message id it posted.

@@ -37,7 +37,7 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.deliver import event_text as _event_text
-from kiro_crew.channel_host.routing import Routes
+from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_name
 
 logger = logging.getLogger(__name__)
@@ -567,6 +567,24 @@ class BotMessaging:
                         "pending": row.get("pending", 0),
                     }
                 )
+        # A channel no session could be opened for yet (the Bot at its cap) waits
+        # under a pending key with no route: shown too, so its error is not hidden.
+        for key, row in rows.items():
+            # Only while it holds events: a drained one's last error is stale.
+            if not key.startswith(PENDING_PREFIX) or not row.get("pending"):
+                continue
+            bot, _, channel = key[len(PENDING_PREFIX) :].partition(":")
+            sessions.append(
+                {
+                    "bot": bot,
+                    "channel": channel,
+                    "session": "",
+                    "last_delivery": row.get("last_delivery"),
+                    "latency_ms": row.get("latency_ms"),
+                    "last_error": row.get("last_error"),
+                    "pending": row.get("pending", 0),
+                }
+            )
         delivered = [s for s in sessions if s["last_delivery"]]
         latest = max(delivered, key=lambda s: s["last_delivery"]) if delivered else None
         errors = [s["last_error"] for s in sessions if s["last_error"]]
