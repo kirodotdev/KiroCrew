@@ -261,9 +261,12 @@ async def audited_listed_call(
     # Deferred: the decider imports this module. The runner is the one import path of
     # the decider's own functions.
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
 
     # Off the loop: after a degraded config load it reads the config files on every call.
     if await asyncio.to_thread(chat_runner._operator_confirms_call, state, event):
+        return None
+    if operator_confirms_declared(state, event):
         return None
     from kiro_crew import person_ask
 

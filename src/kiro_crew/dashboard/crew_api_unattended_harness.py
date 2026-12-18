@@ -72,7 +72,7 @@ def harness_builtin_name(event: Any) -> str:
     Only for a call whose identity the host read from the frame, that no MCP server
     served, and whose ``harness_tool_id`` names an engine with a row here.
     """
-    from kiro_crew.acp.harness_tool_names import split_harness_tool_id
+    from kiro_crew.agent_sdk import split_harness_tool_id
 
     if getattr(event, "mcp_identity_trusted", False) is not True:
         return ""
@@ -93,6 +93,30 @@ def harness_builtin_name(event: Any) -> str:
     ):
         return ""
     return declared
+
+
+def operator_confirms_declared(state: Any, event: Any) -> bool:
+    """Whether an operator ``hooks.confirm_tools`` pattern names the built-in *event*'s
+    engine-own id stands for (:func:`harness_builtin_name`), or one of its aliases.
+
+    The confirm rung matches the call's title and stamped ``tool_name``; Antigravity
+    stamps none and goose its own ``edit``, so a pattern for the name an unattended
+    approval reads the call as is matched here. Fails CLOSED like that rung: no hooks
+    config, or a confirm list the load could not read, names every such call.
+    """
+    declared = harness_builtin_name(event)
+    if not declared:
+        return False
+    from kiro_crew.hooks import _tool_matches
+    from kiro_crew.platform.tool_names import builtin_names
+
+    builder = getattr(state, "context_builder", None)
+    config = getattr(getattr(builder, "hooks", None), "_config", None)  # noqa: SLF001
+    if config is None or getattr(config, "confirm_tools_unknown", False):
+        return True
+    patterns = list(getattr(config, "confirm_tools", None) or ())
+    names = (declared, *builtin_names(declared))
+    return any(_tool_matches(p, n) for p in patterns for n in names)
 
 
 def _antigravity_own(event: Any, name: str, declared: str) -> bool:
