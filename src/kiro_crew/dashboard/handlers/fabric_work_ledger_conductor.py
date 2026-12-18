@@ -111,6 +111,11 @@ async def _batch_record(
     refusal: web.Response | None = urefusal
     if refusal is None:
         refusal = await routes._refuse_if_dirty(key, key, operation)
+
+    async def no_ask() -> web.Response | None:  # under the board lock: a decide clears an ask
+        item = await asyncio.to_thread(work_ledger.read_work_item, key, str(cleaned.get("item_id")))
+        return routes._refuse_409("item_asked", "it has an open ask") if item and item.ask else None
+
     if refusal is None:
         assert unit is not None
         guard: contextlib.AbstractAsyncContextManager[Any] = (
@@ -132,6 +137,7 @@ async def _batch_record(
                     operation=operation,
                     dispatch=dispatch,
                     attested_caller=attested_caller if action == "bind" else "",
+                    before_write=no_ask if action == "decide" else None,
                 )
     payload = json.loads(refusal.text) if refusal.text else {}
     return refusal.status, payload
@@ -180,7 +186,12 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
 
     async def _write(action: str, fields: dict[str, Any]) -> str:
         body = {"action": action, **fields}
-        status, payload = await _record_retrying(state, key, body, attested_caller=attested_caller)
+        try:
+            status, payload = await _record_retrying(
+                state, key, body, attested_caller=attested_caller
+            )
+        except Exception as exc:  # noqa: BLE001 - a failing board must not end the caller's loop
+            status, payload = 0, {"error": batch._say(exc)}
         if status == 200:
             if action == "bind":  # a bound item needs no kept reason
                 batch.STARTS.forget(key, str(fields.get("item_id")))
@@ -363,7 +374,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)
     if body.get("retry_unbound") is True:
-        kept = batch.unfinished(key)  # before this call queues them, which drops them
+        # Read before this call queues them, which drops them; current items only.
+        items = await asyncio.to_thread(work_ledger.list_work_items, key)
+        kept = batch.unfinished(key, {i.item_id for i in items if not i.is_terminal})
         retried, queued_before = await retry_unbound_as(
             state, key, fence, "retry", attested_caller=attested
         )

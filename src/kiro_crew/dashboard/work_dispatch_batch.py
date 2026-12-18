@@ -481,14 +481,7 @@ async def start_items(
     record = write
 
     async def logged(action: str, fields: dict[str, Any]) -> str:
-        try:
-            why = await record(action, fields)
-        except Exception as exc:  # noqa: BLE001 - a failing board must not strand the queue
-            why = f"{type(exc).__name__}: {exc}"
-            if action == "decide":  # the board has no reason: keep it, as a refusal does
-                STARTS.failed.setdefault(key, {})[str(fields.get("item_id"))] = str(
-                    fields.get("decision")
-                )
+        why = await record(action, fields)
         if why:
             item = fields.get("item_id")
             logger.warning("batch dispatch: the %s on item %r was refused: %r", action, item, why)
