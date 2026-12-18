@@ -31,6 +31,7 @@ from kiro_crew.apps.builtins.auto_improvement.backend import runner as R
 from kiro_crew.apps.builtins.auto_improvement.spine.driver import BudgetCaps
 from kiro_crew.apps.builtins.auto_improvement.tests.dogfood_learnings_helpers import (  # noqa: F401
     _cwd_is_the_scratch_dir,
+    answering_through_files,
 )
 
 
@@ -242,7 +243,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
         import logging
 
@@ -354,7 +355,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -411,7 +412,7 @@ class TestPushRetriesOnRace:
                 out = "authorizedsrc00\n" if len(reads) == 1 else ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         log = logging.getLogger("retry-unresolvable")
@@ -466,7 +467,7 @@ class TestPushRetriesOnRace:
                 out = "movedsha00000000000000000000000000000\n" if gate_ran else "rebased0000\n"
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -524,7 +525,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -578,7 +579,7 @@ class TestPushRetriesOnRace:
                 out = "rebasedsha00\n"
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -634,7 +635,7 @@ class TestPushRetriesOnRace:
             out = "rebasedsha00\n" if a[:1] == ["rev-list"] else ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -690,7 +691,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -760,7 +761,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -813,7 +814,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -863,7 +864,7 @@ class TestPushRetriesOnRace:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -902,7 +903,7 @@ class TestPushRetriesOnRace:
                 args=argv, returncode=1, stdout="", stderr="remote: Permission denied"
             )
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         import logging
 
         d = self._driver(tmp_path, logging.getLogger("t"))
@@ -939,7 +940,7 @@ class TestPushRetriesOnRace:
             out = "authorizedsrc00\n" if a[:1] == ["rev-list"] else ""
             return subprocess.CompletedProcess(args=a, returncode=rc, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
         import logging
 
@@ -1007,7 +1008,7 @@ class TestARebasedTreeIsReVerifiedBeforePublishing:
                 out = ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"))
@@ -1069,7 +1070,7 @@ class TestARebasedTreeIsReVerifiedBeforePublishing:
             out = "authorizedsrc00\n" if args[:1] == ["rev-list"] else ""
             return subprocess.CompletedProcess(args=args, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
         d = TestPushRetriesOnRace._driver(tmp_path / "clone", logging.getLogger("t"))
         d._stop = False
@@ -1106,7 +1107,7 @@ class TestARebasedTreeIsReVerifiedBeforePublishing:
             pushes.append(argv)
             return subprocess.CompletedProcess(argv, 1, "", "(fetch first)")
 
-        monkeypatch.setattr(D.subprocess, "run", _failed_push)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_failed_push))
         monkeypatch.setattr(
             D,
             "_git",
@@ -1158,7 +1159,7 @@ class TestARebasedTreeIsReVerifiedBeforePublishing:
             out = "authorizedsrc00\n" if a[:1] == ["rev-list"] else ""
             return subprocess.CompletedProcess(args=a, returncode=0, stdout=out, stderr="")
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(D, "_git", _fake_git)
 
         d = TestPushRetriesOnRace._driver(tmp_path, logging.getLogger("t"), reverify=False)
@@ -1181,7 +1182,7 @@ class TestARebasedTreeIsReVerifiedBeforePublishing:
                 args=argv, returncode=1, stdout="", stderr="non-fast-forward"
             )
 
-        monkeypatch.setattr(D.subprocess, "run", _fake_run)
+        monkeypatch.setattr(D.subprocess, "run", answering_through_files(_fake_run))
         monkeypatch.setattr(
             D,
             "_git",
@@ -1305,27 +1306,35 @@ class TestPostAgentRepositorySafety:
         from kiro_crew.apps.builtins.auto_improvement.spine.driver import Driver
 
         cycle = inspect.getsource(Driver.run_cycle)
-        assert cycle.index("self.profile.discover(") < cycle.index(
-            'self._retire_if_unsafe("discovery")'
-        ) < cycle.index("self._fan_out_checked(")
-
-        fan_out = inspect.getsource(Driver._fan_out_checked)
-        assert fan_out.index("self.proposer.fan_out(") < fan_out.index(
-            'self._retire_if_unsafe("proposal")'
-        ) < fan_out.index("if error is not None:")
-
-        candidate = inspect.getsource(Driver._work_one_proposal_checked)
-        assert candidate.index("self._work_one_proposal(") < candidate.index(
-            'self._retire_if_unsafe("candidate gate/measure")'
-        ) < candidate.index("if error is not None:")
-        assert candidate.index('self._retire_if_unsafe("candidate gate/measure")') < candidate.index(
-            "self._record(prop, L.STATUS_ERROR"
+        assert (
+            cycle.index("self.profile.discover(")
+            < cycle.index('self._retire_if_unsafe("discovery")')
+            < cycle.index("self._fan_out_checked(")
         )
 
+        fan_out = inspect.getsource(Driver._fan_out_checked)
+        assert (
+            fan_out.index("self.proposer.fan_out(")
+            < fan_out.index('self._retire_if_unsafe("proposal")')
+            < fan_out.index("if error is not None:")
+        )
+
+        candidate = inspect.getsource(Driver._work_one_proposal_checked)
+        assert (
+            candidate.index("self._work_one_proposal(")
+            < candidate.index('self._retire_if_unsafe("candidate gate/measure")')
+            < candidate.index("if error is not None:")
+        )
+        assert candidate.index(
+            'self._retire_if_unsafe("candidate gate/measure")'
+        ) < candidate.index("self._record(prop, L.STATUS_ERROR")
+
         push = inspect.getsource(Driver._direct_push)
-        assert push.index("self._prepush_review_clean(") < push.index(
-            'self._retire_if_unsafe("pre-push review")'
-        ) < push.index('if not sha or sha == "-"')
+        assert (
+            push.index("self._prepush_review_clean(")
+            < push.index('self._retire_if_unsafe("pre-push review")')
+            < push.index('if not sha or sha == "-"')
+        )
         assert "elif pushed is False" in inspect.getsource(Driver._apply_verdict)
         assert "elif pushed is False" in inspect.getsource(Driver._apply_bug_winner)
 

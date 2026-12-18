@@ -23,6 +23,9 @@ from kiro_crew.apps.builtins.auto_improvement.tests.ai_spine_driver_coverage_hel
     _make,
     git_fixture,
 )
+from kiro_crew.apps.builtins.auto_improvement.tests.dogfood_learnings_helpers import (
+    answering_through_files,
+)
 
 URL = "https://example.invalid/r.git"
 
@@ -31,6 +34,7 @@ def _no_prompt(env) -> bool:
     return (
         env is not None
         and env.get("GIT_TERMINAL_PROMPT") == "0"
+        and env.get("GIT_ASKPASS") == ""
         and env.get("GCM_INTERACTIVE") == "never"
     )
 
@@ -49,7 +53,7 @@ class _Recorder:
             drv,
             "subprocess",
             types.SimpleNamespace(
-                run=self.run,
+                run=answering_through_files(self.run),
                 TimeoutExpired=subprocess.TimeoutExpired,
                 CompletedProcess=subprocess.CompletedProcess,
             ),
@@ -118,6 +122,7 @@ def test_a_hung_retry_fetch_returns_the_rejection(tmp_path, git, monkeypatch):
     res = _make(tmp_path)._push_with_rebase(URL, "feature", "t", COMMITTED_HEAD)
     assert res.returncode == 1
     assert "non-fast-forward" in res.stderr
+    assert res.stderr.startswith("retry fetch timed out")
     assert not [j for j, _ in rec.gits if j.startswith("rebase")]
 
 
@@ -152,8 +157,8 @@ def test_a_real_push_that_never_ends_returns_within_the_bound(tmp_path, monkeypa
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(drv, "require_pinned", lambda cwd: None)
-    monkeypatch.setattr(driver_publish, "hook_off_args", lambda cwd, **_kw: [])
-    monkeypatch.setattr(driver_publish, "_PUSH_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(drv, "hook_off_args", lambda cwd, **_kw: [])
+    monkeypatch.setattr(driver_publish, "_PUSH_TIMEOUT_S", 1.0)  # flake-ok: stand-in sleeps 30 s
     d = _make(tmp_path)
     res = d._push_with_rebase(URL, "feature", "t", COMMITTED_HEAD)
     assert res.returncode != 0

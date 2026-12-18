@@ -31,6 +31,33 @@ from .git_safety import GIT_SAFE_CONFIG, hook_off_args, require_pinned
 _GIT_SAFE_CONFIG = GIT_SAFE_CONFIG
 
 
+def _run_bounded(
+    argv: list[str], *, timeout: float, env: dict[str, str] | None
+) -> subprocess.CompletedProcess:
+    """Run *argv* for at most *timeout* seconds, its output read back as UTF-8 text.
+
+    The output goes to temporary files, not pipes. On a timeout ``subprocess.run`` kills
+    the child and, on Windows, then reads its pipes to end of file with no deadline, so a
+    credential helper or transport the child started, still holding a pipe, would keep the
+    call waiting past the bound. A file has no end of file to wait for. Raises
+    :class:`subprocess.TimeoutExpired` once the child is killed.
+    """
+    # Imported here: the driver facade serves this module's names and should gain none.
+    from subprocess import CompletedProcess
+    from tempfile import TemporaryFile
+
+    with TemporaryFile() as out, TemporaryFile() as err:
+        done = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout, env=env)
+        out.seek(0)
+        err.seek(0)
+        return CompletedProcess(
+            argv,
+            done.returncode,
+            out.read().decode("utf-8", "replace"),
+            err.read().decode("utf-8", "replace"),
+        )
+
+
 def _git(
     args: list[str],
     cwd: Path,
@@ -58,24 +85,25 @@ def _git(
     # legitimately holds non-UTF-8 bytes. A strict decode raises inside
     # ``subprocess.communicate``, so the failure cannot be read off ``returncode`` — the
     # direct-push path would abort on any tree containing a PNG. See ``pr_watchers._git``.
+    argv = [
+        "git",
+        "-C",
+        str(cwd),
+        *_GIT_SAFE_CONFIG,
+        *hook_off_args(cwd),
+        "-c",
+        "core.useReplaceRefs=false",
+        *config,
+        *args,
+    ]
+    if timeout is not None:
+        return _run_bounded(argv, timeout=timeout, env=env)
     return subprocess.run(
-        [
-            "git",
-            "-C",
-            str(cwd),
-            *_GIT_SAFE_CONFIG,
-            *hook_off_args(cwd),
-            "-c",
-            "core.useReplaceRefs=false",
-            *config,
-            *args,
-        ],
+        argv,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
-        env=env,
     )
 
 

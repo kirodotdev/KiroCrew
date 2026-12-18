@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.platform.context import redact_log_via_context, redact_via_context
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 from . import ledger as L
 from .driver_git import (
@@ -36,6 +35,7 @@ from .driver_git import (
     _expected_replay_tree,
     _fetched_tip_oid,
     _git,
+    _run_bounded,
 )
 from .git_safety import hook_off_args, require_pinned
 
@@ -52,19 +52,26 @@ def _no_prompt_env() -> dict[str, str]:
     """The process environment with git's and Git Credential Manager's prompts off.
 
     A run is unattended, so a helper that needs a person fails at once rather than waiting
-    for an answer nobody gives.
+    for an answer nobody gives. An empty ``GIT_ASKPASS`` is set on purpose: git reads that
+    variable first and falls back to ``core.askPass`` and then ``SSH_ASKPASS`` only when it
+    is unset, so an empty value turns every askpass program off, and
+    ``GIT_TERMINAL_PROMPT=0`` then makes git fail instead of asking.
     """
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    return {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "",
+        "GCM_INTERACTIVE": "never",
+    }
 
 
 def _push_object(clone: Path, fetch_url: str, rev: str, dest: str) -> subprocess.CompletedProcess:
     """Push the object *rev* to ``refs/heads/<dest>``, bounded and with prompts off.
 
     A timeout comes back as a failed push, which the caller records like any other.
-    shortcut: the timeout kills git only, so a helper git started can outlive it, and on
-    Windows ``subprocess.run`` still waits for pipes that helper holds. The prompt-off
-    environment is what keeps a real helper from waiting; reap the process tree if a
-    helper that ignores it turns up.
+    shortcut: the timeout kills git only, so a helper git started can outlive it (it no
+    longer holds this call, see :func:`_run_bounded`). Reap the process tree if a helper
+    that ignores the prompt-off environment turns up.
     """
     argv = [
         "git",
@@ -77,13 +84,7 @@ def _push_object(clone: Path, fetch_url: str, rev: str, dest: str) -> subprocess
         f"{rev}:refs/heads/{dest}",
     ]
     try:
-        return subprocess.run(
-            argv,
-            capture_output=True,
-            timeout=_PUSH_TIMEOUT_S,
-            env=_no_prompt_env(),
-            **UTF8_TEXT,
-        )
+        return _run_bounded(argv, timeout=_PUSH_TIMEOUT_S, env=_no_prompt_env())
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             argv, 1, stdout="", stderr=f"git push timed out after {_PUSH_TIMEOUT_S:.0f} s"
@@ -397,6 +398,12 @@ def _push_with_rebase(
             self.log.warning(
                 "direct-push: the retry fetch timed out after %.0f s -- not rebasing",
                 _PUSH_TIMEOUT_S,
+            )
+            # The rejection stays the result, and the reason the retry stopped leads it:
+            # the ledger note keeps only the first 150 characters, so the reason goes
+            # first for the note to say the fetch timed out, not only that a race was lost.
+            push.stderr = (
+                f"retry fetch timed out after {_PUSH_TIMEOUT_S:.0f} s\n{push.stderr or ''}"
             )
             fetched = None
         # The fetch can be killed mid-pack (its timeout, or the gateway going away
