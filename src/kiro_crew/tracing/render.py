@@ -106,13 +106,14 @@ def _warn(text: str) -> None:
     print(f"Warning: {safe_terminal_line(text)}", file=sys.stderr)
 
 
-def read_spans(directory: Path, oversized: list[str] | None = None) -> list[Span]:
+def read_spans(directory: Path, unread: list[str] | None = None) -> list[Span]:
     """Every span in the shards under *directory*, newest shards first, bounded.
 
     A missing directory is no spans. An unreadable shard stops the run, so a
     lookup never answers "nothing matched" for data it could not read. A shard
-    past ``MAX_SHARD_BYTES`` is skipped with a warning, and its name is appended
-    to *oversized* so the caller can tell a miss from data it did not read.
+    past ``MAX_SHARD_BYTES`` is skipped with a warning; its name, and those of the
+    shards left unread once ``MAX_SPANS`` is reached, are appended to *unread* so
+    the caller can tell a miss from data it did not read.
     """
     from kiro_crew.hooks import safe_read_file
     from kiro_crew.metrics.local_exporter import shard_name_re
@@ -129,14 +130,14 @@ def read_spans(directory: Path, oversized: list[str] | None = None) -> list[Span
         )
         raise SystemExit(1) from None
     spans: list[Span] = []
-    for path in names:
+    for index, path in enumerate(names):
         if path.is_dir():
             continue
         try:
             if path.stat().st_size > MAX_SHARD_BYTES:
                 _warn(f"skipped {path.name}: larger than {MAX_SHARD_BYTES // 2**20} MB")
-                if oversized is not None:
-                    oversized.append(path.name)
+                if unread is not None:
+                    unread.append(path.name)
                 continue
             text = safe_read_file(str(path))
         except FileNotFoundError:
@@ -166,6 +167,8 @@ def read_spans(directory: Path, oversized: list[str] | None = None) -> list[Span
             _warn(f"skipped {bad} line(s) in {path.name} that are not spans")
         if len(spans) >= MAX_SPANS:
             _warn(f"stopped at {MAX_SPANS} spans; older shards were not read")
+            if unread is not None:
+                unread.extend(p.name for p in names[index + 1 :] if not p.is_dir())
             break
     return spans
 
@@ -278,15 +281,18 @@ def trace_show(args: Any) -> None:
     from kiro_crew.tracing.provider import traces_dir
 
     directory = traces_dir()
-    oversized: list[str] = []
-    spans, others = pick_trace(read_spans(directory, oversized), str(args.key))
-    if not spans and oversized:
+    unread: list[str] = []
+    spans, others = pick_trace(read_spans(directory, unread), str(args.key))
+    if not spans and unread:
+        # A miss is only definitive when every shard was read.
         print(
-            f"Error: cannot read {safe_terminal_line(', '.join(oversized))}: "
-            f"larger than {MAX_SHARD_BYTES // 2**20} MB; the key may be there",
+            f"Error: lookup incomplete: {len(unread)} shard(s) not read "
+            f"({safe_terminal_line(', '.join(unread[:3]))}); the key may be there",
             file=sys.stderr,
         )
         raise SystemExit(1)
+    if unread:
+        _warn(f"{len(unread)} shard(s) not read; a more recent match may be there")
     if not spans:
         print(f"No trace matches {safe_terminal_line(str(args.key)[:MAX_KEY_CHARS])}.")
         return

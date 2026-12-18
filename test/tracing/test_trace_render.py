@@ -155,7 +155,10 @@ def test_a_shard_over_the_size_cap_stops_the_run_instead_of_reporting_no_match(
         render.trace_show(argparse.Namespace(key=TURN_A))
     captured = capsys.readouterr()
     assert exited.value.code == 1 and captured.out == ""
-    assert "Error: cannot read spans-2026-11-14-100.jsonl: larger than" in captured.err
+    assert "skipped spans-2026-11-14-100.jsonl: larger than" in captured.err
+    assert "Error: lookup incomplete: 1 shard(s) not read (spans-2026-11-14-100.jsonl)" in (
+        captured.err
+    )
 
 
 def test_an_oversized_older_shard_still_lets_a_readable_shard_show_the_key(
@@ -168,8 +171,22 @@ def test_an_oversized_older_shard_still_lets_a_readable_shard_show_the_key(
     _floor_monkeypatch.setattr(render, "MAX_SHARD_BYTES", readable.stat().st_size)
     rows, err = _show(capsys, TURN_A)
     assert rows[0].startswith(f"trace {TRACE_A}  5 spans")
-    assert err.count("Warning:") == 1 and "skipped spans-2026-11-13-100.jsonl: larger than" in err
+    assert err.count("Warning:") == 2 and "skipped spans-2026-11-13-100.jsonl: larger than" in err
+    assert "1 shard(s) not read; a more recent match may be there" in err
     assert "Error:" not in err
+
+
+def test_a_miss_past_the_span_cap_is_an_incomplete_lookup_not_a_no_match(
+    _traces_dir, _floor_monkeypatch, capsys
+):
+    _write(_traces_dir, _turn(TRACE_A), "spans-2026-11-13-100.jsonl")
+    _write(_traces_dir, _turn(TRACE_B, base=20), "spans-2026-11-14-100.jsonl")
+    _floor_monkeypatch.setattr(render, "MAX_SPANS", 5)
+    with pytest.raises(SystemExit) as exited:
+        render.trace_show(argparse.Namespace(key="no-such-key"))
+    captured = capsys.readouterr()
+    assert exited.value.code == 1 and captured.out == ""
+    assert "lookup incomplete: 1 shard(s) not read (spans-2026-11-13-100.jsonl)" in captured.err
 
 
 def test_the_span_count_is_bounded_and_the_newest_shards_are_read_first(

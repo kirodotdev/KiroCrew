@@ -62,4 +62,6 @@ def test_an_oversized_shard_is_an_error_not_a_no_match(_traces_dir, _floor_monke
     captured = capsys.readouterr()
     assert exited.value.code == 1
     assert captured.out == ""
-    assert "Error: cannot read spans-2026-11-14-100.jsonl" in captured.err
+    assert "Error: lookup incomplete: 1 shard(s) not read (spans-2026-11-14-100.jsonl)" in (
+        captured.err
+    )
