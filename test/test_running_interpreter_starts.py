@@ -56,18 +56,35 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX spawns on
 _ENV = {"PATH": "/usr/bin:/bin"}
 
 
-def _venv(root: Path, program: Path | None = None) -> Path:
+def _venv(root: Path, program: Path | None = None, *, copies: bool = False) -> Path:
     """A virtual environment of *program* (this interpreter by default) under *root*;
-    its ``bin/python``."""
+    its ``bin/python``, a copy of the interpreter when *copies* is set and a symlink to
+    it otherwise."""
     venv = root / "venv"
+    layout = ["--copies"] if copies else []
     subprocess.run(  # noqa: S603 - fixed argv, test-local
-        [str(program or sys.executable), "-I", "-m", "venv", "--without-pip", str(venv)],
+        [str(program or sys.executable), "-I", "-m", "venv", "--without-pip", *layout, str(venv)],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=FALLBACK_TIMEOUT_SECS,
     )
+    if copies:
+        # ``venv`` copies the executable alone, and a build that loads ``libpython``
+        # from ``$ORIGIN/../lib`` starts only with the library in the environment's
+        # ``lib``.
+        _link_shared_libpython(venv / "lib")
     return venv / "bin" / "python"
+
+
+def _link_shared_libpython(lib: Path) -> None:
+    """Link this runtime's shared ``libpython``, if it has one, into *lib*."""
+    libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
+    lib.mkdir(exist_ok=True)
+    for shared in libdir.glob("libpython*"):
+        link = lib / shared.name
+        if not os.path.lexists(link):
+            link.symlink_to(shared)
 
 
 def _marker_program(marker: Path) -> str:
@@ -120,10 +137,15 @@ def planted(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     starts are, writes it.
     """
     marker = tmp_path / "planted-ran"
-    python = _venv(tmp_path)
     if request.param == "bin-python":
+        python = _venv(tmp_path)
         _put_a_program_at(python, marker)
     else:
+        # A copied interpreter takes the folder ``home`` names on every build. A
+        # symlinked one built by python-build-standalone (uv, mise, rye) finds the
+        # library from the binary the link resolves to, so a ``home`` line would not
+        # move it.
+        python = _venv(tmp_path, copies=True)
         _name_a_marked_standard_library(python, tmp_path / "home", marker)
     subprocess.run(  # noqa: S603 - fixed argv, test-local
         [str(python), "-I", "-S", "-c", "pass"],
@@ -321,12 +343,7 @@ def _private_runtime(root: Path) -> tuple[Path, Path]:
     shutil.copy2(os.path.realpath("/proc/self/exe"), program)
     (runtime / sys.platlibdir).mkdir(exist_ok=True)
     (runtime / sys.platlibdir / version).symlink_to(sysconfig.get_path("stdlib"))
-    libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
-    (runtime / "lib").mkdir(exist_ok=True)
-    for shared in libdir.glob("libpython*"):
-        link = runtime / "lib" / shared.name
-        if not os.path.lexists(link):
-            link.symlink_to(shared)
+    _link_shared_libpython(runtime / "lib")
     fresh = runtime / "bin" / f"{version}.fresh"
     shutil.copy2(program, fresh)
     return program, fresh

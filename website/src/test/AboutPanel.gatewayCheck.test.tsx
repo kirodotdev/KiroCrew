@@ -584,9 +584,11 @@ describe('AboutPanel gateway update check', () => {
   })
 
   it.each([
-    ['managed_by_app', 'through the app'],
-    ['managed_by_image', 'newer image'],
-  ])('%s renders a neutral note, not a failure and not "up to date"', async (code, phrase) => {
+    ['managed_by_app', 'through the app', 'electron'],
+    ['managed_by_image', 'newer image', 'electron'],
+    // A security policy's update commands on Windows, which runs none of them.
+    ['commands_unsupported', 'do not run on Windows', 'command'],
+  ])('%s renders a neutral note, not a failure and not "up to date"', async (code, phrase, managedBy) => {
     // The desktop bundles embed this backend, so they reach the gateway check and
     // defer to the Electron updater. Nothing failed, so "Couldn't check for
     // updates" would be a lie — but "up to date" would be worse.
@@ -595,7 +597,7 @@ describe('AboutPanel gateway update check', () => {
       update_available: null,
       error_code: null,
       unavailable_reason: code,
-      managed_by: 'electron',
+      managed_by: managedBy,
     })
     mountWeb()
     await pressCheck()

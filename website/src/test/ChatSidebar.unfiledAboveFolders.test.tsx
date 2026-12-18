@@ -22,6 +22,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import type { ClientRect, Collision, CollisionDetection, DroppableContainer } from '@dnd-kit/core'
 import { createTestStore } from './helpers'
+import { ApiError } from '../api/apiError'
 import { ThemeProvider } from '../hooks/useTheme'
 
 // Captures the sidebar's drag handlers so a case can script a session drag
@@ -416,6 +417,19 @@ describe('the Folder order section offers the setting as a checkbox row', () => 
     fireEvent.click(toggle(container) as HTMLElement)
     await waitFor(() => expect(r.queryByTestId('unfiled-above-folders-error')).toBeNull())
     await waitFor(() => expect(serverConfig.dashboard.unfiled_sessions_above_folders).toBe(true))
+  })
+
+  it('a save refused over an unreadable config.json names the file on its own notice', async () => {
+    const r = await renderSidebar(EVERYTHING, FOLDERS, undefined)
+    patchConfig.mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    openMenu(r)
+    const rowEl = await waitFor(() => { const t = toggle(r.container); expect(t).toBeTruthy(); return t as HTMLElement })
+    fireEvent.click(rowEl)
+    const notice = await r.findByTestId('unfiled-above-folders-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(notice.textContent).not.toContain('failed to read config file')
   })
 
   it('is present in a tree with no folders yet, and absent in the flat and conductor lanes', async () => {

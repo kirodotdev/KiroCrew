@@ -200,6 +200,8 @@ class ConnectionStatus(TypedDict, total=False):
     #: (``mint_grant_unproven``) leaves the disproved files in place. A tab that
     #: reloaded during the Connect has no wait of its own, so it reads the reason here.
     mintFailure: str
+    #: The mint row's ``port``, beside ``mintFailure`` ``crew_oauth_callback_port_busy``.
+    mintFailurePort: int
     #: True while the provider's mint row is ``minting`` or ``waiting`` and is not an
     #: unclaimed premint, whatever ``status`` says: over grant files already on disk
     #: the row reads ``connected`` while that mint runs. Present only when true.
@@ -799,7 +801,7 @@ async def collect_connection_statuses(
     no projects is honest absence (a caller with no dashboard slot state has no
     open checkout), not a shortcut.
     """
-    from kiro_crew.connections.mint import pending_mint_for
+    from kiro_crew.connections.mint import MintState, pending_mint_for
 
     providers = get_visible_providers()
     now = _utc_now()
@@ -816,14 +818,14 @@ async def collect_connection_statuses(
     #: than folded into it, because the row's state is genuinely ``waiting`` -- what
     #: differs is whose wait it is, and only the classifier needs that distinction.
     unclaimed: set[str] = set()
-    mint_failures: dict[str, str] = {}
+    mint_failures: dict[str, MintState] = {}
     for provider in providers:
         view = pending_mint_for(provider["slug"])
         mint_states[provider["slug"]] = str(view.get("state") or "") if view else ""
         if view and view.get("shared"):
             unclaimed.add(str(provider["slug"]))
         elif view and view.get("state") in ("failed", "expired"):
-            mint_failures[provider["slug"]] = str(view.get("reason") or view["state"])
+            mint_failures[provider["slug"]] = view
 
     kas_chats = await asyncio.to_thread(chat_backend_is_kas)
     # The vault counts toward a verdict only while chats run on KAS, the one
@@ -863,7 +865,10 @@ async def collect_connection_statuses(
         if granted is None:
             entry["grantIndeterminate"] = True
         if slug in mint_failures:
-            entry["mintFailure"] = mint_failures[slug]
+            failed = mint_failures[slug]
+            entry["mintFailure"] = str(failed.get("reason") or failed["state"])
+            if failed.get("port"):
+                entry["mintFailurePort"] = failed["port"]
         if mint_states[slug] in ("minting", "waiting") and slug not in unclaimed:
             entry["mintInFlight"] = True
         if mint_states[slug] == "granted" and slug not in unclaimed:

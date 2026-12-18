@@ -163,10 +163,10 @@ async def _serve(
         sent = 0
         while True:
             changed = record.changed
-            parts = record.parts[sent:]
-            sent += len(parts)
-            for kind, text in parts:
-                events += builder.feed(kind, text)
+            # Up to an approval whose id is being read: its settling wakes ``changed``.
+            taken, used = builder.take(record.parts[sent:])
+            sent += used
+            events += taken
             ended = record.result is not None and sent == len(record.parts)
             if ended:
                 events += builder.end(record.result)  # type: ignore[arg-type]

@@ -39,6 +39,11 @@ from test_sandbox_launcher_program import program_on_disk, rendered_payload
 from kiro_crew import sandbox, sandbox_launcher, sandbox_plan, supervised_tree
 from kiro_crew.apps import credential_masks
 
+try:
+    from kiro_crew import sandbox_tmux
+except ImportError:  # prove.py runs this file against the base, which has no helper
+    sandbox_tmux = None
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="both programs are POSIX-only: the launcher reads os.getuid and the paths are POSIX",
@@ -157,6 +162,14 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: True)
+    # A tmux socket directory the gateway could make, named under the pinned root; the
+    # helper itself is driven in test_sandbox_tmux_socket_dir.
+    if sandbox_tmux is not None:
+        monkeypatch.setattr(
+            sandbox_tmux,
+            "_tmux_socket_dir",
+            lambda uid, base="/tmp": f"{pinned.root}/kirocrew-{uid}",
+        )
     # The checkout running the tests is a git checkout whose layout varies by host.
     from kiro_crew import sandbox_git_control
 
@@ -486,6 +499,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "unreadable_masks": ["live_target.json"],
     "strict_host_key_opt": " -o StrictHostKeyChecking=accept-new",
     "stand_in_roots": ["/run/user/4242", "/dev/shm"],
+    "tmux_tmpdir": "<ROOT>/kirocrew-4242",
 }
 
 #: The Seatbelt profile for ``_private_windows`` at the cc tier.
@@ -493,10 +507,13 @@ _PROFILE_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-read* (subpath "<ROOT>/op/.gnupg"))
+(deny file-write-unlink (subpath "<ROOT>/op/.gnupg"))
 (deny file-link (subpath "<ROOT>/op/.gnupg"))
 (deny file-read* (subpath "<ROOT>/op/.config/gcloud"))
+(deny file-write-unlink (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-link (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/crew/.vault"))
@@ -610,6 +627,7 @@ _PROFILE_GOLDEN = """\
 (deny file-link (subpath "<ROOT>/op/.aws"))
 (allow file-read-metadata (literal "<ROOT>/op/.aws"))
 (deny file-read* (subpath "<ROOT>/op/.kube"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kube"))
 (deny file-link (subpath "<ROOT>/op/.kube"))
 (deny file-read* (subpath "<ROOT>/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/crew/policy_cache"))
@@ -745,12 +763,16 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))
 (deny file-read* (literal "<ROOT>/op/.netrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.netrc"))
 (deny file-link (literal "<ROOT>/op/.netrc"))
 (deny file-read* (literal "<ROOT>/op/.kiro/crew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-link (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-read* (literal "<ROOT>/op/.kirocrew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-link (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-read* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
 (deny file-write* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))

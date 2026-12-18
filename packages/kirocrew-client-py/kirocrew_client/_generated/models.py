@@ -12,6 +12,13 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -195,6 +202,9 @@ class Limits(BaseModel):
     max_input_bytes: int | None = None
     max_queued_turns: int | None = None
     rate_limit_per_minute: int | None = None
+    """
+    Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
 
 
 class ChatInstance(BaseModel):
@@ -283,6 +293,14 @@ class CreateEntryGrantRequest(BaseModel):
     """
 
 
+class CreateFileRequest(BaseModel):
+    file: bytes
+    """
+    One file, at most 20 MB.
+    """
+    purpose: Literal["user_data"]
+
+
 class CreateNotificationRequest(BaseModel):
     """
     Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
@@ -331,6 +349,20 @@ class Text(BaseModel):
     """
 
     format: Format | Format1 | None = None
+
+
+class CreateWorkflowRunRequest(BaseModel):
+    """
+    Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+    """
+
+    args: dict[str, Any] | None = None
+    budget_total: int | None = None
+    """
+    Not served yet: a request that sends it is 400 invalid_request.
+    """
+    input: str | None = None
+    workflow: str
 
 
 class Deleted(BaseModel):
@@ -477,6 +509,10 @@ class GrantRequestDecision(BaseModel):
     """
     Only with approve: the memory setting of a grant that is given bots:chat. Left out: read. Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).
     """
+    memory_global: bool | None = None
+    """
+    Only with approve: turn on the grant's Global memory switch, which POST /v1/crew/memory/recall needs with memory:read. Left out: false, because the switch is never on by default. true needs the same decision to give the entitlement memory.global and the scope memory:read, else 400 invalid_request; a value that is not a boolean is 400 invalid_request (amendment, 2026-12-16, proposed).
+    """
     scopes: list[str] | None = None
     """
     Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
@@ -612,24 +648,19 @@ class McpApprovalResponseInput(BaseModel):
     type: Literal["mcp_approval_response"]
 
 
-class McpCallItem(BaseModel):
+class McpCallItemCrew(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
-    arguments: str | None = None
+    tool_call_id: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
     """
-    error: str | None = None
-    id: str
-    name: str
-    output: str | None = None
+    ts: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
     """
-    server_label: str
-    type: Literal["mcp_call"]
 
 
 class McpTool(BaseModel):
@@ -642,6 +673,17 @@ class McpTool(BaseModel):
     server_label: str
     server_url: AnyUrl
     type: Literal["mcp"]
+
+
+class MessageItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+    """
+
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+    """
 
 
 MetadataAdditionalProperty = TypeAliasType(
@@ -782,6 +824,66 @@ class OwnerApprovalDecision(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class Comment1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    anchor: dict[str, Any] | None = None
+    """
+    The text the comment is attached to, when it has one.
+    """
+    author: str | None = None
+    body: str
+    from_app: bool
+    """
+    True for a comment an app wrote through the Crew API.
+    """
+    id: str
+    parent_id: str | None = None
+    status: str
+    thread_id: str | None = None
+
+
+class OwnerArtifactComments(BaseModel):
+    """
+    An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+    """
+
+    comments: list[Comment1]
+    remote_sync_error: str | None
+    """
+    Why the provider's comments could not be fetched, or null.
+    """
+
+
+class Artifact1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    kind: str
+    name: str | None = None
+    session_title: str | None = None
+    """
+    The title of the chat that made it, when that chat still has one.
+    """
+    slug: str
+
+
+class OwnerArtifactList(BaseModel):
+    """
+    The artifact library as the dashboard reads it (GET /api/artifacts).
+    """
+
+    artifacts: list[Artifact1]
+    """
+    One record per artifact, with the fields the store keeps for it.
+    """
+    output_cap: int
+    """
+    How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+    """
+
+
 class OwnerArtifactVersions(BaseModel):
     """
     The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
@@ -789,6 +891,69 @@ class OwnerArtifactVersions(BaseModel):
 
     slug: str
     versions: list[int]
+
+
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
 
 
 class SummaryItem(BaseModel):
@@ -808,6 +973,36 @@ class ReasoningItem(BaseModel):
     """
     summary: list[SummaryItem]
     type: Literal["reasoning"]
+
+
+class RecallRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
+class Result1(BaseModel):
+    score: float
+    """
+    The recall's own score; higher is a better match, 0 when the recall gives none (amendment, 2026-12-16, proposed).
+    """
+    source: str
+    """
+    The kind of memory: fact or episode. It never names where the memory came from (amendment, 2026-12-16, proposed).
+    """
+    text: str
+    """
+    The memory's text, passed through the gateway's memory redaction. A row whose text at any JSON decoding layer holds something the redactor removes comes back as `[REDACTED: withheld memory]`, as does a row whose JSON escapes cannot reach a fixed point within 64 decoding passes. A memory that the recall shortened to fit comes back as `[REDACTED: truncated memory]`, because a cut text cannot be checked for credentials (amendment, 2026-12-16, proposed).
+    """
+
+
+class RecallResult(BaseModel):
+    results: list[Result1]
 
 
 class Conversation1(BaseModel):
@@ -898,6 +1093,42 @@ class WakeLimits(BaseModel):
 
     per_bot_per_hour: Annotated[int | None, Field(ge=0)] = 20
     per_grant_per_hour: Annotated[int | None, Field(ge=0)] = 120
+
+
+class WorkflowRun(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    error: str | None = None
+    finished_at: int | None = None
+    id: Annotated[str, Field(pattern="^wfr_")]
+    object: Literal["workflow.run"]
+    result: Any | None = None
+    """
+    The workflow's return value; its shape is defined by the workflow.
+    """
+    status: str
+    """
+    Known values: queued, running, finished, failed, cancelled. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+    workflow: str | None = None
+    """
+    Slug of a saved workflow.
+    """
+
+
+class WorkflowRunList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[WorkflowRun]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class Approval(BaseModel):
@@ -1205,6 +1436,7 @@ class Error1(BaseModel):
                 "token_revoked",
                 "stale_session_reauth",
                 "third_party_disabled",
+                "app_disabled",
                 "entitlement_required",
                 "insufficient_scope",
                 "owner_only",
@@ -1345,6 +1577,23 @@ class EventPage(BaseModel):
     oldest_seq: int | None = None
 
 
+class File(BaseModel):
+    bytes: int
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    filename: str
+    id: Annotated[str, Field(pattern="^file_")]
+    mime_type: str | None = None
+    object: Literal["file"]
+    purpose: Literal["user_data"]
+
+
 class Pause(BaseModel):
     """
     Only when paused.
@@ -1407,6 +1656,10 @@ class GrantRequest(BaseModel):
     """
     Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03) Known values: read, read_write, none. Open set: a later server may send others.
     """
+    granted_memory_global: bool | None = None
+    """
+    Only when approved; whether the owner turned on the Global memory switch (amendment, 2026-12-16, proposed).
+    """
     granted_scopes: list[str] | None = None
     """
     Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
@@ -1427,7 +1680,7 @@ class GrantRequest(BaseModel):
     """
     requested_entitlements: list[str] | None = None
     """
-    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07).
+    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner turn on the grant's memory_global (proposed amendment, 2026-12-16).
     """
     requested_scopes: list[str]
     sample_titles: Annotated[list[str] | None, Field(max_length=3)] = None
@@ -1436,7 +1689,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).
     """
     status: str
     """
@@ -1498,6 +1751,27 @@ class KeyResult(BaseModel):
     updated_at: int | None = None
 
 
+class McpCallItem(BaseModel):
+    """
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    """
+
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpCallItemCrew | None = None
+    error: str | None = None
+    id: str
+    name: str
+    output: str | None = None
+    """
+    Summary.
+    """
+    server_label: str
+    type: Literal["mcp_call"]
+
+
 class MessageInput(BaseModel):
     """
     Content is a string, or a list of content parts: `input_text` (phase 1), `input_image` and `input_file` (phase 2). Images and files are allowed only in user messages.
@@ -1510,6 +1784,7 @@ class MessageInput(BaseModel):
 
 class MessageItem(BaseModel):
     content: list[OutputText | InputText]
+    crew: MessageItemCrew | None = None
     id: Annotated[str, Field(pattern="^msg_")]
     role: str
     """
@@ -1770,10 +2045,10 @@ class Capabilities(BaseModel):
 
 class ChatItemList(BaseModel):
     """
-    One page of a chat's message items. Amendment, 2026-12-15, proposed.
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
     """
 
-    data: list[MessageItem]
+    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None
@@ -1856,7 +2131,7 @@ class Grant(BaseModel):
     """
     memory_global: bool | None = None
     """
-    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional.
+    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. A grant made through local authorization has it on only when the owner turned it on in the decision; it is never on by default, the app cannot set it, and PATCH does not turn it on (amendment, 2026-12-16, proposed).
     """
     monitor: Monitor | None = None
     namespace: str | None = None

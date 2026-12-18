@@ -14,8 +14,11 @@ judged by this gate.
 
 from __future__ import annotations
 
+import inspect
 import json
+import pkgutil
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -25,6 +28,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 
+from kiro_crew.dashboard import messaging_api
 from kiro_crew.dashboard.handlers.weixin_qr import setup_weixin_routes
 from kiro_crew.dashboard.handlers.whatsapp_setup import setup_whatsapp_routes
 from kiro_crew.dashboard.routes import messaging
@@ -98,14 +102,19 @@ def _fresh(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch):
     people.reset_for_tests()
 
 
-def _covered_writes() -> list[tuple[str, str, Any]]:
-    """Every registered write of the channel settings families, plus the owner-claim GET."""
+def _registered_routes() -> list[web.AbstractRoute]:
+    """Every route the channel settings families register."""
     app = web.Application()
     messaging.register(app)
     setup_whatsapp_routes(app)
     setup_weixin_routes(app)
+    return list(app.router.routes())
+
+
+def _covered_writes() -> list[tuple[str, str, Any]]:
+    """Every registered write of the channel settings families, plus the owner-claim GET."""
     picked: list[tuple[str, str, Any]] = []
-    for route in app.router.routes():
+    for route in _registered_routes():
         canonical = route.resource.canonical if route.resource else ""
         if not _FAMILY.match(canonical) or _OWN_GATE_FAMILY.match(canonical):
             continue
@@ -180,6 +189,54 @@ async def _answer(handler, request) -> web.StreamResponse:
 def test_the_walk_finds_every_channel_connection_write() -> None:
     assert {(method, path) for method, path, _ in WRITES} == EXPECTED
     assert len(WRITES) == len(EXPECTED)
+
+
+def test_every_channel_settings_module_is_walked() -> None:
+    # A new ``<channel>_settings.py`` must add its channel to ``_CHANNELS``, or the
+    # walk above never reaches its routes.
+    walked = set(_CHANNELS.split("|"))
+    missing = sorted(
+        name.removesuffix("_settings")
+        for info in pkgutil.iter_modules(messaging_api.__path__)
+        if (name := info.name).endswith("_settings")
+        and name.removesuffix("_settings") not in walked
+    )
+    assert not missing, f"channel settings modules not in _CHANNELS: {missing}"
+
+
+def _settings_module_of(handler: Any) -> str:
+    """The ``<channel>_settings`` module *handler* is defined in, or ``""``.
+
+    ``handler.__module__`` cannot say: the handlers facade composes every owner's
+    functions onto its own globals, so it reads ``kiro_crew.dashboard.handlers.messaging``
+    (see ``messaging_api/__init__.py``). The source file still names the owner.
+    """
+    code = getattr(inspect.unwrap(handler), "__code__", None)
+    source = Path(code.co_filename) if code else None
+    if source is None or source.parent != Path(messaging_api.__file__).parent:
+        return ""
+    return source.stem if source.stem.endswith("_settings") else ""
+
+
+def _settings_module_writes() -> set[tuple[str, str]]:
+    return {
+        (route.method, route.resource.canonical)
+        for route in _registered_routes()
+        if route.method not in ("GET", "HEAD")
+        and route.resource is not None
+        and _settings_module_of(route.handler)
+    }
+
+
+def test_every_write_of_a_channel_settings_module_is_walked() -> None:
+    # A write whose handler lives in a ``*_settings.py`` module but whose path is
+    # outside every walked prefix would ship without the owner check.
+    found = _settings_module_writes()
+    # The scan must see the settings writes it already knows, or it checks nothing.
+    assert ("PUT", "/api/telegram/config") in found, sorted(found)
+    walked = {(method, path) for method, path, _ in WRITES}
+    unwalked = sorted(found - walked - _OWN_GATE)
+    assert not unwalked, f"channel settings writes neither walked nor in _OWN_GATE: {unwalked}"
 
 
 @pytest.mark.asyncio

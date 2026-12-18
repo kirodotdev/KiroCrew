@@ -1039,7 +1039,7 @@ def _read_agent_prompt_file(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, is_unsafe_prompt_path
-    from kiro_crew.member_essential_context import resolve_relative_prompt_path
+    from kiro_crew.member_essential_context import _share_as_drive, resolve_relative_prompt_path
 
     def _unread(name: object, why: str) -> str:
         if unread_out is not None:
@@ -1069,7 +1069,9 @@ def _read_agent_prompt_file(
             source, root = resolved_source
             if is_unsafe_prompt_path(source.resolve()):
                 return _unread(source, "not an allowed location")
-            prompt_bytes = ctx.safe_read_file_bytes_nolink(str(source), within_root=str(root))
+            prompt_bytes = ctx.safe_read_file_bytes_nolink(
+                _share_as_drive(str(source)), within_root=str(root)
+            )
             if prompt_bytes is None:
                 return _unread(source, "refused at read time")
             text = prompt_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -1219,6 +1221,9 @@ def _resolve_agent_prompt(
             lambda: _live_engine_subagents(provider_type, agent, key),
             refresh=session_start,
         ),
+        # Not snapshotted here: the record already holds still between a session's
+        # starts and loads, and a load must change it (``contract_jobs_on``).
+        background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
     )
     # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
@@ -1240,6 +1245,13 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     # No agent named is the default agent, as ``_resolve_agent_prompt`` reads it, so
     # this reading agrees with the session head's, which names it.
     return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
+
+
+def _live_background_jobs(provider_type: str | None, key: str) -> bool:
+    """A live reading of whether *key*'s contract says how background jobs behave."""
+    from kiro_crew.agent_sdk.background_tasks import contract_jobs_on
+
+    return contract_jobs_on(provider_type, key)
 
 
 def _fill_live_bot_name(prompt: str) -> str:
@@ -1267,6 +1279,7 @@ def render_live_contract(
         browser=_live_browser_gate,
         substitute_bot_name=_fill_live_bot_name,
         engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
+        background_jobs=lambda: _live_background_jobs(provider_label, session_key),
     )
 
 
@@ -1280,6 +1293,7 @@ def _render_contract(
     browser: Callable[[], bool],
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
+    background_jobs: Callable[[], bool] = lambda: False,
     member_dispatch_mounted: bool | None = None,
 ) -> str:
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
@@ -1323,6 +1337,15 @@ def _render_contract(
     if _engine.SPAWN_SUB_AGENTS_SENTENCE in agent_prompt:
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
+    # A KAS chat whose session start stated background jobs on: its long calls move to
+    # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
+    if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
+        agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        agent_prompt = _sections.windows_cron_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

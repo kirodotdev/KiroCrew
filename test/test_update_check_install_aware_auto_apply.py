@@ -429,6 +429,31 @@ class TestCommandManagedCheck:
         assert info["error_code"] == "unknown"
         assert info["latest_version"] == ""
 
+    @pytest.mark.parametrize(
+        "commands",
+        [
+            {"check_command": "check-cmd", "apply_command": "apply-cmd"},
+            {"apply_command": "apply-cmd"},
+        ],
+        ids=["check_and_apply", "apply_only"],
+    )
+    def test_a_platform_refusal_is_a_deferral_not_a_failure(self, commands):
+        # Windows runs none of the commands, so no retry changes the answer. The
+        # provider's own check runs as it does on Windows (the module reads only
+        # sys.platform): its refusal is what the cache maps.
+        provider = CommandProvider(**commands)
+        with (
+            patch.object(updates, "resolve_provider", return_value=provider),
+            patch.object(update_provider, "sys", SimpleNamespace(platform="win32")),
+        ):
+            asyncio.run(updates._do_update_check())
+        info = updates.get_update_info()
+        assert info["can_apply"] is False
+        assert info["check_status"] == "deferred"
+        assert info["unavailable_reason"] == "commands_unsupported"
+        assert info["error_code"] is None
+        assert info["update_available"] is None
+
 
 # --- auto_update_effect: one derivation, the status field and the loop agree ---
 

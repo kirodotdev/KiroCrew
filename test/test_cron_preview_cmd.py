@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Iterator
@@ -16,11 +18,16 @@ from test_cron_call_tool_scan import (
     CONFIRM_TOKEN,
     DRIVE_ID,
     GRAPH_MESSAGE_ID,
+    SERVER_ERRORS,
+    PreviewingClient,
 )
+from test_sandbox_argv_profile import _require_live_sandbox_exec
 
 from conftest import forget_env_at_teardown
 from kiro_crew.cli_commands import _cron_preview
+from kiro_crew.sandbox import SandboxUnavailableError
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
+from kiro_crew.testing.wait import default_timeout
 
 #: A GitHub token with a valid checksum: the scan refuses a call that carries it.
 GITHUB_TOKEN = github_classic(seed=66)
@@ -444,6 +451,29 @@ class TestCronPreviewCallToolPath:
         assert received == [("begin", {}), ("confirm", {"token": CONFIRM_TOKEN})]
         assert "Report:\nsent" in out
 
+    def test_call_tool_sends_a_server_the_confirm_token_it_sent_in_an_error(
+        self, tmp_path: Path, capsys
+    ):
+        """The production rule for a token the server handed out in a tool error result."""
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import McpToolError, Report\n"
+            "def run(ctx):\n"
+            "    try:\n"
+            "        ctx.call_tool('srv', 'delete', {})\n"
+            "    except McpToolError as exc:\n"
+            f"        assert {CONFIRM_TOKEN!r} in str(exc)\n"
+            f"    ctx.call_tool('srv', 'confirm', {{'token': {CONFIRM_TOKEN!r}}})\n"
+            "    raise Report('sent')\n")
+        received: list = []
+        client = PreviewingClient("srv", received, SERVER_ERRORS["tool error result"])
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        assert received == [("srv", "delete", {}), ("srv", "confirm", {"token": CONFIRM_TOKEN})]
+        assert "Report:\nsent" in out
+
     def test_notify_prints_suppressed(self, tmp_path: Path, capsys):
         """ctx.notify() prints suppression message instead of delivering."""
         _write_script(
@@ -457,6 +487,82 @@ class TestCronPreviewCallToolPath:
         out = capsys.readouterr().out
         assert "[notify suppressed]" in out
         assert "hello world" in out
+
+
+#: The words of the note preview prints after a call a nested sandbox refused.
+NESTED_SANDBOX_NOTE = "this preview runs inside a macOS sandbox"
+
+#: A script that swallows its call's error, as a monitor cron does, and prints its kind.
+SWALLOWING_SCRIPT = (
+    "from kiro_crew.cron_script import Skip\n"
+    "def run(ctx):\n"
+    "    try:\n"
+    "        ctx.call_tool('srv', 'get', {})\n"
+    "    except Exception as exc:\n"
+    "        print('kind=' + str(getattr(exc, 'kind', None)))\n"
+    "        raise Skip()\n"
+)
+
+
+class TestCronPreviewNestedSandboxNote:
+    """A call refused because Seatbelt cannot nest ends the preview with one note on stderr,
+    even when the script caught the error."""
+
+    @pytest.mark.parametrize(("kind", "noted"), [("foreign_sandbox", True), ("no_backend", False)])
+    def test_the_note_follows_only_a_nested_sandbox_refusal(
+        self, tmp_path: Path, capsys, kind: str, noted: bool
+    ):
+        _write_script(tmp_path, "s.py", SWALLOWING_SCRIPT)
+        refusal = SandboxUnavailableError("refused", kind=kind, detail="probe")
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", side_effect=refusal):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        captured = capsys.readouterr()
+        assert f"kind={kind}" in captured.out
+        assert "Skip" in captured.out
+        assert (NESTED_SANDBOX_NOTE in captured.err) is noted
+
+    def test_a_real_nested_seatbelt_refusal_ends_the_preview_with_the_note(self, tmp_path: Path):
+        """macOS only: preview runs inside a sandbox it did not build, so the kernel refuses
+        the server's own sandbox, and the swallowed refusal still gets its note."""
+        _require_live_sandbox_exec()
+        # Not ``s.py``: a ``-B`` child, not this process, imports it, so no bytecode
+        # lands where the autouse fixture looks.
+        script = _write_script(tmp_path, "nested.py", SWALLOWING_SCRIPT)
+        child = (
+            "import argparse, sys\n"
+            "from unittest.mock import patch\n"
+            "from kiro_crew.cli_commands import _cron_preview\n"
+            "script = sys.argv[1]\n"
+            "srv = ([sys.executable, '-c', 'pass'], {})\n"
+            "args = argparse.Namespace(script=script + ':run', message='m', env=[])\n"
+            "found = (script, 'run')\n"
+            "with patch('kiro_crew.cron_script.resolve_script_path', return_value=found):\n"
+            "    with patch('kiro_crew.cron_script_mcp._resolve_mcp_server', return_value=srv):\n"
+            "        _cron_preview(args)\n"
+        )
+        # The child reads no settings of the real user: every home it resolves is here.
+        home = tmp_path / "user"
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "KIRO_HOME": str(home / ".kiro"),
+            "KIROCREW_HOME": str(home / ".kiro" / "crew"),
+        }
+        result = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
+            + [sys.executable, "-I", "-B", "-c", child, str(script)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=tmp_path,
+            timeout=default_timeout(),
+            check=False,
+        )
+        assert "kind=foreign_sandbox" in result.stdout, (result.stdout, result.stderr)
+        assert NESTED_SANDBOX_NOTE in result.stderr, result.stderr
 
 
 class TestCronPreviewNotifyParity:

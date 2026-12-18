@@ -55,7 +55,6 @@ if TYPE_CHECKING:
         HOOK_EVENT_POST_TOOL_USE,
         STOP_CLASS_CANCELLED,
         STOP_REASON_STALE_RECOVER,
-        TERMINAL_TOOL_STATUSES,
         TRANSIENT_RETRIES,
         Any,
         FallbackState,
@@ -546,12 +545,12 @@ async def _run_inner_impl(
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
     from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
-    from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
+    from kiro_crew.subagent_manager.card_tool_results import CardCalls
 
     _pending_tool_ids: dict[str, PostToolIdentity] = {}
     _pending_tool_inputs: dict[str, dict | None] = {}  # its PostToolUse tool_input
-    # The card rows a call's ``tool_call_update`` renames.
-    _card_titles = CardToolTitles(client)
+    # The card rows a call's ``tool_call_update`` renames, and what each finished call did.
+    _card = CardCalls(client)
     # The subagent's OWN spec hooks, when its OWN backend never receives them:
     # keyed on this run's agent and provider, never the parent's, so a
     # kiro-cli subagent (whose harness runs the field) gets none from Crew.
@@ -1505,7 +1504,7 @@ async def _run_inner_impl(
             info.last_tool = event.title or ""
             info.last_tool_call_id = event.tool_call_id or ""
             self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
-            _card_titles.note_call(event)
+            _card.note_call(event)
             # Persist turn state for orphan recovery diagnostics. Off-loop
             # and drained on cancellation via _write_state_off_loop — the
             # highest-frequency of the three off-loop state
@@ -1552,6 +1551,7 @@ async def _run_inner_impl(
                 await _end_limited_prompt("turn_limit")
                 return
             settled = await tool_permission.settle(_ask, _policy)
+            _card.settled(event, settled.approved)
             if settled.outcome == "rejected":
                 # A person said no in this attempt: their answer stands, so a
                 # cancelled ending is never resumed as a host refusal.
@@ -1619,7 +1619,7 @@ async def _run_inner_impl(
             if event.title:
                 info.last_tool_call_id = event.tool_call_id or ""
             self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
-            _card_titles.note_call(event)
+            _card.note_call(event)
             await self._manager._fire_event(
                 "subagent_tool",
                 info,
@@ -1675,7 +1675,7 @@ async def _run_inner_impl(
                 )
         elif event.kind == EVENT_TOOL_CALL_UPDATE:
             self._manager._note_tool_update(info, event)
-            await _card_titles.refine(self._manager, info, event)
+            await _card.refine(self._manager, info, event)
         elif event.kind == EVENT_TOOL_RESULT or _child_call_finished(event, client):
             if event.kind != EVENT_TOOL_RESULT:
                 # A native sub-agent's finished call (``acp.kas_child_finished``):
@@ -1699,9 +1699,7 @@ async def _run_inner_impl(
                 self._manager._note_tool_result(info, event)
             # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
             # result (a progress frame carrying partial output is not the finished call).
-            _terminal = bool(getattr(event, "tool_final", False)) or (
-                getattr(event, "tool_status", None) in TERMINAL_TOOL_STATUSES
-            )
+            _terminal = await _card.finish(self._manager, info, event)
             if self._manager.hook_store is not None and _terminal:
                 try:
                     _tool_name = _pending_tools.pop(event.tool_call_id, "")

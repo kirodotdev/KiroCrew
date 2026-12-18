@@ -175,7 +175,7 @@ elif _check npm; then
     fi
 else
     echo "  ⚠️  npm not found — install the optional agent backend later:"
-    echo "       npm i -g $ACP_NPM_PKG"
+    echo "       npm i -g $(acp_adapter_spec "$_kirocrew_dir" || printf '%s@<version>' "$ACP_NPM_PKG")"
 fi
 if _check kiro-cli; then
     echo "  ✅ kiro-cli ($(which kiro-cli))"

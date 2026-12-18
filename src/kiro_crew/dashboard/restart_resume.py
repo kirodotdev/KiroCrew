@@ -396,6 +396,9 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         slots = list(getattr(state, "_slots", {}).items())
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
+        # Chats this boot took from the records and has not handed to a resume run
+        # yet (held for the boot's MCP apply, or refused by a run already going).
+        names += [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
         if stop:
             held = _held_by_loop_guard(state, names)
             await asyncio.wait_for(asyncio.to_thread(write_last_stop, names, held), 5.0)
@@ -707,12 +710,16 @@ async def resume_after_restart(state: DashboardState) -> None:
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
         if not cut_by_update and not _held_this_boot:
             await asyncio.to_thread(log_last_stop)
-        on_resumed: Callable[[str], None] | None = None
+        guarded: list[str] = []
         if cut_by_update and not await asyncio.to_thread(_user_stopped):
             planned = set(ordered)
-            on_resumed = _guard_resumed(
-                state, [name for name in cut_by_update if name not in planned]
-            )
+            guarded = [name for name in cut_by_update if name not in planned]
+
+        def guard() -> Callable[[str], None] | None:
+            # The turn counts are read as each run starts, after the boot-apply wait
+            # below, so a turn counted during the wait is not taken for the resumed one.
+            return _guard_resumed(state, guarded) if guarded else None
+
         # Each record in the order it was written (running turns by when their run
         # started): the planned restart's chats, then the stop's (a service
         # manager's stop or restart and a host reboot stop the gateway, which
@@ -721,7 +728,20 @@ async def resume_after_restart(state: DashboardState) -> None:
         names = frozenset(ordered)
         if not names:
             return
+        from kiro_crew import shutdown_event
+        from kiro_crew.dashboard.chat_resume_all import _RUN_ATTR as RESUME_ALL_RUN_ATTR
         from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
+        from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
+
+        # A chat that starts before the boot's MCP apply lands runs its own copy of
+        # every routed server until it is reset, so the resume waits for it (bounded,
+        # then they start anyway). The records are taken already: while it waits, a
+        # restart or stop records these chats as cut (``record_running_slots``), and
+        # one that began during the wait leaves them to the next start.
+        state._boot_resume_held = list(ordered)
+        await wait_for_boot_apply("the resume after restart")
+        if shutdown_event.is_set():
+            return
 
         # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
         # leaves a listed conductor's worker to its conductor, but nothing wakes a
@@ -730,16 +750,29 @@ async def resume_after_restart(state: DashboardState) -> None:
         # user_origin: the gateway resumes these, not a person. A cut turn may have
         # been a check-in, a cron or a loop wake, and the record is a data-home
         # file that sandboxed code can write.
-        status, body = start_resume_all(
-            state,
-            {"app": ""},
-            crew_mode=False,
-            only=names,
-            order=ordered,
-            modes=RESTART_RESUME_MODES,
-            user_origin=False,
-            on_resumed=on_resumed,
-        )
+        while True:
+            status, body = start_resume_all(
+                state,
+                {"app": ""},
+                crew_mode=False,
+                only=names,
+                order=ordered,
+                modes=RESTART_RESUME_MODES,
+                user_origin=False,
+                on_resumed=guard(),
+            )
+            running = getattr(state, RESUME_ALL_RUN_ATTR, None)
+            if status != 409 or running is None:
+                break
+            # A Resume All the owner started during the wait holds the run: once it
+            # ends, the recorded chats it did not take are submitted. Only those
+            # still interrupted are collected, so none resumes twice.
+            await asyncio.wait({running[0]})
+            if shutdown_event.is_set():
+                return
+        if status < 300:
+            # The run holds them from here (``chat_resume_all.waiting_names``).
+            state._boot_resume_held = []
         logger.info(
             "Resume after restart: %d chat(s) recorded, %s started (status %d)",
             len(names),

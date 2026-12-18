@@ -37,6 +37,20 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
 # ``yolo`` is process-wide, never one chat's start mode.
 DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
 
+# Feature previews that run only while each preview they name is on too. The
+# stored switches are never changed for it: a dependent whose prerequisite is off
+# stays saved and reads as off (``edition_locks.preview_on``) until the person
+# turns the prerequisite on. ``PREVIEW_REQUIRES`` in
+# ``website/src/utils/previewFlags.ts`` is the dashboard's copy, and
+# test_feature_previews_config.py pins the two equal.
+#: A renamed Feature Preview: a config that saved the old name reads as the new one
+#: (``loader_builders._feature_previews``), so the person's switch survives.
+LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
+
+FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
+    "slack_v2": ("mcp_events",),
+}
+
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
 # that keeps the ``vscode-remote`` authority, so the row's link is
@@ -89,15 +103,26 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # installed App's Crew API grant: making it, its token exchange and every use of its
     # token.
     "installed_app_crew_api",
+    # Has server behavior: kiro_crew.agent_sdk.background_tasks.preview_on turns KAS's
+    # own background jobs on for a person's plain dashboard chats at session start.
+    "kas_background_jobs",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: the base of every native MCP integration. At gateway
+    # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
+    # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
+    # only while it is on.
+    "mcp_events",
     # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
+    # (channel_servers.servers) at gateway start only while it and mcp_events are on.
+    "slack_v2",
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",
@@ -1300,6 +1325,24 @@ class DashboardConfig:
             "and the Channels page itself are kept.",
         ),
     )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
+        ),
+    )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in
     # sections_limits with the other write/load bounds, and this field spells the
     # same list. test_config_patch.py::TestFolderSortRoundTrip::
@@ -1329,7 +1372,8 @@ class DashboardConfig:
             "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last "
             "activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / "
             "'name-desc' by title, 'manual' in the order the user drags them into, "
-            "'active-then-date' with running sessions first and then the rest, each "
+            "'active-then-date' with running sessions first and then the rest, "
+            "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
             "sessions keep their own order. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
@@ -1342,6 +1386,7 @@ class DashboardConfig:
                 "name-desc",
                 "manual",
                 "active-then-date",
+                "unread-then-date",
             ],
         ),
     )

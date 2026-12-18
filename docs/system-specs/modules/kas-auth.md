@@ -640,7 +640,10 @@ heading only (the Work account button has no caption under it, like the AWS Buil
 and Company SSO buttons),
 through `POST /api/kas-login/loopback {provider: "external_idp"}` with the
 optional portal lookup hints `external_idp_domain` (a work e-mail domain; a whole
-address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL) and
+address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL; a `kiro.dev/start/<slug>` one
+pasted without its scheme and with no `@`, as Kiro's profile page copies it, gets
+`https://` from the Identity Center start-URL normaliser, and the form sends it as a
+start URL; a value with an `@` stays an e-mail address) and
 `region` (the control-plane region the profile is resolved in, default `us-east-1`):
 
 ```
@@ -1264,7 +1267,11 @@ started in a new process, runs on whatever account the vault holds then.
   `portal_host` or `email` in `kiro_cli`, starts no `whoami` read, and leaves both
   `name_pending` and `name_unreadable` false. The notice uses its unnamed
   body, and the header does not take an account name from the `kiro-usage` cache
-  when sources names none. The KAS path keeps its existing name and usage reads.
+  when sources names none. The KAS path keeps its existing name and usage reads,
+  except where nothing runs kiro-cli (`crewmate_harness.kiro_cli_outside_installation`,
+  [acp-client.md](acp-client.md) § KAS bundle route): there no session runs on
+  kiro-cli's sign-in, so the stored one is reported by presence only, with no
+  `whoami` read and both `name_pending` and `name_unreadable` false.
   The relay check still runs on every harness and the answer reports it as
   `relay_runs_on_kiro_cli`: the Kiro Agent row on Agent Harness says "Using your Kiro
   CLI sign-in" on the Kiro CLI harness only when that is true (a configured bundle,

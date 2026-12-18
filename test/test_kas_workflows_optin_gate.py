@@ -128,6 +128,19 @@ async def test_routes_refuse_engine_not_kas_when_off(backend, switch, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_switched_off_route_on_kiro_agent_builds_no_router(monkeypatch):
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent gateway with Kiro Workflows off, where nothing built the router
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    # When: a person calls a Kiro Workflows route
+    resp = await _refusal_response(KAS, False, monkeypatch)
+    # Then: the route refuses as before, and still no router exists
+    assert resp is not None and resp.status == 409 and b"engine_not_kas" in resp.body
+    assert router_mod.built_router() is None
+
+
+@pytest.mark.asyncio
 async def test_an_app_tokens_refusal_is_written_to_the_audit_log(monkeypatch):
     from kiro_crew.dashboard.handlers import kas_workflows as handlers
 
@@ -221,7 +234,7 @@ async def _refusal_held(operation, *, backend, held, monkeypatch, action=None):
     monkeypatch.setattr(
         "kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request", _owner_ok
     )
-    monkeypatch.setattr("kiro_crew.kas_workflows.router.get_router", lambda: _FakeRouter(held))
+    monkeypatch.setattr("kiro_crew.kas_workflows.router.built_router", lambda: _FakeRouter(held))
     req = make_mocked_request("POST", "/api/workflows/kas/x")
     if action is not None:
         req._match_info = {"action": action}  # the control route's path param
@@ -370,7 +383,10 @@ def test_the_kick_after_the_bind_loads_no_kiro_workflows_module(tmp_path):
 
         async def main():
             state = SimpleNamespace(
-                sessions=SimpleNamespace(admission_closed=False, set_idle_hold=holds.append),
+                sessions=SimpleNamespace(
+                    admission_closed=False,
+                    set_idle_hold=lambda fn, name="kas_workflows": holds.append(fn),
+                ),
                 context_builder=None,
                 task_runner=None,
                 workflow_service=None,
@@ -401,12 +417,13 @@ def test_the_kick_after_the_bind_loads_no_kiro_workflows_module(tmp_path):
     report = _run_fresh(tmp_path, program)
 
     # Then: nothing of Kiro Workflows was loaded when the kick returned, and after the
-    # task the router has the turn starter, the hooks, the crash listener and the idle hold
+    # task the router has the turn starter, the hooks, the crash listener and the idle
+    # hold; the background-jobs hooks add their own engine-exit listener and idle hold
     assert report == {
         "at_return": [],
         "status": "ready",
         "turn_starter": True,
         "hooks": True,
-        "death_listeners": 1,
-        "idle_hold": [True],
+        "death_listeners": 2,
+        "idle_hold": [True, True],
     }

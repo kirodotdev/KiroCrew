@@ -12,10 +12,12 @@ family that holds the name.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 
 from kiro_crew import platform_compat
+from kiro_crew.executors import discovery_executor
 from kiro_crew.sandbox import without_python_env
 
 
@@ -128,16 +130,47 @@ def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
     """
     if "powershell" in shell.lower():
         return [shell, "-NoLogo"]
-    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if name not in {"cmd", "cmd.exe"} or not _is_unc(cwd):
+    if not _is_cmd_shell(shell) or not _is_unc(cwd):
         return [shell]
     return [shell, "/k", "echo", *_CMD_UNC_NOTICE.split()]
+
+
+async def _cmd_cwd(shell: str, cwd: str) -> str:
+    """*cwd* spelled so cmd.exe can start in it.
+
+    For cmd on a UNC *cwd*: the same folder under a drive letter of this logon session
+    linked to a folder that contains it (``Z:\\proj`` for ``\\\\host\\share\\proj`` with
+    ``Z:`` on ``\\\\host\\share``). Nothing is mapped here; with no such letter *cwd* is
+    returned and :func:`_windows_shell_argv` adds the notice. Any other shell or folder
+    is returned as given. The drive table is read off the event loop.
+    """
+    if not _is_cmd_shell(shell) or not _is_unc(cwd):
+        return cwd
+    # Imported here so this owner binds no name the terminal facade would serve.
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    loop = asyncio.get_running_loop()
+    spelled = await loop.run_in_executor(discovery_executor(), _drive_spelling, cwd)
+    return spelled or cwd
+
+
+def _is_cmd_shell(shell: str) -> bool:
+    """Whether *shell* is cmd.exe."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in {"cmd", "cmd.exe"}
 
 
 def _is_bash_shell(shell: str) -> bool:
     """Whether *shell* supports the injected post-profile readiness marker."""
     name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name in {"bash", "bash.exe"}
+
+
+def _is_windows_powershell(shell: str) -> bool:
+    """Whether *shell* is Windows PowerShell 5.1 (``powershell.exe``), not PowerShell 7's
+    ``pwsh``: 5.1 must not inherit a PowerShell 7 gateway's ``PSModulePath``."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in {"powershell", "powershell.exe"}
 
 
 def _pty_child_env(extra: dict[str, str]) -> dict[str, str]:

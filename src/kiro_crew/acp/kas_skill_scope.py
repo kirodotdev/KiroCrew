@@ -87,12 +87,13 @@ def _skill_name(path: Path) -> str | None:
     as Crew's own reader reads it, else its directory's name. KAS has no such
     fallback and drops a skill without a name; :func:`refused_skill_copies` gives
     that skill a copy KAS loads."""
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
     from kiro_crew.hooks import safe_read_prefix
 
     # A ``skill://`` path comes from a spec, which may point anywhere: the read
     # goes through the sensitive-path fence and refuses a credential store.
-    raw = safe_read_prefix(str(path), _FRONTMATTER_BYTES)
+    raw = safe_read_prefix(_share_as_drive(str(path)), _FRONTMATTER_BYTES)
     if raw is None:
         return None
     # ``utf-8-sig``, as every SKILL.md reader decodes: a BOM would hide the fence.
@@ -460,6 +461,7 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
     reads the whole file), or front matter whose ``name`` only Crew's reader refuses.
     """
     from kiro_crew import skill_trust
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
     if not work_dir:
@@ -488,7 +490,7 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
         for folder, path in files:
             # One byte past the bound tells a file that fits from one that was cut.
             raw = safe_read_file_bytes_nolink(
-                str(path),
+                _share_as_drive(str(path)),
                 within_root=key,
                 max_bytes=_FRONTMATTER_BYTES + 1,
                 allow_truncate=True,
@@ -1141,6 +1143,7 @@ def _kept_skill_read(
     opened must pass the prompt fence too.
     """
     from kiro_crew.build_reuse import reuse
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_prefix
 
     def read() -> tuple[int, str, dict[str, Any] | None, str, os.stat_result, int] | None:
@@ -1151,7 +1154,9 @@ def _kept_skill_read(
             st = path.stat()
         except OSError:
             return None
-        raw = safe_read_prefix(str(path), _MAX_COPY_BYTES + 1, refuse=_unsafe_to_copy)
+        raw = safe_read_prefix(
+            _share_as_drive(str(path)), _MAX_COPY_BYTES + 1, refuse=_unsafe_to_copy
+        )
         if raw is None:
             return None
         text = raw.decode("utf-8", errors="replace")

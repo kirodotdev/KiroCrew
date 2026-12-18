@@ -29,6 +29,8 @@ STOP_REASON_CONTENT_FILTERED_WIRE = "CONTENT_FILTERED"
 # ran, so it is a known ``failed`` that is never re-sent.
 STOP_REASON_MAX_TURN_REQUESTS = "max_turn_requests"
 STOP_REASON_MAX_TOKENS = "max_tokens"
+# Both, for every reader that asks whether a turn was cut at a limit.
+LIMIT_STOP_REASONS = frozenset({STOP_REASON_MAX_TURN_REQUESTS, STOP_REASON_MAX_TOKENS})
 # Signalled by the ACP layer when a genuinely-wedged (stale) turn was probed via
 # session/cancel and got no ack within the grace window — a confirmed wedge, not
 # a done-but-missing-frame turn (which acks and completes normally). The
@@ -125,10 +127,7 @@ class StopClass:
     def kept(self) -> bool:
         """The backend kept this turn in its transcript: a success, or a turn cut at
         its token or step cap, whose steps already ran."""
-        return self.is_success or self.stop_reason in (
-            STOP_REASON_MAX_TURN_REQUESTS,
-            STOP_REASON_MAX_TOKENS,
-        )
+        return self.is_success or self.stop_reason in LIMIT_STOP_REASONS
 
 
 def classify_stop_reason(

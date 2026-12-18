@@ -96,6 +96,7 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "operator_writable_dirs",
         "bus_sockets",
         "keep_session_bus",
+        "tmux_tmpdir",
     }
     unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
@@ -449,6 +450,15 @@ def test_the_rendered_program_is_the_module_with_one_substitution(tmp_path: Path
     assert line.startswith("_PLAN = {") and line.endswith("}\n") and line.count("\n") == 1
 
 
+def test_the_program_held_deflated_inflates_to_the_source_read_at_import() -> None:
+    """The renderer keeps the program deflated, and hands out exactly the text it read."""
+    held = sandbox_launcher._PROGRAM_SOURCE_ZLIB
+    assert isinstance(held, bytes)
+    source = sandbox_launcher.launcher_program_source()
+    assert source == sandbox_launcher._read_program_source() == program_on_disk()
+    assert len(held) < len(source.encode("utf-8")) // 2
+
+
 def test_the_rendered_plan_line_is_the_payload(tmp_path: Path) -> None:
     plan = _plan(tmp_path)
     rendered = sandbox_launcher.render_namespace_launcher(plan)
@@ -534,7 +544,7 @@ def test_a_renderer_loaded_without_its_program_imports_and_refuses_every_render(
 def _refused(package: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The renderer imported over *package* imports, and refuses every render."""
     renderer = _renderer_loaded_over(package, monkeypatch)
-    assert renderer._PROGRAM_SOURCE is None
+    assert renderer._PROGRAM_SOURCE_ZLIB is None
     with pytest.raises(RuntimeError, match="could not be read"):
         renderer.render_namespace_launcher(_plan(tmp_path))
 
@@ -655,7 +665,9 @@ def test_a_program_without_exactly_one_plan_placeholder_is_not_rendered(
 
     body = program_on_disk().replace(sandbox_launcher.PLAN_PLACEHOLDER, "")
     monkeypatch.setattr(
-        sandbox_launcher, "_PROGRAM_SOURCE", body + sandbox_launcher.PLAN_PLACEHOLDER * placeholders
+        sandbox_launcher,
+        "_PROGRAM_SOURCE_ZLIB",
+        sandbox_launcher._compressed(body + sandbox_launcher.PLAN_PLACEHOLDER * placeholders),
     )
     with pytest.raises(RuntimeError, match="exactly one plan placeholder"):
         sandbox_launcher.render_namespace_launcher(_plan(tmp_path))
@@ -1572,6 +1584,9 @@ def test_without_prctl_the_spawn_is_refused(tmp_path: Path) -> None:
     run = launch(tmp_path, libc=libc)
     message = refusal(program.drop_privileges, run)
     assert message is not None and "exposes no prctl(2)" in message
+    # agent.sandbox_allow_unsandboxed_exec is read only when no backend was found, so
+    # it cannot lift a refusal from this launcher; agent.sandbox='off' can.
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     assert refusal(program.install_seccomp, run) is None
 
 
@@ -1599,6 +1614,7 @@ def test_an_unknown_architecture_is_refused(
     monkeypatch.setattr(program._plat, "machine", lambda: "riscv64")
     message = refusal(program.install_seccomp, launch(tmp_path))
     assert message is not None and "no seccomp syscall table for machine 'riscv64'" in message
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     with pytest.raises(ValueError):
         program.seccomp_program("riscv64")
 

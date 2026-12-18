@@ -43,6 +43,7 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
+import { sendResendable } from './readResend'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
@@ -73,6 +74,7 @@ import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
+import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -97,6 +99,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -265,7 +268,7 @@ export type {
   ConnectionOAuthClientSave,
   ConnectionTestResult,
 } from './client/connections'
-export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
+export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderModelsCode, StrandsProviderModelsResult, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
 export type { MonitorWrite, MonitorResponse } from './client/monitors'
 export type {
   ChannelFolderBackfillMoved,
@@ -1497,6 +1500,7 @@ let callerGeneration = 0
 function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
+  resetCrewChatIdCache()
 }
 
 /**
@@ -1559,7 +1563,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
     sent.probe = hold
     sent.at = Date.now()
-    return init === undefined ? send(input) : send(input, init)
+    return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
   // A read takes its turn among the reads that are out, so they cannot hold every
   // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
@@ -1743,6 +1747,7 @@ const monitors = createMonitorsEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
+const backgroundTasks = createBackgroundTasksEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1860,6 +1865,7 @@ export const api = {
   ...sessions.historyDetail,
   ...chat.composerAutocomplete,
   ...subagents.spawned,
+  ...backgroundTasks.backgroundTasks,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,

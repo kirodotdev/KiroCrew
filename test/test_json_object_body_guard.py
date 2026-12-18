@@ -296,6 +296,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "4096",
         _BOUNDED_EXPLICIT,
     ),
+    # Moving a tool call to the background takes one tool-call id (at most 256
+    # characters), so 4 KB is ample.
+    "handlers/background_tasks.py::api_background_task_move": ("4096", _BOUNDED_SIZED_TO_BODY),
     # agents.py tranche.
     "agent_admin/agent_config.py::api_agent_config": ("None", _UNBOUNDED_USER_CONTENT),
     "agent_admin/default_agent.py::api_default_agent": ("None", _CONTROL_FIELDS_CAP_PENDING),
@@ -524,6 +527,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a profile name and one line of why
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # the reviewed version's signature
+    "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
@@ -579,6 +584,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         _UNBOUNDED_USER_CONTENT,
     ),
     "handlers/workflows.py::api_workflow_definition_run": ("None", _UNBOUNDED_USER_CONTENT),
+    "handlers/workflows.py::api_workflow_definition_apps": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/workflows.py::api_workflow_author": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run_intent": ("None", _UNBOUNDED_USER_CONTENT),

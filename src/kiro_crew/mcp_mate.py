@@ -382,8 +382,8 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     return _render(
         {
             **_with_warnings(d, warnings),
-            "next": "The card is in this chat above your reply. Refer to its button "
-            "once and end your turn; nothing changes until the user presses it.",
+            "next": "The card is in this chat above your reply. Say in one short line "
+            "what you proposed on it, and end your turn.",
         }
     )
 

@@ -1450,6 +1450,7 @@
       "image_could_not_be_loaded": "Image couldn't be loaded",
       "rendering": "Rendering…",
       "retry": "Retry",
+      "too_large": "This artifact is too large to show here. Download it to view it.",
       "view_full_size": "View full size"
     },
     "artifactFolderDeleteDialog": {
@@ -1834,6 +1835,7 @@
       "office_preview_truncated": "Preview shows only the beginning of this document. Download the original for the full contents.",
       "open_in_new_tab": "Open in new tab",
       "pdf_preview": "PDF Preview",
+      "pdf_no_inline_viewer": "This browser can't show PDFs here.",
       "showing_first_rows_one": "Showing {{shown}} of {{total}} row",
       "showing_first_rows_other": "Showing {{shown}} of {{total}} rows",
       "items_count_one": "{{n}} item",
@@ -3131,7 +3133,7 @@
       "copied": "Copied!",
       "copyFailed": "Copy failed",
       "copyCommand": "Copy command",
-      "orEditConfigJson": "Alternatively, edit ~/.kiro/crew/config.json directly.",
+      "orEditConfigJson": "Alternatively, edit config.json (in ~/.kiro/crew by default) directly.",
       "openSettingsAriaLabel": "Open {{key}} in Settings → {{tab}}",
       "fileSettingAriaLabel": "File-only setting {{key}}",
       "commandValueLabel": "Value for the command",
@@ -3628,6 +3630,7 @@
       "default_colour": "Default colour",
       "delete": "Delete",
       "delete_connector": "Delete connector",
+      "delete_stroke": "Delete stroke",
       "dismiss": "Dismiss",
       "empty_hint": "Pick a sticky from the dock, or press S, then click the canvas to add one.",
       "add_image": "Add image",
@@ -3743,6 +3746,7 @@
       "tool_diamond": "Diamond",
       "tool_ellipse": "Ellipse",
       "tool_hand": "Hand",
+      "tool_pen": "Pen",
       "tool_rect": "Rectangle",
       "tool_section": "Section",
       "tool_select": "Select",
@@ -4941,7 +4945,9 @@
         "events_count_other": "{{n}} events"
       },
       "unreadMark": {
-        "unread": "Unread"
+        "unread": "Unread",
+        "mark_unread_from_here": "Mark unread from here",
+        "only_in_this_tab": "Only in this tab"
       },
       "pins": {
         "pinned_messages": "Pinned messages",
@@ -5177,7 +5183,11 @@
       "what_can_i_do_for_you": "What can I do for you?",
       "jump_to_new_one": "{{count}} new · Jump to latest",
       "jump_to_new_other": "{{count}} new · Jump to latest",
-      "session_closed_elsewhere": "This chat was closed outside this window."
+      "session_closed_elsewhere": "This chat was closed outside this window.",
+      "external_prefill_body": "This prompt was pre-filled from an external link. Please confirm you have reviewed its contents before submitting.",
+      "external_prefill_close": "Close",
+      "external_prefill_submit": "Submit",
+      "external_prefill_title": "Review this prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Session settings…",
@@ -5365,6 +5375,7 @@
       "search_meaning_indexing": "Meaning search is still indexing some sessions.",
       "search_related": "Related",
       "search_related_hint": "Found by meaning: this conversation need not contain your words.",
+      "search_open_marker": "Open",
       "sessions_from_instance_unavailable": "Sessions from {{names}} are unavailable right now.",
       "checking_remote_instances": "Checking remote crews…",
       "machine_group_local": "Local",
@@ -5825,6 +5836,17 @@
         "code_vendor_error": "The vendor answered with HTTP status {{status}}.",
         "edit": "Edit",
         "empty": "No providers yet.",
+        "fetch_code_bad_reply": "The vendor's answer was not a model list. Type the model ids in.",
+        "fetch_code_no_key": "This provider has no saved key. Save one, then fetch again.",
+        "fetch_code_no_models": "The vendor's list held no model ids. Type them in.",
+        "fetch_code_not_listed": "This vendor does not list its models. Type the model ids in.",
+        "fetch_models": "Fetch models",
+        "fetch_models_added": "Added the vendor's models below. Save to keep them.",
+        "fetch_models_failed": "Could not fetch models",
+        "fetch_models_full": "A provider holds at most {{max}} models, so the rest of the vendor's list was left out.",
+        "fetch_models_none_new": "The list already holds every model the vendor lists.",
+        "fetch_models_save_first": "Fetch models reads the saved base URL and key. Save first.",
+        "fetching_models": "Fetching…",
         "id_builtin": "{{id}} is a built-in provider name. Pick another name.",
         "id_desc": "Lowercase letters, digits and dashes.",
         "id_format": "Use lowercase letters, digits and dashes, up to 32 characters.",
@@ -5836,6 +5858,24 @@
         "key_orphan": "Nothing else uses the API key for “{{id}}”. Delete it from Secrets too?",
         "key_orphan_delete": "Delete key",
         "key_orphan_keep": "Keep it",
+        "headers_label": "Extra headers",
+        "headers_hint": "Sent with every request to the base URL, for relays that need more than the key.",
+        "headers_row": "Headers: {{names}}",
+        "header_name_label": "Header name",
+        "header_value_label": "Header value",
+        "header_saved": "Value saved",
+        "header_missing": "Value missing from Secrets; remove the header and add it again",
+        "header_remove": "Remove header {{name}}",
+        "header_add": "Add header",
+        "header_name_format": "Use letters, digits and dashes, up to 64 characters.",
+        "header_name_reserved": "The key or the client sets this header, so it cannot be added here.",
+        "header_name_taken": "This header is already in the list.",
+        "header_value_empty": "Enter the header's value.",
+        "header_value_format": "One line of printable ASCII, up to 4096 characters, with no space at either end.",
+        "code_header_unusable": "A header value of this provider is missing from Secrets or cannot be sent. Edit the provider and add the header again.",
+        "secrets_orphan": "Nothing else uses the API key or header values for “{{id}}”. Delete them from Secrets too?",
+        "secrets_orphan_delete": "Delete them",
+        "headers_orphan": "Nothing else uses the header values for “{{id}}”. Delete them from Secrets too?",
         "models_desc": "One model id per line.",
         "models_label": "Models",
         "more_actions": "More actions for {{id}}",
@@ -5865,6 +5905,28 @@
         "wire_label": "API format",
         "wire_openai_chat": "OpenAI Chat Completions",
         "wire_openai_responses": "OpenAI Responses"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} now pins newer releases: {{packages}}. Upgrade to install them.",
+        "details": "Details",
+        "duration_hint": "Takes a few minutes.",
+        "error_no_release": "The package index does not have the releases {{productName}} needs. Clear Package index to use PyPI, or try another mirror.",
+        "error_other": "Setup did not finish. Open Details, then try again or use another mirror.",
+        "error_timeout": "Setup took longer than 15 minutes. Check the network, or try a mirror closer to this computer.",
+        "error_unreachable": "Could not reach the package index. Check this computer's network or proxy, or try another mirror.",
+        "index_desc": "An https mirror for pip, for a computer that cannot reach PyPI. Leave empty to use PyPI.",
+        "index_invalid": "Enter an address that starts with https://.",
+        "index_invalid_credential": "Remove the user name and password from the address.",
+        "index_label": "Package index (optional)",
+        "install": "Set up Python environment",
+        "installing": "Setting up the Python environment.",
+        "not_ready": "Installs {{packages}} into {{productName}}'s own folder. Your system Python is not changed.",
+        "read_failed": "Could not read the Python environment",
+        "ready": "Python environment ready: {{packages}}.",
+        "retry": "Retry",
+        "start_failed": "Could not start the setup",
+        "title": "Python environment",
+        "upgrade": "Upgrade Python environment"
       },
       "kiroAccountCredits": {
         "title": "Credits"
@@ -7015,7 +7077,7 @@
         "add_custom": "Add Custom",
         "add_server": "Add Server",
         "apply": "Apply",
-        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to ~/.kiro/crew/mcp.json + provider globals as opted-in.",
+        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to mcp.json (in ~/.kiro/crew by default) + provider globals as opted-in.",
         "applying": "Applying…",
         "clear_search": "Clear search",
         "discard": "Discard",
@@ -8326,7 +8388,8 @@
         "grant_asked": "macOS is asking now.",
         "grant_already_granted": "Already allowed.",
         "grant_already_asked": "Already asked. Turn it on in System Settings.",
-        "grant_not_owner": "{{productName}} was started outside the desktop app. Click Open System Settings.",
+        "grant_not_owner": "Click Open System Settings, then turn it on for the app that started {{productName}}.",
+        "grant_not_owner_named": "Click Open System Settings, then turn it on for {{app}}.",
         "grant_no_click": "Click {{button}} again.",
         "grant_unsupported": "The desktop app cannot ask macOS. Click Open System Settings.",
         "set_up_action": "Set up Computer Use",
@@ -8396,7 +8459,7 @@
         "theme_styles_ignored_body": "They use CSS that themes aren't allowed to change, so {{productName}} skipped them. If you made this theme, declare fonts in theme.json's fonts list and keep other rules on the allowed surfaces, then install it again.",
         "theme_styles_ignored_link": "Theming guide",
         "theme_styles_ignored_title": "Some of this theme's styles were ignored",
-        "ui_font_family_for_the_dashboard_code_font_follo": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+        "ui_font_family_for_the_dashboard_code_font_follo": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
         "use_your_browser_s_zoom_your_browser_remembers_i": "Use your browser's zoom. Your browser remembers it for this site.",
         "view": "View",
         "general_language": "Language",
@@ -8407,6 +8470,7 @@
         "zoom_font": "Zoom & Font",
         "zoom_level": "Zoom Level",
         "font_family_option_opendyslexic": "OpenDyslexic",
+        "font_family_option_atkinson": "Atkinson Hyperlegible",
         "font_family_option_custom": "Custom",
         "desktop_app": "Desktop app",
         "keep_running_when_window_closed": "Keep running in the background after closing the window",
@@ -9862,7 +9926,8 @@
       "toast_failed": "Could not make the image: {{reason}}",
       "usage_title": "Your {{year}} Wrapped",
       "share_text_plain": "My {{year}} with {{productName}}. Make your own crew: {{url}}",
-      "usage_open": "Open"
+      "usage_open": "Open",
+      "load_failed": "{{productName}} Wrapped couldn't open."
     }
   },
   "settings": {
@@ -10253,6 +10318,8 @@
   },
   "desktopAgent": {
     "ask": "Ask {{productName}}",
+    "open_ask_app": "Open",
+    "open_ask_app_failed": "Could not open Ask {{productName}}",
     "turn_on": "Turn on",
     "panel": {
       "steps": "Steps",
@@ -10308,8 +10375,6 @@
       "mic_click_again": "Click Allow again",
       "mic_unavailable": "Not available on this Mac",
       "mic_denied": "Turn on the microphone in System Settings",
-      "step_accessibility": "Let macOS give {{productName}} control of apps",
-      "check_failed": "Could not run the check",
       "step_computer_use": "Let {{productName}} click and type in your apps",
       "step_computer_use_hint": "Stop it anytime, or click or type in the app it uses to pause it",
       "step_shortcut": "Shortcut",
@@ -10319,6 +10384,23 @@
       "speak_replies": "Speak replies",
       "save_failed": "Could not save. Try again.",
       "state_failed": "Could not load the switches below"
+    },
+    "permissions": {
+      "title": "Permissions",
+      "accessibility": "Accessibility",
+      "screen_recording": "Screen Recording",
+      "restart_app": "Restart {{productName}}",
+      "restart_failed": "Could not restart {{productName}}. Quit it and open it again.",
+      "read_failed": "Could not check permissions",
+      "accessibility_hint": "Lets {{productName}} click and type for you.",
+      "screen_recording_hint": "Lets {{productName}} see your screen."
+    },
+    "guide": {
+      "heading_accessibility": "Turn on Accessibility",
+      "heading_screen_recording": "Turn on Screen Recording",
+      "turn_on_or_drag_accessibility": "Turn on its switch above. Not listed? Drag this in.",
+      "turn_on_or_drag_screen_recording": "Turn on its switch above. Not listed? Drag this in.",
+      "tile_failed": "Could not load the icon to drag"
     }
   }
 }

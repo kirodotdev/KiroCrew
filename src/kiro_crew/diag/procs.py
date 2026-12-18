@@ -576,9 +576,12 @@ def _allowlisted_env(proc_root: Path, pid: int, roster: Roster) -> dict[str, str
 def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | None) -> str:
     """The process kind, narrowest match first.
 
-    Every argv test is the reaper's own, reached through
-    :mod:`kiro_crew.session_pid` rather than spelled again here, so a fix to one
-    of those tests reaches this view too.
+    The reaper's own tests (gatewayd, the gateway markers, the test-runner command line, the
+    stubs, the marked launchers and the harness names) are reached through
+    :mod:`kiro_crew.session_pid` rather than spelled again here, so a fix to one of those
+    tests reaches this view too. The rest (the CLI subcommand read, the gateway entry tokens
+    and the browser, test-runner, cron and pod names) are this view's own: a kind is only a
+    label, and no orphan verdict, owner or kill reads it.
     """
     flat = cmdline.replace(b"\x00", b" ")
     basename = session_pid._work_orphan_basename(cmdline)
@@ -589,6 +592,11 @@ def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | No
         return "gatewayd"
     if any(marker in flat for marker in session_pid._GATEWAY_MARKERS):
         return "gateway"
+    # A managed MCP server runs the gateway's own CLI, so in its ``-m kiro_crew``
+    # form the entry tokens below match it too; its subcommand tells the two apart.
+    subcommand = _kirocrew_subcommand(cmdline)
+    if subcommand is not None and subcommand.startswith(b"mcp-"):
+        return "cron" if subcommand == b"mcp-cron" else "mcp-server"
     if any(token in flat for token in _GATEWAY_ENTRY_TOKENS):
         return "gateway"
     if basename.startswith((b"chrome", b"chromium", b"headless")):
@@ -612,6 +620,44 @@ def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | No
             return "subagent"
         return "chat"
     return "other"
+
+
+def _kirocrew_subcommand(cmdline: bytes) -> bytes | None:
+    """The Kiro Crew CLI subcommand *cmdline* runs, else ``None``.
+
+    Read only where ``_kirocrew_mcp_invocation`` puts it: after a ``kirocrew`` program, or
+    after a Python interpreter's options as ``-m kiro_crew <sub>`` or ``<bin>/kirocrew <sub>``.
+    That is argv0's own command, or the command Crew's sandbox launcher script
+    (``kirocrew_sandbox_*``) runs; after a runtime swap the launcher's argv0 is the gateway's
+    own program, ``/proc/<pid>/exe``, and then only a ``-m kiro_crew <sub>`` is read. Any
+    other program, script or module, ``-c`` or ``-`` ends the read, so a ``kiro_crew`` in a
+    test runner's arguments or a path a browser opens is not read as a launch.
+    """
+    tokens = session_pid._argv_tokens(cmdline)
+    by_pid = bool(tokens) and session_pid._names_a_running_program_by_pid(tokens[0])
+    index = 0
+    while index + 1 < len(tokens):
+        program = session_pid._basename_of(tokens[index])
+        if program == b"kirocrew" and not by_pid:
+            return tokens[index + 1]
+        if not program.startswith(b"python") and not (by_pid and index == 0):
+            return None
+        index += 1
+        while index + 1 < len(tokens) and tokens[index].startswith(b"-"):
+            if tokens[index] in (b"-", b"-c", b"-m"):
+                break
+            index += 2 if tokens[index] in (b"-X", b"-W") else 1
+        if index + 1 >= len(tokens) or tokens[index] in (b"-", b"-c"):
+            return None
+        if tokens[index] == b"-m":
+            launched = tokens[index + 1] == b"kiro_crew" and index + 2 < len(tokens)
+            return tokens[index + 2] if launched else None
+        script = session_pid._basename_of(tokens[index])
+        if script.startswith(session_pid._SANDBOX_LAUNCHER_MARKER):
+            index += 1  # the launcher runs the command after it
+        elif script != b"kirocrew" or by_pid:
+            return None
+    return None
 
 
 def _matches_family_cmdline(cmdline: bytes) -> bool:

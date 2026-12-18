@@ -252,20 +252,17 @@ def test_a_runtime_started_under_a_reused_pid_does_not_inherit_the_old_sessions(
     assert not reg.token_live(pid, "a")
 
 
-def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
-    def marks(version="0.66.117", relay=False):
-        return reg.marks_pointers(version, relay=relay)
-
-    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", False)
+@pytest.mark.parametrize("windows", [False, True])
+def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch, windows):
+    # The site finds the engine below kiro-cli on Windows too (loopback_peer).
+    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", windows)
     # The listener is not held: a host with no registry declared, or a port
     # another process holds, where a pointer would reach whoever holds it.
-    assert not marks() and not reg.host_is_registry_governed()
+    assert not reg.marks_pointers("0.66.117") and not reg.host_is_registry_governed()
     reg.set_listening(True)
-    assert marks() and marks("0.66.145", relay=True) and reg.host_is_registry_governed()
-    assert not marks("0.66.62", relay=True), "an engine that drops the mark"
-    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", True)
-    assert marks(), "the bundle engine is the recorded process on Windows too"
-    assert not marks("0.66.145", relay=True), "the engine below kiro-cli is not looked for there"
+    assert reg.marks_pointers("0.66.117") and reg.marks_pointers("0.66.145")
+    assert reg.host_is_registry_governed()
+    assert not reg.marks_pointers("0.66.62"), "an engine that drops the mark"
 
 
 def test_crews_own_projection_under_a_registry_reaches_the_site(monkeypatch):
@@ -526,7 +523,8 @@ def test_engine_pid_keeps_the_recorded_pid_unless_exactly_one_engine_is_below(tm
 def test_engine_pid_keeps_the_recorded_pid_where_the_host_cannot_look_below(monkeypatch):
     from kiro_crew import platform_compat
 
-    # Windows: no executable path and no child list for another process.
+    # A POSIX host with no executable path and no child list for another process.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "process_executable_path", lambda pid: None)
     monkeypatch.setattr(
         platform_compat, "_direct_child_pids_for_identity_walk", lambda pid, proc_root: None
@@ -676,13 +674,13 @@ async def test_sessions_are_marked_only_while_the_site_holds_its_port(monkeypatc
 
     monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(reg, "LOOPBACK_PORT", 0)  # any free port, not the fixed one
-    assert not reg.marks_pointers("0.66.117", relay=False)
+    assert not reg.marks_pointers("0.66.117")
     try:
         assert await site.start() is True
-        assert reg.marks_pointers("0.66.117", relay=False) and reg.host_is_registry_governed()
+        assert reg.marks_pointers("0.66.117") and reg.host_is_registry_governed()
     finally:
         await site.stop()
-    assert not reg.marks_pointers("0.66.117", relay=False)
+    assert not reg.marks_pointers("0.66.117")
     assert not reg.host_is_registry_governed()
 
 
@@ -733,7 +731,7 @@ async def test_a_port_another_process_holds_leaves_sessions_unmarked(monkeypatch
     monkeypatch.setattr(reg, "LOOPBACK_PORT", held.getsockname()[1])
     try:
         assert await site.start() is False
-        assert not reg.marks_pointers("0.66.117", relay=False)
+        assert not reg.marks_pointers("0.66.117")
     finally:
         await site.stop()
         held.close()

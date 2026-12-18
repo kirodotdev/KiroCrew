@@ -623,6 +623,37 @@ async def test_a_resumed_turn_cut_before_it_was_counted_is_not_held(stop_home):
     assert "held" not in json.loads(stop_home.path.read_text())
 
 
+@pytest.mark.asyncio
+async def test_a_turn_counted_while_the_resume_waits_for_the_mcp_apply_is_not_the_resumed_one(
+    stop_home,
+):
+    """The boot's resume waits for its MCP apply (``live_manager.wait_for_boot_apply``),
+    and a turn of the chat is counted meanwhile, one cut again so the chat is still
+    interrupted. The guard counts from where the run starts: the resumed turn, cut by
+    the next stop before it was counted, is not held."""
+    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.mcp_gateway import live_manager
+    from kiro_crew.testing.wait import await_until, until_parked
+
+    chat = _Slot(_turn_in_flight_generation=1, _turns_started=4)
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._slots = {"chat": chat}
+    await orch._shutdown()
+
+    _new_process()
+    live_manager.hold_starts_until_boot_apply()
+    resume = asyncio.create_task(restart_resume.resume_after_restart(orch.dashboard_state))
+    await until_parked(live_manager._BOOT_APPLY)
+    chat._turns_started = 5  # counted during the wait, not the run's
+    live_manager.release_boot_apply_hold()
+    await await_until(resume, what="the resume")
+    assert stop_home.started.call_args.kwargs["only"] == frozenset({"chat"})
+
+    await _stop_again(orch.dashboard_state)._shutdown()
+    assert "held" not in json.loads(stop_home.path.read_text())
+
+
 class _TurnSlot(_Slot):
     """A slot that numbers its turns as the real one does: every new task is a new
     generation, and a retry the turn queued for itself keeps the turn's first one."""

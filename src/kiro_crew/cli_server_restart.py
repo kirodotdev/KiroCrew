@@ -361,8 +361,14 @@ def _spawn_detached_gateway(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Open in append mode so successive restarts accumulate history in
     # one log file. The fd is owned by the child after Popen returns.
-    # Created 0600, like every file in the data home (owner_only_files).
-    log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
+    # Created 0600, like every file in the data home (owner_only_files). On
+    # Windows the child's stdout/stderr is an append-only handle, so its writes
+    # and the other processes' records on gateway.log never land on each other.
+    from kiro_crew.owner_only_files import open_append_only
+
+    log_fh = open_append_only(log_path, "a", encoding="utf-8")
+    if log_fh is None:
+        log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
 
     # The PATH fallback goes through ``resolved_command_casing`` for the same
     # reason as in ``_own_console_script``: a ``kirocrew.EXE`` spelling makes a

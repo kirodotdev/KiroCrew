@@ -60,6 +60,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        tool_interrupted=getattr(e, "tool_interrupted", False),
         # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
         # warning from every consumer that reads the stream through the provider.
         stale_idle_secs=e.stale_idle_secs,
@@ -132,6 +133,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # spec-write-allowlist row reads this.
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
+        session_cwd=e.session_cwd,
+        # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
+        scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.
         spec_denied_grant=e.spec_denied_grant,
         # Dropping this would let a Bot worker run a command its spec's unjudged

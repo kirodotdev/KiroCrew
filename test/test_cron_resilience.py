@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import kiro_crew.heartbeat as hb_mod
+from kiro_crew import platform_compat
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.cron import CronJob, CronService
 from kiro_crew.heartbeat import _HEADER, HeartbeatService
@@ -155,21 +156,21 @@ class TestAcpResponsiveness:
         # Simulate alive process with stale activity
         client._process = MagicMock()
         client._process.returncode = None
-        client._last_activity = time.monotonic() - 700  # 700s ago
+        client._last_activity = platform_compat.awake_now() - 700  # 700s ago
         assert not client.is_responsive(stale_threshold=600.0)
 
     def test_recent_activity_is_responsive(self) -> None:
         client = AcpClient()
         client._process = MagicMock()
         client._process.returncode = None
-        client._last_activity = time.monotonic() - 10  # 10s ago
+        client._last_activity = platform_compat.awake_now() - 10  # 10s ago
         assert client.is_responsive(stale_threshold=600.0)
 
     def test_recently_created_is_responsive(self) -> None:
         client = AcpClient()
         client._process = MagicMock()
         client._process.returncode = None
-        # _last_activity initialized to time.monotonic() in __init__
+        # _last_activity initialized to platform_compat.awake_now() in __init__
         assert client.is_responsive()
 
 

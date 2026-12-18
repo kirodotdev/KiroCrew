@@ -132,7 +132,7 @@ KEEP_DUTY = 20
 #: unlabelled is a credential left readable.
 KEEP_FAILURE_TICKS = 20
 #: How often the keeper stamps its own plan file as in use. The gateway's sweep of
-#: its run folder removes a file an hour old (``sandbox_argv``), and a plan the other
+#: its run folder removes a file an hour old (``sandbox_artifact_sweep``), and a plan the other
 #: launchers cannot read any more is a set of exposed files they hide again.
 PLAN_REFRESH_S = 600.0
 

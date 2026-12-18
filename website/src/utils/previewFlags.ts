@@ -105,6 +105,44 @@ export const PREVIEW_ARTIFACT_DEPLOY = `${PREVIEW_FLAG_PREFIX}artifact-deploy`
 export const PREVIEW_BRIDGE_APPROVALS = `${PREVIEW_FLAG_PREFIX}bridge-approvals`
 
 /**
+ * MCP events: the base every native MCP integration needs. For a Bot whose harness
+ * has no MCP events, a server in the Bot's kit that offers them wakes the Bot, for
+ * each subscription `channel_servers.auto_event_subscriptions` lists
+ * (`kiro_crew/channel_host/auto_boot.py`). It knows no chat app. Server-only and
+ * read at gateway start. Default OFF, and OFF runs nothing.
+ */
+export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
+
+/**
+ * Slack v2: chat apps served as channel MCP servers to the Bots named in
+ * `channel_servers.servers` (`kiro_crew/channel_host`), plus Slack v2's control
+ * plane here. Requires {@link PREVIEW_MCP_EVENTS} (`PREVIEW_REQUIRES`). Server-only:
+ * the gateway reads `dashboard.feature_previews.slack_v2` once at start, so a change
+ * needs a gateway restart. Default OFF, and OFF starts no channel server; the
+ * built-in channels work as before either way.
+ */
+export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
+
+/**
+ * Previews that work only while each preview they name is on. The person turns
+ * the prerequisite on; nothing turns it on for them, and a dependent whose
+ * prerequisite is off keeps its saved value but is off (its switch is disabled
+ * and says what it needs). `FEATURE_PREVIEW_REQUIRES` in
+ * `config/sections_dashboard.py` is the gateway's copy, pinned equal to this one.
+ */
+export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
+  [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+}
+
+/** The prerequisites of *flag* that are off, by the *isOn* reading. */
+export function previewMissing(flag: string, isOn: (flag: string) => boolean): string[] {
+  return (PREVIEW_REQUIRES[flag] ?? []).filter(req => !isOn(req))
+}
+
+/** The config doc's Slack v2 section: how to add a bot, linked from the row. */
+export const SLACK_V2_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#channel-servers'
+
+/**
  * Creating a chat that RUNS ON a connected remote crew — the "New chat on crew"
  * entry in the sidebar's create menu: sessions dispatched to another MACHINE
  * over the instances tunnel.
@@ -239,6 +277,17 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 
 /**
+ * KAS background jobs: in a person's own Kiro Agent chat, a long tool call moves to a
+ * background job, and when the job ends Kiro Agent starts a turn in the chat to say
+ * what happened. Server-only: the gateway reads
+ * `dashboard.feature_previews.kas_background_jobs` at each KAS session start
+ * (`agent_sdk/background_tasks.preview_on`), so nothing in the dashboard reads this
+ * key. Default OFF, and OFF is every chat as before; a change
+ * applies to chats started after it.
+ */
+export const PREVIEW_KAS_BACKGROUND_JOBS = `${PREVIEW_FLAG_PREFIX}kas-background-jobs`
+
+/**
  * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
  * access tokens from this host's own Kiro Crew sign-in, so the pod needs no
  * sign-in of its own. Server-only: the host gateway reads
@@ -348,10 +397,12 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
  * Dashboard pages read through the Crew API: a page this switch covers reads its
  * data from the Crew API's Owner route instead of its `/api/*` route, and falls
  * back to the `/api/*` route when the Owner route refuses the caller
- * (`owner_only`, a Shared Crew teammate). Today it covers an artifact's version
- * list (`api.artifactVersions`). The Owner route serves the same handler, so the
- * page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
- * as it does on `main`.
+ * (`owner_only`, a Shared Crew teammate). Today it covers the artifact library
+ * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`), its
+ * comments (`api.artifactComments`) and a Bot's Goals tab, its record and its goal
+ * and key-result writes (`api.memberGoals`, all but `setSchedules` and `usage`).
+ * Each Owner route serves the same handler, so the page shows and saves the same
+ * thing. Default OFF, and OFF is every page calling `/api/*` as it does on `main`.
  */
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 
@@ -377,8 +428,11 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
+  PREVIEW_MCP_EVENTS,
+  PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
+  PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_WORKER_GRILL,

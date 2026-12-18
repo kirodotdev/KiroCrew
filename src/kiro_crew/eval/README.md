@@ -77,7 +77,8 @@ JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that 
 counts every assertion it would have checked as failed, so its scenario's score falls.
 A scenario that checked nothing because its only assertions are `judge` ones and
 `--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
-takes a file an earlier run wrote; `--max-drop` is the fall in a score, as a fraction
+takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
+a byte-order mark; `--max-drop` is the fall in a score, as a fraction
 from 0 to 1, that is still allowed (default `0`: any fall counts).
 
 With a baseline, one line names each scenario whose score fell by more than
@@ -89,7 +90,9 @@ one, which is why the baseline never excuses a failure. A scenario this run ran 
 could not score, where the baseline has a score, is named too
 (`Regression: alpha: 1.00 -> not evaluated`). A scenario in only one of the two runs
 is printed as `Not compared` and is never a regression, so a run of a few scenarios
-can be gated on a saved run of all of them.
+can be gated on a saved run of all of them. So is a scenario this run ran that the
+baseline holds but did not evaluate (its row's `not_evaluated`):
+`Not compared: alpha (not evaluated in the baseline)`.
 
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
@@ -99,8 +102,9 @@ use: a destination the sensitive-path check protects, or a link at the file name
 refused rather than written through.
 
 None of these flags can stop a run that would otherwise go ahead. A baseline that is
-missing, unreadable, refused by the sensitive-path check, or not an eval result file,
-a `--max-drop` that is not a number from 0 to 1, and a `--junit` file that cannot be
+missing, unreadable, refused by the sensitive-path check, not an eval result file, or
+one with only named, unevaluated scenarios (`none of its scenarios was evaluated`), a
+`--max-drop` that is not a number from 0 to 1, and a `--junit` file that cannot be
 written each print one warning that names the file and the reason, and the command
 carries on as it would without that flag. Without any of them the output, files and
 exit code are what they were.
@@ -144,7 +148,8 @@ what happened, not what should have. A call counts once even when it left an app
 or refusal row too. A tool call whose row recorded no tool name is left out and counted
 in the command's output. A turn that a scheduled delivery, an auto-nudge or a subagent's
 completion opened is not a user message: its tool calls are never given to the user turn
-before it, and the output counts how many were left out.
+before it, and the output counts how many were left out. A wake steered into a running
+turn opened no turn, so the calls after it stay in the turn it was steered into.
 
 Credentials are redacted from every message before it is written. An incognito or
 temporary chat, or one that cannot be read right now, is never captured: the command
@@ -198,6 +203,9 @@ busy-parent delivery and delayed-startup-memory tests.
 Results print to stdout and save to `eval_results/` under the current working directory:
 - `eval_<timestamp>.md` — full markdown report
 - `eval_<timestamp>.json` — structured JSON for programmatic comparison
+
+A run that finds `eval_<timestamp>.json` already there (another run ended in the same
+second) saves `eval_<timestamp>_2.md` / `.json` instead, then `_3`, and so on.
 
 ### Example Output
 

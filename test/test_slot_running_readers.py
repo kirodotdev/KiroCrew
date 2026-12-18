@@ -155,9 +155,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/members_app.py", "app_bot_list"),
                 # The Crew API's Bot list reports it the same way.
                 ("crew_api_bots.py", "_list_bots"),
-                # A chat's items answer 409 while a send has reserved the chat too:
-                # its prompt may already be a row.
-                ("crew_api_chat_items.py", "_busy"),
+                # A chat's items look up the running turn's opening row while a
+                # send holds the reservation, so the turn's own rows are left out.
+                ("crew_api_chat_items.py", "_turn_start"),
                 ("chat_folders.py", "api_chat_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -378,10 +378,11 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_status.py", "created_session_status"),
                 ("session_control_parts/session_status.py", "read_messages"),
                 ("session_control_parts/session_status.py", "read_summary"),
-                # The same snapshot supplies the worker list, board and keyed
-                # work-ledger probes. Even a turn-only answer reads both facts
-                # while constructing that shared snapshot.
+                # The same snapshot supplies the worker list, its timeline lanes,
+                # the board and keyed work-ledger probes. Even a turn-only answer
+                # reads both facts while constructing that shared snapshot.
                 ("handlers/crew_workers.py", "api_crew_workers"),
+                ("handlers/crew_workers.py", "_lane_head"),
                 ("handlers/work_ledger_board.py", "_build_board"),
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),

@@ -510,7 +510,9 @@ class TestTheKasWorkerStubSetIsOneLookup:
             {SERVER, "other"}
         )
         assert _kas_worker_stub_names("kiro", WORKER, "chat-1", pooled) is None
-        assert _kas_worker_stub_names("kas", "kirocrew", "chat-1", pooled) is None
+        assert _kas_worker_stub_names("kas", "kirocrew", "chat-1", pooled) == frozenset(
+            {SERVER, "other"}
+        )
         assert _kas_worker_stub_names("kas", WORKER, "", pooled) is None
 
     @pytest.mark.asyncio
@@ -571,7 +573,7 @@ class TestTheKasWorkerStubSetIsOneLookup:
         await kas.session_extras(WORKER, work_dir=str(tmp_path), worker_stub_names=handed)
         await kas.session_extras(WORKER, work_dir=str(tmp_path))
         await kas.session_extras("a", work_dir=str(tmp_path), worker_stub_names=handed)
-        assert subtracted == [handed, frozenset({"by-name"}), frozenset({"by-name"})]
+        assert subtracted == [handed, frozenset({"by-name"}), handed]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1217,8 +1219,17 @@ class TestTheSessionStartPathsThreadTheLookup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("path", ["create", "load"])
+    @pytest.mark.parametrize(
+        ("agent", "pooled"),
+        [
+            (WORKER, [{"name": SERVER}]),
+            # A chat that starts before the boot's first overlay rewrite is handed
+            # no stub, so its projection withholds none.
+            ("kirocrew", []),
+        ],
+    )
     async def test_the_key_reaches_the_lookup_and_the_names_reach_kas(
-        self, monkeypatch, tmp_path, path
+        self, monkeypatch, tmp_path, path, agent, pooled
     ):
         from unittest.mock import AsyncMock
 
@@ -1232,7 +1243,7 @@ class TestTheSessionStartPathsThreadTheLookup:
 
         def _pooled(overlay, agent, backend, work_dir, ref_spec=None, session_key=""):
             seen["lookup"] = (agent, backend, session_key)
-            return [{"name": SERVER}], None, (), ()
+            return pooled, None, (), ()
 
         async def _same(agent):
             return agent
@@ -1253,9 +1264,9 @@ class TestTheSessionStartPathsThreadTheLookup:
         monkeypatch.setattr(runtime, "_kas_custom_agents", _kas)
         with pytest.raises(self._Stop):
             if path == "create":
-                await runtime.create_session(agent=WORKER, session_key="chat-1")
+                await runtime.create_session(agent=agent, session_key="chat-1")
             else:
-                await runtime.load_session("", "acp-1", agent=WORKER, session_key="chat-1")
-        assert seen["lookup"] == (WORKER, "kas", "chat-1")
+                await runtime.load_session("", "acp-1", agent=agent, session_key="chat-1")
+        assert seen["lookup"] == (agent, "kas", "chat-1")
         assert seen["kas"]["session_key"] == "chat-1"
-        assert seen["kas"]["worker_stub_names"] == frozenset({SERVER})
+        assert seen["kas"].get("worker_stub_names") == frozenset(e["name"] for e in pooled)

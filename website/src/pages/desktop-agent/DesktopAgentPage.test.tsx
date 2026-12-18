@@ -1287,6 +1287,24 @@ describe('desktop agent panel: questions', () => {
       expect(fx.disarmForSend).not.toHaveBeenCalled()
       expect(result.current.text).toBe('Work')
     })
+
+    // The card reads the same lock first, so only the hook reaches this.
+    it('an answer that reaches the panel after the Stop comes back into a focused field', async () => {
+      stopOnItsWay()
+      vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(state('running'))
+      const { result } = renderHookWithProviders(() => useDesktopAgentPanel(), { store: createTestStore() })
+      await waitFor(() => expect(result.current.slot).toBe(SLOT))
+      // The field on screen, which the hook sees only through its ref.
+      const input = document.createElement('input')
+      document.body.append(input)
+      onTestFinished(() => input.remove())
+      act(() => result.current.fieldRef(input))
+      expect(document.activeElement).not.toBe(input)
+      act(() => { void result.current.stop() })
+      act(() => { result.current.answerQuestion('Work') })
+      expect(result.current.text).toBe('Work')
+      expect(document.activeElement).toBe(input)
+    })
   })
 })
 

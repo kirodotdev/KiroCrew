@@ -22,6 +22,7 @@ export type AcpBackendInstalled = 'installed' | 'missing' | 'unknown'
 export type StrandsProviderTestCode =
   | 'unknown_entry'
   | 'no_key'
+  | 'header_unusable'
   | 'url_refused'
   | 'redirect'
   | 'auth'
@@ -31,6 +32,51 @@ export type StrandsProviderTestCode =
   | 'timeout'
   | 'unreachable'
   | 'vendor_error'
+
+/**
+ * Why a Strands provider's Fetch models failed (`POST /api/strands-providers/models`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderModelsCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'header_unusable'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'not_listed'
+  | 'bad_reply'
+  | 'no_models'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/** The answer of Fetch models: the vendor's model ids when `ok`, else `code`. */
+export interface StrandsProviderModelsResult {
+  ok: boolean
+  code?: StrandsProviderModelsCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** Model ids that passed the gateway's allowlist, in the vendor's order. */
+  models?: string[]
+}
+
+/** The Strands project's Python environment (`GET /api/strands-python-env`). */
+export interface StrandsPythonEnvStatus {
+  /** The environment's path on the gateway host. */
+  venv: string
+  /** Why a session cannot run on it, `''` when it can. */
+  issue: string
+  /** Each pinned package: the pin and the releases installed, empty when absent. */
+  packages: { name: string; pinned: string; installed: string[] }[]
+  /** A pinned package is installed at another release than its pin. */
+  behind: boolean
+  installing: boolean
+  /** Why the last install failed, `''` when it did not. */
+  error: string
+  /** The known cause of that failure (`no_release`, `unreachable`, `timeout`), `''` otherwise. */
+  error_code: string
+}
 
 /** The answer of a Test connection. `code` is set when `ok` is false. */
 export interface StrandsProviderTestResult {
@@ -295,6 +341,14 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // model; the answer names a status and a reason code, never the vendor's body.
     strandsProviderTest: (id: string) =>
       post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    strandsProviderModels: (id: string) =>
+      post('/api/strands-providers/models', { id }).then(j) as Promise<StrandsProviderModelsResult>,
+    // Owner-only. The Strands project's Python environment, and the background job
+    // that creates it and installs the pinned packages, from one https index if named.
+    strandsPythonEnv: () =>
+      fetch('/api/strands-python-env').then(j) as Promise<StrandsPythonEnvStatus>,
+    strandsPythonEnvInstall: (indexUrl: string) =>
+      post('/api/strands-python-env/install', indexUrl ? { index_url: indexUrl } : {}).then(j) as Promise<StrandsPythonEnvStatus>,
   }
 
   const dashboardRead = {

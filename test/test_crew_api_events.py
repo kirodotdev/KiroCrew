@@ -1189,10 +1189,14 @@ def test_the_spec_says_what_is_served_and_what_is_not() -> None:
     assert OPERATION["x-crew-status"] == "available"
     assert OPERATION["x-crew-available-to"] == ["owner", "app"]
     assert OPERATION["x-crew-stability"] == "preview"
-    assert OPERATION["x-crew-not-served-yet"] == {"response-headers": QUOTA}
-    # Every event type the route writes is one the contract names.
+    mark = OPERATION["x-crew-not-served-yet"]
+    assert set(mark) == {"response-headers", "events"}
+    assert mark["response-headers"] == QUOTA
+    # Every event type the route writes is one the contract names, and none is marked unserved.
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(event_records.TYPES) <= set(named)
+    assert set(mark["events"]) <= set(named)
+    assert not set(mark["events"]) & set(event_records.TYPES)
     for status in ("400", "410", "422", "429"):
         assert status in OPERATION["responses"]
 

@@ -524,20 +524,38 @@ The build runs the normal backend steps twice: natively for
 for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
-`website/electron/package.json`, `build.mac.x64ArchFiles` allowlists
-`backend-dist/**` (single-arch Mach-O files inside a universal app are
-intentional there), and `extraResources` ships the `backend-dist/` directory
-wholesale so single- and dual-backend layouts both package.
+`website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O
+files `@electron/universal` may find the same in both packs:
+`**/backend-dist/**` and `**/backend-dist/**/.*/**` (single-arch Mach-O files
+inside a universal app are intentional there, the second part for those under
+a dot-folder, which `**` skips), and
+`Contents/Applications/*.app/Contents/MacOS/Ask`, the
+[nested Ask app](#the-nested-ask-app-contentsapplications)'s executable, which
+both packs copy from one staged bundle. `extraResources` ships the
+`backend-dist/` directory wholesale so single- and dual-backend layouts both
+package.
 
 The `--universal` merge never sees `backend-dist/`. `@electron/universal` walks
 every file of both packed apps (a `file` process and a SHA each), and the two
 backend trees are about 100,000 files in each one, against about 270 for
 everything else: that walk took 20 to 43 minutes of a 34 to 60 minute macOS
 build. The `build.afterPack`
-hook `website/electron/scripts/universal-backend-dist.js` renames the x64 pack's
+hook `website/electron/scripts/after-pack.js` first runs
+`universal-backend-dist.js`, which renames the x64 pack's
 `backend-dist/` aside, deletes the arm64 pack's identical copy, and renames the
 x64 copy back into the merged app. The result is the same `backend-dist/` the
 merge started from before.
+
+**Each build's executables get their own LC_UUIDs.** electron-builder only
+renames Electron's prebuilt executables, so they keep Electron's LC_UUIDs, the
+same ones in every other app on that Electron release. macOS Local Network
+privacy finds an app by executable UUID, and with a shared one it can judge Kiro
+Crew's LAN traffic against another app's permission (#54375). The same hook's
+last step, `mac-executable-uuid.js`, rewrites the LC_UUID of every slice of
+the main executable and each helper app's executable, derived from the app id,
+the version and the file's path in the bundle, before any signing. In a slice
+that carries the linker's ad-hoc signature it also updates the hash of the page
+it changed, so the slice still runs. `otool -l` shows the result.
 
 **The universal update zip must stay under 1 GiB.** The Squirrel.Mac inside every
 installed app (Electron 43 and 44.0–44.6) downloads the update zip into one
@@ -1970,11 +1988,15 @@ this snapshot.
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
   so a respawn cannot race `gateway.lock`.
-- After the gateway answers, `upgrade-cache.js` (`clearCacheOnUpgrade`) clears
-  the renderer's HTTP cache, service workers and cache storage once per
-  app+gateway version pair (store key `lastCacheVersion`), then connects the
-  window again. A failed clear leaves the pair unrecorded, so the next launch
-  retries.
+- After the gateway answers and before the dashboard first loads,
+  `upgrade-cache.js` (`clearCacheOnUpgrade`) clears the renderer's HTTP cache,
+  service workers and cache storage once per app+gateway version pair (store key
+  `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
+  so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
+  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
+  answers before a new gateway can serve the dashboard. So after a clear, the
+  hook also waits while `/api/ready` reports the gateway is still starting, for
+  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it
@@ -2084,6 +2106,79 @@ Verify the result: `spctl -a -vv "KiroCrew.app"` should report
 Requires a paid Apple Developer account ($99/yr) for the Developer ID cert and
 notary access. Without one, distribute via Homebrew cask or instruct users to
 clear the quarantine flag.
+
+### The nested Ask app (`Contents/Applications/`)
+
+The macOS app carries a second, small app, Ask Kiro Crew, at
+`Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
+LTS), which shows the desktop agent's panel
+([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).
+Its source is `website/electron/native/ask-app/` (`main.m`, its decisions in plain C
+in `handoff.h`, and `Info.plist`; no Xcode project).
+
+- **Build.** Every macOS electron-builder run stages it, with no hand step:
+  `packaging/build-desktop.sh`, `npm run dist:mac`, `npx electron-builder --mac --dir`
+  and the OTA test's builds alike. electron-builder's `beforePack` hook,
+  `scripts/ask-app-stage.js`, runs `bash packaging/desktop-ask-app.sh` with the
+  pack's values at the start of the pack, and the script's last lines call
+  `stage_ask_app`: `clang -fobjc-arc` for `arm64` and `x86_64` at macOS 12.0, the
+  Ask app's own floor (the Xcode command line tools are needed). Then `plutil`
+  stamps the id (the app's id plus `.ask`), the containing app's id
+  (`AskContainerBundleIdentifier`, so the Ask app never reads the outer bundle's
+  Info.plist, which in a protected folder raises a TCC prompt), the name ("Ask "
+  plus the pack's display name, `mac.extendInfo.CFBundleDisplayName`), the
+  version, `LSMinimumSystemVersion` 12.0, and the channel's icon as
+  `AppIcon.icns`. Each value is the one electron-builder uses for the pack, its `-c`
+  overrides included: the app id is `packager.appInfo.id`, so a build with
+  `-c.appId=...` ships an Ask app that names the app it sits in. The bundle lands in
+  `native/ask-app/build/app.noindex/`, ignored by git and emptied by every stage, so
+  a bundle an earlier build left there never ships, and `mac.extraFiles` copies it
+  into `Contents/Applications`. Spotlight skips a folder whose name ends in
+  `.noindex`, so LaunchServices never registers the staged copy in a checkout as a
+  second app with the same Ask id. The shell opens the one `.app` in
+  `Contents/Applications`, the rule both signing lanes below follow, so a custom
+  display name needs no other change. A universal build runs
+  the hook for its x64 and its arm64 pack; the hook stages once per process for the
+  same values, so both packs copy one bundle and `@electron/universal` merges
+  identical files. The Ask executable is then the same Mach-O in both packs:
+  `@electron/universal` passes over one that is already universal, and
+  `mac.x64ArchFiles` covers it either way. Every step of the stage checks its own
+  status, so a failed `rm`, `mkdir`, `clang`, `cp`, `plutil` or symbol check fails
+  the stage, and a failed stage fails the build.
+- **What it may import.** The build runs `nm -u` on both slices and fails on any
+  symbol not in `native/ask-app/allowed-symbols.txt`, which holds no accessibility
+  (`AX*`), capture, permission (`CGRequest*`, `CGPreflight*`, `AVCapture*`) or
+  process (`posix_spawn`, `exec*`, `fork`, `system`, `NSTask`) symbol:
+  `website/electron/test/ask-app-packaging.test.js` pins the list, the gate and
+  that the build runs it. ARC's runtime calls follow the minimum macOS, so the list
+  is generated from a build at 12.0, the floor the stage builds at, and the
+  packaging test builds there. A compiler that emits other runtime symbols needs the
+  list regenerated with the command in `desktop-ask-app.sh`, read before it is
+  committed.
+- **Signing, both lanes.** The Ask app holds no entitlement, which neither lane
+  gives a nested bundle by default. Locally, electron-builder would sign it with
+  `entitlementsInherit`, so `mac.sign` is `scripts/mac-sign.js`, which signs exactly
+  as electron-builder's default (the same `@electron/osx-sign`, with retries) and
+  hands every path under `Contents/Applications/` the empty
+  `build/entitlements.ask-app.plist`. The release lane's
+  `generate-manifest.py` lists each `.app` directly under `Contents/Applications` as
+  one bundle entry under its own identifier with `AskApp.entitlements`, which
+  `sign.sh` copies into `SIGNING_METADATA`, and its layout tripwire refuses any other
+  Mach-O there. Both entitlement files are empty dicts, and the packaging test keeps
+  them equal.
+- **Verifying, both lanes.** `codesign --verify --deep --strict` on the app does
+  not reach `Contents/Applications`: it passes an app whose Ask app is unsigned or
+  carries entitlements. So each lane checks every `.app` there on its own after
+  signing, with `codesign --verify --strict -vv` and
+  `codesign -d --entitlements - --xml` (no entitlements, or an empty dict, which
+  `plutil -convert json` reads as `{}`), and fails closed:
+  `scripts/mac-sign.js` (`verifyNestedApps`, not retried) and the release lane's
+  `packaging/signing/verify-nested-apps.sh`, where `sign.sh` exits 6 on it.
+  `sign.sh` also runs `spctl --assess` on it, a warning only, as for the app,
+  since the ticket is not stapled yet.
+- **Updates.** The Ask app is part of the bundle, so the updater replaces it with the
+  rest; it has no updater of its own. A running Ask app quits when Kiro Crew quits for
+  the update, and the next click starts the new one from the same path.
 
 ## macOS folder-access (TCC) prompts
 

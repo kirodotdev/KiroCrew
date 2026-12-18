@@ -348,8 +348,11 @@ _NON_WORD_TO_SPACE = _NonWordToSpace()
 
 def _cjk_word_tokens(word: str) -> frozenset[str]:
     """Non-CJK pieces (length rule applied) and CJK pairs of one non-ASCII word."""
+    # Deferred: MCP listings import this module; test_mcp_listing_import_budget caps their imports.
+    from kiro_crew.vector_memory_runtime.text_scoring import _is_selective_keyword
+
     pieces, pairs = split_cjk_word(word)
-    return frozenset(piece for piece in pieces if len(piece) >= _RELEVANCE_MIN_TOKEN) | pairs
+    return frozenset(piece for piece in pieces if _is_selective_keyword(piece)) | pairs
 
 
 # The caches hold stored rows only: a request (a pasted log, say) is tokenized by
@@ -390,8 +393,9 @@ def _relevance_tokens(text: str) -> frozenset[str]:
     """Lowercase tokens for a cheap lexical overlap score, never cached.
 
     The result is a superset of the plain word split: every alphanumeric word
-    of length >= 3 is kept whole, and a word holding CJK text adds its non-CJK
-    pieces (same length rule) and the pairs of its CJK runs (``split_cjk_word``).
+    of length >= 3 is kept whole, a two-syllable Hangul word too, and a word
+    holding CJK text adds its non-CJK pieces (same length rule) and the pairs of
+    its CJK runs (``split_cjk_word``).
     A word with no CJK character contributes only itself. A word that holds a
     combining mark (a Devanagari, Bengali, Tamil or Telugu word, whose vowel signs
     the alphanumeric split cuts at) is kept whole as well.
