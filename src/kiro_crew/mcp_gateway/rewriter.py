@@ -1131,9 +1131,12 @@ def rewrite_agents(
             crew_stubs = (
                 {} if path.parent == mate_source_dir else crew_added_stubs(spec, wrap_kwargs)
             )
+            # Only this pass sets the key: one the source file carries is dropped,
+            # so no unchecked launch reaches a session as a Crew stub. A new dict:
+            # ``new_spec`` may be the parsed source itself.
+            new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
             if crew_stubs:
-                # A new dict: ``new_spec`` may be the parsed source itself.
-                new_spec = {**new_spec, CREW_ADDED_KEY: crew_stubs}
+                new_spec[CREW_ADDED_KEY] = crew_stubs
                 wrapped += len(crew_stubs)
                 _collect_target_env(crew_stubs, target_env, target_key_owners)
             target = overlay_dir / overlay_name
@@ -1240,6 +1243,8 @@ def rewrite_agents(
                     approvals=approvals,
                     scope_muted=scope_muted,
                 )
+                # A crewmate gets no Crew-added stubs; a key its file carries is dropped.
+                new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
                 try:
                     atomic_write(
                         target, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True

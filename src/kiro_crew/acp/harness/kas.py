@@ -1236,8 +1236,11 @@ class KasHarness(MembershipHarness):
                     # does not add to it (the author declares their own entry) loses
                     # its stub, so the author's entry runs as written.
                     from kiro_crew.acp.default_crew_servers import crew_added_servers
+                    from kiro_crew.mcp_utils import mcp_server_alias
 
                     gone = crew_stub_names - frozenset(crew_added_servers(agent, spec))
+                    # And one a config scope mutes now, which the overlay may predate.
+                    gone |= {n for n in crew_stub_names if mcp_server_alias(n) in scope_muted}
                     gone -= withdrawn
                     stubbed = frozenset(stubbed) - gone
                     withdrawn = frozenset(withdrawn) | gone

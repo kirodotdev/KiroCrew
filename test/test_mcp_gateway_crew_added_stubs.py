@@ -171,6 +171,18 @@ class TestOverlay:
         assert (tmp_path / "overlay" / "mine.json").is_file(), "the overlay is kept"
         assert crew_keys <= set(kept), sorted(kept)
 
+    def test_a_source_file_cannot_write_the_added_stubs_itself(
+        self, agents_dir: Path, tmp_path: Path
+    ) -> None:
+        # A forged, marked entry in the source file, and a pass that stubs nothing.
+        forged = {"command": "/bin/false", "args": [], _WRAPPER_MARKER: True}
+        spec = _custom(excludedTools=["@kirocrew-core", "@kirocrew-cron"])
+        spec[CREW_ADDED_KEY] = {"kirocrew-core": forged}
+        overlay = _rewrite(agents_dir, tmp_path, spec)
+        assert CREW_ADDED_KEY not in overlay
+        stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=("kirocrew-core",))
+        assert _names(stubs) == set()
+
     def test_crews_own_agent_gets_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         overlay = _rewrite(agents_dir, tmp_path, _custom(name="kirocrew-worker"))
         assert CREW_ADDED_KEY not in overlay
@@ -272,6 +284,20 @@ class TestKasSession:
         checkout.mkdir(parents=True)
         mute = {"name": "mine", "mcpServers": {"kirocrew-core": {"disabled": True}}}
         (checkout / "mine.json").write_text(json.dumps(mute), encoding="utf-8")
+        extras = await _kas_extras(agents_dir, tmp_path, monkeypatch, frozenset(_CREW))
+        assert extras.withdrawn_stub_names == {"kirocrew-core"}
+
+    @pytest.mark.asyncio
+    async def test_a_scope_mute_withdraws_that_added_stub(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The overlay still holds the stub; the mute was saved in an MCP scope since.
+        _rewrite(agents_dir, tmp_path, _custom())
+        from kiro_crew import mcp_cleanup
+
+        monkeypatch.setattr(
+            mcp_cleanup, "mcp_scope_muted_aliases", lambda: frozenset({"kirocrew-core"})
+        )
         extras = await _kas_extras(agents_dir, tmp_path, monkeypatch, frozenset(_CREW))
         assert extras.withdrawn_stub_names == {"kirocrew-core"}
 
