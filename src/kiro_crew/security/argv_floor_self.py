@@ -52,6 +52,7 @@ from .inline_payload import (
     _has_self_importing_inline_program,
 )
 from .self_kill_windows import _windows_self_kill
+from .self_mint_twin import twinned
 from .shell_normalizer import (
     _PYTHON_INLINE_PROGRAM_FLAGS,
     _PYTHON_OPERAND_FLAGS,
@@ -710,7 +711,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     return False
 
 
-_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
+_is_credential_mint = twinned(reads_escapes(reads_quoted_separators(_credential_mint_reading)))
 
 
 def _static_substitution_output(body: str) -> str:
