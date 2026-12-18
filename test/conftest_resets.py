@@ -1909,6 +1909,15 @@ def _forget_shared_crew_capability_sources():
 
 
 @per_test_guard
+def _forget_crew_api_grant_request_counts():
+    """Drop the per-grant request counts app requests left (``crew_api_auth._requests``)."""
+    yield
+    auth = sys.modules.get("kiro_crew.dashboard.crew_api_auth")
+    if auth is not None:
+        auth._requests.clear()
+
+
+@per_test_guard
 def _reset_materialized_agents_snapshot():
     """Reset the materialized-agents process-wide snapshot before and after each test.
 
