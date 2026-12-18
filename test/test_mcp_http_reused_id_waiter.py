@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import await_until
 
 
 def _session() -> tuple[http_front._VirtualSession, asyncio.StreamReader, list]:
@@ -67,7 +68,7 @@ async def test_close_fails_every_waiter():
     session.close()
     for call in calls:
         with pytest.raises(ConnectionError):
-            await asyncio.wait_for(call, timeout=5)
+            await await_until(call, what="a waiter close() fails")
 
 
 @pytest.mark.asyncio
@@ -79,10 +80,10 @@ async def test_a_same_id_call_in_the_answer_step_keeps_its_own_waiter():
     await asyncio.sleep(0)  # A's waiter is stored
     _answer(reader, 7, "A")  # the pump's next step answers A
     second = asyncio.ensure_future(session.request(_call(7)))  # B's first step runs after it
-    assert (await asyncio.wait_for(first, timeout=5))["result"] == {"tag": "A"}
+    assert (await await_until(first, what="A's answer"))["result"] == {"tag": "A"}
     assert len(written) == 2  # B was let in once A's waiter left
     assert http_front._id_key(7) in session.waiters  # B still waits for its own answer
     _answer(reader, 7, "B")
-    assert (await asyncio.wait_for(second, timeout=5))["result"] == {"tag": "B"}
+    assert (await await_until(second, what="B's answer"))["result"] == {"tag": "B"}
     assert session.waiters == {} and session.events.empty()
     session.close()
