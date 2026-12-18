@@ -23,6 +23,7 @@ import pytest
 from kiro_crew import history, history_locks
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew._sqlite_compat import fts5_available
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.history import ConversationLog, HistoryLockTimeout
 from kiro_crew.history_archive_text import rotated_segment_paths
 from kiro_crew.platform_compat import IS_POSIX
@@ -192,8 +193,8 @@ def test_a_segment_moved_away_and_back_during_the_read_leaves_no_row(tmp_path, m
     aside = tmp_path / "aside.jsonl"
 
     def away_and_back() -> None:
-        segment.rename(aside)
-        aside.rename(segment)
+        replace_with_retry(segment, aside)
+        replace_with_retry(aside, segment)
 
     _during_read(monkeypatch, log, away_and_back)
 
@@ -371,7 +372,7 @@ def test_an_acquire_timeout_names_the_holder(tmp_path, monkeypatch, caplog) -> N
 
     monkeypatch.setattr(history_locks.platform_compat, "flock_owner_pid", owner)
     monkeypatch.setattr(
-        history_locks, "_FLOCK_ACQUIRE_TIMEOUT_S", 0.2
+        history, "_FLOCK_ACQUIRE_TIMEOUT_S", 0.2
     )  # flake-ok: the holder holds until released, so the timeout always fires
 
     with _held(base, other_spelling=True):
@@ -451,7 +452,7 @@ def test_the_periodic_save_skips_a_busy_chat_and_saves_it_next_pass(
         return real_hold(lock, key, no_wait)
 
     slept: list[float] = []
-    real_time = history_locks._time
+    real_time = history._time
 
     class _NoSleep:
         def __getattr__(self, name):
@@ -464,7 +465,8 @@ def test_the_periodic_save_skips_a_busy_chat_and_saves_it_next_pass(
             real_time.sleep(secs)
 
     monkeypatch.setattr(history_locks, "_hold_file_lock", hold_spied)
-    monkeypatch.setattr(history_locks, "_time", _NoSleep())
+    # Through the facade: ``_time`` is mirrored onto every owner of the family.
+    monkeypatch.setattr(history, "_time", _NoSleep())
 
     with caplog.at_level(logging.WARNING):
         with _held(base, other_spelling=other_spelling):
