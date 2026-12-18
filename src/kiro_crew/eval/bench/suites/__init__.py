@@ -34,6 +34,13 @@ class SuiteInfo:
     #: Shown before a fetch: a non-commercial or no-derivatives license.
     restricted: bool = False
     loader: Callable[..., ItemCorpus] | None = field(default=None, compare=False)
+    #: Base variant -> the dimensions a run of it measures, when they are not
+    #: :attr:`dims`; a variant not named here measures :attr:`dims`.
+    variant_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
+
+    def dims_of(self, variant: str) -> tuple[str, ...]:
+        """The dimensions a run of *variant* (``base`` or ``base@size``) measures."""
+        return self.variant_dims.get(variant.partition("@")[0], self.dims)
 
     def to_dict(self) -> dict[str, Any]:
         return {
