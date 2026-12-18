@@ -196,7 +196,9 @@ pending edit, which would then be lost. Saves of the other files are unaffected.
 save handlers answer that code (a handler with no catch of its own is answered `409` with it by
 the chain's `spa_fallback` layer, and one whose broad `except` would catch it hands it there
 after that arm's own rollback or audit) and the frontend shows its translation with a link to the
-pending card; the CLI prints the sentence, which names `kirocrew config pending` for a gateway
+pending card (a screen drawn before the app, or a first-run chapter while first run is owed, names
+its own way out instead, `OutsideAppExit`, because a new tab would draw that screen again over the
+card); the CLI prints the sentence, which names `kirocrew config pending` for a gateway
 without the dashboard, and exits 1 (`cli.main`'s `_exit_on_pending_save`, for every subcommand); the migration write-back each load retries is refused too and logged once per
 pending version (`log_writeback_refused_once`); an app uninstall whose grant would need
 that save is refused by its precondition (`trust_grant_removal_blocked`) before any destructive
