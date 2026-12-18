@@ -843,7 +843,8 @@ _DASHBOARD_BOOT = tuple("""
     _arm_listener_guard _arm_entry_listener_guards _listener_closed_before_arming
     _kick_crewmate_prune _kick_pinned_order_load
     _start_unix_site
-    _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
+    _start_secondary_loopback_site _arm_feature_listener_guards
+    subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
     _kick_config_watch
     _arm_prevent_sleep_poll register_pre_exec_stop register_pre_exec_stop
