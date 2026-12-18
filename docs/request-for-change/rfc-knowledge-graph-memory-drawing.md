@@ -189,24 +189,28 @@ route, listener or permission.
 ## 11. Results from the implementation PR
 
 [#53343](https://github.com/kirodotdev/KiroCrew/pull/53343) builds sections 5.1
-to 5.4. What it shows, read from its description at head `ccd67162d6`:
+to 5.4. What it shows, read from its description and tests at head `009379b408`:
 
 | Goal | What #53343 shows |
 |---|---|
-| 1. Names a person can read | Every placed name readable and none overlapping on 390 px and 1280 px, dark and light (stills below). |
-| 2. A tap lists the entity's documents | Phone: the small card, then Details opens a sheet. Desktop: the side panel. Each row leads with the file name, then `source · passage title`, and opens that document in List View. |
-| 3. The Memory graph's look and motion | It uses the Memory graph's canvas setup, names, fit and zoom controls, gestures, card and panel. Physics and Recenter are gone; Fit replaces Recenter. |
+| 1. Names a person can read | Names wrap over two lines and none overlap on 390 px and 1280 px, dark and light. A name with no break that fits (Chinese, Japanese, a long identifier) is broken by character, its second line ending in "…". |
+| 2. A tap lists the entity's documents | Phone: a small card under the source filter, whose Details opens a sheet. Desktop: the side panel, with the graph fitted left of it. Each row leads with the file name, then `source · passage title`, and opens that document in List View. The list also shows while the graph loads, and for an entity the graph does not draw. |
+| 3. The Memory graph's look and motion | It uses the Memory graph's canvas setup, names, fit and zoom controls, gestures, card and panel. Each extracted entity type has its own shape. Physics and Recenter are gone; Fit replaces Recenter. |
 | 4. No slower to first frame or pan | Pan at 200 entities: phone met (60 → 60 fps), desktop not met (58 → 56 fps). Pan at 2000: higher on both (34 → 45 desktop, 17 → 46 phone). First frame: not met, 759 → 777 ms desktop and 574 → 751 ms phone at 200 (section 8). |
 
 Bundle (`vite build --mode analyze`): first load stays at 6.87 MB, and the
 KnowledgeGraph lazy chunk drops from 628 KB to 564 KB; the size gates pass.
 
-Stills, after, from #53343:
+Known limits at that head: on a desktop canvas narrower than about 570 px the
+panel covers most of it, so an opened entity can sit under it; a name with no room
+beside its mark (for example at the screen edge) is not drawn, as for every name.
 
-- Phone, an entity opened, dark: ![phone dark entity](https://github.com/user-attachments/assets/67718982-e352-44f2-ad82-343a294c24b0)
-- Phone, Details sheet, light: ![phone light sheet](https://github.com/user-attachments/assets/159157b7-6813-41b1-8309-818be63a96d4)
-- Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/0a20ca70-58ec-40e0-adcd-1a7a92ea63c0)
-- Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/160ef980-b177-4bc3-a06c-644875263794)
+Stills, after, from #53343 at `009379b408`:
+
+- Phone, an entity opened, dark: ![phone dark entity](https://github.com/user-attachments/assets/b426e4e9-4695-4f73-8db8-af7db7eb2acd)
+- Phone, Details sheet, dark: ![phone dark documents sheet](https://github.com/user-attachments/assets/e78cc51f-e1f4-40a2-aa00-24311ea0291d)
+- Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/8521b3a2-c483-461b-8c08-4f4c408411fe)
+- Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/c6df9c01-a55b-42a8-91da-be3c7a4c4c50)
 
 Accepting this RFC answers open question 3 and accepts both misses of goal 4: the
 later first frame and the 2 fps lower desktop pan at 200 entities in section 8 are
