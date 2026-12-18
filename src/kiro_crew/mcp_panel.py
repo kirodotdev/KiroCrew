@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from kiro_crew import mcp_panel_snapshot
 from kiro_crew.dashboard_templates.instance import AUTHORED_PAGE_REFUSAL
+from kiro_crew.dashboard_templates.manifest import MAX_FIELDS as MAX_TEMPLATE_FIELDS
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_panel_tool_list import (  # noqa: F401 - served as this module's own
@@ -216,7 +217,21 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # fourth key impossible to pass through from here. The gateway refuses one
         # too; this is the half that cannot send it.
         page: dict[str, Any] = {}
+        view_file = args.get("view_file")
+        if view_file is not None:
+            # The page by path: the gateway reads it through its own file gate, so
+            # only the string travels from here.
+            if args.get("view") is not None:
+                return (
+                    "Error: send the page as `view` or as `view_file`, not both -- "
+                    "`view_file` is the path to the same HTML"
+                )
+            if not isinstance(view_file, str) or not view_file.strip():
+                return "Error: `view_file` must be an absolute path to the page's HTML file"
+            page["view_file"] = view_file
         for key in ("model", "view", "theme"):
+            if key == "view" and "view_file" in page:
+                continue
             part = args.get(key)
             if part is None and key == "theme":
                 # Omitted, or dropped by the client as an empty object: the default look.
@@ -796,6 +811,14 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
                         f"{row.get('fold')} fold at {row.get('path')}"
                         + (f"; now: {summary}" if summary else "")
                     )
+    left_out = payload.get("left_out")
+    if isinstance(left_out, list) and left_out:
+        # Past the template's field ceiling: not loaded, so a write to one is refused.
+        lines.append("")
+        lines.append(
+            f"Left out ({len(left_out)} past the {MAX_TEMPLATE_FIELDS}-field limit; not "
+            "loaded, their cells stay empty): " + ", ".join(f"`{n}`" for n in left_out)
+        )
     mistakes = payload.get("mistakes")
     if isinstance(mistakes, list) and mistakes:
         lines.append("")

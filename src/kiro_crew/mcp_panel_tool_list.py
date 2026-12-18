@@ -274,6 +274,16 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "sink. The dashboard skill covers the frame and design."
                         ),
                     },
+                    "view_file": {
+                        "type": "string",
+                        "description": (
+                            "Instead of `view`, an absolute path to the page's HTML "
+                            "file, for a page too large to send in one call. The "
+                            "file must be inside your working directory or your "
+                            "$KIROCREW_SCRATCH directory; the gateway reads it and "
+                            "saves it as view.html. Send `view` or `view_file`, not both."
+                        ),
+                    },
                     "theme": {
                         "type": "object",
                         "description": (
@@ -315,7 +325,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         ),
                     },
                 },
-                "required": ["model", "view"],
+                "required": ["model"],
             },
         },
         {
