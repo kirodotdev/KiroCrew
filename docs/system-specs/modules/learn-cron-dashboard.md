@@ -734,7 +734,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   denied audit row naming the count and, on each item it leaves, one `decide` naming
   the refusal and `retry_unbound=true`, or only "close it" where the conductor's own
   retry is refused too (code channel, channel session, not recognised, restricted,
-  denied) (`unstarted_decision`; an item that already says it, or carries an open `ask`, which a decide would clear, is not written again); no earlier approval carries over. The pass
+  denied, `member_scope_denied` from `scope_fence`) (`unstarted_decision`; an item that already says it, or carries an open `ask`, which a decide would clear, is not written again); no earlier approval carries over. The pass
   never runs a script hook and keeps no matcher of its own: it refuses ("hook") when
   any enabled PreToolUse hook is in the Hooks page store, the agent spec's own hooks
   (a crewmate's session spec read by the session key) or the user's hook files,

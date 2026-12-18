@@ -402,7 +402,15 @@ def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "why", ["code channel", "channel session", "not recognised", "restricted", "denied"]
+    "why",
+    [
+        "code channel",
+        "channel session",
+        "not recognised",
+        "restricted",
+        "denied",
+        "member_scope_denied",
+    ],
 )
 def test_a_restart_refusal_the_conductors_retry_meets_too_names_no_retry(why) -> None:
     text = batch.unstarted_decision(why)
