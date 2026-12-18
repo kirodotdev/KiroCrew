@@ -1885,6 +1885,16 @@ pub struct ConversationCrew {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub model: ::std::option::Option<::std::string::String>,
+    #[doc = "The conversation's folders as stored, each path canonical."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub mounts: ::std::option::Option<::std::vec::Vec<ConversationMount>>,
+    #[doc = "Present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sandbox: ::std::option::Option<ConversationCrewSandbox>,
     #[doc = "Known values: idle, running, needs_approval. Open set: a later server may send others."]
     #[serde(
         default,
@@ -1894,9 +1904,61 @@ pub struct ConversationCrew {
     pub status: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
+    #[doc = "The turn's working directory as stored."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workdir: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ConversationCrewSandbox {
+    #[serde(rename = "strict")]
+    Strict,
+}
+impl ::std::convert::TryFrom<&str> for ConversationCrewSandbox {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationCrewSandbox {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ConversationCrewSandbox {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Strict => f.write_str("strict"),
+        }
+    }
+}
+impl ::std::str::FromStr for ConversationCrewSandbox {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "`ConversationItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
@@ -2045,6 +2107,208 @@ impl ::std::str::FromStr for ConversationListObject {
         }
     }
 }
+#[doc = "`ConversationMount`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ConversationMount {
+    #[doc = "Known values: read, read_write. Open set: a later server may send others."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub access: ::std::option::Option<::std::string::String>,
+    #[doc = "An absolute path written without . or .., an existing directory, through no symbolic link."]
+    pub path: ConversationMountPath,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ConversationMountInput`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationMountInput {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub access: ::std::option::Option<ConversationMountInputAccess>,
+    #[doc = "An absolute path written without . or .., an existing directory, through no symbolic link."]
+    pub path: ConversationMountInputPath,
+}
+#[doc = "`ConversationMountInputAccess`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ConversationMountInputAccess {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "read_write")]
+    ReadWrite,
+}
+impl ::std::convert::TryFrom<&str> for ConversationMountInputAccess {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationMountInputAccess {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ConversationMountInputAccess {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Read => f.write_str("read"),
+            Self::ReadWrite => f.write_str("read_write"),
+        }
+    }
+}
+impl ::std::str::FromStr for ConversationMountInputAccess {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "read_write" => Ok(Self::ReadWrite),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "An absolute path written without . or .., an existing directory, through no symbolic link."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationMountInputPath(::std::string::String);
+impl ::std::ops::Deref for ConversationMountInputPath {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationMountInputPath> for ::std::string::String {
+    fn from(value: ConversationMountInputPath) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationMountInputPath {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationMountInputPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationMountInputPath {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationMountInputPath {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationMountInputPath {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "An absolute path written without . or .., an existing directory, through no symbolic link."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationMountPath(::std::string::String);
+impl ::std::ops::Deref for ConversationMountPath {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationMountPath> for ::std::string::String {
+    fn from(value: ConversationMountPath) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationMountPath {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationMountPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationMountPath {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationMountPath {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationMountPath {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`ConversationObject`"]
 #[derive(
     :: serde :: Deserialize,
@@ -2088,6 +2352,136 @@ impl ::std::str::FromStr for ConversationObject {
             "conversation" => Ok(Self::Conversation),
             _ => Err("invalid value".into()),
         }
+    }
+}
+#[doc = "The sandbox tier and folders every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationWorkspace {
+    #[doc = "Folders every turn sees, each strictly inside a folder the caller's grant gives; a conversation with mounts always runs at strict."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub mounts: ::std::option::Option<::std::vec::Vec<ConversationMountInput>>,
+    #[doc = "Runs every turn at the strict tier or stricter; never lowers the tier."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sandbox: ::std::option::Option<ConversationWorkspaceSandbox>,
+    #[doc = "The turn's working directory, one of the read_write mounts; by default the first read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir). Only with mounts."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workdir: ::std::option::Option<ConversationWorkspaceWorkdir>,
+}
+#[doc = "Runs every turn at the strict tier or stricter; never lowers the tier."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ConversationWorkspaceSandbox {
+    #[serde(rename = "strict")]
+    Strict,
+}
+impl ::std::convert::TryFrom<&str> for ConversationWorkspaceSandbox {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationWorkspaceSandbox {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ConversationWorkspaceSandbox {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Strict => f.write_str("strict"),
+        }
+    }
+}
+impl ::std::str::FromStr for ConversationWorkspaceSandbox {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The turn's working directory, one of the read_write mounts; by default the first read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir). Only with mounts."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationWorkspaceWorkdir(::std::string::String);
+impl ::std::ops::Deref for ConversationWorkspaceWorkdir {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationWorkspaceWorkdir> for ::std::string::String {
+    fn from(value: ConversationWorkspaceWorkdir) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationWorkspaceWorkdir {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationWorkspaceWorkdir {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationWorkspaceWorkdir {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationWorkspaceWorkdir {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationWorkspaceWorkdir {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "The `webapp` and `dashboard` kinds are not open to third parties."]
@@ -2201,6 +2595,12 @@ impl<'de> ::serde::Deserialize<'de> for CreateCommentRequestText {
 #[doc = "`CreateConversationRequest`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct CreateConversationRequest {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<ConversationWorkspace>,
     #[doc = "Initial items are not accepted (they would put a conversation that never happened into history)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub items: ::std::option::Option<::std::vec::Vec<::serde_json::Value>>,
@@ -2662,7 +3062,7 @@ impl<'de> ::serde::Deserialize<'de> for CreateNotificationRequestTitle {
             })
     }
 }
-#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`."]
+#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the sandbox and folders of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CreateResponseRequest {
     #[doc = "Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
@@ -4940,6 +5340,9 @@ pub struct GrantSelf {
     pub scopes: ::std::vec::Vec<::std::string::String>,
     #[doc = "After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others."]
     pub status: ::std::string::String,
+    #[doc = "The folders this grant's conversations may mount (POST /v1/conversations `crew.mounts`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

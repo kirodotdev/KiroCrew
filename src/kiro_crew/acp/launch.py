@@ -82,6 +82,7 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
+from kiro_crew.sandbox_tiers import _mode_to_level
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -1301,6 +1302,41 @@ def resolve_session_masks(
     return hidden, tuple(dict.fromkeys(readonly))
 
 
+def resolve_workspace_masks(identity: SpawnIdentity, mode: str) -> Any:
+    """The conversation workspace of the session *identity* names, or ``None``.
+
+    Blocking: it reads each mount again (``session_mounts.launch_masks``). Fails
+    closed. A mount that moved or became a link, a tier below the workspace's, and a
+    host that cannot apply the hidden folders each refuse the spawn
+    (:class:`SessionMaskRefused`) rather than start it looser than its conversation
+    asked.
+    """
+    from kiro_crew import session_mounts
+    from kiro_crew.sandbox import credential_mask_applies, effective_sandbox_mode
+
+    workspace = session_mounts.workspace_of(identity.session_key)
+    if workspace is None:
+        return None
+    if _mode_to_level(effective_sandbox_mode(mode)) != workspace.tier:
+        raise SessionMaskRefused(
+            "this conversation must run in the strict sandbox, but this session was set "
+            "up for another tier, so it was not started"
+        )
+    if not credential_mask_applies(mode):
+        raise SessionMaskRefused(
+            "this conversation must run in Kiro Crew's sandbox, which this host cannot "
+            "apply (agent.sandbox is 'off', there is no sandbox backend, or the gateway "
+            "already runs inside a Kiro Crew sandbox), so it was not started"
+        )
+    try:
+        return session_mounts.launch_masks(identity.session_key)
+    except session_mounts.WorkspaceRefused as exc:
+        raise SessionMaskRefused(
+            f"one of this conversation's folders cannot be opened ({exc.message}), so it "
+            "was not started"
+        ) from exc
+
+
 @dataclass(frozen=True)
 class LaunchedProcess:
     """A created, still-suspended host process, and what its launch decided."""
@@ -1441,8 +1477,16 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         request.sandbox_mode,
         tuple(request.extra_hidden_dirs),
     )
+    # A conversation's own folders and tier (``session_mounts``): its roots join the
+    # hidden set, its mounts reopen as windows whose identity the sandbox checks.
+    workspace = await asyncio.to_thread(
+        resolve_workspace_masks, request.identity, request.sandbox_mode
+    )
+    if workspace is not None:
+        session_hidden = tuple(dict.fromkeys((*session_hidden, *workspace.hidden)))
+        session_readonly = tuple(dict.fromkeys((*session_readonly, *workspace.readonly)))
     if (
-        session_hidden
+        (session_hidden or workspace is not None)
         and sys.platform == "darwin"
         and delegate_internal_sandbox
         and await asyncio.to_thread(kiro_internal_sandbox_enabled)
@@ -1504,6 +1548,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if host._shared_scratch is not None:
         scratch_window = (*scratch_window, str(host._shared_scratch))
     scratch_window = (*scratch_window, *request.extra_private_dirs)
+    if workspace is not None:
+        scratch_window = (*scratch_window, *workspace.writable)
     # Resolve the SSH_AUTH_SOCK forward OFF the event loop (the governance
     # floor and the consent leaf are filesystem reads) ONCE, then pass the
     # resolved boolean into the sandbox wrap below, so nothing reads config
@@ -1544,6 +1590,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         extra_private_dirs=scratch_window,
         extra_readonly_windows=session_readonly,
         extra_expose_files=request.extra_expose_files,
+        # Passed only when set, so a wrap that predates the key is called as before.
+        **({"extra_private_dir_ids": workspace.ids} if workspace and workspace.ids else {}),
         **exec_cwd_options(host),
         # The session's own folder: its project MCP files are sealed read-only, so
         # only a ``request_server`` card adds a server there.
@@ -1558,7 +1606,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # refusal has to name the layer to turn off; the cgroup scope below prepends
     # its own tokens, so the read happens before it.
     host._sandbox_wrapped_by_crew = tools.wrapped_by_crew_sandbox(argv)
-    if session_hidden and not host._sandbox_wrapped_by_crew:
+    if (session_hidden or workspace is not None) and not host._sandbox_wrapped_by_crew:
         # The governance floor can move between resolution and the wrap; only the
         # returned argv proves that this spawn kept the masks it requires.
         host._discard_sandbox_cleanup()
@@ -1572,6 +1620,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
+    if workspace is not None and _mode_to_level(host._spawn_sandbox_tier) != workspace.tier:
+        host._discard_sandbox_cleanup()
+        raise SessionMaskRefused(
+            "this conversation must run in the strict sandbox, but its sandbox wrap applied "
+            "another tier, so it was not started"
+        )
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The verdict this child's environment is built with -- the wrap's own, so a

@@ -102,6 +102,18 @@ class TestTheSeatbeltBackendVerifiesTheWindowItOpens:
                 extra_private_dir_ids=((str(window), real.st_dev, real.st_ino + 1),),
             )
 
+    def test_a_pinned_read_only_window_that_was_replaced_refuses_the_spawn(self, tmp_path):
+        window = tmp_path / "apps" / "alpha" / "data"
+        window.mkdir(parents=True)
+        real = os.lstat(window)
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable, match="not the one this spawn"):
+            self._captured(
+                extra_hidden_dirs=(str(tmp_path / "apps"),),
+                extra_readonly_windows=(str(window),),
+                extra_private_dir_ids=((str(window), real.st_dev, real.st_ino + 1),),
+            )
+
     def test_a_pinned_window_that_is_now_a_file_refuses_the_spawn(self, tmp_path):
         (tmp_path / "apps" / "alpha").mkdir(parents=True)
         window = tmp_path / "apps" / "alpha" / "data"
