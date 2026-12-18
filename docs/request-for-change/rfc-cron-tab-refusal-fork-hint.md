@@ -105,6 +105,13 @@ on, and the usual reaction is to open a new chat and paste the context by hand
      `_tier_governance` puts the decision's layer on the `ToolHookResult`. A deny
      that carries no layer (for example a spawn-policy deny, whose string drops it)
      shows no hint;
+   - the refusing profile came from the cron surface binding. `resolve_active_scope`
+     (`src/kiro_crew/platform/governance_profiles.py`) picks an agent's task binding
+     before the surface binding, and both give `layer == "profile"`. A fork keeps the
+     agent, so a task-bound refusal would refuse again in the child. Phase 1 carries
+     the binding kind that selected the profile next to the layer, from the decision
+     to the `ToolHookResult`, and a refusal from any other binding, or with no
+     binding kind, shows no hint;
    - the turn was typed by a person in the composer, not sent by a Dashboard card, an
      app or a cron script: `turn._from_composer and not turn._card_origin`.
      `_from_composer` alone excludes apps, agent-origin sends and cron scripts, but
@@ -143,11 +150,12 @@ here.
 Exit criteria:
 
 - A unit test: a cron-linked slot, a person-sent turn and a policy deny whose
-  decision layer is `profile` produce one `fork_offer`; a security deny, a deny
-  whose layer is `policy`, a deny with no layer, a `dashboard:` slot, a Dashboard
-  card send or a scheduled run produce none.
-- A unit test: `_tier_governance` puts the decision's layer on the `ToolHookResult`
-  for a profile refusal and for a policy refusal.
+  decision layer is `profile` from the cron surface binding produce one `fork_offer`;
+  a security deny, a deny whose layer is `policy`, a deny with no layer, a profile
+  deny from an agent's task binding, a `dashboard:` slot, a Dashboard card send or a
+  scheduled run produce none.
+- A unit test: `_tier_governance` puts the decision's layer and binding kind on the
+  `ToolHookResult` for a profile refusal and for a policy refusal.
 - A frontend test: the button forks the cron tab and makes the child the active
   session.
 - A pod run: a cron tab whose reply is refused shows the hint; Fork opens a chat that
