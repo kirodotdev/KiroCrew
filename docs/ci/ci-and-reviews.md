@@ -378,9 +378,13 @@ Three structural facts explain most of the rest:
   later push. An issue the watcher filed and that was closed as completed
   after that time adds its tests to the open issue's, under the same checks
   and cap, when the base is its last red commit, the only one whose failures
-  its record keeps. An earlier commit of the streak is not covered. That
-  closed read is never waited for on a rate limit, and a failed one adds
-  nothing. A node id that is not a plain
+  its record keeps, and the watcher's closing comment ("Main is green again")
+  names a green push run of a later commit. An earlier commit of the streak is
+  not covered. Nor is an issue that a green re-run of its last red run closed,
+  since that same commit may pass those tests, or one that a person or a
+  merged pull request closed, which shows no green run. The closed read and
+  the read of an issue's comments are never waited for on a rate limit, and a
+  failed one adds nothing. A node id that is not a plain
   `test/...py::name` or `src/...py::name` id, or that sits in a test file the
   pull request changes against that merge commit's first parent, still runs.
   More than 50 ids deselects nothing. A push,

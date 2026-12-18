@@ -39,11 +39,13 @@ Guards (each is pinned by `test/test_ci_main_red_skip.py`):
    ``_NODEID`` (a path under test/ or src/ ending .py, then ::name, with an
    optional `@group`). An id that does not match is not deselected; it runs.
    A watcher issue closed as completed after the run's tested base was
-   committed adds its ids too when that base is its record's last red commit:
+   committed adds its ids too when that base is its record's last red commit
+   and the watcher's closing comment names a green run of a later commit:
    an approved fork run, or a re-run, tests the main of its push, which still
    carries that red. The tested base is the first parent of the merge commit
    the run checked out (`tested_base`), not the event's ``base.sha``. An
-   earlier commit of the streak is not covered.
+   earlier commit of the streak is not covered, and neither is an issue a
+   green re-run of its last red run closed.
 2. Only exact node ids are deselected, never a file, directory or shard. More
    than ``MAX_DESELECT`` ids deselects nothing.
 3. Only a `pull_request` run whose base is `main` reads the issue. A push,
@@ -209,19 +211,22 @@ def _timestamp(value: Any) -> float | None:
 
 
 def closed_rows(
-    issues: list[Any], base_time: float, base_carries: Callable[[str, str], bool]
+    issues: list[Any],
+    base_time: float,
+    base_carries: Callable[[str, str], bool],
+    green_after: Callable[[int, str], bool],
 ) -> list[dict[str, Any]]:
     """Watcher-shaped rows of the closed `main-red` issues the run's base still carries.
 
     An approved fork run, or a re-run, tests the main of its push: an issue
     closed since then names tests red on that base. Kept: closed as completed,
-    after the base was committed, and ``base_carries(last_sha, last_sha)`` of
-    its record: the base is its last red commit. The record keeps only that
+    after the base was committed, ``base_carries(last_sha, last_sha)`` of its
+    record: the base is its last red commit, and ``green_after(number,
+    last_sha)``: the watcher closed it on a green run of a later commit. A green
+    re-run of the last red run also closes it, on that same commit, which may
+    pass those tests; an issue a person or a merged pull request closed shows
+    no green run at all. Neither is kept. The record keeps only the last red
     commit's failures, so an earlier base of the streak may have had others.
-
-    shortcut: an issue a green re-run of its own red run closed counts too,
-    though that commit may pass the tests; telling the two apart needs the
-    watcher to record why it closed, which a follow-up to the watcher can add.
     """
     rows = []
     for item in issues:
@@ -236,9 +241,32 @@ def closed_rows(
         if not row:
             continue
         state = _watch_module().parse_state(str(row[0].get("body") or ""))
-        if state is not None and base_carries(state["last_sha"], state["last_sha"]):
+        if state is None or not base_carries(state["last_sha"], state["last_sha"]):
+            continue
+        if green_after(int(row[0]["number"]), state["last_sha"]):
             rows.append(row[0])
     return rows
+
+
+# The comment `main-red-watch.yml` posts as a green push run of `CI` closes the
+# issue: it names that run's commit, cut to 12 characters as the record's are.
+_GREEN_CLOSE = re.compile(r"Main is green again: the `CI` push run for `([0-9a-f]{12})` passed ")
+
+
+def green_close_sha(comments: list[Any]) -> str | None:
+    """The commit of the green run the watcher's last closing comment names, or None.
+
+    Only the watcher's own comments count: anyone can write the same words.
+    """
+    watch = _watch_module()
+    green = None
+    for comment in comments:
+        if not isinstance(comment, dict) or not watch.is_watcher_author(comment.get("user")):
+            continue
+        match = _GREEN_CLOSE.match(str(comment.get("body") or ""))
+        if match is not None:
+            green = match.group(1)
+    return green
 
 
 def body_names_issue(body: str, repo: str, number: int) -> bool:
@@ -423,6 +451,7 @@ def fetch_open_issues(
     log: Callable[[str], None] = print,
     since: str = "",
     budget: int = MAX_WAIT_SECONDS,
+    comments_of: int = 0,
 ) -> list[Any]:
     """The open `main-red` issues, or an exception: the caller then runs everything.
 
@@ -431,7 +460,8 @@ def fetch_open_issues(
     draws on the runner address's own small limit and costs no wait. Only then
     does this sleep for the token's reset, when that is inside what is left of
     ``budget``. A ``since`` time reads the closed issues updated since then
-    instead; more than one page of them raises, so the caller adds none.
+    instead; more than one page of them raises, so the caller adds none. A
+    ``comments_of`` issue number reads that issue's comments, on the same terms.
     """
     if _REPO.fullmatch(repo) is None:
         raise ValueError("REPO has an unexpected shape")
@@ -443,6 +473,8 @@ def fetch_open_issues(
         params.update(state="closed", since=since)
     query = urllib.parse.urlencode(params)
     url = f"{API_URL}/repos/{repo}/issues?{query}"
+    if comments_of:
+        url = f"{API_URL}/repos/{repo}/issues/{int(comments_of)}/comments?per_page=100"
     waited = 0
     anonymous = ""
     for read in range(1, MAX_TOKEN_READS + 1):
@@ -563,7 +595,19 @@ def read_closed(repo: str, token: str, base: str | None) -> list[dict[str, Any]]
     def carries(first: str, last: str) -> bool:
         return is_ancestor(first, base) and is_ancestor(base, last)
 
-    return closed_rows(closed, base_time, carries)
+    def green_after(number: int, last: str) -> bool:
+        """The watcher's closing comment names a green commit past ``last``."""
+        try:
+            comments = fetch_open_issues(repo, token, budget=0, comments_of=number)
+        except (IssueReadError, ValueError, OSError) as exc:
+            print(
+                f"::notice::Main-red skip: how #{number} closed was not read ({type(exc).__name__})."
+            )
+            return False
+        green = green_close_sha(comments)
+        return green is not None and green != last and is_ancestor(last, green)
+
+    return closed_rows(closed, base_time, carries, green_after)
 
 
 def _append(path: str | None, text: str) -> None:
