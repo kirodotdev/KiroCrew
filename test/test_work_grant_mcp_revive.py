@@ -97,8 +97,8 @@ def _granted_record_for_a_closed_item(key: str, worker: str):
     execution_context.bind_session_execution(key, record, replace_existing=True)
 
 
-@pytest.mark.parametrize("losses", [1, 2])
-async def test_a_resume_whose_drop_write_loses_retries_once_then_goes_on(
+@pytest.mark.parametrize("losses", [1, 2, 3])
+async def test_a_resume_whose_drop_write_loses_is_retried_then_goes_on(
     tmp_path, monkeypatch, losses
 ):
     from kiro_crew.worker_mcp_selection import session_scope
@@ -121,4 +121,4 @@ async def test_a_resume_whose_drop_write_loses_retries_once_then_goes_on(
 
     assert outcome.refusal is None and outcome.slot is not None
     granted = "slack" in (session_scope(key)[0] or ())
-    assert granted is (losses == 2)
+    assert granted is (losses == grant._CLEAR_TRIES)
