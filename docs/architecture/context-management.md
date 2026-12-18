@@ -198,8 +198,9 @@ session begins its claim (`dashboard/skill_read_ahead`), so a session start's
 - **Semantic memory** — the eligible `pref.*` records
   (`get_preferences_context`) are protected but bounded by the startup allowance
   `_PREFS_STARTUP_CAP` in `context_assembly/budget.py`: over it, rows are ranked by
-  overlap with the request and kept whole until the next would cross the cap, and
-  an omission notice points at `memory_recall` for the rest. Task facts arrive in the activity
+  overlap with the request and kept whole; a row that would cross the cap is
+  skipped and the lower-ranked rows are still tried, and an omission notice
+  points at `memory_recall` for the rest. Task facts arrive in the activity
   block below, query-ranked and with the `pref.*` rows dropped
   (`get_semantic_context(facts_only=True)`) so nothing ships twice.
 - **`activity_index()`** — protected: a bounded index of project headings and
