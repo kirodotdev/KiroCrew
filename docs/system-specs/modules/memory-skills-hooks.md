@@ -2706,7 +2706,14 @@ with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
 the topics (86% of them farther out than the topics' 98th-percentile radius) on
 layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
-nearest the middle when the file has none. A row placed later, or placed again
+nearest the middle when the file has none. The token sums such a row is placed
+by stay those of the rows the file holds, as a build makes them: a token the
+file does not count yet starts from every row the file keeps it on (one a build
+left out as too common, `TOKEN_MAX_SHARE`, stays too common to place by unless
+most of its rows are on a build's no-topic disc, which keeps no tokens), and a
+row that is forgotten or placed again takes its old place out of them
+(`LayoutSidecar.remove`, `LayoutSidecar.place`; a file from before layout version
+17, whose sums need not hold that place, is built again). A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
 free slot of its topic's sunflower nearest that place, every row of a batch that
 is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,

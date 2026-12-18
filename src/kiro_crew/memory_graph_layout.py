@@ -73,7 +73,7 @@ from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 16
+LAYOUT_VERSION = 17
 #: The meta key of a build's own time in seconds, filed by the build child.
 BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
