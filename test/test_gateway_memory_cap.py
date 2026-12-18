@@ -96,6 +96,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(sa.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(sa.platform_compat, "host_available_mib", lambda: HOST_AVAILABLE_KB // 1024)
     monkeypatch.setattr(sa.os, "getuid", lambda: 1)
+    monkeypatch.setattr(sa.platform_compat, "effective_uid", lambda: 1)
     real_open = open
 
     def meminfo_open(path, *args, **kwargs):
@@ -244,3 +245,14 @@ def test_wrapped_spawns_place_the_slice_before_its_directory_exists(host):
     assert sa._available_memory_gb() == pytest.approx(expected_gb, abs=0.01)
     [(limit, _headroom)] = sa.gateway_cgroup_levels()
     assert limit == POD_MAX
+
+
+def test_once_a_spawn_starts_unscoped_the_gateway_levels_count_as_agent_memory(monkeypatch):
+    """That child keeps running in the gateway's cgroup after scopes come back."""
+    monkeypatch.setattr(sb, "_UNSCOPED_SPAWN_SEEN", False)
+    monkeypatch.setattr(sb, "_CGROUP_WARNED", True)  # the one-time warning is spent
+    monkeypatch.setattr(sb, "_probe_cgroup_scope", lambda: (False, "user bus unreachable"))
+    assert sb.cgroup_scope_argv(["agent"]) == ["agent"]
+    assert sb.unscoped_spawn_seen()
+    monkeypatch.setattr(sb, "_probe_cgroup_scope", lambda: (True, "ok"))
+    assert sa._agent_spawns_wrapped() is False

@@ -562,6 +562,19 @@ def _scope_oom_policy_props() -> list[str]:
     return []
 
 
+#: Whether this process has started a spawn without its scope. That child runs in
+#: this process's own cgroup for as long as it lives, so ``subagent`` counts every
+#: level of that cgroup as agent memory from then on (:func:`unscoped_spawn_seen`).
+#: shortcut: sticky for the process's life rather than per live child; clearing it
+#: needs each unscoped child's exit tracked, worth it if pod gateways see outages.
+_UNSCOPED_SPAWN_SEEN = False
+
+
+def unscoped_spawn_seen() -> bool:
+    """Whether :func:`cgroup_scope_argv` has returned an argv without its scope."""
+    return _UNSCOPED_SPAWN_SEEN
+
+
 def cgroup_scope_argv(argv: list[str]) -> list[str]:
     """Wrap *argv* in a transient systemd --user --scope with cgroup v2 limits.
 
@@ -631,8 +644,10 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     a spawn whose ``env`` carries a config-declared PATH without that PATH being
     able to redirect argv[0].
     """
+    global _UNSCOPED_SPAWN_SEEN
     available, reason = _probe_cgroup_scope()
     if not available:
+        _UNSCOPED_SPAWN_SEEN = True
         _warn_cgroup_unavailable(reason)
         return argv
     # SECURITY: the wrapper this function prepends becomes argv[0], and a caller
@@ -649,6 +664,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     # warning -- rather than emitting an unpinned name.
     systemd_run = platform_compat.trusted_system_bin("systemd-run")
     if not systemd_run:
+        _UNSCOPED_SPAWN_SEEN = True
         _warn_cgroup_unavailable("systemd-run is not in a trusted system directory")
         return argv
     # Reconcile the slice-level aggregate ceiling off-thread: this call site
@@ -1075,14 +1091,18 @@ def _agents_slice_cgroup_dir() -> Path | None:
     return None
 
 
-def _agents_slice_expected_cgroup_dir() -> Path:
+def _agents_slice_expected_cgroup_dir() -> Path | None:
     """Where systemd places the agents slice: under ``kirocrew.slice`` in the user manager.
 
     The path holds whether or not the slice is active, so a reader that must know
     which cgroups the next wrapped spawn lands under can place it before the first
     scope brings the directory up (:func:`_agents_slice_cgroup_dir` is None then).
+    None off Linux.
     """
-    base = Path(_USER_MANAGER_CGROUP_BASE.format(uid=os.getuid()))
+    uid = platform_compat.effective_uid()
+    if sys.platform != "linux" or uid is None:
+        return None
+    base = Path(_USER_MANAGER_CGROUP_BASE.format(uid=uid))
     return base / "kirocrew.slice" / _CGROUP_AGENTS_SLICE
 
 

@@ -417,7 +417,8 @@ slice is at or under, and those at or under the slice, so a tool server inside a
 scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). Levels are left out only while
 this process wraps its spawns into the slice (`_agent_spawns_wrapped`, the checks
 `cgroup_scope_argv` makes); an unwrapped spawn inherits the gateway's cgroup, so every
-level counts then. Before the first scope brings the slice up, its directory is absent, and the
+level counts then, and keeps counting for the rest of the process once one spawn has
+started unwrapped (`sandbox.unscoped_spawn_seen`), since that child may still run there. Before the first scope brings the slice up, its directory is absent, and the
 walk places it at its systemd path (`sandbox._agents_slice_expected_cgroup_dir`). A level that does not, such as a dev-fleet pod unit's
 `MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
 and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB

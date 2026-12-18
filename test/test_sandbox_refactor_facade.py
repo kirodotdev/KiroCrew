@@ -356,6 +356,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         name_scope_unit _CGROUP_TOTAL_MEMORY_FRACTION _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb
         _slice_limits_from_config _SLICE_LIMITS_APPLIED ensure_agents_slice_limits
+        _UNSCOPED_SPAWN_SEEN unscoped_spawn_seen
         _slice_limits_unit _slice_limits_dir _fill_unset_parent_limits
         _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _agents_slice_expected_cgroup_dir
         _read_cgroup_counters
