@@ -859,7 +859,16 @@ def warm_own_host_names() -> None:
     before any DNS lookup and publishes it at once.  This only runs the
     synchronous seed and schedules the worker; the gateway startup hook calls it
     through ``asyncio.to_thread`` so the seed stays off the event loop.
+
+    With no netlink table to wait for (every platform but Linux, where the flag
+    starts True) there is nothing to warm, so it returns without starting the
+    worker: the worker's ``getfqdn`` / ``getaddrinfo`` lookups of this machine's
+    own names go out as mDNS on macOS and raise the Local Network prompt at
+    gateway start (#55036).  They run at the first host check instead (an ssh,
+    scp, sftp or rsync target, or a git or tar remote).
     """
+    if _NETLINK_ADDRS_PUBLISHED:
+        return
     _own_host_names()
 
 
