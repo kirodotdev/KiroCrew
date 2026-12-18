@@ -250,8 +250,8 @@ class RuntimeOwnership:
             entry = _Entry(runtime=runtime, key=key, closed=closed)
             if entry.closed and cap > 1:
                 logger.warning(
-                    "chat-runtime-sharing: runtime pid=%s takes no other chat (its engine does "
-                    "not share chats, or it defers MCP tools); published closed to joins",
+                    "chat-runtime-sharing: runtime pid=%s runs an engine that queues chats; "
+                    "published closed to joins",
                     _pid_of(runtime),
                 )
             self._entries.append(entry)
