@@ -70,6 +70,7 @@ def summary_page(
     starting = work_dispatch_batch.queued_item_ids(key)
     # Open, bound or not: a bound item's kept reason is a seed that was not delivered.
     open_ids = {i.item_id for i in items if not i.is_terminal}
+    closed = frozenset(i.item_id for i in items if i.is_terminal)
     return work_board_summary.build(
         rows,
         event_tails,
@@ -79,7 +80,7 @@ def summary_page(
         after=options.get("after"),
         created_total=record.created_total,
         board_total=len(items),  # a filter hides items; it does not lose them
-    ) | work_dispatch_batch.unfinished(key, open_ids - starting)
+    ) | work_dispatch_batch.unfinished(key, open_ids - starting, closed)
 
 
 def read_options(

@@ -785,7 +785,12 @@ land is a miss (below): it is tried again, and the bell rings from the
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
   is bound, queued again or closed, and a conductor with none keeps no entry. A bound
   item's reason stays until that item is closed, also when the conductor seeds it by
-  hand, and the close takes effect at the next summary read or `retry_unbound`. It is
+  hand, and the close takes effect at the next summary read or `retry_unbound`. Only an
+  id the reader's snapshot shows closed is forgotten, never one it does not show, so a
+  reason newer than the snapshot stays; the reply shows only ids the snapshot shows open.
+  The limit: an item that vanishes without a close (a history delete) keeps its reason
+  in memory until the gateway restarts, bounded by the items made on this gateway, and
+  `retry_unbound`'s reply still names it. It is
   memory only: a restart forgets
   it, and the item then reads open with no worker until the start pass or
   `retry_unbound` starts it again.
