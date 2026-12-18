@@ -135,6 +135,7 @@ from kiro_crew.agent_budget_price import (
 )
 from kiro_crew.agent_budget_records import _Held, _Waiter
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
 
 if TYPE_CHECKING:
     from kiro_crew.agent_budget_price import (  # noqa: F401
@@ -1484,17 +1485,23 @@ async def hold(
     priority: int = PRIORITY_CHILD,
     lean: "bool | Callable[[], Awaitable[bool]]" = False,
     own_engine: "OwnEngine" = False,
+    bound: float = 0,
 ) -> AsyncIterator[None]:
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
     may be an async callable, awaited only while the budget runs. Disabled: yields at
-    once and calls nothing. Fabric-only: main's path reads the switch first."""
+    once and calls nothing. Fabric-only: main's path reads the switch first. *bound*: main's
+    queue wait (0 none), past which the start fails with main's text to its parent."""
     if not AGENT_BUDGET.enabled:
         yield
         return
     if parent:
         AGENT_BUDGET.note_parent(key, parent)
     lean = lean if isinstance(lean, bool) else await lean()
-    await AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine)
+    claim = AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine)
+    try:
+        await asyncio.wait_for(claim, bound or None)
+    except asyncio.TimeoutError:
+        raise RuntimeError(QUEUED_WAIT_EXPIRED_TEXT) from None
     try:
         yield
     finally:

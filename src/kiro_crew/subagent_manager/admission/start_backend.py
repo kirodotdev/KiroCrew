@@ -73,4 +73,5 @@ def run_held(
         priority=PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_CHILD,
         lean=lean,
         own_engine=main_price(info.start_backend(spawn_backend)),
+        bound=manager._subagent_queue_max_wait_secs,
     )
