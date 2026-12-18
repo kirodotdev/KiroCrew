@@ -285,7 +285,7 @@ def _close_time(meta: dict[str, Any], file_mtime: float | None) -> float | None:
     raw: Any = meta.get("closed_at")  # float(None) raises TypeError: falls back
     try:
         value = float(raw)  # a bool reads as 0/1, so it is refused below
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: an int past float range
         return file_mtime
     return value if math.isfinite(value) and not isinstance(raw, bool) else file_mtime
 

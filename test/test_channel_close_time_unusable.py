@@ -7,7 +7,7 @@ import pytest
 from kiro_crew.dashboard.channel_slots import _close_stands, _close_time
 
 
-@pytest.mark.parametrize("raw", [float("nan"), float("-inf"), True])
+@pytest.mark.parametrize("raw", [float("nan"), float("-inf"), True, 10**400])
 def test_an_unusable_closed_at_falls_back_to_the_file_mtime(raw):
     assert _close_time({"closed_at": raw}, 50.0) == 50.0
     session = {"key": "slack:1.2", "modified": 100.0}
