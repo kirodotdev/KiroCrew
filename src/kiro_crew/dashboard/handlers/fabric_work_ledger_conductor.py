@@ -249,8 +249,9 @@ async def retry_unbound_as(
         if why:
             logger.warning("batch dispatch: the decide on item %r was refused: %r", item_id, why)
     if refused:  # counted and audited as a denied call, nothing queued; each item says so
-        note, said_on = batch.unstarted_decision(refused), {i.item_id: i.decision for i in items}
-        for item_id in (i for i in retry if said_on.get(i) != note):
+        note = batch.unstarted_decision(refused)
+        held = {i.item_id for i in items if i.decision == note or i.ask}  # a decide clears an ask
+        for item_id in (i for i in retry if i not in held):
             await write("decide", {"item_id": item_id, "decision": note})
         routes._audit(
             key, "work_dispatch_batch", "denied", resources=f"{label} {len(retry)}", error=refused

@@ -642,6 +642,25 @@ def test_the_owed_decide_is_not_written_over_an_open_ask(monkeypatch) -> None:
     assert writes.writes == []
 
 
+def test_a_refused_restart_writes_no_decide_over_an_open_ask(monkeypatch) -> None:
+    import dataclasses
+
+    writes = _Writes()
+    asked, plain = _items(2)
+    _stored_batch([asked, plain])
+    asking = dataclasses.replace(wl.read_work_item(CONDUCTOR, asked), ask={"q": "?"})
+    rows = [asking, wl.read_work_item(CONDUCTOR, plain)]
+    monkeypatch.setattr(wl, "list_work_items", lambda key: rows)
+    _admit(monkeypatch, writes)
+
+    async def refused(state, slot, sk, *, answers=None) -> str:
+        return "needs a person"
+
+    monkeypatch.setattr(batch, "_tool_gate_refusal", refused)
+    asyncio.run(batch.restart_unstarted(_live(CONDUCTOR)))
+    assert [f["item_id"] for a, f in writes.writes if a == "decide"] == [plain]
+
+
 def test_a_refused_owed_decide_is_logged(monkeypatch, caplog) -> None:
     import logging
 
