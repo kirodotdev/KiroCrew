@@ -1168,7 +1168,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.
