@@ -38,12 +38,21 @@ def _isolated_home(_floor_monkeypatch, tmp_path, named_cron_caller):
     return home
 
 
-@pytest.fixture
-def spawned(monkeypatch) -> list[list[str]]:
-    calls: list[list[str]] = []
+class _Spawned(list):
+    """The argv of each child the launcher started, and the sandbox mode of each."""
 
-    def _wrap(argv, **_kwargs):
+    def __init__(self) -> None:
+        super().__init__()
+        self.modes: list[str] = []
+
+
+@pytest.fixture
+def spawned(monkeypatch) -> _Spawned:
+    calls = _Spawned()
+
+    def _wrap(argv, **kwargs):
         calls.append(list(argv))
+        calls.modes.append(kwargs.get("mode", ""))
         return list(argv), None
 
     monkeypatch.setattr("kiro_crew.cron_script.wrap_argv", _wrap)
@@ -128,3 +137,23 @@ def test_a_module_planted_beside_the_script_is_not_imported(spawned) -> None:
     # A job that names no digest keeps its sibling imports, as before.
     plain = run_script_sandboxed(f"{path}:run", "job6", timeout=FALLBACK_TIMEOUT_SECS)
     assert plain["status"] == "done" and plain["message"] == "planted", plain
+
+
+def test_a_verified_run_reads_a_data_file_and_keeps_the_ordinary_sandbox(spawned) -> None:
+    crons = cron_script.config_dir() / "crons"
+    crons.mkdir(parents=True, exist_ok=True)
+    data = crons / "probe-data.json"
+    data.write_text('{"state": "green"}')
+    body = (
+        "import json\n"
+        "from kiro_crew.cron_script import Done\n"
+        "def run(ctx):\n"
+        f"    raise Done(json.load(open({str(data)!r}))['state'])\n"
+    )
+    path = _script(body)
+    result = run_script_sandboxed(
+        f"{path}:run", "job7", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(body)
+    )
+    assert result["status"] == "done" and result["message"] == "green", result
+    # The checked bytes on stdin do not move the run to the granted (strict) tier.
+    assert spawned.modes == ["cc"]
