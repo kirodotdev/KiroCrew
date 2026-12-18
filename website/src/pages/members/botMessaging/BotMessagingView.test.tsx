@@ -137,6 +137,30 @@ describe('Bot messaging channel pane', () => {
     expect(input().value).toBe('')
   })
 
+  it('a box reopened while its send is in flight is empty, and a failed send comes back', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
+    let fail: (e: Error) => void = () => {}
+    vi.spyOn(botMessagingApi, 'postMessage').mockImplementation(() => new Promise<Msg>((_r, reject) => { fail = reject }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pane = (id: string) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ChannelPane bot="momo" channelId={id} /></MemoryRouter>
+      </QueryClientProvider>
+    )
+    const input = () => screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement
+    const { rerender } = render(pane('team'))
+    await screen.findByText('hi')
+    await typeInBox('in flight')
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
+    await act(async () => { rerender(pane('ops')) })
+    await act(async () => { rerender(pane('team')) })
+    await screen.findByText('hi')
+    // Still sending: nothing to send twice.
+    expect(input().value).toBe('')
+    await act(async () => { fail(new Error('offline')) })
+    await waitFor(() => expect(input().value).toBe('in flight'))
+  })
+
   it('a failed read says so', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
     renderPane()

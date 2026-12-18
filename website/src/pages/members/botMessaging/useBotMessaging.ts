@@ -156,6 +156,11 @@ export function getBotMessagingDraft(channelId: string): string {
   return drafts.get(channelId) ?? ''
 }
 const subscribeDrafts = (l: () => void) => { draftListeners.add(l); return () => { draftListeners.delete(l) } }
+/** *channelId*'s kept draft, live: a send that fails while its box was away
+ *  writes the text back here, and the box showing now picks it up. */
+export function useBotMessagingDraft(channelId: string): string {
+  return useSyncExternalStore(subscribeDrafts, () => drafts.get(channelId) ?? '')
+}
 /** Whether any bot messaging channel holds an unsent draft. */
 export function useBotMessagingDraftHeld(): boolean {
   return useSyncExternalStore(subscribeDrafts, () => [...drafts.values()].some(d => d.trim() !== ''))

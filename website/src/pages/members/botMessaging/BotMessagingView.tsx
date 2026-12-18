@@ -19,7 +19,7 @@ import SegmentedControl from '../../../components/SegmentedControl'
 import { fmtTime } from '../../../i18n/format'
 import { BOT_MESSAGING_MOCK, type Conversation as Channel, type Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -220,6 +220,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const ime = useImeGuard()
   // Also told to every error notice, which then offers no hand-off that would lose it.
   useEffect(() => { setBotMessagingDraft(c.id, text) }, [c.id, text])
+  // A failed send from a box since unmounted writes its text back to the kept
+  // draft; the box on screen shows it.
+  const kept = useBotMessagingDraft(c.id)
+  useEffect(() => { setText(cur => (cur === kept ? cur : kept)) }, [kept])
   const ref = useRef<HTMLTextAreaElement>(null)
   const matches = useMemo(
     () => query === null ? [] : c.members.filter(id => id !== me && [name(id), id].some(s => s.toLowerCase().startsWith(query.toLowerCase()))),
@@ -246,21 +250,23 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     setQuery(null)
     el?.focus()
   }
-  // The draft stays until the post is in: a failed send keeps it to retry.
+  // The text leaves the box (and the kept draft) as the send starts, so a box
+  // reopened mid-send never offers it again; a failed send puts it back, ahead
+  // of anything typed meanwhile, to retry.
   const send = async () => {
     const v = text.trim()
     if (!v || sending) return
+    const sent = text
     setSending(true)
     setSendFailed(false)
+    setText('')
+    setBotMessagingDraft(c.id, '')
+    setQuery(null)
     try {
       await actions.post(c.id, v)
-      // Only the text that was sent goes: an edit made while it was sending stays.
-      // The kept draft is cleared here too: a switch or Back during the send
-      // unmounted this box, so its effect would never write the empty text.
-      if (getBotMessagingDraft(c.id).trim() === v) setBotMessagingDraft(c.id, '')
-      setText(cur => (cur.trim() === v ? '' : cur))
-      setQuery(null)
     } catch {
+      const now = getBotMessagingDraft(c.id)
+      setBotMessagingDraft(c.id, now.trim() ? `${sent}\n${now}` : sent)
       setSendFailed(true)
     } finally {
       setSending(false)
