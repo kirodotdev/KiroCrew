@@ -354,7 +354,9 @@ class TestTheUserStopMark:
             assert kept_grants.mark_user_stop("cli")
         holder = LockHolder(pid=holder_pid, alive=holder_pid is not None, source="flock_owner")
         monkeypatch.setattr(cli_server, "lock_holder", lambda _home: holder)
-        monkeypatch.setattr(controller, "current_platform", lambda: getattr(controller.Platform, plat))
+        monkeypatch.setattr(
+            controller, "current_platform", lambda: getattr(controller.Platform, plat)
+        )
         monkeypatch.setattr(cli_server.service_controller, "disable_service", lambda cb: (0, True))
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
         monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda h: None)
