@@ -66,8 +66,13 @@ def names_for(name: str) -> tuple[frozenset[str], bool] | None:
 
 
 def mentions(text: str, bot: str) -> bool:
-    """Whether *text* names ``@bot`` as a whole word."""
-    return re.search(rf"(?<![\w@])@{re.escape(bot)}(?![\w-])", text, re.IGNORECASE) is not None
+    """Whether *text* names ``@bot`` as a whole word.
+
+    The word edge is ASCII, as the page's own mention picker sees it: ``確認して@momo``
+    names momo (the CJK text before it is no part of the id), ``a@momo`` does not.
+    """
+    pattern = rf"(?<![A-Za-z0-9_@])@{re.escape(bot)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _iso(ts: float) -> str:

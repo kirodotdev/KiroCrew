@@ -250,3 +250,15 @@ def test_the_posture_gate_scrubs_history_and_fails_closed(tmp_path: Path) -> Non
         if refusing._proc is not None:
             refusing._proc.kill()
             refusing._proc.wait()
+
+
+def test_a_mention_right_after_cjk_text_names_the_bot() -> None:
+    # The page completes "確認して@mo" to "確認して@momo"; the Bot must hear it.
+    from kirocrew_channel_bot_messaging.feed import mentions
+
+    assert mentions("確認して@momo", "momo")
+    assert mentions("@momo確認して", "momo")
+    assert mentions("hi @Momo, look", "momo")
+    assert not mentions("mail a@momo", "momo")
+    assert not mentions("@momox", "momo")
+    assert not mentions("@@momo", "momo")
