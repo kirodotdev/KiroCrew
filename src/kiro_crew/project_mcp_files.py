@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,33 @@ def project_mcp_targets(folder: str) -> tuple[str, ...]:
             if resolved != lexical and _sealable(resolved):
                 out.append(resolved)
     return tuple(dict.fromkeys(out))
+
+
+def policy_file_targets() -> tuple[str, ...]:
+    """The policy files the governance variables name, each spelling the sandbox seals.
+
+    Each is the ceiling its loader reads in place of the home leaf and may sit in the
+    person's own folder, so it is sealed like a project MCP file: as the loader spells
+    it (read as a ``Path``, which keeps ``..``; a relative name joined to the cwd) and
+    resolved, each only where the seal can hold it (:func:`_sealable`).
+    """
+    # Call-time import, as in :func:`project_mcp_write`.
+    from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
+
+    policy_files: list[str] = []
+    for _leaf, env in _POLICY_FILE_ENVS:
+        named = os.environ.get(env, "").strip()
+        if not named:
+            continue
+        named = os.fspath(Path(named))
+        if not os.path.isabs(named):
+            try:
+                named = os.path.join(os.getcwd(), named)
+            except OSError:  # no working directory, so the loader cannot open it either
+                continue
+        spellings = dict.fromkeys((named, os.path.realpath(named)))
+        policy_files += [p for p in spellings if _sealable(p, seal="policy file seal")]
+    return tuple(policy_files)
 
 
 def _sealable(path: str, *, seal: str = "project MCP seal") -> bool:

@@ -39,6 +39,7 @@ from .paths_lists import (
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     _leaf_segments,
@@ -567,6 +568,9 @@ def _anchor_targets(
             _full_real = resolve_target(_full)
             if _full_real is not None:
                 sensitive_targets.add(_full_real.casefold())
+    for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if _file and _leaf in listed:  # already resolved, like every root
+            sensitive_targets.add(_file.casefold())
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -1006,6 +1010,8 @@ class _ResolvedRoots(NamedTuple):
     # at the pod-path spelling while the identical bytes at ``~/.aws`` are
     # refused.
     os_home: str | None
+    #: The resolved file each ``_POLICY_FILE_ENVS`` variable names, ``None`` when unset.
+    policy_files: tuple[str | None, ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1101,7 +1107,7 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
 def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
-    ``$HOME``, the override roots and every declared harness home travel in one
+    ``$HOME``, the override roots, each harness home and named policy file travel in one
     request (:func:`_realpaths_or_none`), so :func:`_resolved_root_key` -- which
     runs once per ``is_sensitive_path`` call, on the event loop -- pays a single
     round trip rather than seven.  Each failed root keeps its lexical form, exactly
@@ -1111,7 +1117,8 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
-    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
+    policy = [os.environ.get(env, "").strip() or None for _leaf, env in _POLICY_FILE_ENVS]
+    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters), *policy]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
 
@@ -1125,6 +1132,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
+        policy_files=tuple(_root(path) for path in policy),
     )
 
 
