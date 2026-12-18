@@ -57,7 +57,7 @@ export function ChatPaneAgentMenu({ paneSlot, models, actions, navigate }: Omit<
           tabIndex={-1}
           onKeyDown={onAgentListKeyDown}
           className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl min-w-[min(260px,calc(100vw-16px))] max-w-[min(340px,calc(100vw-16px))] flex flex-col p-1 gap-0.5 animate-slide-up"
-          style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left } })()}
+          style={(() => { const left = Math.max(8, Math.min(agentBtnRect.left, window.innerWidth - 348)); return { bottom: window.innerHeight - agentBtnRect.top + 4, left, maxHeight: Math.max(0, agentBtnRect.top - 12) } })()}
         >
           <div className="px-1.5 pt-1.5 pb-1">
             <input
@@ -74,7 +74,7 @@ export function ChatPaneAgentMenu({ paneSlot, models, actions, navigate }: Omit<
               className={ddInputCls}
             />
           </div>
-          <div role="listbox" aria-label={i18nT('components.chatPane.agent_list')} className="overflow-y-auto max-h-[280px]">
+          <div role="listbox" aria-label={i18nT('components.chatPane.agent_list')} className="min-h-0 flex-1 overflow-y-auto max-h-[280px]">
             <AgentDropdownList agents={agentDD.filtered} activeAgent={paneAgentName} activeKind={paneSlot?.agent_kind} defaultAgent={defaultAgent} onSelect={(name, kind) => { switchAgent(name, kind); agentDD.setOpen(false) }} />
           </div>
           {/* The default for new sessions is a template; a crewmate's chat offers no such write. */}

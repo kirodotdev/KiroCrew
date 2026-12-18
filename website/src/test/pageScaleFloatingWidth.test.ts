@@ -68,6 +68,24 @@ describe('floating boxes fit a 195px layout viewport (Zoom Level 200%)', () => {
     }
   })
 
+  // At 200% a 390x844 phone in portrait has 422 CSS px of height; the agent
+  // pickers open above their chip, so without a cap their filter row ran above
+  // the screen. Each caps its height to the room above the chip, and the list
+  // (not the filter) shrinks and scrolls.
+  for (const [file, rectName] of [
+    ['pages/chat/page/ComposerDockView.tsx', 'agentBtnRect'],
+    ['components/ChatPanePickerMenus.tsx', 'agentBtnRect'],
+    ['pages/chat/crew-window/crewWindowAgentMode.tsx', 'rect'],
+  ] as const) {
+    it(`${file}: the agent picker fits the room above its chip`, () => {
+      const src = readFileSync(resolve(SRC, file), 'utf8')
+      expect(src).toContain(`maxHeight: Math.max(0, ${rectName}.top - 12)`)
+      const list = src.split('\n').find(l => l.includes('role="listbox"') && l.includes('agent_list'))
+      expect(list, `${file}: agent list`).toBeDefined()
+      expect(list!).toContain('min-h-0 flex-1 overflow-y-auto')
+    })
+  }
+
   it('the busy-send menu clamps its left edge to its capped width', () => {
     const src = readFileSync(resolve(SRC, 'components/BusySendButton.tsx'), 'utf8')
     expect(src).toContain('left: Math.max(8, Math.min(menuRect.right - Math.min(250, window.innerWidth - 16), window.innerWidth - Math.min(250, window.innerWidth - 16) - 8))')
