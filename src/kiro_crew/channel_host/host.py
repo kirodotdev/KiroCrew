@@ -537,7 +537,9 @@ class ServerProcess:
                         "channel host: server %r exited (%s); restarting", self.spec.name, code
                     )
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, RESPAWN_CAP_SECS)
+                # The at-once respawn after a key change is one pass only: from
+                # there a failing start backs off again from the first wait.
+                delay = min(max(delay * 2, RESPAWN_FIRST_SECS), RESPAWN_CAP_SECS)
         finally:
             self.ready.clear()
             try:

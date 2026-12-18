@@ -431,6 +431,56 @@ class TestServerProcess:
             await asyncio.gather(task, return_exceptions=True)
 
     @pytest.mark.asyncio
+    async def test_starts_that_fail_after_a_key_change_still_back_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Only the respawn right after a Bot was added skips the wait; a start
+        # that then keeps failing must not respawn in a tight loop.
+        class Child:
+            returncode: int | None = None
+
+            def terminate(self) -> None:
+                self.returncode = -15
+
+        server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
+        first = {"done": False}
+
+        async def start(self: Any) -> Any:
+            self._started_keys = self.keys_version
+            if first["done"]:
+                raise OSError("channel server did not start")
+            first["done"] = True
+            self.add_bot(settings.BotSpec("scout", "dashboard:chat-9-a", ()))
+            return Child()
+
+        async def exited(self: Any, proc: Any) -> int:
+            return -15
+
+        async def nothing(*a: Any) -> None:
+            return None
+
+        waits: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(delay: float) -> None:
+            waits.append(delay)
+            if len(waits) >= 4:
+                raise asyncio.CancelledError
+            await real_sleep(0)
+
+        monkeypatch.setattr(host.ServerProcess, "_start", start)
+        monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", exited)
+        monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
+        monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
+        monkeypatch.setattr(
+            host.asyncio, "sleep", sleep
+        )  # flake-ok: records the waits, sleeps none
+        with pytest.raises(asyncio.CancelledError):
+            await server.run()
+        first_wait = host.RESPAWN_FIRST_SECS
+        assert waits[:3] == [0.0, first_wait, min(first_wait * 2, host.RESPAWN_CAP_SECS)]
+
+    @pytest.mark.asyncio
     async def test_a_queued_event_waits_while_its_server_is_down(self, tmp_path: Path) -> None:
         # A Bot turn started while the server is down could not answer through it.
         from kiro_crew.channel_host.routing import Routes
