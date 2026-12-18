@@ -496,7 +496,6 @@ _FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
     ("agent", "chat_runtime_sharing_isolate_people"),
     ("agent", "workflow_default_width"),
     ("dashboard", "session_create_rate"),
-    ("memory", "consolidate_dispatched_workers"),
     ("resource_limits", "background_cpu_weight"),
     ("work_ledger", "auto_resume"),
     ("work_ledger", "auto_resume_tries"),
