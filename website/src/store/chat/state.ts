@@ -283,6 +283,8 @@ export interface ChatState {
    *  auto-open another session after it lost its own. */
   pendingForkOpens?: number
   messages: ChatMessage[]
+  /** Replacements for the current pane only. Slot caches keep the original rows. */
+  crewItemsOverlay?: import('./crewApiItems').CrewItemsOverlay
   slotRunning: boolean
   slotStopping: boolean
   slotState: SlotState
