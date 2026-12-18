@@ -568,13 +568,22 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
         # OverflowError: a JSON integer beyond float range — malformed telemetry
         # must degrade to "absent", never raise inside the turn dispatch path.
         pct_val = None
+    return pct_val, sum_credit_values(params.get("meteringUsage"))
+
+
+def sum_credit_values(metering: object) -> float:
+    """The credit total of one ``meteringUsage`` list, kept finite.
+
+    Each entry is read by :func:`parse_credit_value`; an entry that would push
+    the total past float range (two ``1e308`` entries) is left out.
+    """
     credits = 0.0
-    metering = params.get("meteringUsage")
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                credits += parse_credit_value(entry.get("value"))
-    return pct_val, credits
+                total = credits + parse_credit_value(entry.get("value"))
+                credits = total if math.isfinite(total) else credits
+    return credits
 
 
 def parse_credit_value(value: object) -> float:

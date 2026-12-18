@@ -36,3 +36,14 @@ def test_parse_metadata_skips_bad_credit(value):
     _pct, credits = parse_metadata(_params(value))
     assert math.isfinite(credits)
     assert credits == pytest.approx(0.5)
+
+
+_HUGE = {"meteringUsage": [{"unit": "credit", "value": 1e308}] * 2}
+
+
+def test_finite_credits_that_sum_past_float_range_keep_a_finite_total():
+    _pct, credits = parse_metadata(_HUGE)
+    assert credits == 1e308
+    client = AcpClient()
+    client._track_metadata(JsonRpcMessage(method="_kiro.dev/metadata", params=_HUGE))
+    assert client.last_prompt_stats.credits == 1e308

@@ -30,13 +30,13 @@ from kiro_crew.acp import compaction_summary
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
     parse_codex_compaction_update,
-    parse_credit_value,
     parse_native_compaction_update,
     parse_prompt_token_usage,
     parse_refusal,
     parse_usage_cost,
     parse_usage_update,
     redact_text,
+    sum_credit_values,
 )
 from kiro_crew.acp.client_timeouts import _POST_COMPACTION_METADATA_GRACE_SECS, _READ_TIMEOUT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
@@ -164,12 +164,8 @@ def _track_metadata(self: AcpClient, msg: JsonRpcMessage, *, between_turns: bool
     # kiro streams per-turn billing as meteringUsage entries (unit="credit").
     # Accumulate across the turn's metadata notifications; reset per turn by
     # the AcpPromptStats re-init in _dispatch_events/send_message_stream.
-    credits = 0.0
     metering = params.get("meteringUsage")
-    if isinstance(metering, list):
-        for entry in metering:
-            if isinstance(entry, dict) and entry.get("unit") == "credit":
-                credits += parse_credit_value(entry.get("value"))
+    credits = sum_credit_values(metering)
     if between_turns:
         self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
     else:
