@@ -1,7 +1,9 @@
 /**
- * Screenshots for bot messaging (dev flag `?bot-messaging=1`) on the real Bot page
+ * Screenshots for bot messaging on the real Bot page
  * (website/capture/members-page.html, gateway-free like
- * capture-members-page.mjs). Channels sit in the Bot list above the Bots.
+ * capture-members-page.mjs): its Feature Preview is switched on in the page's
+ * storage, and `page.route` serves its Crew API routes from
+ * lib/bot-messaging-fixtures.mjs. Channels sit in the Bot list above the Bots.
  * Each frame asserts its state before writing:
  *   bot-messaging-open-channel             roster pinned, #launch open over the chat column
  *   bot-messaging-folded-switcher-open     roster folded, #launch open, the switcher
@@ -16,6 +18,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import { MEMBERS } from './lib/members-fixtures.mjs'
+import { botMessagingFixture } from './lib/bot-messaging-fixtures.mjs'
 
 const BASE = process.argv[2] || 'http://127.0.0.1:6831'
 const OUT = process.argv[3] || '../temp-screenshots/bot-messaging'
@@ -33,7 +36,14 @@ const json = (route, body) => route.fulfill({ status: 200, contentType: 'applica
 async function newPage({ panelW } = {}) {
   const page = await browser.newPage({ viewport: { width: 1680, height: 960 }, deviceScaleFactor: 1 })
   if (panelW) await page.addInitScript((w) => localStorage.setItem('mc-bots-side-panel-width', String(w)), panelW)
-  await page.route(u => /^\/(api|v1)\//.test(new URL(u).pathname), route => {
+  // Bot messaging's Feature Preview and the MCP events one it needs.
+  await page.addInitScript(() => {
+    localStorage.setItem('mc-preview-bot-messaging', '1')
+    localStorage.setItem('mc-preview-mcp-events', '1')
+  })
+  const botMessaging = botMessagingFixture()
+  await page.route(u => /^\/(api|v1)\//.test(new URL(u).pathname), async route => {
+    if (await botMessaging(route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/members' || path === '/v1/crew/owner/bots') return json(route, { members: MEMBERS, default_agent: 'kirocrew' })
     if (path === '/api/teams') return json(route, { teams: [] })
@@ -53,7 +63,7 @@ async function newPage({ panelW } = {}) {
     const isList = /commands|skills|agents|sessions|files|history|models|artifacts|folders/.test(path)
     return route.fulfill({ status: 200, contentType: 'application/json', body: isList ? '[]' : '{}' })
   })
-  await page.goto(`${BASE}/capture/members-page.html?theme=dark&bot-messaging=1&route=${encodeURIComponent('/members?member=radar')}`)
+  await page.goto(`${BASE}/capture/members-page.html?theme=dark&route=${encodeURIComponent('/members?member=radar')}`)
   await page.waitForSelector('[data-capture-root]')
   await page.getByTestId('member-main-column').waitFor()
   await page.getByText('What did you triage tonight?').waitFor()
@@ -150,8 +160,8 @@ async function assertLaunch(page, name) {
   await input.press('Enter')
   await input.pressSequentially('go ahead')
   await input.press('Enter')
-  await page.getByText('mock reply from fixer', { exact: false }).first().waitFor({ timeout: 5000 })
-  check('bot replies to mention', true, 'reply arrived through botMessagingApi')
+  await page.getByText('mock reply from fixer', { exact: false }).first().waitFor({ timeout: 8000 })
+  check('bot replies to mention', true, 'reply arrived through the Crew API routes')
   await page.getByTestId('crewmate-switcher').click()
   await page.getByTestId('bot-messaging-switcher-channels').getByTestId('bot-messaging-new-channel').click()
   const dialog = page.getByTestId('bot-messaging-new-dialog')

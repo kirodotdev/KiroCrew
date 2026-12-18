@@ -22124,7 +22124,6 @@
       "webhooks": "Webhook'lar"
     },
     "botMessaging": {
-      "mock_badge": "Deneme verisi, sunucu yok",
       "new_channel": "Yeni kanal",
       "channels": "Kanallar",
       "dm_topic": "Doğrudan mesaj",

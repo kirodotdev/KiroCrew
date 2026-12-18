@@ -21914,7 +21914,6 @@
       "load_failed": "Impossibile aprire {{productName}} Riepilogo annuale."
     },
     "botMessaging": {
-      "mock_badge": "Dati di prova, nessun server",
       "new_channel": "Nuovo canale",
       "channels": "Canali",
       "dm_topic": "Messaggio diretto",

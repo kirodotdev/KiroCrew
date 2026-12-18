@@ -3816,7 +3816,6 @@
   },
   "pages": {
     "botMessaging": {
-      "mock_badge": "Mock data, no server",
       "new_channel": "New channel",
       "channels": "Channels",
       "dm_topic": "Direct message",

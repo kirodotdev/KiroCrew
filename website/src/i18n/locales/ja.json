@@ -20890,7 +20890,6 @@
       "load_failed": "{{productName}} 年間まとめを開けませんでした。"
     },
     "botMessaging": {
-      "mock_badge": "テストデータ、サーバーなし",
       "new_channel": "新しいチャンネル",
       "channels": "チャンネル",
       "dm_topic": "ダイレクトメッセージ",

@@ -20890,7 +20890,6 @@
       "load_failed": "{{productName}} 연말 결산을 열 수 없습니다."
     },
     "botMessaging": {
-      "mock_badge": "테스트 데이터, 서버 없음",
       "new_channel": "새 채널",
       "channels": "채널",
       "dm_topic": "다이렉트 메시지",

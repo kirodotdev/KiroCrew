@@ -21402,7 +21402,6 @@
       "load_failed": "{{productName}} বছরের রিক্যাপ খোলা যায়নি।"
     },
     "botMessaging": {
-      "mock_badge": "টেস্ট ডেটা, কোনো সার্ভার নেই",
       "new_channel": "নতুন চ্যানেল",
       "channels": "চ্যানেল",
       "dm_topic": "সরাসরি বার্তা",

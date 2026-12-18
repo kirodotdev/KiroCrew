@@ -3,8 +3,7 @@
  * `botMessagingApi`, the actions, and the view state (which channel is open).
  *
  * It is on with the `bot_messaging` Feature Preview (`PREVIEW_BOT_MESSAGING`, kept by the
- * gateway as `dashboard.feature_previews.bot_messaging`), or with the dev mock
- * (`BOT_MESSAGING_MOCK`). Off, nothing of it shows: no Channels section in the
+ * gateway as `dashboard.feature_previews.bot_messaging`). Off, nothing of it shows: no Channels section in the
  * Bot list and no request to its routes. Channels sit in the Bot list on
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
@@ -15,14 +14,14 @@ import { useTranslation } from 'react-i18next'
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
-import { BOT_MESSAGING_MOCK, botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
+import { botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
 
-/** Whether bot messaging shows: its Feature Preview with MCP events on, or the dev mock. */
+/** Whether bot messaging shows: its Feature Preview with MCP events on. */
 export function useBotMessagingOn(): boolean {
   // It needs MCP events (`PREVIEW_REQUIRES`); a saved "on" without it stays hidden.
   const on = usePreviewFlag(PREVIEW_BOT_MESSAGING)
   const events = usePreviewFlag(PREVIEW_MCP_EVENTS)
-  return (on && events) || BOT_MESSAGING_MOCK
+  return on && events
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────

@@ -21402,7 +21402,6 @@
       "load_failed": "{{productName}} Jahresrückblick konnte nicht geöffnet werden."
     },
     "botMessaging": {
-      "mock_badge": "Testdaten, kein Server",
       "new_channel": "Neuer Kanal",
       "channels": "Kanäle",
       "dm_topic": "Direktnachricht",

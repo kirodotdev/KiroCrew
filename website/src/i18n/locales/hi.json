@@ -21402,7 +21402,6 @@
       "load_failed": "{{productName}} साल की झलक नहीं खुल सकी।"
     },
     "botMessaging": {
-      "mock_badge": "टेस्ट डेटा, कोई सर्वर नहीं",
       "new_channel": "नया चैनल",
       "channels": "चैनल",
       "dm_topic": "सीधा संदेश",

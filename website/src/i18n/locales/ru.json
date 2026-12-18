@@ -22426,7 +22426,6 @@
       "load_failed": "Не удалось открыть итоги года {{productName}}."
     },
     "botMessaging": {
-      "mock_badge": "Тестовые данные, без сервера",
       "new_channel": "Новый канал",
       "channels": "Каналы",
       "dm_topic": "Личное сообщение",

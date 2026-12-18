@@ -1,8 +1,8 @@
 /**
  * Bot messaging data seam: every read and write the bot messaging UI makes goes
  * through `botMessagingApi`. Each method is named for the Crew API route it
- * calls (`botMessagingHttpApi.ts`). The in-memory mock answers instead only in a
- * dev build opened with `?bot-messaging=1`, which the capture script uses. The chat service owns the data; the Crew API carries
+ * calls (`botMessagingHttpApi.ts`); gateway-free captures serve those routes
+ * with `page.route` (scripts/lib/bot-messaging-fixtures.mjs). The chat service owns the data; the Crew API carries
  * the person's actions and a status view (crew-chat-prfaq, "API split").
  *
  *   method            route
@@ -20,9 +20,7 @@
  *   getStatus         GET    /v1/crew/bot-messaging/status
  *   subscribe         the dashboard event stream (a change in any of the above)
  */
-import { safeGetItem } from '../../../utils/safeStorage'
 import { createHttpBotMessagingApi } from './botMessagingHttpApi'
-import { createMockBotMessagingApi } from './botMessagingMockApi'
 
 export type WhoKind = 'person' | 'bot'
 export interface Who { name: string; kind: WhoKind }
@@ -84,11 +82,4 @@ export interface BotMessagingApi {
   subscribe(onChange: () => void): () => void
 }
 
-export const BOT_MESSAGING_MOCK_KEY = 'kc-bot-messaging-mock'
-
-/** The dev-only mock: `?bot-messaging=1` (or localStorage `kc-bot-messaging-mock` = `1`).
- *  False in every release build, so the mock never ships live. */
-export const BOT_MESSAGING_MOCK = import.meta.env.DEV
-  && (new URLSearchParams(window.location.search).get('bot-messaging') ?? safeGetItem(BOT_MESSAGING_MOCK_KEY)) === '1'
-
-export const botMessagingApi: BotMessagingApi = BOT_MESSAGING_MOCK ? createMockBotMessagingApi() : createHttpBotMessagingApi()
+export const botMessagingApi: BotMessagingApi = createHttpBotMessagingApi()

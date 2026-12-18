@@ -20890,7 +20890,6 @@
       "load_failed": "无法打开{{productName}} 年度回顾。"
     },
     "botMessaging": {
-      "mock_badge": "测试数据，无服务器",
       "new_channel": "新建频道",
       "channels": "频道",
       "dm_topic": "私信",
