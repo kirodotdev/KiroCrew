@@ -1284,7 +1284,7 @@ async def test_no_report_tick_runs_into_the_paid_recovery_turn_or_after_it_dies(
 
     never = asyncio.Event()
 
-    async def nap(secs: float) -> None:
+    async def nap(secs: float, _due: float = 0.0) -> None:
         if secs > 5.0:
             await never.wait()  # cancelled by the service's stop
         await asyncio.sleep(0)
