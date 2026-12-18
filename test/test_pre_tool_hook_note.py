@@ -8,6 +8,7 @@ text or an attachment, and it never decides the call: a blocking hook still bloc
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -71,11 +72,14 @@ async def _run(
     answer: str = "",
     can_steer=True,
     audit: MagicMock | None = None,
+    event=None,
+    prepare=None,
 ):
     """One turn with one permission request; *answer* answers its card when not *auto*.
 
     With *audit*, the SEL logger is *audit*, and each steer records on the client
-    whether the approval's audit row was already written.
+    whether the approval's audit row was already written. *event* replaces the
+    request, and *prepare* gets ``(state, slot)`` before the turn to set its grants.
     """
     state, client = _make_state(
         tmp_path,
@@ -104,11 +108,13 @@ async def _run(
     def _stream(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            return _async_iter([_permission_event(), _complete_event()])
+            return _async_iter([event or _permission_event(), _complete_event()])
         return _async_iter([_complete_event()])
 
     client.stream = MagicMock(side_effect=_stream)
     slot = _make_slot()
+    if prepare is not None:
+        prepare(state, slot)
     answerer = None
     if answer:
         answerer = asyncio.get_running_loop().create_task(_answer_approval(slot, "req-1", answer))
@@ -289,3 +295,96 @@ async def test_a_request_decided_before_any_fire_steers_nothing() -> None:
     client = SimpleNamespace(supports_refusal_steer=True, steer=AsyncMock(return_value=True))
     await chat_runner._steer_pre_tool_hook_notes(SimpleNamespace(client=client))
     client.steer.assert_not_called()
+
+
+def _shell_event(command: str = "ls") -> object:
+    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
+
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title=command,
+        tool_kind="execute",
+        request_id="req-1",
+        is_shell=True,
+        tool_input=json.dumps({"command": command}),
+    )
+
+
+def _set(attr: str, value: object):  # type: ignore[no-untyped-def]
+    return lambda state, slot: setattr(slot, attr, value)
+
+
+# Each rung of ``_decide_permission_request`` that approves a call with no card,
+# past the declarative auto-approve the tests above drive. Each case fails when
+# that rung's ``_steer_pre_tool_hook_notes`` call is removed.
+_RUNGS = {
+    "trust": dict(prepare=_set("_trust", True)),
+    "yolo": dict(prepare=lambda state, slot: state.enable_yolo()),
+    "trust_reads": dict(prepare=_set("_trust_reads", True), event=_shell_event()),
+    "trusted_pattern": dict(prepare=_set("_trusted_patterns", {"ls"}), event=_shell_event()),
+    "unattended": dict(
+        patches={
+            "kiro_crew.dashboard.crew_api_unattended.approve_listed_call": AsyncMock(
+                return_value="approved"
+            )
+        }
+    ),
+    "native_crew": dict(
+        patches={"kiro_crew.dashboard.chat_runner._crew_root_own_worker_call": lambda *a: True}
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rung", sorted(_RUNGS))
+async def test_every_rung_that_approves_with_no_card_steers_the_note(tmp_path, rung) -> None:
+    case = dict(_RUNGS[rung])
+    patches = case.pop("patches", {})
+    with contextlib.ExitStack() as stack:
+        for target, value in patches.items():
+            stack.enter_context(patch(target, value))
+        _, client, _ = await _run(
+            tmp_path, _result("size-check", 0, _note_stdout()), auto=False, **case
+        )
+    client.reject_tool.assert_not_called()
+    (steer,) = _hook_notes_steered(client)
+    assert _NOTE in steer.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
+    """``_answer_override_by_grant``: trust or YOLO answers a deny rule's override."""
+    client = SimpleNamespace(
+        supports_refusal_steer=True,
+        steer=AsyncMock(return_value=True),
+        approve_tool=AsyncMock(return_value=True),
+    )
+    turn = SimpleNamespace(
+        client=client,
+        slot=_make_slot(),
+        state=MagicMock(),
+        session_key="chat-1-test",
+        _deny_override=None,
+        _pre_tool_hook_notes=[],
+    )
+
+    async def _hooks_pass(turn, event, tool):  # type: ignore[no-untyped-def]
+        turn._pre_tool_hook_notes = [("size-check", _NOTE)]
+        return False
+
+    with (
+        patch.object(chat_runner, "_rejudge_overridden_call", AsyncMock(return_value=None)),
+        patch.object(chat_runner, "_pre_tool_hooks_refused", _hooks_pass),
+        patch.object(chat_runner, "_validate_tool_name", lambda *a, **k: "fs_write"),
+        patch.object(chat_runner, "_override_waivers", lambda *a: ()),
+        patch.object(chat_runner, "_note_override_used", lambda *a: None),
+        patch.object(chat_runner, "_wt_note_approved", lambda *a: None),
+        patch.object(chat_runner, "_broadcast_auto_tool", lambda *a: "fs_write"),
+        patch.object(chat_runner, "sel", MagicMock()),
+    ):
+        await chat_runner._answer_override_by_grant(
+            turn, _permission_event(), SimpleNamespace(scope="", key="rule"), "trust"
+        )
+    client.approve_tool.assert_awaited_once()
+    (steer,) = _hook_notes_steered(client)
+    assert _NOTE in steer.args[0]
