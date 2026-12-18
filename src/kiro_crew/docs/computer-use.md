@@ -102,10 +102,12 @@ Crew's own program responsible instead: when it runs as a background service, or
 after the app that started it quit. Then no other app can take the grant for it,
 so the card says to start Kiro Crew from the desktop app or a terminal you keep
 open, and that your open chats restart and your messages stay. It offers no
-button for the permission then. The reading is advisory: macOS does not always report a grant given to the
-app that started Kiro Crew, so a "not detected" reading never blocks Computer Use
-on its own: once the desktop check passed, the card says Ready and shows no
-permission row. Otherwise, when a permission reads as missing, the card offers,
+button for the permission then. The reading is advisory: it answers for the app
+macOS holds responsible for the program that reads it, so
+`kirocrew computer doctor` run in another terminal reads that terminal's
+permissions, not those of the app that started Kiro Crew. A "not detected" reading
+never blocks Computer Use on its own: once the desktop check passed, the card says
+Ready and shows no permission row. Otherwise, when a permission reads as missing, the card offers,
 under that permission's row, the buttons for the first one, Accessibility before
 Screen Recording:
 **Open System Settings**, which opens that permission's pane once per click,
@@ -116,7 +118,15 @@ shows that request only once, so the app asks at most once each time it opens,
 and only right after your click. When Kiro Crew was started some other way, from
 a terminal say, or macOS names no app, the app cannot ask for it, so there is no
 such button. Once it has asked, the button goes away and Open System Settings is
-the way in. Kiro Crew never changes these settings for you.
+the way in. Kiro Crew never changes these settings for you. Until Accessibility
+is on, Kiro Crew sends no accessibility request, so macOS never asks for
+Accessibility on its own. That is not the card's reading: before it sends, Kiro Crew
+asks macOS in its own process, which answers for the same app macOS checks each
+request against. macOS reacts only to a Kiro Crew process's first look at the
+permission. When that look is Kiro Crew's own check, macOS shows nothing and lists
+the app that started Kiro Crew under Accessibility, switched off. So **Run check**
+has macOS ask only when nothing in Kiro Crew has looked since it started; otherwise
+choose **Open System Settings** and turn that app on there.
 
 Before the desktop check passed, a permission that reads as missing makes the card
 say **Needs permission**, and **Continue setup** opens the setup dialog on that
