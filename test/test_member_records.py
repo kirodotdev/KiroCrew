@@ -144,6 +144,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         members.SOUL_DIR_NAME,
         protected_app_state.APP_TOKEN_FLOORS_KIND,
         crew_api_file_records.FILES_KIND,
+        crew_api_conversations.WORK_FOLDERS_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
