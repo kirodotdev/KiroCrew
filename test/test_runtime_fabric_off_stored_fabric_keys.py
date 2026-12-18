@@ -132,10 +132,38 @@ def test_on_the_document_and_a_save_are_unchanged(section, key, home, monkeypatc
 
 
 @pytest.mark.parametrize("section, key", _MAIN_DROPPED)
-def test_off_a_key_mains_loader_dropped_is_shown_as_main_showed_it(section, key, home, monkeypatch):
+def test_off_a_key_mains_loader_dropped_keeps_the_base_value_under_a_null_overlay(
+    section, key, home, monkeypatch, capsys
+):
+    # main 2d18f978d99: the base file's section is captured raw (base_shadow), so
+    # main shows and keeps the base value; the normalization's None is not stored.
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    _two_files(home, section, key)
+    base = _two_files(home, section, key)
+    cfg = KiroCrewConfig.load()
+    assert (cfg.to_dict()[section][key], cfg.to_dict(live=True)[section][key]) == (base, base)
+    assert _config_get(f"{section}.{key}", capsys) == str(base)
+    cfg.save()
+    assert json.loads((home / "config.json").read_text())[section][key] == base
+
+
+@pytest.mark.parametrize("section, key", _MAIN_DROPPED)
+def test_off_a_stored_non_default_of_a_key_mains_loader_dropped_is_kept(
+    section, key, home, monkeypatch
+):
+    # The PR's exception (test_runtime_fabric_exception_pins S2): main erased it.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    value, _ = _CASES[(section, key)]
+    _write(home / "config.json", {section: {key: value}})
+    cfg = KiroCrewConfig.load()
+    assert cfg.to_dict()[section][key] == value
+    cfg.save()
+    assert json.loads((home / "config.json").read_text())[section][key] == value
+
+
+def test_off_a_key_mains_loader_dropped_is_shown_as_main_showed_it_unstored(home, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _write(home / "config.json", {"resource_limits": {"background_cpu_weight": None}})
     cfg = KiroCrewConfig.load()
     # main 2d18f978d99: ResourceLimitsConfig.from_raw keeps only modelled keys
-    assert key not in cfg.to_dict()[section]
+    assert "background_cpu_weight" not in cfg.to_dict()["resource_limits"]
     assert cfg._extra_keys == {}
