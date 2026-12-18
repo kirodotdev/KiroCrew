@@ -311,3 +311,26 @@ def test_an_apply_holding_the_page_lock_is_waited_for_and_rechecked(monkeypatch)
         applied[0] = [{**SUMMARY, "name": "ci_status"}]  # the apply commits a new page
     append.join()
     assert result == [False] and written == []  # re-checked under the lock: dropped
+
+
+def test_a_row_a_summary_wrote_is_never_read_as_source_data(wired) -> None:
+    wired["latest"] = {"ci": {"data": {"text": "old answer"}, "writer": page_summaries.WRITER}}
+    assert _tick() == 0 and wired["calls"] == []
+
+
+def test_a_later_summary_reads_the_fold_as_it_stands_after_an_earlier_call(
+    wired, monkeypatch
+) -> None:
+    two = {**SUMMARY, "name": "deploys_summary", "from": ["deploys"]}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY, two])
+    wired["latest"]["deploys"] = {"data": {"state": "green"}}
+
+    async def summarize(_state, summary, inputs, _slot):
+        wired["calls"].append(inputs)
+        if summary["name"] == "ci_summary":
+            wired["latest"]["deploys"] = {"data": {"state": "red"}}  # lands during the call
+        return "ok"
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    _tick()
+    assert wired["calls"][-1] == {"deploys": {"state": "red"}}

@@ -134,10 +134,12 @@ def due(
     """
     out = []
     for summary in summaries:
+        # A row a summary wrote is never a source's data, even under a name a newer
+        # page reuses as a refresh type before its script has written.
         inputs = {
             t: (latest.get(t) or {}).get("data")
             for t in summary.get("from") or []
-            if isinstance(latest.get(t), dict)
+            if isinstance(latest.get(t), dict) and latest[t].get("writer") != WRITER
         }
         if not inputs or len(inputs) != len(summary.get("from") or []):
             continue  # every source it reads has a record before it says anything
@@ -235,7 +237,15 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         book = await asyncio.to_thread(_read_book)
         seen = book.get(slug) or {}
         ran = 0
-        for summary, inputs, digest in due(summaries, latest, seen, time.time()):
+        for i, (summary, inputs, digest) in enumerate(due(summaries, latest, seen, time.time())):
+            if i:
+                # An earlier model call took time: this one reads the fold as it stands
+                # now, so it neither says old data nor spends its floor on it.
+                latest = await asyncio.to_thread(latest_records, slot)
+                fresh = due([summary], latest or {}, seen, time.time())
+                if not fresh:
+                    continue
+                _, inputs, digest = fresh[0]
             chars = _input_chars(inputs)
             if chars > MAX_INPUT_CHARS:
                 # Shown on the page where the summary goes, not only in the log.
