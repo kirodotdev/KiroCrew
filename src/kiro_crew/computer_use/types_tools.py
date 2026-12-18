@@ -16,6 +16,7 @@ from __future__ import annotations
 # All prefixed ``computer_`` so a browser tool can never collide with one of
 # these in a shared allowlist.
 TOOL_LIST_APPS = "computer_list_apps"
+TOOL_LIST_WINDOWS = "computer_list_windows"
 TOOL_LAUNCH_APP = "computer_launch_app"
 TOOL_GET_STATE = "computer_get_state"
 TOOL_CLICK = "computer_click"
@@ -32,18 +33,34 @@ TOOL_END_TURN = "computer_end_turn"
 #
 # ``computer_launch_app`` is deliberately NOT here: it starts a process, which is
 # the most consequential thing in this tool set and the opposite of read-only.
+# ``computer_list_windows`` only reads but is not here either: see
+# ``MUTATING_TOOLS``.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({TOOL_LIST_APPS, TOOL_GET_STATE})
-# Every tool that synthesizes input into another application's window. These
-# are the ones the PreToolUse gate must NEVER auto-approve.
+# The tools meant to be approved per call rather than auto-approved as reads:
+# every tool that synthesizes input into another application's window, plus the
+# two below, which synthesize none. The set records that intent; it decides no
+# approval itself (see the last paragraph).
 #
-# ``computer_launch_app`` is in this set even though it synthesizes no input, and
-# the reason is the classification's PURPOSE rather than its name: this is the set
-# of verbs that change the world outside Kiro Crew, and starting a process is the
-# largest such change the tool set can make. Leaving it out would have put the one
-# verb that creates a process on the same footing as reading a tree.
+# ``computer_launch_app`` is here because starting a process is the largest change
+# to the world outside Kiro Crew the tool set can make. Leaving it out would have
+# put the one verb that creates a process on the same footing as reading a tree.
+#
+# ``computer_list_windows`` only reads and changes nothing outside Kiro Crew. It is
+# here because its listing is meant to be approved per call like the input tools,
+# so it is not a read-only tool in this sense. It is still no desktop action: the
+# dispatcher's desktop agent step (``tools._dispatch``, step 1c) leaves it out, so
+# the hold answers it as a read and never takes its app as the run's target.
+#
+# Neither set nor the governance class table (which classes every tool here
+# ``mutate``, ``computer_launch_app`` through its default for an action with no
+# row) decides an approval: on the interactive path the gate's
+# ``_tier_read_only`` auto-approves a call whose ACP kind is ``read`` or ``fetch``
+# whatever the tool before it reads the class table, and auto-approves no
+# ``kirocrew-computer`` call with any other kind.
 MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         TOOL_LAUNCH_APP,
+        TOOL_LIST_WINDOWS,
         TOOL_CLICK,
         TOOL_DRAG,
         TOOL_TYPE_TEXT,
@@ -55,6 +72,7 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
 )
 ALL_TOOLS: tuple[str, ...] = (
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_LAUNCH_APP,
     TOOL_GET_STATE,
     TOOL_CLICK,
