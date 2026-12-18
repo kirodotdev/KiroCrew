@@ -18,6 +18,8 @@ from kiro_crew.validation_parts.input_bounds import MAX_LONG_STRING
 from kiro_crew.work_ledger import MAX_TITLE_CHARS
 
 V = batch.MAX_VALUE_CHARS
+W = batch._NODE_COST
+ACC = 18 + 2 * W  # {"kind": "human_approval"}: 18 characters, one object, one entry
 
 
 def _body(items, **fields):
@@ -49,25 +51,27 @@ def test_a_seed_that_would_multiply_past_the_call_bound_is_refused_whole_unbuilt
 
 
 def _at_the_bound(extra: int) -> dict:
-    """1,000 items of 16,000 rendered characters each (title 1, acceptance 20, seed
-    15,979), the last one's value *extra* characters longer."""
+    """1,000 items of 16,000 rendered characters each (title 1, the acceptance, the
+    seed the rest), the last one's value *extra* characters longer."""
     items = [{"s": "a" * 1995}] * (batch.MAX_BATCH_ITEMS - 1) + [{"s": "a" * (1995 + extra)}]
-    return _body(items, seed="{{s}}" * 8 + "x" * 19)
+    return _body(items, seed="{{s}}" * 7 + "x" * (16_000 - 1 - ACC - 7 * 1995))
 
 
 def test_a_call_exactly_at_the_bound_is_kept_and_one_past_is_refused_unbuilt(monkeypatch):
     assert batch.MAX_BATCH_CHARS == batch.MAX_BATCH_ITEMS * 16_000
     _template, specs = batch.plan(_at_the_bound(0))
-    assert all(isinstance(spec, dict) for spec in specs) and len(specs[-1]["seed"]) == 15_979
+    assert (
+        all(isinstance(spec, dict) for spec in specs) and len(specs[-1]["seed"]) == 16_000 - 1 - ACC
+    )
     _never_built(monkeypatch)
-    with pytest.raises(batch.BatchError, match=r"\(got 16000008\)"):
+    with pytest.raises(batch.BatchError, match=r"\(got 16000007\)"):
         batch.plan(_at_the_bound(1))
 
 
 def test_an_item_missing_a_value_counts_nothing_toward_the_bound(monkeypatch):
     """Two items fill the bound exactly; a third with no value for its seed would pass
     it by its title and acceptance alone, so it must count 0 and be refused alone."""
-    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 2 * (21 + 100))
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 2 * (1 + ACC + 100))
     items = [{"s": "a" * 100}, {"t": "x"}, {"s": "b" * 100}]
     _template, specs = batch.plan(_body(items, seed="{{s}}"))
     assert specs[1] == "item 1: no value for {{s}}"
@@ -128,7 +132,7 @@ def test_the_size_counted_is_the_size_rendered():
     leaves = ["k{{n}}", "kind", "l", "z", "x", "axyzb", "xyz", "12345-xyz", "3"]
     containers = 3  # the object, the list and the object inside it
     elements = 7  # 3 entries in the object, 3 in the list, 1 in the inner object
-    assert size == sum(len(leaf) for leaf in leaves) + containers + elements
+    assert size == sum(len(leaf) for leaf in leaves) + W * (containers + elements)
     assert rendered["l"][2] == {"k{{n}}": "12345-xyz"}  # keys are not rendered
 
 
@@ -154,7 +158,7 @@ def test_the_missing_value_named_is_the_one_render_meets_first():
 
 
 def test_an_item_with_a_value_of_another_type_counts_nothing_toward_the_bound(monkeypatch):
-    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 21 + 100)
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 1 + ACC + 100)
     items = [{"s": "a" * 100}, {"s": ["b" * 100]}]
     _template, specs = batch.plan(_body(items, seed="{{s}}"))
     assert specs[0]["seed"] == "a" * 100
@@ -183,7 +187,7 @@ def test_a_row_over_its_own_field_cap_counts_nothing_toward_the_call_bound(monke
     seed = "{{s}}" * 100
     fits = {"s": "a" * 20}
     one = batch.plan(_body([fits], seed=seed))[1][0]
-    size = sum(len(str(v)) for v in one.values()) - len(str(one["acceptance"])) + 20
+    size = sum(len(str(v)) for v in one.values()) - len(str(one["acceptance"])) + ACC
     monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 2 * size)
     _template, specs = batch.plan(_body([fits, {"s": "b" * V}, fits], seed=seed))
     assert specs[1] == f"item 1: seed would be over {MAX_SEND_MESSAGE_CHARS} characters"
@@ -229,7 +233,7 @@ def test_the_rows_counted_toward_the_bound_are_the_rows_not_refused(monkeypatch)
         {"s": "   "},  # a seed that renders blank
     ]
     body = _body(rows, seed="{{s}}")
-    accepted = 2 * 21 + 5 + 2  # title 1 + acceptance 20 + the value, for the two good rows
+    accepted = 2 * (1 + ACC) + 5 + 2  # title 1 + the acceptance + the value, for the two good rows
     monkeypatch.setattr(batch, "MAX_BATCH_CHARS", accepted)
     _template, specs = batch.plan(body)
     assert _planned(specs) == [True, True] + [False] * 6
@@ -239,11 +243,12 @@ def test_the_rows_counted_toward_the_bound_are_the_rows_not_refused(monkeypatch)
 
 
 def _built(node) -> int:
-    """Containers, elements and characters a render of *node* allocates."""
+    """The weight of each container and element a render of *node* allocates, plus
+    its characters."""
     if isinstance(node, list):
-        return 1 + sum(1 + _built(v) for v in node)
+        return W + sum(W + _built(v) for v in node)
     if isinstance(node, dict):
-        return 1 + sum(1 + len(k) + _built(v) for k, v in node.items())
+        return W + sum(W + len(k) + _built(v) for k, v in node.items())
     return len(str(node))
 
 
@@ -279,9 +284,9 @@ def test_the_estimate_is_at_least_what_render_builds():
 def test_a_template_of_empty_containers_is_refused_before_render(monkeypatch):
     """Empty lists and objects, and None/0/False elements, are charged like text."""
     for leaf in ([], {}, None, 0, False):
-        acceptance = {"kind": "file", "x": [leaf] * 10_000}
+        acceptance = {"kind": "file", "x": [leaf] * 1_000}
         fits = batch.plan(_body([{}], acceptance=acceptance))[1]
-        assert isinstance(fits[0], dict)  # 10,000 elements are well under the cap
+        assert isinstance(fits[0], dict)  # 1,000 elements are under the cap
     _never_built(monkeypatch)
     huge = {"kind": "file", "x": [[]] * (MAX_ENTRY_BYTES + 1)}
     _template, specs = batch.plan(_body([{}], acceptance=huge))
@@ -290,7 +295,47 @@ def test_a_template_of_empty_containers_is_refused_before_render(monkeypatch):
 
 def test_many_empty_containers_over_many_items_are_refused_whole(monkeypatch):
     _never_built(monkeypatch)
-    each = 5000  # 20,000 per item is under the item cap, so only the call total can refuse
+    each = 400  # under the item cap, so only the call total can refuse
     body = _body([{}] * batch.MAX_BATCH_ITEMS, acceptance={"x": [[]] * each, "y": [{}] * each})
     with pytest.raises(batch.BatchError, match="characters rendered per call"):
         batch.plan(body)
+
+
+def test_containers_are_charged_what_render_allocates(monkeypatch):
+    """637 objects nested 50 deep in 245 items peaked at about 1.6 GB when each
+    level cost 2 characters; at the real weight each item is over its cap alone."""
+    _never_built(monkeypatch)
+    deep = 0
+    for _ in range(50):
+        deep = {"": deep}
+    _template, specs = batch.plan(_body([{}] * 245, acceptance={"kind": "x", "l": [deep] * 637}))
+    assert specs == [
+        f"item {i}: acceptance would be over {MAX_ENTRY_BYTES} characters" for i in range(245)
+    ]
+    _template, specs = batch.plan(
+        _body([{}] * 245, acceptance={"kind": "x", "l": [{"": []}] * 1000})
+    )
+    assert specs[0] == f"item 0: acceptance would be over {MAX_ENTRY_BYTES} characters"
+
+
+@pytest.mark.parametrize(
+    "acceptance",
+    [
+        {"kind": "pr_checks", "pr": "{{pr}}", "repo": "owner/name"},
+        {"kind": "pr_merged", "pr": "{{pr}}", "repo": "owner/name", "head": "{{sha}}"},
+        {"kind": "file", "path": "/x/{{name}}.md", "exists": True, "min_bytes": 1500},
+        {"kind": "human_approval"},
+        {"kind": "edition_check", "check": "{{name}}", "ref": "ID-{{pr}}"},
+        {"kind": "git_commit", "repo": "/abs/repo", "branch": "feat/{{name}}", "base": "{{sha}}"},
+    ],
+    ids=lambda a: a["kind"],
+)
+def test_every_real_acceptance_kind_passes_for_a_full_batch_with_room(acceptance):
+    values = {"pr": 51476, "sha": "a" * 40, "name": "item-name"}
+    body = _body([values] * batch.MAX_BATCH_ITEMS, acceptance=acceptance, seed="do {{name}}")
+    shapes = {k: batch.placeholder_counts(body[k]) for k in ("title", "acceptance", "seed")}
+    size = sum(c * len(str(values[n])) if n else c for s in shapes.values() for n, c in s.items())
+    assert size * batch.MAX_BATCH_ITEMS * 20 < batch.MAX_BATCH_CHARS  # a 20x margin
+    assert size * 20 < MAX_ENTRY_BYTES
+    _template, specs = batch.plan(body)
+    assert all(isinstance(spec, dict) for spec in specs)
