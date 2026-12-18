@@ -64,9 +64,8 @@ const MIN_PARAGRAPH_CHARS = 40
  *
  *  shortcut: the next chunk opens a new `thinking` row below an envelope or a
  *  Task Runner notice, since the store does not read either as out of band
- *  (`isOutOfBandRow` in `store/chat/thinking.ts`), so the line restarts at
- *  that burst's first words. Extend the open burst past them if that is
- *  reported. */
+ *  (`isOutOfBandRow`), so the line restarts at that burst's first words.
+ *  Extend the open burst past them if that is reported. */
 export function currentThinking(messages: readonly ChatMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
