@@ -63,7 +63,6 @@ from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
-    _kas_crew_stub_names,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
@@ -434,10 +433,8 @@ async def create_session(
     mcp_json: tuple[str, ...] = ()
     # The servers the spec writer dropped for a command not found, read in the same hop.
     spec_dropped: tuple[PrunedServer, ...] = ()
-    # The KAS crewmate worker's stub names, set beside its one overlay lookup; and
-    # the stubs of Crew's added servers, which KAS drops from the agent block.
+    # The KAS crewmate worker's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
-    crew_stubs: frozenset[str] = frozenset()
     member_withheld = False
     if member_session_key:
         # circular import: members' module graph is heavy; resolved at call
@@ -503,7 +500,6 @@ async def create_session(
                 launch_spec,
                 session_key or "",
             )
-            crew_stubs = _kas_crew_stub_names(self.acp_backend, pooled)
             # A start a person is waiting on: its stubs' server spawns go first
             # at the gateway daemon's spawn gate (``kiro_crew.start_priority``).
             # shortcut: a mirrored host's stubs are not stamped and stay background
@@ -622,7 +618,6 @@ async def create_session(
         session_key=session_key,
         session_cwd=session_work_dir,
         **({} if worker_stubs is None else {"worker_stub_names": worker_stubs}),
-        **({"crew_stub_names": crew_stubs} if crew_stubs else {}),
     )
     kas_agents = kas_extras.custom_agents
     # The generation the wire payload was built from, or None when this host takes its

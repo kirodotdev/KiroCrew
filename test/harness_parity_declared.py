@@ -153,12 +153,6 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     "(kas_custom_agents worker_stub_names); no harness property means 'this host "
     "projects the worker's servers itself and must withhold the stubbed ones'.",
     (
-        "src/kiro_crew/acp/runtime_session_setup.py",
-        "_kas_crew_stub_names",
-    ): "The drop set is consumed only by the KAS harness's projection (kas_custom_agents "
-    "crew_stub_names), the one host whose session array the runtime asks for the stubs of "
-    "Crew's added servers; no harness property names that host.",
-    (
         "src/kiro_crew/acp/runtime_session_load.py",
         "load_session",
     ): "KAS alone must have its custom agents re-attached on resume, and no harness "

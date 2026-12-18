@@ -966,14 +966,8 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
-        crew_stub_names: frozenset[str] = frozenset(),
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
-
-        *crew_stub_names* names the stubs of the servers Crew added to a custom
-        agent's spec that ``session/new`` sends (``runtime_session_setup``): they
-        join the names the projection drops from the agent block, so KAS reaches
-        them through the gateway rather than starting its own.
 
         KAS registers client agents per session and has no ``--agent`` flag, so a
         session that is not handed them advertises only the modes it finds on
@@ -1194,9 +1188,30 @@ class KasHarness(MembershipHarness):
                     exc_info=True,
                 )
                 stubbed = frozenset()
-            # The overlay keeps those stubs apart, so the by-name lookup above does
-            # not name them; the caller read them off the array it sends.
-            stubbed = frozenset(stubbed) | crew_stub_names
+            # Crew's added stubs sit apart in the overlay, so the by-name lookup
+            # above does not name them. The array carries one for each name Crew
+            # adds to the user-level spec (``runtime_session_setup._kas_lookup_keys``).
+            from kiro_crew.acp.default_crew_servers import crew_added_servers
+
+            try:
+                crew_in_overlay = session_servers_mod.crew_added_stub_names(
+                    mcp_gateway_overlay, agent
+                )
+            except Exception:
+                logger.debug("crew stub lookup failed for %r", agent, exc_info=True)
+                crew_in_overlay = frozenset()
+            # shortcut: this is a second read beside the array's (setup hop). If an
+            # overlay rewrite or a capability change lands between the two, a name
+            # can be dropped here with no stub sent, and that session lacks the
+            # server until it restarts; upgrade to a hand-off of the array's names
+            # if that is ever seen.
+            by_name = frozenset(stubbed)
+            crew_stub_names = (
+                crew_in_overlay & frozenset(crew_added_servers(agent, spec))
+                if crew_in_overlay
+                else frozenset()
+            )
+            stubbed = by_name | crew_stub_names
             # The MCP config scopes, read once for this whole projection: the worker
             # withdrawal, the agent block and the declared names all answer from it.
             from kiro_crew import mcp_cleanup
@@ -1231,16 +1246,17 @@ class KasHarness(MembershipHarness):
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.
                 withdrawn = muted_stubs(spec, stubbed)
-                if crew_stub_names:
-                    # Judged again on the spec this projection consumes: a name Crew
-                    # does not add to it (the author declares their own entry) loses
-                    # its stub, so the author's entry runs as written.
-                    from kiro_crew.acp.default_crew_servers import crew_added_servers
+                if crew_in_overlay:
                     from kiro_crew.mcp_utils import mcp_server_alias
 
-                    gone = crew_stub_names - frozenset(crew_added_servers(agent, spec))
-                    # And one a config scope mutes now, which the overlay may predate.
-                    gone |= {n for n in crew_stub_names if mcp_server_alias(n) in scope_muted}
+                    # The array's stubs were picked on an earlier read of the spec.
+                    # A name Crew does not add to the spec consumed here (the author
+                    # declares their own entry) is withdrawn, so that entry runs as
+                    # written; so is one a config scope mutes now.
+                    gone = crew_in_overlay - crew_stub_names - frozenset(stubbed)
+                    gone |= {
+                        n for n in crew_stub_names - by_name if mcp_server_alias(n) in scope_muted
+                    }
                     gone -= withdrawn
                     stubbed = frozenset(stubbed) - gone
                     withdrawn = frozenset(withdrawn) | gone
