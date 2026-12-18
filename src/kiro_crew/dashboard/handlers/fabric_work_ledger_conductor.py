@@ -380,6 +380,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     caller = request.headers.get("X-Session-Key", "")
     fence, denied = await asyncio.to_thread(batch.scope_fence, caller, state, scope)
     if denied:
+        routes._audit(caller, "work_dispatch_batch", "denied", error=denied)
         refuse = routes._refuse_409 if denied.endswith("_unavailable") else routes._refuse_403
         return refuse(denied, "this session's memory scope may not open sessions")
 

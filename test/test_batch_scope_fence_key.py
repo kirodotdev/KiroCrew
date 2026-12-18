@@ -233,3 +233,47 @@ def test_a_cron_caller_whose_job_is_gone_is_refused(tmp_path, monkeypatch, fence
     _switches(monkeypatch, member_dispatch=True)
     asyncio.run(batch.restart_unstarted(state))
     assert fences == []
+
+
+@pytest.fixture
+def denied_rows(monkeypatch) -> list[dict]:
+    """Every denied work-ledger SEL row, as the route's audit writes it."""
+    from kiro_crew.dashboard.handlers import work_ledger_refusals
+
+    rows: list[dict] = []
+
+    def log_api_access(**row):
+        if row.get("outcome") == "denied":
+            rows.append(row)
+
+    sel = SimpleNamespace(log_api_access=log_api_access)
+    monkeypatch.setattr(work_ledger_refusals, "_sel", lambda: sel)
+    return rows
+
+
+def _one_denied(rows: list[dict], caller: str, code: str) -> None:
+    assert [(r["caller"], r["operation"], r["error"]) for r in rows] == [
+        (caller, "work_dispatch_batch", code)
+    ]
+
+
+def test_a_cron_refusal_writes_one_denied_row(tmp_path, monkeypatch, fences, denied_rows) -> None:
+    state = _cron_conductor(tmp_path, monkeypatch, "cron:job1")
+    _switches(monkeypatch, member_dispatch=False)
+    monkeypatch.setattr(routes, "_recognize_session", AsyncMock(return_value=None))
+    assert _route(state, "cron:job1") == (403, "member_scope_denied")
+    _one_denied(denied_rows, "cron:job1", "member_scope_denied")
+
+
+def test_an_unattested_refusal_writes_one_denied_row(
+    tmp_path, monkeypatch, fences, denied_rows
+) -> None:
+    state, sk = _conductor(tmp_path, monkeypatch, "chat-own", member=False)
+    assert _route(state, sk, attested=False) == (409, "member_identity_unavailable")
+    _one_denied(denied_rows, sk, "member_identity_unavailable")
+
+
+def test_an_owner_call_writes_no_denied_row(tmp_path, monkeypatch, fences, denied_rows) -> None:
+    state, sk = _conductor(tmp_path, monkeypatch, "chat-own", member=False)
+    assert _route(state, sk) == (200, "")
+    assert denied_rows == []
