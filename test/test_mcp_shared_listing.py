@@ -251,19 +251,20 @@ def test_a_silent_client_does_not_hold_the_handlers_back(
     frame ends the early answers. The read is scripted, so no time passes here; where
     the platform reads through a pump, the pump reads nothing (it reads through
     ``_frame_within`` too, so a real one would take frames from the script)."""
-    waits: list[float | None] = []
+    waits: list[tuple[bool, float | None]] = []
     script = iter([_INITIALIZE, mcp_shared.NO_FRAME])
+    pumped: queue.Queue[Any] = queue.Queue()
 
     def _next(_stdin: Any, _pump: Any, timeout: float | None, _wake: Any = None) -> Any:
-        waits.append(timeout)
+        waits.append((_pump is pumped, timeout))  # each read goes through the pump, if any
         return next(script)
 
     monkeypatch.setattr(mcp_shared, "_frame_within", _next)
     monkeypatch.setattr(listing.platform_compat, "IS_POSIX", posix)
-    monkeypatch.setattr(mcp_shared, "_start_stdin_pump", lambda _stdin: queue.Queue())
+    monkeypatch.setattr(mcp_shared, "_start_stdin_pump", lambda _stdin: pumped)
     listing.serve_before_handlers(_server())
     assert [rid for rid, _result, _error in client.answers] == [1]
-    assert waits == [listing.EARLY_FRAME_WAIT_SECS] * 2
+    assert waits == [(not posix, listing.EARLY_FRAME_WAIT_SECS)] * 2
     frames = listing.take_early_frames()
     assert frames is not None and list(frames.pending) == []
 
