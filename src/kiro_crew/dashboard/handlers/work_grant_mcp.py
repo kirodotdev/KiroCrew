@@ -305,6 +305,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             async with routes._board_lock(key):
                 now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
                 if now is None or now.is_terminal or now.worker_session_key != session_owner:
+                    routes._audit(key, OPERATION, "denied", resources=item_id, error=ITEM_CHANGED)
                     return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
                 _before, _after, added, held, backend = await asyncio.to_thread(
                     _grant_record, session_key, slot, names, granter
