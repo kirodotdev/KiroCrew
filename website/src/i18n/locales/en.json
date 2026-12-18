@@ -8132,7 +8132,7 @@
         "content_width_phone_desc": "Applies in the desktop layout.",
         "context": "Context",
         "turns": "Turns",
-        "context_usage_at_which_auto_compaction_triggers": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",
+        "context_usage_at_which_auto_compaction_triggers": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
         "default_model": "Default Model",
         "default_normal_length": "Default — normal length",
         "default_reasoning_effort": "Default Reasoning Effort",

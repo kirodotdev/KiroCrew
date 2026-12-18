@@ -5203,9 +5203,9 @@
       "s_elapsed": "sn geçti"
     },
     "kasEngineNotice": {
-      "downloading": "{{productName}} için KAS motoru indiriliyor. İndirme bittiğinde sohbetiniz başlar.",
-      "downloading_progress": "{{productName}} için KAS motoru indiriliyor ({{percent}}). İndirme bittiğinde sohbetiniz başlar.",
-      "failed_title": "{{productName}} için KAS motoru yüklenemedi",
+      "downloading": "{{productName}} için Kiro Agent motoru indiriliyor. İndirme bittiğinde sohbetiniz başlar.",
+      "downloading_progress": "{{productName}} için Kiro Agent motoru indiriliyor ({{percent}}). İndirme bittiğinde sohbetiniz başlar.",
+      "failed_title": "{{productName}} için Kiro Agent motoru yüklenemedi",
       "retry": "Yeniden dene",
       "retry_failed": "Yeniden deneme başlamadı ({{reason}})."
     },
@@ -14049,11 +14049,11 @@
           "webhooks_summary": "Başka bir sistem — CI, bir inceleme botu, bir dağıtım işlem hattı — Webhooks sayfasında oluşturduğunuz bir erişim belirteciyle mesaj göndererek ajanınızı sizin yerinize başlatabilir.",
           "webhooks_where": "Yeni Webhooks sayfası, bu özellik açıldığında Ayarlar'daki bu kartta beliren “Webhooks'u aç” bağlantısından açılır; sayfa tamamlanana kadar kenar çubuğunda yer almaz. Kapatmak yalnızca sayfayı yeniden gizler; oluşturduğunuz belirteçler korunur."
         },
-        "kas_subagents": "KAS alt ajanları",
-        "kas_subagents_desc": "KAS sohbetlerinde varsayılan ajan, hızlı alt ajanları kendi turu içinde çalıştırır. Kapalıyken alt ajanlar Alt ajanlar panelinde kendi oturumları olarak çalışır.",
+        "kas_subagents": "Kiro Agent alt ajanları",
+        "kas_subagents_desc": "Kiro Agent sohbetlerinde varsayılan ajan, hızlı alt ajanları kendi turu içinde çalıştırır. Kapalıyken alt ajanlar Alt ajanlar panelinde kendi oturumları olarak çalışır.",
         "kas_subagents_permissions": "Bir alt ajan yalnızca sohbetinin onaysız çalıştırdığı şeyleri onaysız çalıştırır. Kabuk önceden onaylanmış olsa bile denyByDefault listesi geçerliliğini korur.",
-        "kas_background_jobs": "KAS arka plan işleri",
-        "kas_background_jobs_desc": "Kendi KAS sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
+        "kas_background_jobs": "Kiro Agent arka plan işleri",
+        "kas_background_jobs_desc": "Kendi Kiro Agent sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
         "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
         "open_artifact_deploy": "Artifact Deploy'u aç",
         "open_webhooks": "Webhooks'u aç",
@@ -18424,7 +18424,7 @@
         "content_width": "İçerik genişliği",
         "content_width_phone_desc": "Masaüstü düzeninde geçerlidir.",
         "context": "Bağlam",
-        "context_usage_at_which_auto_compaction_triggers": "Otomatik sıkıştırmanın tetiklendiği bağlam kullanım yüzdesi. Daha düşük = daha sık sıkıştırma, daha uzun oturumlar. Kendi kendine sıkıştırma yapan KAS oturumları için geçerli değildir.",
+        "context_usage_at_which_auto_compaction_triggers": "Otomatik sıkıştırmanın tetiklendiği bağlam kullanım yüzdesi. Daha düşük = daha sık sıkıştırma, daha uzun oturumlar. Kendi kendine sıkıştırma yapan Kiro Agent oturumları için geçerli değildir.",
         "copy_on_select": "Seçince kopyala",
         "copy_on_select_desc": "Konuşmadaki metni fareyle seçer seçmez panoya kopyalar. Alıntıla, Bunu sor ve Kopyala satırı yine de açılır.",
         "data_ml": "Veri / ML",
