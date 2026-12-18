@@ -96,13 +96,15 @@ def test_the_document_carries_the_fabrics_keys_only_on(fabric, monkeypatch):
     assert present == ([] if fabric == "0" else list(_FABRIC_KEYS))
 
 
-def test_off_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch):
+def test_off_a_value_set_only_in_memory_is_not_emitted(monkeypatch):
+    # Off, main's capture holds what a file stores (test_runtime_fabric_off_stored_
+    # fabric_keys.py); main had no such field to set.
     from kiro_crew.config.loader import KiroCrewConfig
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     cfg = KiroCrewConfig()
     cfg.work_ledger.auto_resume = not cfg.work_ledger.auto_resume
-    assert cfg.to_dict()["work_ledger"]["auto_resume"] is cfg.work_ledger.auto_resume
+    assert "auto_resume" not in cfg.to_dict()["work_ledger"]
 
 
 @pytest.mark.parametrize(

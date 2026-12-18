@@ -4072,9 +4072,12 @@ it and a live edit counts once the watcher applies it (`limits_off._stored`).
 
 With it off, config reads are main's: `config.live.adopted()` is a
 `KiroCrewConfig.load()`, the permission floor reads `load().hooks`, a whole-document
-save writes no runtime-fabric key that is at its default (a stored value that
-differs stays, as main kept a key it did not know;
-`resolution.drop_fabric_fields`), and the settings help of a key main has is main's.
+save writes only the runtime-fabric keys a stored file holds, at the stored value:
+off, the fabric's fields count as unknown keys (`resolution._unknown_keys_of`), so
+main's capture and restore keep them as main kept a key it did not know, and
+`resolution.drop_fabric_fields` removes the model's copy. The one key main's loader
+dropped, `resource_limits.background_cpu_weight`, is not captured; a stored value
+other than its default stays. The settings help of a key main has is main's.
 `kirocrew config get` and `config set` answer for the fabric's own settings as main
 did: `config set` exits 1 with `Unknown key`, and `config get` shows a stored value
 main kept. The other readers of the loaded document show main's view of a stored
