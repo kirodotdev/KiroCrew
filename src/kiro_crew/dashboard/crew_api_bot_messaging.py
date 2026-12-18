@@ -34,21 +34,21 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard.crew_api_bot_messaging_routes import (
+    CHANNELS_PATH,
+    CONVERSATIONS_PATH,
+    LISTEN_PATH,
+    MEMBER_PATH,
+    MESSAGES_PATH,
+    REACTION_PATH,
+    READ_PATH,
+    STATUS_PATH,
+    USERS_PATH,
+)
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
 
 logger = logging.getLogger(__name__)
-
-PREFIX: Final = "/v1/crew/bot-messaging"
-USERS_PATH: Final = f"{PREFIX}/users"
-CONVERSATIONS_PATH: Final = f"{PREFIX}/conversations"
-MESSAGES_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/messages"
-READ_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/read"
-REACTION_PATH: Final = f"{MESSAGES_PATH}/{{message_id}}/reactions/{{name}}"
-CHANNELS_PATH: Final = f"{PREFIX}/channels"
-MEMBER_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/members/{{member}}"
-LISTEN_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/bots/{{bot}}/listen"
-STATUS_PATH: Final = f"{PREFIX}/status"
 
 #: ``(method, path) -> audit operation``. Every one is owner only; the path set is
 #: what ``crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES`` lists for this module.
@@ -315,7 +315,7 @@ async def _create_channel(request: web.Request) -> web.Response:
     # the request before the channel takes its name.
     kinds = await _resolve(list(dict.fromkeys([_owner(), *members])))
     # The channel and its roster in one write: all of it, or nothing and the name free.
-    await _call(
+    made = await _call(
         "create_channel",
         {
             "conversation": channel,
@@ -323,9 +323,18 @@ async def _create_channel(request: web.Request) -> web.Response:
             "members": [{"member": who, "kind": kind} for who, kind in kinds.items()],
         },
     )
-    await _chat().refresh_members()
-    rows = (await _call("list_channels", {"person": _owner()}))["channels"]
-    row = next(r for r in rows if r["id"] == channel)
+    # Committed: from here a failure must not read as "not made", or the retry
+    # finds the name taken. The answer carries the channel, and a failed refresh
+    # of who holds the tools is logged; the next membership call repairs it.
+    try:
+        await _chat().refresh_members()
+    except Exception:  # noqa: BLE001 - the channel stands; the next refresh repairs the tools
+        logger.warning(
+            "bot messaging: could not refresh members after a new channel", exc_info=True
+        )
+    row = made.get("channel")
+    if not isinstance(row, dict):
+        raise _Refused(503, "instance_unavailable", "the channel was made but not read back")
     return web.json_response(conversation(row), status=201)
 
 

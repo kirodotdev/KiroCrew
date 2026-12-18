@@ -78,7 +78,14 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         except StoreError as exc:
             raise ToolError(str(exc)) from None
         w.wake()
-        return {"conversation": conversation}
+        made = store.channel(conversation)
+        # The committed channel as list_channels gives it (``person`` for its unread),
+        # so the caller needs no second read a restart could fail.
+        owner = next((m for m, k in roster.items() if k == "person"), "")
+        return {
+            "conversation": conversation,
+            "channel": channel_row(made, owner) if made is not None else None,
+        }
 
     @mcp.tool(meta=ui, description="Crew API only: add a bot or a person to a channel.")
     async def add_member(

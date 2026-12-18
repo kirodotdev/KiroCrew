@@ -262,7 +262,11 @@ longer its parent.
   inputs), since it imports `kiro_crew` and boots the same ceiling. When the Bot's own chat was never opened, the
   host opens it as the Bots page does (`members_thread.open_member_thread`).
 - **Crew API.** `/v1/crew/bot-messaging/*` (`dashboard/crew_api_bot_messaging.py`), owner only,
-  in the Bot page adapter's shapes; `GET /v1/crew/bot-messaging/status` gives connected,
+  in the Bot page adapter's shapes. The dashboard registers them from
+  `crew_api_bot_messaging_routes.py`, paths and stubs only: the implementation is
+  imported by the first request that finds the preview on, never at start.
+  An open channel is marked read only through the newest message its scroll pane
+  has shown whole; `GET /v1/crew/bot-messaging/status` gives connected,
   the event log's head, the last delivery and error, and each channel session's
   queue. The Bot page calls them through
   `website/src/pages/members/botMessaging/botMessagingHttpApi.ts`, polling every 2 s, and

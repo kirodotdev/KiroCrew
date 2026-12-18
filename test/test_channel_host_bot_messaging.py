@@ -20,7 +20,12 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.channel_host import boot, bot_messaging, bot_messaging_boot
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    finished,
+)
 
 OWNER_ID = "U_OWNER"
 #: Bot messaging's switch and ``mcp_events``, which it requires; ``slack_v2`` is not needed.
@@ -820,6 +825,33 @@ class TestRouting:
         assert "3 messages arrived while this session was busy" in got[0]
         await delivery.stop()
 
+    @pytest.mark.asyncio
+    async def test_no_write_waiting_on_the_lock_loses_the_skipped_count(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The note is built under the save lock: a write queued behind it sees the
+        # count or the note, never neither.
+        from kiro_crew.channel_host import routing
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
+            return True
+
+        path = tmp_path / "q.json"
+        delivery = Delivery(path, deliver)
+        delivery.skipped["dashboard:a"] = {"bot": "momo", "count": 2, "event": _event("a", 1)}
+        await delivery._save_lock.acquire()
+        note = asyncio.ensure_future(delivery._queue_skipped_note("dashboard:a"))
+        other = asyncio.ensure_future(delivery._commit())
+        await asyncio.sleep(0)
+        # Neither has written; the count is still the one record of the skip.
+        assert "dashboard:a" in delivery.skipped
+        delivery._save_lock.release()
+        await await_until(asyncio.gather(note, other), what="both writes")
+        saved = json.loads(path.read_text())
+        assert routing.SKIPPED_KEY not in saved
+        assert saved["dashboard:a"][0]["event"]["data"]["kind"] == "notice"
+        await delivery.stop()
+
 
 class TestGrants:
     def _home(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -1064,6 +1096,29 @@ def test_no_configured_server_takes_bot_messaging_s_own_name() -> None:
     assert settings.parse_server("slack", raw) is not None
 
 
+def test_the_boot_path_route_table_matches_the_handlers_and_imports_none() -> None:
+    # Registered at every start, preview on or off: the route module must not pull
+    # in the implementation, and its table must name exactly the handlers' routes.
+    import subprocess
+
+    from kiro_crew.dashboard import crew_api_bot_messaging, crew_api_bot_messaging_routes
+
+    assert set(crew_api_bot_messaging_routes.ROUTES) == set(crew_api_bot_messaging.HANDLERS)
+    probe = (
+        "import sys, kiro_crew.dashboard.routes.crew_api; "
+        "print('kiro_crew.dashboard.crew_api_bot_messaging' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert out.stdout.strip() == "False"
+
+
 class _FakeChat:
     """The running bot messaging, with the server's UI tools answered from memory."""
 
@@ -1090,6 +1145,8 @@ class _FakeChat:
 
     async def refresh_members(self) -> dict[str, list[str]]:
         self.refreshed += 1
+        if getattr(self, "refresh_fails", False):
+            raise OSError("server restarting")
         return {}
 
     def status(self) -> dict[str, Any]:
@@ -1122,6 +1179,7 @@ class _FakeChat:
         }
         return {
             "list_channels": {"channels": [channel]},
+            "create_channel": {"conversation": "launch", "channel": channel},
             "list_messages": {"messages": [message]},
             "post_as_person": {"message_id": "7", "conversation": "launch", "message": message},
             "chat_status": {"last_seq": 41, "cursors": {}},
@@ -1278,6 +1336,8 @@ class TestRoutes:
             },
         ]
         assert client.chat.added == ["momo"] and client.chat.refreshed == 1
+        # Made: no read-back call that a restart in between could fail.
+        assert "list_channels" not in [t for t, _a in client.chat.calls]
         r = await client.post("/v1/crew/bot-messaging/channels", json={"name": "!!!"})
         assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
 
@@ -1340,6 +1400,18 @@ class TestRoutes:
         )
         assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
         assert not [t for t, _a in client.chat.calls if t == "post_as_person"]
+
+    @pytest.mark.asyncio
+    async def test_a_made_channel_is_made_even_when_the_tool_refresh_fails(
+        self, client: Any
+    ) -> None:
+        # The channel and roster are committed; a 503 now would make the retry
+        # find its name taken.
+        client.chat.refresh_fails = True
+        r = await client.post(
+            "/v1/crew/bot-messaging/channels", json={"name": "launch", "members": ["momo"]}
+        )
+        assert r.status == 201 and (await r.json())["id"] == "launch"
 
     @pytest.mark.asyncio
     async def test_a_listen_mode_that_is_not_a_string_is_a_400(self, client: Any) -> None:

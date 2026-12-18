@@ -260,13 +260,19 @@ class Delivery:
         #: On disk with the queues, so it holds across a restart.
         self.moving: dict[str, str] = {}
 
-    def _file(self, queues: dict[str, Any], moving: dict[str, str] | None = None) -> str:
+    def _file(
+        self,
+        queues: dict[str, Any],
+        moving: dict[str, str] | None = None,
+        skipped: dict[str, dict[str, Any]] | None = None,
+    ) -> str:
         moving = self.moving if moving is None else moving
+        skipped = self.skipped if skipped is None else skipped
         out: dict[str, Any] = dict(queues)
         if moving:
             out[MOVING_KEY] = moving
-        if self.skipped:
-            out[SKIPPED_KEY] = self.skipped
+        if skipped:
+            out[SKIPPED_KEY] = skipped
         return json.dumps(out)
 
     async def _commit(self, add: tuple[str, dict[str, Any]] | None = None) -> None:
@@ -307,18 +313,19 @@ class Delivery:
             # other channel included. The message stays in the chat's history, and
             # the session is told how many it missed once its queue drains.
             logger.warning("channel host: queue of %r is full; an event is skipped", session_key)
-            skipped = self.skipped.setdefault(session_key, {"bot": bot, "count": 0, "event": event})
-            skipped["count"] += 1
-            try:
-                # On disk before it is taken: the shim moves its cursor past it,
-                # and a restart must still tell the session it missed it.
-                await self._commit()
-            except Exception:  # noqa: BLE001 - refused, so the shim offers it again
-                logger.exception("channel host: queue write for %r failed", session_key)
-                skipped["count"] -= 1
-                if not skipped["count"]:
-                    self.skipped.pop(session_key, None)
-                return False
+            # On disk before it is taken: the shim moves its cursor past it, and a
+            # restart must still tell the session it missed it. Changed under the
+            # save lock and kept only once written, so no other write sees it first.
+            async with self._save_lock:
+                was = self.skipped.get(session_key) or {"bot": bot, "count": 0, "event": event}
+                now = {**self.skipped, session_key: {**was, "count": was["count"] + 1}}
+                try:
+                    text = self._file(self.queues, skipped=now)
+                    await asyncio.to_thread(atomic_write, self.path, text, restrict_to_owner=True)
+                except Exception:  # noqa: BLE001 - refused, so the shim offers it again
+                    logger.exception("channel host: queue write for %r failed", session_key)
+                    return False
+                self.skipped = now
             return True
         item = {"bot": bot, "event": event, "queued_at": time.time()}
         self._writing.add(event_id)
@@ -424,29 +431,40 @@ class Delivery:
             await self._queue_skipped_note(session_key)
 
     async def _queue_skipped_note(self, session_key: str) -> None:
-        """Queue one note for the events a full queue skipped, if there were any."""
-        skipped = self.skipped.pop(session_key, None)
-        if not skipped:
-            return
-        data = dict(skipped["event"].get("data") or {})
-        note = {
-            "eventId": "",
-            "name": "message.received",
-            "data": {
-                "kind": "notice",
-                "conversation_id": data.get("conversation_id", ""),
-                "message_id": "",
-                "user_id": "channel-host",
-                "text": f"{skipped['count']} messages arrived while this session was busy and "
-                "were not delivered one by one; read_history has them.",
-            },
-        }
-        item = {"bot": skipped["bot"], "event": note, "queued_at": time.time()}
-        try:
-            await self._commit((session_key, item))
-        except Exception:  # noqa: BLE001 - kept to tell on the next drain
-            logger.exception("channel host: queue write for %r failed", session_key)
-            self.skipped[session_key] = skipped
+        """Queue one note for the events a full queue skipped, if there were any.
+
+        The count leaves and the note arrives in one write under the save lock,
+        and both change in memory only once it is on disk: a write waiting on the
+        lock never snapshots a state with neither.
+        """
+        async with self._save_lock:
+            skipped = self.skipped.get(session_key)
+            if not skipped:
+                return
+            data = dict(skipped["event"].get("data") or {})
+            note = {
+                "eventId": "",
+                "name": "message.received",
+                "data": {
+                    "kind": "notice",
+                    "conversation_id": data.get("conversation_id", ""),
+                    "message_id": "",
+                    "user_id": "channel-host",
+                    "text": f"{skipped['count']} messages arrived while this session was busy "
+                    "and were not delivered one by one; read_history has them.",
+                },
+            }
+            item = {"bot": skipped["bot"], "event": note, "queued_at": time.time()}
+            rest = {k: v for k, v in self.skipped.items() if k != session_key}
+            queues = {**self.queues, session_key: [*self.queues.get(session_key, []), item]}
+            try:
+                text = self._file(queues, skipped=rest)
+                await asyncio.to_thread(atomic_write, self.path, text, restrict_to_owner=True)
+            except Exception:  # noqa: BLE001 - kept to tell on the next try
+                logger.exception("channel host: queue write for %r failed", session_key)
+                return
+            self.skipped = rest
+            self.queues.setdefault(session_key, []).append(item)
 
     async def resume(self) -> None:
         """Read the queues left from before a restart, off the loop, and start each."""

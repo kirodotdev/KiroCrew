@@ -493,7 +493,8 @@ def test_a_channel_is_made_with_its_roster_and_a_post_returns_its_message(
     url, _ = server
     ui = Mcp(url, "ui-key")
     roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
-    ui.invoke("create_channel", conversation="made-whole", members=roster)
+    made = ui.invoke("create_channel", conversation="made-whole", members=roster)
+    assert sorted(m["id"] for m in made["channel"]["members"]) == ["momo", "zezhen"]
     status = ui.invoke("channel_status", conversation="made-whole")
     assert sorted(m["id"] for m in status["members"]) == ["momo", "zezhen"]
     with pytest.raises(ToolFailed, match="exists"):
