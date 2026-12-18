@@ -383,6 +383,8 @@ def _fit_held_seed_after_stdin_refusal(
 ) -> None:
     """Fit Crew's own seed, carried inline for a held tier, once stdin was refused.
 
+    *settings* are the envelope's finished settings, measured as they are sent.
+
     The seed's own file asks can put the settings past the budget, which sends them
     over stdin; a plain ``claude`` takes that, so they go as written. After a launcher
     that adds its own ``--settings`` refused it (``_claude_stdin_settings_refused``),
@@ -393,14 +395,7 @@ def _fit_held_seed_after_stdin_refusal(
     message reads. The held files' own rules are never shortened.
     """
     held_asks = {rule for kind, rule in hold.restrictions if kind == "ask"}
-
-    def fits(candidate: dict[str, Any]) -> bool:
-        # Measured as sent: a Side Chat's start adds its own rules after this.
-        if getattr(client, "_side_read_only", False):
-            denies = getattr(client, "_claude_side_read_denies", ())
-            candidate = _side_chat_settings(candidate, denies)
-        return _fits_credential_ask_argv_budget(candidate)
-
+    fits = _fits_credential_ask_argv_budget
     shorter = copy.deepcopy(settings)
     least = copy.deepcopy(settings)
     _fit_inline_own_file_asks(
@@ -1198,6 +1193,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_local_memory_held = None
     options: dict[str, Any] = {}
     shipped_hold: Any = None
+    held_seed_hold: Any = None
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
     )
@@ -1238,7 +1234,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
 
             options["settings"] = carry_held_rules(options.get("settings"), hold)
         if isinstance(seed, dict) and seed:
-            _fit_held_seed_after_stdin_refusal(self, options["settings"], hold)
+            held_seed_hold = hold
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:
         carried_settings = dict(options.get("settings") or {})
@@ -1421,6 +1417,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_claude_keeps_commands_in_own_sandbox", True
     ):
         options["settings"] = {**options["settings"], "sandbox": {"enabled": False}}
+    if held_seed_hold is not None:
+        # Measured on the finished settings: every rule and key added above
+        # lengthens what the delivery below chooses between argv and stdin for.
+        _fit_held_seed_after_stdin_refusal(self, options["settings"], held_seed_hold)
     # Recorded with the envelope: a refused start retries in the flag only when this
     # start sent its settings over stdin (client_claude_mode_seams).
     self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)

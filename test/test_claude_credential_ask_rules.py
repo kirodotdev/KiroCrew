@@ -448,6 +448,12 @@ def _held_inline_bytes(client) -> int:
     return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
 
 
+def _sent_settings_bytes(client) -> int:
+    """The bytes of the finished settings the envelope sends, every rule in full."""
+    settings = client._claude_session_meta()["claudeCode"]["options"]["settings"]
+    return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
+
+
 def _list_bytes(rules) -> int:
     """What *rules* add to a compact JSON list, each with its separating comma."""
     return sum(len(json.dumps(rule)) + 1 for rule in rules)
@@ -459,8 +465,8 @@ _SHORT_ASKS = [rule for rule in _CREDENTIAL_ASKS if rule not in _TWIN_ASKS]
 
 
 def _budget(monkeypatch, client, *, short_form_fits: bool) -> None:
-    """Put the budget just under the hold's inline settings, or under their short form."""
-    full = _held_inline_bytes(client)
+    """Put the budget just under the finished settings, or under their short form."""
+    full = _sent_settings_bytes(client)
     budget = full - 1 if short_form_fits else full - _list_bytes(_TWIN_ASKS) - 1
     monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
 
@@ -518,15 +524,8 @@ def _side_chat_below_a_held_root(tmp_path, monkeypatch, _floor_monkeypatch):
 
 
 def _side_chat_budget(monkeypatch, client, *, short_form_fits: bool) -> None:
-    """Like :func:`_budget`, measured on the settings a Side Chat sends: deny rules added."""
-    from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
-
-    hold = client._claude_project_settings_hold
-    held = carry_held_rules(json.loads(json.dumps(client._claude_project_settings_seed)), hold)
-    sent = client_claude_session._side_chat_settings(held, client._claude_side_read_denies)
-    full = len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode())
-    budget = full - 1 if short_form_fits else full - _list_bytes(_TWIN_ASKS) - 1
-    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+    """Like :func:`_budget`, for a Side Chat, whose finished settings hold its deny rules."""
+    _budget(monkeypatch, client, short_form_fits=short_form_fits)
 
 
 class TestHeldRootSeedPastTheBudget:
@@ -561,6 +560,25 @@ class TestHeldRootSeedPastTheBudget:
         assert set(root_rules) <= set(asks)
         assert set(_SHORT_ASKS) <= set(asks)
         assert not set(_TWIN_ASKS) & set(asks)
+        assert options["settingsDelivery"] == "argv"
+
+    def test_settings_past_the_budget_only_after_the_seed_still_start_again_in_short_form(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        # The seed and held rules fit; the rules and keys added after them do not.
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        _budget(monkeypatch, client, short_form_fits=True)
+        assert (
+            _held_inline_bytes(client) <= client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+        )
+        _claude_code_release(monkeypatch, "2.1.347 (Claude Code)")
+        client._claude_session_meta()
+        assert client._claude_held_settings_past_budget is True
+        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+        assert calls == [False, True]
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert not set(_TWIN_ASKS) & set(options["settings"]["permissions"]["ask"])
         assert options["settingsDelivery"] == "argv"
 
     def test_a_refused_side_chat_starts_again_keeping_crews_asks_in_short_form(
