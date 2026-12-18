@@ -129,10 +129,36 @@ def _slot_trusted(slot: Any) -> bool:
     return bool(_slot_is_trusted(slot))
 
 
+def _idle_slot_admits_drain(state: Any, slot: Any) -> bool:
+    """Whether a queue drain would start a turn on idle *slot* now, startup memory
+    preparation included: a turn admitted before it is ready waits, then may fail."""
+    from kiro_crew.dashboard.chat_runner import (
+        _memory_preparation_pending,
+        idle_slot_admits_drain,
+    )
+
+    return bool(idle_slot_admits_drain(state, slot)) and not _memory_preparation_pending(state)
+
+
+def _waiting_work(slot: Any) -> bool:
+    """Whether *slot*'s queue holds an entry a drain may start: an unsent restored
+    card waits for its person and never runs on its own, so it holds nothing; a
+    parked send the startup drain accepted does hold it."""
+    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+
+    return any(not is_held_queue_entry(item) for item in slot._queue)
+
+
 async def deliver_to_session(
-    get_state: Callable[[], Optional["DashboardState"]], session_key: str, text: str
+    get_state: Callable[[], Optional["DashboardState"]],
+    session_key: str,
+    text: str,
+    admit: Callable[[Any], bool] | None = None,
 ) -> bool:
-    """True when *text* started a turn in the session; False to retry later."""
+    """True when *text* started a turn in the session; False to retry later.
+
+    *admit*, when given, is asked with the resolved slot right before the turn
+    starts, with no wait in between: False holds the message."""
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
 
@@ -160,11 +186,27 @@ async def deliver_to_session(
     # shortcut: no mid-turn steer; add one once a steer can carry the untrusted mark.
     if slot.running or crew_pause.holds_slot(slot):
         return False
+    # An admitted message starts its turn now or waits in its source: from the
+    # queue it would start at a later drain this check does not reach. Work a
+    # drain may start, or anything a drain would wait for (the slot's lock, held
+    # by an agent switch, say, a sign-in or Stop hold, or startup memory still
+    # being prepared), holds it here, and
+    # ``start_only`` never queues it. Nothing awaits between here and the start.
+    if admit is not None and (
+        _waiting_work(slot)
+        or slot._lock.locked()
+        or not _idle_slot_admits_drain(state, slot)
+        or not admit(slot)
+    ):
+        return False
     # ``untrusted`` starts the turn as a Dashboard card's turn starts: it takes
     # neither YOLO nor Trust for its whole length, a recovery included, and a
     # queue entry (behind work already waiting) carries the same mark to its drain.
     outcome = await session_deliver.deliver(
-        state, slot, text, session_deliver.peer(steer=False, untrusted=True)
+        state,
+        slot,
+        text,
+        session_deliver.peer(steer=False, untrusted=True, start_only=admit is not None),
     )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
