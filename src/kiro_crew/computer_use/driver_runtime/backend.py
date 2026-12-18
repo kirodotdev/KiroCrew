@@ -47,10 +47,11 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import desktop_session, floors, keymap
+from kiro_crew.computer_use import desktop_session, enable_state, floors, keymap, policy
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -71,6 +72,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
     PLATFORM_WINDOWS,
     REFUSAL_UNSUPPORTED,
+    TOOL_LIST_WINDOWS,
     AppRef,
     BackendStatus,
     ClickRequest,
@@ -84,6 +86,9 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     WindowRef,
+)
+from kiro_crew.computer_use.window_pin import (
+    ERR_WINDOW_NOT_FOUND,
 )
 
 logger = logging.getLogger(__name__)
@@ -659,14 +664,61 @@ class CuaBackend(ComputerUseBackend):
             windows = tuple(
                 WindowRef(window_id=ref.window_id, title=ref.window_title, bounds=rect, app=ref)
                 for ref, rect in self._listed()
-                if ref.pid == app.pid
-                and (
-                    self._os != OS_WINDOWS or (ref.name, ref.bundle_id) == (app.name, app.bundle_id)
-                )
+                if self._same_target(ref, app)
             )
             return DriverResult(ok=True, windows=windows)
 
         return self._guard("list_windows", run)
+
+    def _same_target(self, ref: AppRef, app: AppRef) -> bool:
+        """Whether the listed window *ref* is one :meth:`list_apps` groups into *app*."""
+        if ref.pid != app.pid:
+            return False
+        return self._os != OS_WINDOWS or (ref.name, ref.bundle_id) == (app.name, app.bundle_id)
+
+    def resolve_window(self, app: AppRef, window_id: int) -> DriverResult:
+        """*app* narrowed to its window *window_id*, marked ``pinned_window``.
+
+        Only a listed window of the same target qualifies (:meth:`_same_target`):
+        window ids are recycled, so the id alone proves nothing. On Linux, where
+        :meth:`list_apps` lets a denied title stand for the whole process
+        (``floors.representative_window``), a denied window of the process is returned
+        unpinned instead, and the target policy refuses it. On Windows each window is
+        its own target, as in the built-in driver. A pinned walk the driver answers for
+        another window is refused (:meth:`_read_window`).
+        """
+
+        def run() -> DriverResult:
+            mine = [ref for ref, _rect in self._listed() if self._same_target(ref, app)]
+            if self._os != OS_WINDOWS:
+                bot_name = enable_state.dashboard_bot_name()
+                for ref in mine:
+                    if policy.title_is_denied(ref.window_title, bot_name):
+                        return DriverResult(
+                            ok=True,
+                            app=replace(
+                                app, window_id=ref.window_id, window_title=ref.window_title
+                            ),
+                        )
+            for ref in mine:
+                if ref.window_id == int(window_id):
+                    return DriverResult(
+                        ok=True,
+                        app=replace(
+                            app,
+                            window_id=ref.window_id,
+                            window_title=ref.window_title,
+                            pinned_window=True,
+                        ),
+                    )
+            return DriverResult(
+                ok=False,
+                text=ERR_WINDOW_NOT_FOUND.format(
+                    window_id=window_id, app=app.name, tool=TOOL_LIST_WINDOWS
+                ),
+            )
+
+        return self._guard("resolve_window", run)
 
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         with self._lock:
@@ -753,6 +805,15 @@ class CuaBackend(ComputerUseBackend):
         if result.get("isError"):
             raise ComputerUseError(_text_of(result) or "the driver could not read the window")
         sc = result.get("structuredContent") or {}
+        answered = sc.get("window_id")
+        if app.pinned_window and isinstance(answered, int) and answered != app.window_id:
+            # The driver read another window of the process (the pinned one has gone):
+            # never shown as the window the caller chose.
+            raise ComputerUseError(
+                ERR_WINDOW_NOT_FOUND.format(
+                    window_id=app.window_id, app=app.name, tool=TOOL_LIST_WINDOWS
+                )
+            )
         png = image_of(result) if req.want_image else b""
         return self._to_snapshot(app, req, sc, png)
 

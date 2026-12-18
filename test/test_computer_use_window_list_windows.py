@@ -4,7 +4,8 @@ The cases pinned below: each listing holds only the windows of the resolved
 application, also behind one broker process; the driver returns them; a listed title
 passed as ``app`` can reach that window, or another window or application when names
 and titles overlap; and Kiro Crew's own dashboard window is refused by name and left
-out of its browser's listing.
+out of its browser's listing. A ``window_id`` selects a window of the resolved
+application only, also behind one broker process.
 
 Zero native calls: ``windows_ffi`` is monkeypatched.
 """
@@ -24,7 +25,7 @@ from mcp_computer_helpers import _dispatch, _enable
 
 from kiro_crew.computer_use import apps_windows, enable_state, windows_driver
 from kiro_crew.computer_use import windows_ffi as win_ffi
-from kiro_crew.computer_use.types import ERROR_PREFIX, TOOL_LIST_WINDOWS
+from kiro_crew.computer_use.types import ERROR_PREFIX, TOOL_LIST_WINDOWS, ComputerUseError
 
 
 @contextmanager
@@ -249,3 +250,20 @@ def test_windows_a_window_that_only_mentions_the_bot_name_is_listed(
     out = _dispatch(TOOL_LIST_WINDOWS, app="notepad")
     assert not out.startswith(ERROR_PREFIX), out
     assert f"window_id {0x70}" in out
+
+
+# ── window_id: Windows ──
+
+
+def test_windows_selects_a_window_and_refuses_another_processes(win_windows):
+    notepad = apps_windows.resolve_app("notepad")
+    assert apps_windows.resolve_window(notepad, 0x20).window_title == "b.txt - Notepad"
+    with pytest.raises(ComputerUseError):
+        apps_windows.resolve_window(notepad, 0x30)
+
+
+def test_windows_a_selector_cannot_cross_apps_behind_one_broker(win_windows):
+    """Settings and HP Audio Control share a pid; neither is a window of the other."""
+    settings = apps_windows.resolve_app("Settings")
+    with pytest.raises(ComputerUseError):
+        apps_windows.resolve_window(settings, 0x50)

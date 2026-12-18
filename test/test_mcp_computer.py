@@ -220,6 +220,42 @@ def test_advertised_schema_matches_the_validated_fields(keystone: Path):
         assert advertised <= validated, f"{tool['name']} advertises un-validated fields"
 
 
+# The tools that read or act on one window of the app they name. Listing an app's
+# windows and launching an app take no window.
+_WINDOW_SCOPED_TOOLS = (
+    TOOL_GET_STATE,
+    TOOL_CLICK,
+    TOOL_DRAG,
+    TOOL_TYPE_TEXT,
+    TOOL_PRESS_KEY,
+    TOOL_SET_VALUE,
+    TOOL_SCROLL,
+    TOOL_PERFORM_ACTION,
+)
+
+
+def test_window_id_is_advertised_and_validated_on_exactly_the_window_scoped_tools(
+    keystone: Path,
+):
+    """The subset check above still passes when a tool's advertisement drops
+    ``window_id``, and a model never told about it cannot keep an action on the window
+    it read. So each tool is checked by name, with the bounds the validator enforces:
+    a CoreGraphics window number is a 32-bit unsigned integer."""
+    _enable(keystone)
+    listed = mcp_computer._list_tools()
+    assert set(_WINDOW_SCOPED_TOOLS) <= {tool["name"] for tool in listed}
+    for tool in listed:
+        name = tool["name"]
+        prop = (tool["inputSchema"].get("properties") or {}).get("window_id")
+        fields = [f for f in MCP_COMPUTER_SCHEMAS[name].fields if f.name == "window_id"]
+        if name not in _WINDOW_SCOPED_TOOLS:
+            assert prop is None and fields == [], name
+            continue
+        assert prop is not None and len(fields) == 1, name
+        assert (prop["type"], prop["minimum"], prop["maximum"]) == ("integer", 0, 0xFFFFFFFF)
+        assert (fields[0].required, fields[0].min_val, fields[0].max_val) == (False, 0, 0xFFFFFFFF)
+
+
 def test_every_REQUIRED_validated_field_is_advertised_as_required(keystone: Path):
     """The other direction, which is not merely cosmetic.
 
@@ -397,7 +433,7 @@ class TestEveryUnknownFieldIsNamedInOneRefusal:
     name to the same cap as the accepted fields.
     """
 
-    _ACCEPTED = "accepted fields: app, element_index, x, y, click_count, mouse_button, click_method"
+    _ACCEPTED = "accepted fields: app, window_id, element_index, x, y, click_count, mouse_button, click_method"
 
     def test_the_shim_names_all_three(self):
         args = {"app": "Finder", "element_index": 0, "button": "left", "times": 2, "mode": "x"}

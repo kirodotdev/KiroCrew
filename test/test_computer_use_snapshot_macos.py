@@ -17,7 +17,9 @@ What is asserted, and why each one earns a test:
   INDEPENDENTLY ordered: on Notes, ``AXWindows[0]`` was an untitled 3-node dialog
   while the window ``capture_macos`` photographs was the real 100-node document.
   Walking [0] and capturing the CG window would hand the model a tree and an image
-  of two different windows.
+  of two different windows. The snapshot's ``Window id:`` line names the window id
+  the walk read. A pinned window missing from the tree is refused with the text an
+  unknown id gets, and the action path addresses nothing in its place.
 * **A secure subrole is detected on the AXSubrole, and the value never escapes.**
   A real macOS password box is ``AXRole="AXTextField"`` with
   ``AXSubrole="AXSecureTextField"`` and a READABLE ``AXValue``; a role-only check
@@ -46,6 +48,8 @@ helpers live in ``computer_use_snapshot_macos_helpers.py``.
 """
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 # Reuse the harness rather than forking a second set of fakes: a divergent copy
 # would drift from the real symbol table and quietly stop proving anything.
@@ -86,11 +90,15 @@ from kiro_crew.computer_use.types import (
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
     PERMISSION_UNSUPPORTED,
+    TOOL_LIST_WINDOWS,
     AppRef,
     ClickRequest,
     ComputerUseError,
     DragRequest,
     ElementRec,
+)
+from kiro_crew.computer_use.window_pin import (
+    ERR_WINDOW_NOT_FOUND,
 )
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
@@ -602,6 +610,54 @@ class TestWindowSelection:
         snap = snapshot_macos.build_snapshot(app, _req())
         assert snap.window_title == "Quarterly Report"
 
+    @pytest.mark.parametrize(
+        "ids,walked,expected",
+        [
+            ({"Palette": 81, "Report": 77}, "Report", 77),  # the requested window
+            ({"Palette": 0, "Report": 0}, "Palette", 77),  # no ids: nothing better known
+        ],
+        ids=["found", "ids-unknown"],
+    )
+    def test_the_snapshot_names_the_window_the_walk_read(
+        self,
+        fakes: _Fakes,
+        monkeypatch: pytest.MonkeyPatch,
+        ids: dict,
+        walked: str,
+        expected: int,
+    ):
+        """The ``Window id:`` line, the cache key and the multi-window note all read
+        ``Snapshot.app``. When a window reports an id the walk reads the requested one
+        (an id no window reports is refused, ``test_computer_use_macos_window_key``);
+        when none does, the requested id stays, since nothing better is known."""
+        handles = {}
+        for title in ("Palette", "Report"):
+            handle = fakes.new_element()
+            fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXWindow")
+            fakes.ax.attrs[(handle, "AXTitle")] = fakes.new_string(title)
+            handles[handle] = ids[title]
+        fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array(list(handles))
+        monkeypatch.setattr(macos_ffi, "ax_window_id", lambda window: handles.get(window, 0))
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        assert snap.window_title == walked
+        assert snap.app.window_id == expected
+        assert snap.key == f"{_APP.key}#{_APP.pid}#{expected}"
+        assert f"Window id: {expected}." in render.render_tree(snap, text_limit=500)
+
+    def test_a_pinned_window_missing_from_the_tree_is_refused_as_not_found(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The app exposes a window, and it is not pinned window 77 (which closed after
+        the window-list read). The refusal is the one an unknown id gets, naming the
+        id and ``computer_list_windows``, not the generic no-accessible-window text."""
+        window = _stage_window(fakes, children=[{"role": "AXButton", "title": "OK"}])
+        monkeypatch.setattr(macos_ffi, "ax_window_id", lambda w: 81 if w == window else 0)
+        with pytest.raises(ComputerUseError) as excinfo:
+            snapshot_macos.build_snapshot(replace(_APP, pinned_window=True), _req())
+        assert str(excinfo.value) == ERR_WINDOW_NOT_FOUND.format(
+            window_id=_APP.window_id, app=_APP.name, tool=TOOL_LIST_WINDOWS
+        )
+
     def test_the_application_listed_as_its_own_window_is_not_walked(self, fakes: _Fakes):
         """A degraded AX server answers ``AXWindows`` with the application element
         first. The last-resort ``windows[0]`` must not pick it: the walk would then
@@ -665,6 +721,24 @@ class TestResolveElement:
         target = next(rec for rec in snap.elements if rec.role == "AXButton")
         fresh = snapshot_macos.refresh_fingerprints(_APP, _req())
         assert any(rec.index == target.index for rec in fresh.elements)
+
+    def test_a_pinned_window_missing_from_the_tree_resolves_no_element(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The action path re-walks the pinned window to find the addressed element.
+        When no window reports an id and the app exposes only another window, nothing
+        is addressed: the unpinned fallback to that window would act on a window the
+        caller did not name, so the lookup refuses as the snapshot does."""
+        _stage_window(fakes, children=[{"role": "AXButton", "title": "Delete"}])
+        monkeypatch.setattr(macos_ffi, "ax_window_id", lambda w: 0)
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        target = next(rec for rec in snap.elements if rec.role == "AXButton")
+        with snapshot_macos.resolve_element(_APP, target) as (element, found):
+            assert element is not None and found is not None and found.title == "Delete"
+        pinned = replace(_APP, pinned_window=True)
+        with pytest.raises(ComputerUseError, match=TOOL_LIST_WINDOWS):
+            with snapshot_macos.resolve_element(pinned, target):
+                pass
 
     def test_refresh_fingerprints_reflects_a_changed_title(self, fakes: _Fakes):
         """Drift detection is what keeps a stale index off the wrong control.

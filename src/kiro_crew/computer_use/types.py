@@ -973,6 +973,13 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    #: ``True`` when the caller CHOSE this window by ``window_id``. A pinned window is
+    #: walked only if the accessibility layer can find that exact window: the
+    #: title / ``AXMain`` / first-window fallbacks a default resolution uses would
+    #: silently observe a different window than the one the model asked for.
+    #: Excluded from equality on purpose: it changes how the window is located, not
+    #: which window this is, and :attr:`window_key` does not carry it either.
+    pinned_window: bool = field(default=False, compare=False)
 
     @property
     def key(self) -> str:
@@ -1256,7 +1263,8 @@ class WindowRef:
 
     ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
     top-level HWND on Windows. It is only meaningful together with the app it was
-    listed for, because both platforms recycle the numbers.
+    listed for, and the drivers re-check that pairing on every use, because both
+    platforms recycle the numbers.
 
     ``bounds`` is the screen rect in the package's top-left convention, or ``None``
     when the window server did not report one. A small rect is worth showing: a

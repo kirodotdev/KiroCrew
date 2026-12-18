@@ -122,10 +122,12 @@ screenshot as a path" is a property of the transport rather than a policy someon
 can regress.
 
 The argument vocabulary and the readers that turn a payload into values and pointer
-requests live in :mod:`kiro_crew.computer_use.tools_args`, and the response shaping (the
+requests live in :mod:`kiro_crew.computer_use.tools_args`, the response shaping (the
 observation ceiling, the redaction and the render of a sentence, the application list and
-a window's tree) in :mod:`kiro_crew.computer_use.tools_shape`. This module is their import
-path and patch surface (a :mod:`kiro_crew._facade_mirror` facade).
+a window's tree) in :mod:`kiro_crew.computer_use.tools_shape`, and which of an app's
+windows a call may list, pin to or count in :mod:`kiro_crew.computer_use.tools_windows`.
+This module is their import path and patch surface (a :mod:`kiro_crew._facade_mirror`
+facade).
 """
 
 from __future__ import annotations
@@ -137,7 +139,7 @@ import sys as _sys
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -171,6 +173,7 @@ from kiro_crew.computer_use.tools_args import (
     ARG_TEXT,
     ARG_TEXT_LIMIT,
     ARG_VALUE,
+    ARG_WINDOW_ID,
     _build_click_request,
     _build_drag_request,
     _opt_bool,
@@ -181,6 +184,11 @@ from kiro_crew.computer_use.tools_shape import (
     _render_snapshot,
     _render_windows,
     _shape_desktop_sentence,
+)
+from kiro_crew.computer_use.tools_windows import (
+    _multi_window_note,
+    _permitted_windows,
+    _pinned_target,
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
@@ -216,7 +224,6 @@ from kiro_crew.computer_use.types import (
     PolicyStateError,
     SnapshotRequest,
     StaleIndex,
-    WindowRef,
     with_resend_note,
 )
 from kiro_crew.platform.context import PlatformCompositionError
@@ -544,16 +551,30 @@ def _dispatch(
         if held:
             return _static_refusal(held, session_key=session_key, agent=agent, tool_name=tool_name)
 
-    # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
+    # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels. An
+    #     optional ``window_id`` narrows the app to one of its windows; the driver
+    #     refuses an id that is not a live window of THIS application, so a recycled
+    #     id cannot point the call at another process.
+    #     A window-id refusal is DEFERRED like a stale index: "no window 5 in X"
+    #     would tell a caller the target policy is about to refuse whether that id
+    #     exists in a denied app. The app itself is resolved first, without the
+    #     window, so an app that does not resolve is refused as such and step (5)
+    #     still has an identity to check (see :func:`_pinned_target`).
     target: "AppRef | None" = None
+    window_error: "ComputerUseError | None" = None
     if tool_name in _APP_SCOPED_TOOLS:
         target = svc.resolve_app(str(clean.get(ARG_APP) or ""))
+        window_id = _opt_int(clean, ARG_WINDOW_ID) or 0
+        if window_id:
+            target, window_error = _pinned_target(
+                svc, target, window_id, cfg, verify_anchor=verify_anchor
+            )
 
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
     rec: "ElementRec | None" = None
     deferred: "StaleIndex | None" = None
-    if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
+    if target is not None and window_error is None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
@@ -658,8 +679,10 @@ def _dispatch(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
-    #     A snapshot this session held that expired is read again, audited as a read.
+    # (6) DEFERRED REFUSALS — now that the call is authorized. A snapshot this
+    #     session held that expired is read again, audited as a read.
+    if window_error is not None:
+        raise window_error
     if deferred is not None:
         if isinstance(deferred, ReadAgain) and target is not None:
             _audit_allowed(session_key, agent, tool_name, target)
@@ -917,8 +940,20 @@ def _run(
             req = replace(req, want_image=False)
             notes.append(gate.withheld_screenshot_note(session_key=session_key))
         notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
+        snap = svc.snapshot(target, req, session_key=session_key)
+        multi = _multi_window_note(
+            svc,
+            snap.app,
+            cfg,
+            verify_anchor=verify_anchor,
+            session_key=session_key,
+            agent=agent,
+            app=app,
+        )
+        if multi:
+            notes.append(multi)
         return _render_snapshot(
-            svc.snapshot(target, req, session_key=session_key),
+            snap,
             req,
             session_key=session_key,
             agent=agent,
@@ -1351,36 +1386,6 @@ def _declared_observations(tool_name: str) -> tuple[str, ...]:
 # ── Helpers ──
 
 
-def _permitted_windows(
-    windows: "Sequence[WindowRef]",
-    target: AppRef,
-    cfg: PolicyConfig,
-    *,
-    verify_anchor: "app_identity.AnchorVerifier | None",
-) -> "tuple[WindowRef, ...]":
-    """The windows of *target* in *windows* the target policy lets the model see.
-
-    Each window is judged by its own identity (``WindowRef.app``, else *target*'s) and
-    its own title, by the same ``policy.check_app``, with the same identity check, that
-    ``computer_list_apps`` applies, so a window the operator denies is left out and an
-    allowed-apps entry covers the windows it covers there.
-    """
-    return tuple(
-        win
-        for win in windows
-        if policy.check_app(
-            replace(
-                target if win.app is None else win.app,
-                window_id=win.window_id,
-                window_title=win.title,
-            ),
-            cfg,
-            verify_anchor=verify_anchor,
-        )
-        is None
-    )
-
-
 def _mutation_walk_budget(
     svc: "service.ComputerUseService", target: AppRef, *, session_key: str
 ) -> SnapshotRequest:
@@ -1484,7 +1489,11 @@ def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef
 __all__ = ["dispatch", "dispatch_tool", "refuse_while_stopping"]
 
 #: The owner modules, lowest layer first.
-_OWNERS = ("kiro_crew.computer_use.tools_args", "kiro_crew.computer_use.tools_shape")
+_OWNERS = (
+    "kiro_crew.computer_use.tools_args",
+    "kiro_crew.computer_use.tools_shape",
+    "kiro_crew.computer_use.tools_windows",
+)
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name this module serves but does not bind -> the owner that answers a read of it.
@@ -1513,6 +1522,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _element_from_payload,
         _element_payload,
         _frame_from_payload,
+        _shape_windows,
         _strip_desktop_detail,
         _with_notes,
     )
