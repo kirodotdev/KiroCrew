@@ -28,6 +28,7 @@ import { parseLoopbackOriginPort } from './tunnelOrigin'
 import { appPathname, isRelayedPane } from './basePath'
 import { isElectron } from './electron'
 import { relayedHostOrigin } from './relayHubOrigin'
+import { emitNotificationClick } from './notificationClick'
 
 export const NATIVE_NOTIFY_TYPE = 'mc-native-notify'
 export const NATIVE_NOTIFY_VERSION = 1
@@ -45,11 +46,13 @@ export interface NativeNotifyOptions {
   /** Pane-local URL; not relayed (the parent shows its own app icon). */
   icon?: string
   /**
-   * Click payload. `url` is the note's deep link, read by the service worker's
-   * `notificationclick`, so a banner that replaces a same-tag push banner keeps
-   * the push banner's destination. Not relayed.
+   * Click payload, read by the service worker's `notificationclick` (and by the
+   * `onclick` of a banner made without one), so a banner that replaces a
+   * same-tag push banner keeps the push banner's destination. `url` is the
+   * note's deep link; `slot` is the session the note belongs to, which the
+   * click opens. Not relayed.
    */
-  data?: { url?: string }
+  data?: { url?: string; slot?: string }
 }
 
 /** Wire shape a pane posts to its parent. */
@@ -155,7 +158,20 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
 function deliverNativeNotification(title: string, options: NotificationOptions): void {
   const withConstructor = () => {
     try {
-      new Notification(title, options)
+      const banner = new Notification(title, options)
+      // No worker sits between this banner and the page, so the click is
+      // handled here: bring the window forward and open what the banner is
+      // about. Without it a click only focuses the browser.
+      banner.onclick = () => {
+        try {
+          window.focus()
+          banner.close()
+        } catch {
+          /* focus is best-effort; the routing below still runs */
+        }
+        const data = (options as NativeNotifyOptions).data
+        emitNotificationClick({ slot: data?.slot, url: data?.url })
+      }
     } catch {
       /* unsupported platform */
     }

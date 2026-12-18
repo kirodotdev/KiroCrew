@@ -11,6 +11,8 @@ import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInp
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
 import { setNavIntentHandler as setAppNavIntentHandler } from '../utils/appPopout'
 import { setNavIntentHandler as setFileNavIntentHandler } from '../utils/filePopout'
+import { bannerClickPath, setNotificationClickHandler } from '../lib/notificationClick'
+import { safeInternalUrl } from '../components/notifications/notifMeta'
 import { appPopoutRouteOf } from '../utils/appPopoutRoute'
 import type { NavIntent } from '../utils/popoutController'
 import {
@@ -1073,6 +1075,16 @@ export function useAppShell() {
   // Popout and embed windows install no in-app link navigator: a dashboard path
   // there keeps its previous behavior.
   useInternalNavHandler(!isPopout && !isEmbed, openInAppPath)
+  // A click on an OS notification banner opens what it is about the way any
+  // in-app link does: a session leaves Split View, brings the local Crew
+  // forward over a Remote Crew and asks the page on screen first.
+  useEffect(() => {
+    if (isPopout || isEmbed) return
+    return setNotificationClickHandler((target) => {
+      const path = bannerClickPath(target, safeInternalUrl)
+      if (path) openInAppPath(path)
+    })
+  }, [isPopout, isEmbed, openInAppPath])
   // A mouse's Back/Forward buttons on macOS: raw presses and the shell's relayed swipe.
   useNativeHistoryStep(isMobile)
   useFullScreenExitHint()
