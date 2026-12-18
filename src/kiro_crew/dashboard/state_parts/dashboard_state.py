@@ -523,6 +523,8 @@ class DashboardState:
         # dashboard sends to Slack read the client it publishes afterwards
         # (``dashboard.slack_reconnect_wait``). Set beside ``slack_reconnect``.
         self.slack_reconnect_wait: Callable[[], Awaitable[None]] | None = None
+        # The gateway's ``SubagentEventCoalescer``, flushed before a socket subscribes.
+        self.subagent_coalescer: Any = None
         # The Slack owner-claim window (``kiro_crew.slack.owner_claim.OwnerClaim``,
         # /api/slack/owner-claim). Set beside ``slack_reconnect``; None otherwise.
         self.slack_owner_claim: Any = None

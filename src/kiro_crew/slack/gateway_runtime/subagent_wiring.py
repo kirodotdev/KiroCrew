@@ -157,6 +157,8 @@ def _subagent_coalescer(self: GatewayOrchestrator) -> "SubagentEventCoalescer":
             _bcast_subs,
             lambda: self.subagent_mgr.running_count if self.subagent_mgr else 0,
         )
+        if _state:
+            _state.subagent_coalescer = self._subagent_coalescer_inst
     return self._subagent_coalescer_inst
 
 
