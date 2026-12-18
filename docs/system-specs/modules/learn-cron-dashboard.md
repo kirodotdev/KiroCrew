@@ -9468,18 +9468,14 @@ highlighted control on a `ui.show` guide's last step ends the guide exactly as
 Done does (the same `observed` report, after the control's own handler), so the
 panel does not stay over whatever the press opened. A tour (`isGuideTour`, in
 `GuideContext.tsx`: more than one action, every one a `ui.show` or `ui.find`,
-like the first Bot's walk through its tabs) differs in three ways: a press of the
-highlighted control ends EVERY stop as Next does, not only the last; a finished
-stop leads straight into the next one with no Continue card between them when
-that stop is on the page already open (the Next or the press was the go-ahead):
-it is entered in place, with no navigation, so the tour never moves the person
-anywhere by itself and Back gets no extra entry per stop; a Cancel pressed while
-the stop's report is in flight stops it, and a next stop on another page keeps
-its Continue, as any guide does; and a `ui.show` stop's
+like the first Bot's walk through its tabs) differs in two ways: a press of the
+highlighted control ends EVERY stop as Next does, not only the last (each stop
+after the first is still entered with Continue, as in any multi-action guide);
+and a `ui.show` stop's
 acknowledged step is titled by the place alone ("Schedules", not
 "Show “Schedules”") and shows the agent's note as its only line in place of
 "…is highlighted. Press it…, or Done…", which read wrong beside Next. A stop
-with no note says only "“Schedules” is highlighted." (`step_tour_stop_here`).
+with no note says only "“Schedules” is highlighted." (`step_tour_stop_here`), and on the guide's first step keeps the intro under it.
 While another line takes the step's place (a greyed control, a wait, a
 confirm), that line shows and the note goes back under it as the usual aside.
 A one-off guide keeps all of the above as it is. A destructive control's last

@@ -998,7 +998,7 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
           so a one-step guide never stacks two "From" lines. A tour stop
           already says its note as the step's own line. */}
       {(() => {
-        if (tourLine !== null) return null
+        if (tourLine !== null && tourNote) return null
         const first = view.guide.action_index === 0 && view.guide.step_index === 0
         const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
         const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined

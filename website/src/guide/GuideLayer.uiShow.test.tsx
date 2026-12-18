@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { useState, type ReactNode } from 'react'
 import { server } from '../../integration/mocks/server'
@@ -981,6 +981,13 @@ function switchableViewport() {
 
 describe('ui.show tour: several stops, each the place and the agent\'s own line', () => {
   const show = (location_id: string, note?: string): GuideAction => ({ id: 'ui.show', params: { location_id }, build_digest: GUIDE_BUILD_DIGEST, ...(note ? { note } : {}) })
+  /** Next is enabled only once the tracker has measured the target: press it then. */
+  const clickNext = async () => {
+    await waitFor(() => expect((screen.getByTestId('guide-next') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByTestId('guide-next'))
+  }
+  /** Each stop after the first is entered with Continue, as in any multi-action guide. */
+  const clickContinue = async () => { fireEvent.click(await screen.findByTestId('guide-continue')) }
   const FOCUS = 'This is where you hide everything but the chat.'
   const BELL = 'This is where I tell you what I finished.'
   const tour = (over: Partial<Guide> = {}) => guide({ actions: [show('shell.focus-mode', FOCUS), show('shell.notifications', BELL)], ...over })
@@ -1014,10 +1021,9 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     // The note is the line itself, not a second "From" block under it.
     expect(screen.queryByTestId('guide-step-note')).toBeNull()
     expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
-    fireEvent.click(screen.getByTestId('guide-next'))
-    // The next stop follows at once, with no Continue card between them.
+    await clickNext()
+    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
-    expect(screen.queryByTestId('guide-continue')).toBeNull()
     expect(screen.getByText(i18nT('app.notifications'))).toBeTruthy()
     expect(screen.getByTestId('guide-next').textContent).toBe(i18nT('components.meetCrewmatesFlow.done'))
   })
@@ -1033,6 +1039,7 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     fireEvent.click(screen.getByTestId('focus'))
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1), { timeout: 4000 })
     expect(writes('/api/guide/progress')[0].body).toMatchObject({ action_index: 0, step_index: 0, outcome: 'observed' })
+    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
     await untilPressWatched()
     fireEvent.click(screen.getByTestId('bell'))
@@ -1071,6 +1078,18 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
   })
 
+  it('a note-less first tour stop keeps the guide\'s intro under its line', async () => {
+    const INTRO = 'Let me show you around my page.'
+    const bare = guide({ intro: INTRO, actions: [show('shell.focus-mode'), show('shell.notifications', BELL)] })
+    pending = [bare]
+    onWrite = () => claimed(bare)
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_tour_stop_here', { label })))
+    expect(screen.getByTestId('guide-step-intro').textContent).toContain(INTRO)
+  })
+
   it('reads the same in another language: the place by its translated name, the note, Next then Done', async () => {
     const ZH_FOCUS = '这里可以隐藏聊天以外的一切。'
     const ZH_BELL = '我做完的事会在这里告诉你。'
@@ -1092,7 +1111,8 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
       expect(screen.queryByText(i18next.t('components.guideLayer.title_ui_show', { label }))).toBeNull()
       expect(screen.queryByText(i18next.t('components.guideLayer.step_ui_show_here', { label }))).toBeNull()
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.guideLayer.next'))
-      fireEvent.click(screen.getByTestId('guide-next'))
+      await clickNext()
+      await clickContinue()
       await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(ZH_BELL))
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.meetCrewmatesFlow.done'))
     } finally {
@@ -1115,93 +1135,13 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.getByTestId('guide-step-note').textContent).toContain(FOCUS)
   })
 
-  it('a Cancel pressed while a stop\'s report is in flight never opens the next stop\'s page', async () => {
-    // The next stop is on another page, so moving on would navigate.
-    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
-    pending = [away]
-    let current = claimed(away)
-    let release!: () => void
-    const held = new Promise<void>(resolve => { release = resolve })
-    onWrite = (name) => {
-      if (name === 'cancel') current = { ...current, revision: current.revision + 1, status: 'cancelled', owner_tab: null }
-      return current
-    }
-    server.use(http.post('/api/guide/progress', async ({ request }) => {
-      calls.push({ path: '/api/guide/progress', body: (await request.json()) as Record<string, unknown>, headers: request.headers })
-      await held
-      current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
-      return HttpResponse.json({ guide: current })
-    }))
-    renderGuide('/chat/slot-A', stops)
-    fireEvent.click(await screen.findByTestId('guide-start'))
-    await screen.findByTestId('guide-step-text')
-    fireEvent.click(screen.getByTestId('guide-next'))
-    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
-    fireEvent.click(screen.getByText(L('cancel_guide')))
-    release()
-    await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(1))
-    await act(async () => { await Promise.resolve() })
-    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
-  })
-
-  it('a next stop on another page keeps its Continue: the tour never navigates by itself', async () => {
-    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
-    pending = [away]
-    let current = claimed(away)
-    onWrite = (name) => {
-      if (name === 'progress') current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
-      return current
-    }
-    renderGuide('/chat/slot-A', stops)
-    fireEvent.click(await screen.findByTestId('guide-start'))
-    const line = await screen.findByTestId('guide-step-text')
-    // A long unbroken token in a note wraps instead of widening the card.
-    expect(line.className).toContain('break-words')
-    fireEvent.click(screen.getByTestId('guide-next'))
-    expect(await screen.findByTestId('guide-continue')).toBeTruthy()
-    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
-  })
-
-  it('a stop\'s report landing after the person went elsewhere leaves them there, with Continue', async () => {
-    function GoSettings() { const nav = useNavigate(); return <button type="button" data-testid="go-settings" onClick={() => nav('/settings')}>go</button> }
-    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
-    pending = [away]
-    let current = claimed(away)
-    let release!: () => void
-    const held = new Promise<void>(resolve => { release = resolve })
-    onWrite = () => current
-    server.use(http.post('/api/guide/progress', async ({ request }) => {
-      calls.push({ path: '/api/guide/progress', body: (await request.json()) as Record<string, unknown>, headers: request.headers })
-      await held
-      current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
-      return HttpResponse.json({ guide: current })
-    }))
-    renderGuide('/chat/slot-A', <>{stops}<GoSettings /></>)
-    fireEvent.click(await screen.findByTestId('guide-start'))
-    await screen.findByTestId('guide-step-text')
-    fireEvent.click(screen.getByTestId('guide-next'))
-    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
-    fireEvent.click(screen.getByTestId('go-settings'))
-    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/settings'))
-    release()
-    expect(await screen.findByTestId('guide-continue')).toBeTruthy()
-    expect(screen.getByTestId('loc').textContent).toBe('/settings')
-  })
-
-  it('a next stop on the page already open is entered in place, adding no history entry', async () => {
-    function KeyProbe() { return <div data-testid="loc-key">{useLocation().key}</div> }
+  it('a tour note shown as the step line wraps a long unbroken token instead of widening the card', async () => {
     pending = [tour()]
     walk()
-    renderGuide('/chat/slot-A', <>{stops}<KeyProbe /></>)
+    renderGuide('/chat/slot-A', stops)
     fireEvent.click(await screen.findByTestId('guide-start'))
-    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(FOCUS)
-    const key = screen.getByTestId('loc-key').textContent
-    fireEvent.click(screen.getByTestId('guide-next'))
-    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
-    expect(screen.getByTestId('loc-key').textContent).toBe(key)
-    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
+    expect((await screen.findByTestId('guide-step-text')).className).toContain('break-words')
   })
-
   it('a one-stop guide keeps the one-off title and line, with the note under it', async () => {
     pending = [guide({ actions: [show('shell.focus-mode', FOCUS)] })]
     onWrite = () => claimed(guide({ actions: [show('shell.focus-mode', FOCUS)] }))

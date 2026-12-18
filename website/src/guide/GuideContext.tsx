@@ -302,9 +302,8 @@ const stepKey = (g: Guide) => `${g.guide_id}:${g.action_index}:${g.step_index}`
 /**
  * Whether the guide is a tour: several stops, each pointing at one place
  * (`ui.show` or `ui.find`), like the first Bot's walk through its tabs. A
- * tour goes straight on to its next stop when one ends (no Continue between
- * them), a stop also ends when the person presses the place, as Next does,
- * and a `ui.show` stop's card is the place's name over the agent's note.
+ * tour stop also ends when the person presses the place, as Next does, and a
+ * `ui.show` stop's card is the place's name over the agent's note.
  */
 export function isGuideTour(view: Pick<GuideView, 'resolved'>): boolean {
   return view.resolved.ok && view.resolved.actions.length > 1
@@ -670,21 +669,6 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       setReportFailures(null)
       // The human is back on the step's page: its action counts as entered.
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
-      // A tour stop the person just finished (Next, or the place pressed)
-      // leads straight into the next stop when that stop is on the page
-      // already open: it is entered in place, with no navigation, so the
-      // tour never moves the person anywhere by itself (not after a Cancel,
-      // not over a page they just opened) and Back gets no entry per stop.
-      // A stop on another page keeps its Continue, as any guide does.
-      if (outcome === 'observed' && next && next.status === 'active' && next.owner_tab === TAB_ID
-        && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)
-        && !cancellingRef.current) {
-        const resolved = resolveGuideActions(next.actions, next.guide_id)
-        const action = resolved.ok ? resolved.actions[next.action_index] : null
-        const here = locationRef.current
-        const to = action ? action.enter.to({ pathname: here.pathname, search: here.search }) : null
-        if (to === `${here.pathname}${here.search}`) setEntered(prev => new Set(prev).add(actionKey(next)))
-      }
     }, (err) => {
       reportedRef.current.delete(key)
       const failedKey = stepKey(g)
