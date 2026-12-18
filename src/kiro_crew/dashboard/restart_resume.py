@@ -579,8 +579,11 @@ def recorded_slot_names() -> frozenset[str]:
     """The chats this start's records would resume, read without consuming them. BLOCKING.
 
     The open-tab restore builds these past its budget: a recorded chat it left in
-    History would be dropped by the resume, which acts only on built tabs. Same
-    freshness rules as the takes; an unreadable record names nothing.
+    History would be dropped by the resume, which acts only on built tabs. So are
+    the chats the loop guard holds (:func:`_stop_names_to_resume`): the boot does
+    not resume them, and ``kirocrew resume``, which its warning names for them,
+    acts only on built tabs too. Same freshness rules as the takes; an unreadable
+    record names nothing.
     """
     names: list[str] = []
     try:
@@ -589,7 +592,8 @@ def recorded_slot_names() -> frozenset[str]:
             names += _names(found[1])
         stop = _stop_record()
         if stop is not None and stop[1].get("boot_seen") is not True:
-            names += _stop_names_to_resume(stop[0], stop[1], running_build())[0]
+            resumed, held = _stop_names_to_resume(stop[0], stop[1], running_build())
+            names += resumed + held
     except OSError:
         logger.warning("Could not read the restart records for the restore", exc_info=True)
     return frozenset(names)

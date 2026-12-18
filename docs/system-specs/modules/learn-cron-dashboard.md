@@ -593,7 +593,10 @@ whose count rose past the one kept (the resumed turn was counted), on the same
 slot, as `"held"` in `resume-after-stop.json`. A resumed turn that ended before
 it was counted (a failed session start, a Stop during its cold start) is not
 held, and neither is a chat whose person sent a turn since, which runs as another
-task. Held chats stay in `"names"`, so `kirocrew resume` still has them. The boot after that stop, on the same build and with no mark,
+task. Held chats stay in `"names"`, so `kirocrew resume` still has them, and
+the open-tab restore builds them past its budget as it does the chats the boot
+resumes (`restart_resume.recorded_slot_names`): that command acts only on built
+tabs. The boot after that stop, on the same build and with no mark,
 resumes the other chats and not the held ones, and logs one WARNING for them
 instead of the line above: "N chat(s) were cut by the last stop (<the record's
 mtime, local time>) before the turn a boot resumed them into had ended, so they

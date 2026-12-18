@@ -807,10 +807,13 @@ async def test_a_held_chat_resumes_on_another_build_as_after_any_update(stop_hom
 
 
 @pytest.mark.asyncio
-async def test_the_open_tab_restore_builds_only_the_chats_the_boot_resumes(stop_home):
+async def test_the_open_tab_restore_builds_a_held_chat_the_boot_does_not_resume(stop_home):
+    """A held chat is built past the restore's budget, so ``kirocrew resume``, which
+    acts only on built tabs, reaches it; the boot still resumes only the other one."""
     from kiro_crew.dashboard import restart_resume
 
     restart_resume.write_last_stop(["looping", "other"], ["looping"])
     _new_process()
 
-    assert restart_resume.recorded_slot_names() == frozenset({"other"})
+    assert restart_resume.recorded_slot_names() == frozenset({"looping", "other"})
+    assert restart_resume.take_stop_cut_by_update_ordered() == ["other"]
