@@ -379,7 +379,6 @@ async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
         patch.object(chat_runner, "_override_waivers", lambda *a: ()),
         patch.object(chat_runner, "_note_override_used", lambda *a: None),
         patch.object(chat_runner, "_wt_note_approved", lambda *a: None),
-        patch.object(chat_runner, "_broadcast_auto_tool", lambda *a: "fs_write"),
         patch.object(chat_runner, "sel", MagicMock()),
     ):
         await chat_runner._answer_override_by_grant(
