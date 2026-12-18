@@ -23,6 +23,22 @@ from kiro_crew.mcp_tools import learn
 from kiro_crew.vector_memory import create_member_database, open_member_database
 
 
+@pytest.fixture(autouse=True)
+def _one_rating_day(monkeypatch):
+    """Every rating in this module reads one fixed UTC instant, so two ratings made by
+    one test always share a day, whenever the test runs."""
+    from datetime import datetime, timezone
+
+    instant = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant
+
+    monkeypatch.setattr(mv, "datetime", _Clock)
+
+
 @pytest.fixture
 def store(tmp_path):
     path = tmp_path / "member-alice" / "memory.db"
@@ -449,3 +465,21 @@ def test_open_takes_an_id_as_a_recall_line_prints_it(monkeypatch):
 def test_the_hint_costs_about_thirty_tokens():
     # The RFC's budget (section 6): about 30 tokens, at roughly 4 characters a token.
     assert len(mv.RATE_HINT) <= 140
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["[memory:key:project.db@ab12]", "key:project.db@ab12", "[memory:key:project.db]"],
+)
+def test_exact_finds_a_reference_as_a_reply_prints_it(store, reference):
+    from kiro_crew import memory_recall_tools
+
+    result = memory_recall_tools.run(store, "exact", reference, None, lambda text: text)
+    assert result["ids"] == ["key:project.db"], result["context"]
+
+
+def test_exact_keeps_an_address_that_is_not_a_reference():
+    from kiro_crew.memory_recall_tools import exact_identifiers
+
+    texts = [ident.text for ident in exact_identifiers("mail bob@cafe now")[0]]
+    assert any("bob@cafe" in text for text in texts), texts

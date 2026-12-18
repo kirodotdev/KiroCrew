@@ -815,6 +815,15 @@ def _fact_id_tokens(query: str) -> list[tuple[int, int, Identifier]]:
         cursor = token_end
 
 
+#: The ``@<version>`` recall prints after a memory's id (``memory_verdicts.version``),
+#: on a bracketed reference, a ``key:`` id or an episode's uuid. It names no memory.
+_VERSION_SUFFIX = re.compile(
+    r"(\[memory:[^\]\s@]+|\bkey:[A-Za-z0-9_.]+"
+    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"@[0-9a-fA-F]{4}(?![0-9A-Za-z])"
+)
+
+
 def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
     names none, without the one pair of quote marks it is wholly wrapped in), and how
@@ -823,6 +832,8 @@ def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     A memory's id as a reply prints it names that memory: a fact's ``key:<key>`` is
     looked for as its key, which a fact's text holds without the prefix.
     """
+    # A reference copied from a reply carries its version; the id without it is the memory.
+    query = _VERSION_SUFFIX.sub(r"\1", query)
     found: dict[str, Identifier] = {}
     start = 0
     for token_start, token_end, fact_id in _fact_id_tokens(query):
