@@ -1282,6 +1282,12 @@ class LayoutSidecar:
                 ).items()
             }
             by_vector = self._vector_places(items, model)
+            # A file built with no usable vector has no projection: the first row to
+            # bring one clears its width, so the next look builds it again (needs_rebuild).
+            dim = int(meta.get("embed_dim") or 0)
+            first = model.proj is None and any(
+                gl.usable_vector(item.embedding, dim) is not None for item in items
+            )
             # Occupancy read from this same connection, before any write of the
             # batch: each row placed again is still at its old place here.
             counts = meta.get("slots") or derived_slots(model)
@@ -1390,6 +1396,8 @@ class LayoutSidecar:
                     "ON CONFLICT(token) DO UPDATE SET n = excluded.n, sx = excluded.sx, sy = excluded.sy",
                     (json.dumps([[t, *token_rows[t]] for t in sorted(touched)]),),
                 )
+                if first:
+                    db.execute("UPDATE meta SET value = '0' WHERE key = 'embed_dim'")
                 incr = int(meta.get("incr_count") or 0) + len(placed)
                 db.execute(
                     "UPDATE meta SET value = ? WHERE key = 'incr_count'", (json.dumps(incr),)

@@ -2693,7 +2693,9 @@ fall from 19.5% to 0, and the links that cross between topics run to a
 neighbouring disc more often (a median gap of 4.0 radii instead of 5.1); a
 variant of concentric rings growing by φ, one sector per topic group, spread the
 same store over 3 times the width with 6% disc and was not taken. A row with no vector joins the topic nearest the rows that share its
-tags or key namespace, on that topic's own disc, which grows to hold it; what
+tags or key namespace, on that topic's own disc, which grows to hold it (so does
+a row whose vector is of another width or holds a NaN or an infinity: the build
+reads it as none, as the store index does, `read_store`); what
 is still unplaced goes on one disc labelled "No topic yet" (`NO_TOPIC_LABEL`).
 The discs are then packed on the sunflower spiral again, each topic near its side
 of the map and the no-topic disc, whose rows have no side, in the middle, and
@@ -2820,7 +2822,9 @@ left out with it, and a box (`memory_edit._with_box`) takes only live rows, so n
 count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
 the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
 as one row), or the layout version changed (both read from the file's meta by the
-read itself), or the vector width changed (seen by the pass), a full build runs in
+read itself), or the vector width changed (seen by the pass; the file keeps the width
+of the vectors its build read, usable or not, so a store with none it could use is
+built once, and again once a row with a usable one is placed), a full build runs in
 the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
