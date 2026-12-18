@@ -234,6 +234,28 @@ class TestHostsFileWarmUp:
         assert _denied_by("ssh farbox uptime") is None
         assert _denied_by("ssh loopalias uptime") == self._RULE
 
+    def test_the_startup_warm_off_linux_caches_a_large_file_without_the_worker(
+        self, monkeypatch
+    ):
+        # Off Linux the startup warm starts no own-host worker (its DNS lookups
+        # raise the macOS Local Network prompt), but it still parses a file over
+        # the in-call cap against the seed, so the first dotless ssh on the loop
+        # is answered from that table instead of pending.
+        path = self._big_hosts(monkeypatch, "10.4.4.4 farbox\n127.0.0.1 loopalias\n")
+        monkeypatch.setattr(_argv_floor, "_hosts_file_paths", lambda: (path,))
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", False)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", 0.0)
+        _argv_floor.warm_own_host_names()
+        assert self.started == [], "the startup warm started a thread"
+        assert path in _argv_floor._HOSTS_FILE_CACHE
+        self._parser_must_not_run(monkeypatch)
+        assert _denied_by("ssh dev-dsk uptime") is None
+        assert _denied_by("ssh loopalias uptime") == self._RULE
+        assert "kirocrew-hosts-warm" not in self.started
+        # The first host check is what starts the own-host worker.
+        assert "kirocrew-own-host-resolve" in self.started
+
     def test_a_thread_with_no_event_loop_parses_a_large_file_in_call(self, monkeypatch):
         # A process with no event loop (a cron-launched MCP server) gets no
         # retry, so a cold gate there parses the large file in the call.

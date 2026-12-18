@@ -312,7 +312,7 @@ def _read_hosts_bytes(path: str, limit: int, *, strict: bool) -> bytes:
     return b"".join(parts)
 
 
-def _hosts_file_key(path: str) -> "_HostsKey":
+def _hosts_file_key(path: str, own: "frozenset[str] | None" = None) -> "_HostsKey":
     """Cache key for *path*: stat identity, content digest, and the own-address state.
 
     A same-size rewrite that restores mtime must still be a new key, and
@@ -324,7 +324,8 @@ def _hosts_file_key(path: str) -> "_HostsKey":
     same-size rewrite inside its previous write's ctime tick keeps the key
     (the one window left); on Windows it is never cached or served, so
     ``_hosts_file_verdict`` answers every dotless name pending.  The last
-    two fields are the publication flag and the own set.
+    two fields are the publication flag and the own set: *own* when given,
+    else ``_own_host_names()``, which starts the enrichment worker.
     """
     stat = os.stat(path)
     digest: "bytes | None" = None
@@ -340,7 +341,7 @@ def _hosts_file_key(path: str) -> "_HostsKey":
         stat.st_size,
         digest,
         _NETLINK_ADDRS_PUBLISHED,
-        _own_host_names(),
+        _own_host_names() if own is None else own,
     )
 
 
@@ -383,6 +384,7 @@ def _parse_and_cache_for_key(
     path: str,
     key: "_HostsKey",
     limit: "int | None" = None,
+    own: "frozenset[str] | None" = None,
 ) -> "dict[str, bool] | str":
     """Parse *path* against *key*'s own set; cache and return it if *key* still holds.
 
@@ -414,7 +416,8 @@ def _parse_and_cache_for_key(
     When *key* carries a digest (a file no larger than one chunk), the
     bytes are read once, hashed, and parsed from that same buffer, so the
     digest names exactly the content the table came from; a digest that
-    differs from *key*'s is ``"changed"``.
+    differs from *key*'s is ``"changed"``.  *own* is passed on to the key
+    re-check (``_hosts_file_key``).
     """
     try:
         if key[3] is not None:
@@ -430,7 +433,7 @@ def _parse_and_cache_for_key(
     except (OSError, ValueError):
         return "failed"
     try:
-        current = _hosts_file_key(path)
+        current = _hosts_file_key(path) if own is None else _hosts_file_key(path, own)
     except _HostsFileUnreadable:
         return "changed"
     if current[:4] != key[:4]:
@@ -448,7 +451,7 @@ def _unverifiable_hosts_file(key: "_HostsKey") -> bool:
     return key[3] is None and _ctime_is_creation_time()
 
 
-def _warm_hosts_file_cache() -> None:
+def _warm_hosts_file_cache(own: "frozenset[str] | None" = None) -> None:
     """Parse the hosts file(s) for the current key, off the gate path.
 
     One parse per path per call (``_parse_and_cache_for_key``).  A changed
@@ -457,16 +460,17 @@ def _warm_hosts_file_cache() -> None:
     up-to-date table costs a stat and an own-set read (plus, for a file no
     larger than one chunk, a bounded read and hash).  A Windows file over
     one chunk is skipped: the gate never serves its table.  Best-effort.
+    *own* keys the tables on that own set instead of ``_own_host_names()``.
     """
     for path in _hosts_file_paths():
         try:
-            key = _hosts_file_key(path)
+            key = _hosts_file_key(path) if own is None else _hosts_file_key(path, own)
             if _unverifiable_hosts_file(key):
                 continue
             cached = _HOSTS_FILE_CACHE.get(path)
             if cached is not None and cached[0] == key:
                 continue
-            _parse_and_cache_for_key(path, key)
+            _parse_and_cache_for_key(path, key, own=own)
         except Exception:
             continue
 
@@ -862,16 +866,24 @@ def warm_own_host_names() -> None:
     calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
 
     With no netlink table to wait for (every platform but Linux, where the flag
-    starts True) it reads only the share-host set and returns without starting
-    the worker: the worker's ``getfqdn`` / ``getaddrinfo`` lookups of this
-    machine's own names go out as mDNS on macOS and raise the Local Network
-    prompt at gateway start.  They run at the first host check instead (an ssh,
-    scp, sftp or rsync target, or a git or tar remote).
+    starts True) it does not start the worker: the worker's ``getfqdn`` /
+    ``getaddrinfo`` lookups of this machine's own names go out as mDNS on macOS
+    and raise the Local Network prompt at gateway start.  They run at the first
+    host check instead (an ssh, scp, sftp or rsync target, or a git or tar
+    remote).  It still publishes the synchronous seed and parses the hosts file
+    against it, so a hosts file over one read chunk is cached before the first
+    dotless check, which would otherwise answer it pending on the event loop.
     """
+    global _OWN_HOST_NAMES_CACHE
     from kiro_crew.security.paths_resolver import _own_share_hosts
 
     _own_share_hosts()
     if _NETLINK_ADDRS_PUBLISHED:
+        with _OWN_HOST_RESOLVE_LOCK:
+            if _OWN_HOST_NAMES_CACHE is None:
+                _OWN_HOST_NAMES_CACHE = _own_host_seed()
+            own = _OWN_HOST_NAMES_CACHE
+        _warm_hosts_file_cache(own=own)
         return
     _own_host_names()
 

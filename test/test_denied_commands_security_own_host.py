@@ -560,9 +560,15 @@ class TestSandboxEscapeSshSelfOwnHost:
         # there the hook starts no read and the first host check starts it.
         published = self._netlink_flag_at_import(platform, has_netlink)
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", published)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
         reads_started: "list[bool]" = []
         monkeypatch.setattr(
             _argv_floor, "_own_host_names", lambda: reads_started.append(True) or frozenset()
+        )
+        # Off Linux the warm still parses the hosts file, against the seed.
+        hosts_warmed: "list[object]" = []
+        monkeypatch.setattr(
+            _argv_floor, "_warm_hosts_file_cache", lambda own=None: hosts_warmed.append(own)
         )
         _server, app = self._hook(monkeypatch, _argv_floor.warm_own_host_names)
 
@@ -575,6 +581,7 @@ class TestSandboxEscapeSshSelfOwnHost:
 
         asyncio.run(_run())
         assert bool(reads_started) is reads
+        assert hosts_warmed == ([] if reads else [_argv_floor._OWN_HOST_NAMES_CACHE])
 
     def test_repeated_netlink_misses_log_one_warning(self, monkeypatch, caplog):
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
