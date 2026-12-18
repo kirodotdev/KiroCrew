@@ -255,9 +255,8 @@ ON_INSERTS: dict[str, tuple[str, str]] = {
         "dispatch_mcp_servers",
         """**Name the servers an item needs.** A `kirocrew-worker` you dispatch on claude,
 codex, kas or pi starts with only `kirocrew-core` and `kirocrew-work` (on any other harness
-it starts with every MCP server). Pass the ones this item will call in
-`mcp_servers` on `work_dispatch` (exact names from [WORKER MCP]); name none "in
-case".
+it starts with every MCP server). Pass every server this item will or may call
+in `mcp_servers` on `work_dispatch` (exact names from [WORKER MCP]).
 
 """,
     ),

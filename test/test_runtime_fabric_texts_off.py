@@ -42,7 +42,7 @@ from kiro_crew import (
 HASHES = {
     "conductor_spec": (
         "0ebf3bab2396dccd999822c058e375497616d438a39d1c34986f631174314422",
-        "1647ae33d3f73805ebdb2b0e270de9ed4c8a570c534e0bf93050ec831bb5e86e",
+        "c3a04052f916e6c17b40e46ba2e340a9bd6739dd5c9be29a27906b7deff51109",
     ),
     "team_lead_spec": (
         "b92eb4defbe03ab6ac97f47382722eefee172812c42cb13928cff6161a20f411",
