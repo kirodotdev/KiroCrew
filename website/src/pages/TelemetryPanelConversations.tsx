@@ -33,19 +33,24 @@ import {
 import { type Col, DataTable, Sums, Histogram, SpendAdvicePanel } from './TelemetryPanelBlocks'
 
 /**
- * A share that is real but rounds to zero must not read as zero.
+ * A row's share of the window, from the gateway's `share_ratio`.
  *
- * Computed from the credits and the window total rather than read from the
- * payload's `share_pct`, which the backend has already rounded: a model with 7
- * credits arrived as a flat `0` and rendered "0%", while its 9.5-credit
- * neighbour arrived as 0.05 and rendered "<1%". Same magnitude, two different
- * claims, and the smaller one was the lie. Deriving it here means the only
- * rounding is the one being described.
+ * The amounts arrive rounded to 0.1 credit, so a row of 10.06 beside one of 0.06
+ * arrives as 10.1 of a 10.1 total, and dividing the two would call the part the
+ * whole; the ratio is measured before that rounding. An older gateway sends no
+ * ratio, and a window with no spend has none: the rounded amounts are divided
+ * then. Not `share_pct`: it is rounded to one decimal already, so a model with 7
+ * credits arrived as a flat 0, and rounding it again here would move a share
+ * across a whole percent. A share that is real but under half a percent reads
+ * "<1%", never "0%".
  */
-const fmtSharePct = (credits: number, total: number): string => {
-  if (!total) return '—'
-  const ratio = credits / total
-  return ratio > 0 && ratio < 0.005 ? `<${fmtPercent(0.01)}` : fmtPercent(ratio)
+const fmtSharePct = (row: CostRow, total: number): string => {
+  const measured = row.share_ratio
+  if (measured == null && !total) return '—'
+  const ratio = measured ?? row.credits / total
+  if (ratio > 0 && ratio < 0.005) return `<${fmtPercent(0.01)}`
+  // A part of the spend never reads "100%": from 99.5% it would round up to the whole.
+  return fmtPercent(ratio >= 0.99 && ratio < 1 ? 0.99 : ratio)
 }
 
 const fmtDelta = (d?: number | null): string =>
@@ -530,8 +535,8 @@ function shareCols(
     {
       key: 'share',
       label: i18nT('pages.telemetryPanel.share_col'),
-      sort: r => r.credits,
-      render: r => fmtSharePct(r.credits, total),
+      sort: r => r.share_ratio ?? r.credits,
+      render: r => fmtSharePct(r, total),
     },
   ]
 }
