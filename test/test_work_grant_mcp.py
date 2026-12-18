@@ -1032,6 +1032,26 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
     assert _granted(records) == () and delivered == []
 
 
+async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(
+    records, delivered, monkeypatch
+):
+    """The worker's chat is deleted while the grant is off the loop: no worker holds
+    the grant, so the board must not say granted."""
+    item_id = _open_item()
+    _in_the_gap(
+        monkeypatch,
+        lambda: wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=WORKER_KEY),
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert not item.worker_session_key and not item.decision, item
+    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
+    assert delivered == []
+
+
 async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")

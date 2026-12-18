@@ -257,6 +257,11 @@ def _live_worker(state: Any, worker_key: str) -> tuple[Any, str]:
     return (slot, slot_history_key(slot)) if slot is not None else (None, "")
 
 
+def _premises(item: Any) -> tuple[Any, ...]:
+    bound = (item.is_terminal, item.worker_session_key, getattr(item, "worker_instance_id", None))
+    return (*bound, item.decision, item.decided_at, item.ask)
+
+
 async def api_work_grant_mcp(request: web.Request) -> web.Response:
     """POST /api/work-ledger/grant-mcp: add servers to the worker an open item is bound to."""
     from kiro_crew import worker_mcp_selection as sel
@@ -330,10 +335,10 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             failure: web.Response | None = None
 
             async def unchanged() -> web.Response | None:
-                # Under the board lock: a decide or an ask written since the read is never replaced.
+                # Under the board lock: every premise read above still holds (open, the same
+                # worker), and a decide or an ask written since the read is never replaced.
                 now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
-                seen = (item.decision, item.decided_at, item.ask)
-                if now is not None and (now.decision, now.decided_at, now.ask) == seen:
+                if now is not None and _premises(now) == _premises(item):
                     return None
                 return routes._refuse_409(
                     ITEM_CHANGED,
