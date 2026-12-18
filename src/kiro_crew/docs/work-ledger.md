@@ -341,6 +341,11 @@ it. Evidence goes in `artifacts` as pointers — a branch, a commit, a path, a
 pull request number. A `done` with no `artifacts` and no `pr` is refused
 `done_without_evidence`; a check that could not run is still an artifact when
 it says so, e.g. `{"tests": "not run: harness unavailable"}`.
+A `done` from a session whose KAS background job still runs is refused
+`background_jobs_running` (409): the job is live work, and closing the item would
+close the session and stop it. Report `progress` instead; the turn the job's end
+starts sends the next report. A report from such a turn on an item already
+accepted or closed is dropped and logged (`dropped: true`), not refused.
 `artifacts`, `pr` and `status` are still refused when they
 are wrong or oversized: a truncated pointer is a broken pointer, while prose cut
 at the cap still reads.

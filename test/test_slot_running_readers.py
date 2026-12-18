@@ -392,6 +392,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # A worker's report asks whether a background job's turn runs now,
+                # through the same snapshot's `turn` kind.
+                ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text

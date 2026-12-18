@@ -4928,8 +4928,15 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
   `_meta.kiro.settings.universalBackgroundTool` on or off
-  (`acp/kas_background_jobs.jobs_settings`). It is on only for a person's own plain
-  dashboard chat (`is_plain_chat`) on an engine that lists `_kiro/job/cancel`,
+  (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
+  `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
+  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
+  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  to read its own jobs (`run_reads_jobs`). A Bot's chat, a messaging channel's session,
+  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
+  agent; that crew reads liveness as the turn only). It
+  also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`

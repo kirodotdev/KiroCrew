@@ -49,18 +49,20 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         ("cron:nightly", "default", False),
         ("slack:123.4", "default", False),
         ("subagent:abc", "default", False),
-        ("dashboard:chat-1", "kirocrew-worker", False),
+        ("dashboard:chat-1", "kirocrew-worker", True),
+        ("dashboard:member-ada", "kirocrew", False),
     ],
 )
-def test_only_a_plain_dashboard_chat_gets_jobs(key, agent, expected):
-    assert jobs.is_plain_chat(key, agent) is expected
+def test_a_plain_chat_a_worker_and_a_conductor_get_jobs(key, agent, expected):
+    # Every kind of chat: test_kas_background_jobs_workers.py.
+    assert jobs.chat_gets_jobs(key, agent) is expected
 
 
-def test_a_conductor_chat_gets_no_jobs(monkeypatch):
+def test_a_conductor_chat_gets_jobs(monkeypatch):
     import kiro_crew.crew_mode as crew_mode
 
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
-    assert jobs.is_plain_chat("dashboard:chat-1", "kirocrew-conductor") is False
+    assert jobs.chat_gets_jobs("dashboard:chat-1", "kirocrew-conductor") is True
 
 
 def test_the_engine_must_list_all_three_job_methods():
