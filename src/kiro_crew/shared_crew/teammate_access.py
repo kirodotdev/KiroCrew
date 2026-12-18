@@ -117,7 +117,7 @@ KIRO_MEMORY_PATH_PREFIXES = ("/api/memory/kiro",)
 #: sending through a connected channel, stay open.
 CHANNEL_CONNECTION_WRITES = (
     re.compile(
-        r"\A/api/(?:slack|telegram|discord|feishu|imessage|teams|webex|wecom|weixin|whatsapp)"
+        r"\A/api/(?:slack|telegram|discord|feishu|imessage|signal|teams|webex|wecom|weixin|whatsapp)"
         r"/config/?\Z"
     ),
     re.compile(r"\A/api/channels/(?:weixin|whatsapp)/"),

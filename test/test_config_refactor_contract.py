@@ -500,7 +500,8 @@ class TestLoaderSeamsReachTheOwners:
         # 33: ``_build_code_channel_defaults`` (Slack Code), ``_build_shared_access``
         # (slack.shared_access), ``_build_heartbeat_config`` and ``_build_cron_config``
         # (the ``cron`` section) joined the moved builders.
-        assert len(moved) == 33
+        # 34: ``_build_signal_config`` (Signal) joined them.
+        assert len(moved) == 34
         assert [n for n in moved if getattr(loader, n) is not getattr(section_builders, n)] == []
         loader_owned = sorted(
             n

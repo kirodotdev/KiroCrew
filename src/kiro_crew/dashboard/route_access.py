@@ -775,6 +775,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # The Signal channel's settings (dashboard/handlers/signal_settings.py): the read
+    # answers the owner or a teammate, as every channel config read; the write is the
+    # owner's and local-machine only, the gates every channel config API uses, and is
+    # audited as ``signal.config.update``.
+    ("GET", "/api/signal/config"): RouteAccess("signal.config.read", UNSTABLE),
+    ("PUT", "/api/signal/config"): RouteAccess("signal.config.update", UNSTABLE),
 }
 
 

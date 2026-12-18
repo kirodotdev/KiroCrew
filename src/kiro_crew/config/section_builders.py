@@ -111,6 +111,7 @@ from kiro_crew.config.sections import (
     FeishuConfig,
     IMessageConfig,
     SectionReader,
+    SignalConfig,
     SlackConfig,
     SlackSharedAccessConfig,
     SttConfig,
@@ -1160,6 +1161,34 @@ def _build_imessage_config(imessage_data: dict) -> IMessageConfig:
         service=str(section.get("service") or section.default("service")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
+    )
+
+
+def _build_signal_config(signal_data: dict) -> SignalConfig:
+    """The ``signal`` section, its identities read the way the channel reads them.
+
+    ``signal_cli.identifiers.coerce_identifier`` is the channel's own reading of a
+    number or ACI, so config and the channel cannot disagree about an entry; the
+    full shape check and its warning stay with the channel
+    (``signal_cli.transport.warn_unusable_entries``). Imported only when there is an
+    identity to read, so loading config with no Signal account pulls in no
+    ``signal_cli`` module; an empty value reads as ``""`` either way.
+    """
+    section = SectionReader(SignalConfig, signal_data)
+    account: object = section.get("account")
+    numbers = _safe_list(section.get("allowed_numbers"))
+    if account or numbers:
+        from kiro_crew.signal_cli.identifiers import coerce_identifier
+
+        account = coerce_identifier(account)
+        numbers = [n for n in map(coerce_identifier, numbers) if n]
+    return SignalConfig(
+        session_folder=_coerce_session_folder(section.get("session_folder")),
+        enabled=section.read("enabled", _safe_bool),
+        account=str(account or ""),
+        allowed_numbers=numbers,
+        soft_threshold_pct=section.read("soft_threshold_pct", _threshold_pct),
+        hard_threshold_pct=section.read("hard_threshold_pct", _threshold_pct),
     )
 
 
