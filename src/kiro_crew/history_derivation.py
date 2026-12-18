@@ -257,7 +257,9 @@ def _withhold_if_restricted(self: ConversationLog, key: str) -> None:
     """Raise :class:`TranscriptWithheld` unless *key*'s line permits derivation.
 
     Called INSIDE ``_locked(key)`` so the verdict describes the same file
-    state the caller's row read sees. An absent file (no line yet) is not a
+    state the caller's row read sees. A caller that reads without the lock
+    (``chunk_session``) instead confirms afterwards, under it, that the files
+    did not move, which covers a privacy edit too. An absent file (no line yet) is not a
     refusal. A line that cannot be READ is refused too, but as
     :class:`TranscriptBusy`: nothing about the session's privacy was measured,
     so a handler that maps the two must not tell the user the chat is
