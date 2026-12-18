@@ -3311,7 +3311,9 @@ status) carries `task` and `task_at`: up to four lines of the newest message the
 worker's own dispatcher on a live row) sent it: a `[sent by session <key> via
 session_send|create|broadcast]` row with no human-turn marker, markdown
 stripped, redacted, then cut to 400 characters, with the row's time, shown as "Last
-task given" (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
+task given". A loaded window is read first; a window still pending after a restart, a
+window with no such row left, and a closed session read the bounded saved transcript
+(`crew_workers._closed_rows`) (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
 It says "No report yet" only when the Bot never sent one; open
 approvals and questions still show. The work item is looked up on the root's ledger
 first, then on each crew member's; a ledger with no store, the root's included, is

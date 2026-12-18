@@ -500,6 +500,31 @@ async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_live_session_whose_window_is_pending_reads_its_transcript(recap, monkeypatch):
+    """A pending window's restore tail can hold no envelope, and has no human-turn
+    marker: the task comes from the bounded transcript, as for a closed session."""
+    typed = _sent(MATE, "typed by hand")
+    typed["meta"] = {"human": True}
+    _closed_with(monkeypatch, [_sent(MATE, "The real task"), typed])
+    state = _state(_TREE)
+    tail = [_sent(MATE, "typed by hand")] + [{"role": "tool", "content": "x"}] * 3
+    state.get_slot = lambda key: SimpleNamespace(
+        window_pending=True, sidebar_messages=lambda: tail, messages=[]
+    )
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "The real task"
+
+
+@pytest.mark.asyncio
+async def test_a_live_window_with_no_envelope_left_reads_its_transcript(recap, monkeypatch):
+    _closed_with(monkeypatch, [_sent(MATE, "Older task")])
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(messages=[{"role": "tool", "content": "x"}])
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "Older task"
+
+
+@pytest.mark.asyncio
 async def test_a_closed_grandchild_reads_its_sub_conductors_task(recap, monkeypatch):
     """A closed session has no row: its dispatcher comes from the saved session tree,
     so a closed grandchild still shows the task its sub-conductor gave it."""

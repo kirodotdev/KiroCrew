@@ -328,12 +328,18 @@ def build_recap(
     task, task_at = "", ""
     if not (getattr(item, "summary", "") or getattr(item, "status", "")):
         # No report to show: the task the Bot last gave this session stands in for it.
-        rows = summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
         # The Bot is the root, or for a grandchild the sub-conductor that dispatched it;
         # a sibling's message is not the task. A closed session has no row, so its
         # dispatcher comes from the saved session tree the route's own check reads.
         dispatcher = crew_workers._dispatcher_of(row) if row is not None else _saved_parent(worker)
-        task, task_at = _last_task(rows or [], {root, dispatcher} - {"", worker})
+        senders = {root, dispatcher} - {"", worker}
+        # A loaded window is read first. A pending one answers with a short restore
+        # tail that drops the human-turn marker, so it is not read; a window with no
+        # envelope left in it, and a closed session, read the bounded transcript.
+        if slot is not None and getattr(slot, "window_pending", False) is not True:
+            task, task_at = _last_task(summary_rows(slot) or [], senders)
+        if not task:
+            task, task_at = _last_task(crew_workers._closed_rows(state, worker) or [], senders)
     return {
         "key": worker,
         "root": root,
