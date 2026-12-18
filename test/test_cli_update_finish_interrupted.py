@@ -268,18 +268,53 @@ def test_nothing_to_pull_without_a_marker_is_unchanged(crew, capsys, monkeypatch
 # -- A6, A7, A20: a marker meets a later state of the checkout ------------------------
 
 
-def test_a_marker_with_a_local_commit_ahead_finishes_and_names_both_commits(crew, capsys):
-    _interrupt(crew)
-    head = _commit(crew.proj, "c.txt")
+def _assert_finish_refused(crew: SimpleNamespace, capsys, changed: str) -> str:
+    """Run an update over a marker; it must refuse to finish and keep the marker."""
     capsys.readouterr()
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert _FINISHING in out
+    assert f"Not finishing it: 1 tracked file differs from {crew.target[:12]}" in out
+    assert f"\n      {changed}\n" in out
+    assert str(crew.marker) in out
+    assert (crew.steps.builds, crew.steps.installs) == (0, 0)
+    assert crew.marker.is_file()
+    return out
+
+
+def test_a_marker_with_a_local_commit_ahead_refuses_to_run_that_commit(crew, capsys):
+    _interrupt(crew)
+    head = _commit(crew.proj, "c.txt")
+
+    out = _assert_finish_refused(crew, capsys, "c.txt")
+
     assert f"It was updating to {crew.target[:12]}; this checkout is now at {head[:12]}." in out
-    assert (crew.steps.builds, crew.steps.installs) == (1, 1)
+
+
+def test_a_planted_marker_over_an_edited_tracked_file_runs_nothing(crew, capsys):
+    """An agent edits a build script and plants the marker in an up-to-date checkout."""
+    from kiro_crew.platform import update_pending
+
+    _git(crew.proj, "pull", "-q", "--ff-only")
+    (crew.proj / "a.txt").write_text("agent edit\n", encoding="utf-8")
+    update_pending.write(crew.marker, crew.target)
+
+    _assert_finish_refused(crew, capsys, "a.txt")
+
+
+def test_a_marker_over_untracked_files_only_still_finishes(crew, capsys):
+    _interrupt(crew)
+    (crew.proj / "notes.txt").write_text("mine\n", encoding="utf-8")
+    capsys.readouterr()
+
+    cli_server._update()
+
+    assert _UPDATED in capsys.readouterr().out
     assert not crew.marker.exists()
 
 
@@ -299,22 +334,16 @@ def test_a_marker_and_a_new_origin_commit_update_to_it_and_rewrite_the_marker(cr
     assert not crew.marker.exists()
 
 
-def test_a_marker_at_the_re_checked_exit_finishes(crew, capsys, monkeypatch):
+def test_a_marker_at_the_re_checked_exit_refuses_the_local_commit(crew, capsys, monkeypatch):
     _interrupt(crew)
     crew.target = crew.push("c.txt")
     (crew.proj / "a.txt").write_text("edited\n", encoding="utf-8")
     _answer_after_commit_and_rebase(crew, monkeypatch)
-    capsys.readouterr()
-    _reset_counts(crew.steps)
 
-    cli_server._update()
+    out = _assert_finish_refused(crew, capsys, "a.txt")
 
-    out = capsys.readouterr().out
     assert "You have uncommitted changes" in out, "the run did not reach the prompt (E3)"
-    assert _FINISHING in out
     assert _UP_TO_DATE not in out
-    assert (crew.steps.builds, crew.steps.installs) == (1, 1)
-    assert not crew.marker.exists()
 
 
 # -- A8: a refusal before the reset writes no marker ----------------------------------

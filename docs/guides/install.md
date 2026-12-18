@@ -384,7 +384,9 @@ clone's git directory, so the next `kirocrew update` with nothing new to pull ru
 the build and the install again instead of reporting the clone up to date: fix the
 cause the log names, then run `kirocrew update` again. An update stopped after its
 reset in any other way (Ctrl-C, a closed terminal, a failed install) is finished
-the same way, and only one update runs on a clone at a time. A clone with no `website/` or no `npm` skips the build and keeps its
+the same way, and only one update runs on a clone at a time. The finish runs
+only when the clone's tracked files match the revision it fetched; with local commits
+or edits it names them and stops. A clone with no `website/` or no `npm` skips the build and keeps its
 shipped bundle, as before. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.

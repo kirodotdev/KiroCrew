@@ -889,6 +889,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _report_already_latest,
         _revalidate_gateway_update_check,
         _snapshot_memory_or_exit,
+        _tracked_changes_from,
         _untracked_collisions,
         _update,
         _update_checkout,

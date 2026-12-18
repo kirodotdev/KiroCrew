@@ -5026,7 +5026,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   so presence is one `lstat`, the record is read only from a regular file without
   following a link or blocking on a FIFO and at most 4 KiB, and its content only words
   a message: a planted record can cause at most one re-run of the install and build of
-  the checkout as it is.
+  the checkout as it is. The finish runs the checkout's build scripts unsandboxed, so it
+  is refused (record kept, exit 1) unless every tracked file matches the commit the run
+  fetched: a local commit or edit is never run by it.
 - `platform/policy_distribution.py` — central distribution: source resolution
   (env ∘ the policy's `distribution` block), the append-only
   `register_policy_fetcher` transport seam, the last-known-good cache, the

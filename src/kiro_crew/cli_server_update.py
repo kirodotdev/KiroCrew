@@ -508,7 +508,9 @@ def _update_checkout(
         release_head, head_tags = at_release
         offered, newer = _release_update_tag(proj, _fetch_env, release, head_tags)
         if not newer:
-            _finish_or_report(proj, hold, _git_env, _already_on_release_message(offered, head_tags))
+            _finish_or_report(
+                proj, hold, _git_env, release_head, _already_on_release_message(offered, head_tags)
+            )
             return
         release_tag = offered
         # Only that tag: origin's branches share no history with it. Depth 1 only
@@ -614,7 +616,7 @@ def _update_checkout(
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
-        _finish_or_report(proj, hold, _git_env, "\n✅ Already up to date!")
+        _finish_or_report(proj, hold, _git_env, target, "\n✅ Already up to date!")
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -680,7 +682,7 @@ def _update_checkout(
     if verdict == "unreadable":
         sys.exit(1)
     if verdict == "up_to_date":
-        _finish_or_report(proj, hold, _git_env, _up_to_date_message(ahead))
+        _finish_or_report(proj, hold, _git_env, target, _up_to_date_message(ahead))
         return
     if verdict == "diverged":
         if not force:
@@ -795,7 +797,7 @@ def _update_checkout(
     if verdict == "up_to_date":
         # Not an error: the operator's own commits made the update unnecessary.
         # Unresettable even under --force, exactly as in the first pass.
-        _finish_or_report(proj, hold, _git_env, _up_to_date_message(ahead))
+        _finish_or_report(proj, hold, _git_env, target, _up_to_date_message(ahead))
         return
     if verdict == "diverged" and not force:
         print(f"  ⚠️  Refusing to reset: {ahead} local commit(s) appeared on HEAD while")
@@ -889,6 +891,7 @@ def _finish_or_report(
     proj: str,
     hold: update_pending.UpdateHold,
     git_env: dict[str, str],
+    fetched: str,
     message: str,
 ) -> None:
     """At a "nothing to pull" exit: finish an update that stopped after its reset.
@@ -899,6 +902,11 @@ def _finish_or_report(
     usual. The finish re-reads the repo-named driver config, since every check before it
     ran before the fetch, and then runs the post-reset sequence on the checkout as it is on
     disk. Nothing is reset or discarded.
+
+    The marker's place is writable by agents, and the finish runs the checkout's own build
+    scripts outside the sandbox. So it runs only when every tracked file matches *fetched*,
+    the commit this run fetched (on a release checkout, the tagged commit it is on): local
+    commits and edits are refused, never run.
     """
     from kiro_crew.platform.update_governance import repo_exec_config_reason
 
@@ -931,7 +939,49 @@ def _finish_or_report(
         print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
         print("      Remove it from the checkout's git config, then retry.")
         sys.exit(1)
+    changed = _tracked_changes_from(proj, fetched, git_env)
+    if changed is None:
+        print(f"  ❌ Could not compare this checkout with {fetched[:12]}; not finishing it.")
+        sys.exit(1)
+    if changed:
+        count = len(changed)
+        files = "1 tracked file differs" if count == 1 else f"{count} tracked files differ"
+        print(f"  ❌ Not finishing it: {files} from {fetched[:12]}, the revision it fetched:")
+        for name in changed[:10]:
+            print(f"      {name}")
+        if count > 10:
+            print(f"      … and {count - 10} more")
+        print("  Finishing would run this checkout's own build scripts outside the sandbox.")
+        print("  Undo those changes and run kirocrew update again, or delete this file")
+        print(f"  to stop finishing that update: {marker}")
+        sys.exit(1)
     _install_checked_out_revision(proj, marker)
+
+
+def _tracked_changes_from(proj: str, commit: str, git_env: dict[str, str]) -> list[str] | None:
+    """Tracked paths whose working-tree content differs from *commit*; ``None`` if unreadable.
+
+    Covers local commits and uncommitted edits alike. Untracked files are not compared: the
+    reset after a fetch keeps them as well.
+    """
+    if not commit:
+        return None
+    try:
+        result = subprocess.run(
+            # No textconv/external diff, as in the up-to-date check above.
+            ["git", "diff", "--no-textconv", "--no-ext-diff", "--name-only", "-z", commit, "--"],
+            cwd=proj,
+            env=git_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            **UTF8_TEXT,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if result.returncode != 0:
+        return None
+    return [name for name in result.stdout.split("\0") if name]
 
 
 def _install_checked_out_revision(proj: str, marker: Path | None) -> None:
