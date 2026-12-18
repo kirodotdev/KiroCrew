@@ -273,6 +273,12 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                     # A paused Bot starts no new model turn of its own, as its
                     # pause promises; its data waits for the Resume.
                     return ran
+                # Read again right before the call: an earlier call took time, and the
+                # page or the Crew Dashboard switch may have changed meanwhile.
+                if not await asyncio.to_thread(crew_panel_enabled):
+                    return ran
+                if summary not in await asyncio.to_thread(applied_summaries, slug):
+                    continue
                 await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
                 text = await _summarize(state, summary, inputs, slot)
             if not text:

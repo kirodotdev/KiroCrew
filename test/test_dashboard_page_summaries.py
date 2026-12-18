@@ -408,3 +408,19 @@ def test_a_paused_bot_starts_no_summary_model_turn(wired, monkeypatch) -> None:
     monkeypatch.setattr(crew_pause, "root_paused", lambda slot: slot == "slot-1")
     assert _tick() == 0 and wired["calls"] == []
     assert "tried" not in (page_summaries._read_book().get("ada-bot") or {}).get("ci_summary", {})
+
+
+def test_a_definition_removed_during_an_earlier_call_is_not_sent(wired, monkeypatch) -> None:
+    two = {**SUMMARY, "name": "deploys_summary", "from": ["deploys"]}
+    applied = [[SUMMARY, two]]
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
+    wired["latest"]["deploys"] = {"data": {"ok": 3}}
+
+    async def summarize(_state, summary, inputs, _slot):
+        wired["calls"].append(summary["name"])
+        applied[0] = [SUMMARY]  # the owner applies a page without the second one
+        return "ok"
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    _tick()
+    assert wired["calls"] == ["ci_summary"]
