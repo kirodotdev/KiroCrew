@@ -519,16 +519,14 @@ class AcpProvider(LLMProvider):
         """Read confirmed effort without inferring it from a pin or requested level."""
         from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
 
-        option_id = effort_config_option_id(self._client.backend)
-        for option in self._client.acp_config_options:
-            if not isinstance(option, dict) or option.get("id") != option_id:
-                continue
-            value = option.get("currentValue")
-            if value in ("", "auto", "default"):
-                return None
-            accepted = cap_effort_capability_levels([value], source="reported")
-            return accepted[0] if accepted else None
-        return None
+        # The one reader of the option's advertised ``currentValue``.
+        value = _acp_model_effort._running_effort(
+            self, effort_config_option_id(self._client.backend)
+        )
+        if value in ("", "auto", "default"):
+            return None
+        accepted = cap_effort_capability_levels([value], source="reported")
+        return accepted[0] if accepted else None
 
     @property
     def _effort_model(self) -> str:

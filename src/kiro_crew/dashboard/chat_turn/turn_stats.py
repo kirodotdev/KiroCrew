@@ -306,11 +306,8 @@ def _attach_turn_stats(
         model,
         cache_rewrite=cache_rewrite,
         cache_likely=cache_likely,
-        # The provider, not slot._acp_client: that is the inner AcpClient,
-        # whose harness reads as unknown, so the pair-id rewrite would skip.
-        model_source=(
-            model_source if model_source is not None else getattr(slot, "_acp_client", None)
-        ),
+        # The turn's provider (never slot._acp_client, whose harness reads unknown).
+        model_source=model_source,
         reasoning_effort=reasoning_effort,
     )
     if stats is None:

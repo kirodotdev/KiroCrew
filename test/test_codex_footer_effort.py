@@ -22,6 +22,15 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent
 
 
+def _effort_option(current):
+    # The harness advertises its levels; only an advertised currentValue is a report.
+    return {
+        "id": "reasoning_effort",
+        "currentValue": current,
+        "options": [{"value": level} for level in ("low", "xhigh")],
+    }
+
+
 def _slot(provider):
     slot = _ChatSlot("codex-footer-effort")
     # As turn admission publishes it: the inner AcpClient, not the provider.
@@ -126,7 +135,7 @@ def test_an_unknown_or_invalid_report_never_falls_back_to_the_selection(tmp_path
 @pytest.mark.parametrize("snapshot", ["xhigh", ""])
 def test_a_later_effort_change_does_not_rewrite_the_captured_level(tmp_path, snapshot):
     provider = AcpProvider(work_dir=tmp_path, acp_backend=ACP_BACKEND_CODEX)
-    provider._client._acp_config_options = [{"id": "reasoning_effort", "currentValue": "low"}]
+    provider._client._acp_config_options = [_effort_option("low")]
 
     stats = chat_runner.turn_stats_meta(
         1000,
@@ -251,7 +260,7 @@ def test_a_cut_before_billing_keeps_the_captured_level(tmp_path, monkeypatch, ca
     # not the one a later picker change confirmed.
     provider = AcpProvider(work_dir=tmp_path, acp_backend=ACP_BACKEND_CODEX)
     provider._client._resolved_model_id = "test-model[low]"
-    provider._client._acp_config_options = [{"id": "reasoning_effort", "currentValue": "xhigh"}]
+    provider._client._acp_config_options = [_effort_option("xhigh")]
     slot = _slot(provider)
     monkeypatch.setattr(chat_runner, "_broadcast_turn_stats", lambda *args: None)
     turn = SimpleNamespace(
