@@ -31,6 +31,7 @@ from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
     LAUNCH_WINDOW_TIMEOUT_SECS,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     AppRef,
     DriverResult,
     LaunchIdentity,
@@ -217,6 +218,42 @@ def list_windows(self: LinuxBackend, app: AppRef) -> DriverResult:
         return DriverResult(ok=True, windows=windows, text=note)
 
     return _guarded("list_windows", _named("list_windows", run))
+
+
+def resolve_window(self: LinuxBackend, app: AppRef, window_id: int) -> DriverResult:
+    """*app* narrowed to its window *window_id*, marked ``pinned_window``.
+
+    Only a listed window of *app*'s pid qualifies: X recycles window ids, so the id
+    alone proves nothing. A denied title on any window of the process wins, as it does
+    in :func:`list_apps` (``floors.representative_window``): that window is returned
+    unpinned, and the target policy refuses the process. Every verb already finds its
+    window by the ref's xid and pid and refuses when it is gone (``LinuxBackend._window``),
+    so a pinned window is never swapped for another one.
+    """
+
+    from kiro_crew.computer_use import policy
+    from kiro_crew.computer_use.window_pin import ERR_WINDOW_NOT_FOUND
+
+    def run() -> DriverResult:
+        with self._session(self._deadline()) as sess:
+            windows = [win for win in self._list(sess) if win.pid == app.pid]
+        bot_name = enable_state.dashboard_bot_name()
+        for win in windows:
+            if policy.title_is_denied(win.title, bot_name):
+                return DriverResult(
+                    ok=True, app=replace(app, window_id=win.xid, window_title=win.title)
+                )
+        for win in windows:
+            if win.xid == int(window_id):
+                return DriverResult(
+                    ok=True,
+                    app=replace(app, window_id=win.xid, window_title=win.title, pinned_window=True),
+                )
+        return _fail(
+            ERR_WINDOW_NOT_FOUND.format(window_id=window_id, app=app.name, tool=TOOL_LIST_WINDOWS)
+        )
+
+    return _guarded("resolve_window", _named("resolve_window", run))
 
 
 def _find_launched(

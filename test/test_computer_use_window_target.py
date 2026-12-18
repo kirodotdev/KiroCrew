@@ -1,4 +1,5 @@
-"""Window listing: ``computer_list_windows``, through the dispatcher.
+"""Window listing and targeting: ``computer_list_windows`` and ``window_id``, through
+the dispatcher.
 
 ``apps_macos.list_apps`` collapses an app to its frontmost titled window, so a small
 helper window with a generic title (a 66x20 window titled "Window") can win the
@@ -13,7 +14,10 @@ The cases pinned below:
   redacted before it is clipped, and a driver failure is an error, not an empty
   listing;
 * the class table carries ``mutate`` for the tool, and a call with no read-only ACP
-  kind is not auto-approved, which the ACP kind decides whatever the class.
+  kind is not auto-approved, which the ACP kind decides whatever the class;
+* naming a window's id reads that window, and actions that name it stay bound to it;
+* the selected window closes, or its id is recycled by another process: refused;
+* ``window_id`` is bounded by the 32-bit maximum, inclusive.
 
 Zero native calls: every case runs on the shipped fake backend. Each platform's own
 enumeration is pinned in that platform's test file.
@@ -21,6 +25,7 @@ enumeration is pinned in that platform's test file.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import replace
 from pathlib import Path
 
@@ -34,6 +39,9 @@ from kiro_crew import mcp_computer
 from kiro_crew.computer_use import (
     backend,
     gate,
+)
+from kiro_crew.computer_use import index as cu_index
+from kiro_crew.computer_use import (
     linux_driver,
     macos_driver,
     render,
@@ -53,6 +61,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_MACOS,
     PLATFORM_WINDOWS,
     READ_ONLY_TOOLS,
+    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_GET_STATE,
     TOOL_LIST_APPS,
@@ -60,6 +69,7 @@ from kiro_crew.computer_use.types import (
     UNLISTED_WINDOWS_NOTE,
     AppRef,
     DriverResult,
+    PolicyConfig,
     WindowRef,
 )
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, HookManager, _cu_read_only_auto_approve
@@ -68,12 +78,27 @@ from kiro_crew.platform.governance_parts.tool_calls import (
     CU_CLASS_OBSERVE,
     computer_use_action_classes,
 )
-from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.fake_computer_use import (
+    FAKE_FILES_APP,
+    FakeComputerUseBackend,
+    FakeNode,
+)
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
 
 # A tiny helper window listed BEFORE the real document window.
 _HELPER_ID = 9101
 _MAIN_ID = FAKE_FILES_APP.window_id
+
+
+def _press_tree(title: str) -> FakeNode:
+    """A one-button window whose title says which window a walk reached."""
+    return FakeNode(
+        role="AXWindow",
+        title=title,
+        frame=(0.0, 0.0, 900.0, 600.0),
+        children=(FakeNode(role="AXButton", title=f"{title} button", actions=("AXPress",)),),
+    )
 
 
 def _stage_two_windows(fake: FakeComputerUseBackend) -> AppRef:
@@ -83,6 +108,10 @@ def _stage_two_windows(fake: FakeComputerUseBackend) -> AppRef:
     # document window is reachable only through the listing.
     fake.apps = (helper,) + tuple(a for a in fake.apps if a.key != FAKE_FILES_APP.key)
     fake.extra_windows = {FAKE_FILES_APP.key: (FAKE_FILES_APP,)}
+    fake.window_trees = {
+        helper.window_key: _press_tree("Helper"),
+        FAKE_FILES_APP.window_key: _press_tree("Main document"),
+    }
     return helper
 
 
@@ -447,3 +476,219 @@ def test_the_window_listing_drivers_are_the_ones_that_override_list_windows():
         and cls.list_windows is not ComputerUseBackend.list_windows
     }
     assert backend.WINDOW_LISTING_DRIVERS == overriding
+
+
+# ── window_id: dispatcher ──
+
+
+def test_the_multi_window_note_redacts_a_credential_in_the_app_label():
+    """The note joins the reply after the tree's redaction pass, so a credential in
+    the app's identity must be redacted in the note itself."""
+    secret = SAMPLE_AWS_SECRET
+
+    class _TwoWindows:
+        def list_windows_noted(self, app):
+            return (WindowRef(window_id=1, title="One"), WindowRef(window_id=2, title="Two")), ""
+
+    walked = replace(FAKE_FILES_APP, bundle_id=f"dev.kirocrew aws_secret_access_key={secret}")
+    note = tools._multi_window_note(
+        _TwoWindows(),  # type: ignore[arg-type]
+        walked,
+        PolicyConfig(),
+        verify_anchor=None,
+        session_key="",
+        agent="",
+        app="",
+    )
+    assert note, "two windows must produce the note"
+    assert secret not in note
+    assert f"window_id {walked.window_id}" in note
+
+
+def test_the_multi_window_note_counts_what_the_observation_ceiling_shows(
+    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
+):
+    """The note counts the windows ``computer_list_windows`` would show, so a ceiling
+    that drops a window from the listing drops it from the count too."""
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+
+    def ceiling(payload, **_scope):
+        windows = payload.get(tools._PAYLOAD_WINDOWS)
+        if windows is None:
+            return dict(payload)
+        return {tools._PAYLOAD_WINDOWS: tuple(windows[:1]), gate.PAYLOAD_NOTES: ()}
+
+    monkeypatch.setattr(gate, "apply_observation_ceiling", ceiling)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert "has 2 windows" not in out
+
+
+def test_naming_the_main_window_reads_the_main_window(keystone: Path, fake_backend):
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    default = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    assert "Helper button" in default
+    chosen = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    assert "Main document button" in chosen
+    assert "Helper button" not in chosen
+    assert f"Window id: {_MAIN_ID}." in chosen
+
+
+def test_a_multi_window_snapshot_says_so(keystone: Path, fake_backend):
+    """Without the note a model has no reason to look for the second window."""
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    assert "has 2 windows" in out
+    assert TOOL_LIST_WINDOWS in out
+
+
+def test_a_single_window_snapshot_carries_no_multi_window_note(keystone: Path, fake_backend):
+    _enable(keystone)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    assert "windows; this is window_id" not in out
+    assert f"Window id: {_MAIN_ID}." in out
+
+
+def test_an_unknown_window_id_is_refused_before_any_walk(keystone: Path, fake_backend):
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=4242)
+    assert out.startswith(ERROR_PREFIX)
+    assert "window_id 4242" in out and TOOL_LIST_WINDOWS in out
+    assert not any(name == "snapshot" for name, _ in fake_backend.calls)
+
+
+def test_an_action_naming_the_window_acts_on_that_window(keystone: Path, fake_backend):
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, window_id=_MAIN_ID, element_index=1)
+    assert not out.startswith(ERROR_PREFIX), out
+    # The refreshed tree is the main window's, not the helper's.
+    assert "Main document button" in out and "Helper button" not in out
+
+
+def test_a_focus_change_does_not_move_a_bound_action(keystone: Path, fake_backend):
+    """The user brings the main window forward between the snapshot and the click:
+    the app's default window changes, the action that names the helper stays put."""
+    _enable(keystone)
+    helper = _stage_two_windows(fake_backend)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_HELPER_ID)
+    # Refocus: the main window becomes the app's default window, the helper an extra.
+    fake_backend.apps = (FAKE_FILES_APP,) + tuple(
+        a for a in fake_backend.apps if a.key != FAKE_FILES_APP.key
+    )
+    fake_backend.extra_windows = {FAKE_FILES_APP.key: (helper,)}
+    out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, window_id=_HELPER_ID, element_index=1)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert "Helper button" in out and "Main document button" not in out
+
+
+def test_an_action_without_window_id_names_the_window_its_indices_belong_to(
+    keystone: Path, fake_backend
+):
+    """Indices from the main window must not be applied to the default (helper)
+    window. The refusal says which window_id to pass instead of the bare
+    "call computer_get_state first", which would lead to a snapshot of the helper."""
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    calls_before = len(fake_backend.calls)
+    out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=1)
+    assert out.startswith(ERROR_PREFIX)
+    assert f"window_id={_MAIN_ID}" in out
+    assert not any(name == "click" for name, _ in fake_backend.calls[calls_before:])
+
+
+def test_a_closed_window_refuses_the_action(keystone: Path, fake_backend):
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    fake_backend.extra_windows = {}  # the main window closed
+    out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, window_id=_MAIN_ID, element_index=1)
+    assert out.startswith(ERROR_PREFIX)
+    assert f"window_id {_MAIN_ID}" in out
+    assert not any(name == "click" for name, _ in fake_backend.calls)
+
+
+def test_a_window_id_in_a_denied_app_gets_the_policy_refusal_whether_or_not_it_exists(
+    keystone: Path, fake_backend
+):
+    """The target policy answers before the window id is checked. A "no window N"
+    refusal from a denied app would tell the caller which ids exist in it."""
+    _enable(keystone, extra_denied_apps=[FAKE_FILES_APP.bundle_id])
+    _stage_two_windows(fake_backend)
+    live = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    missing = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=4242)
+    assert live.startswith(ERROR_PREFIX) and missing.startswith(ERROR_PREFIX)
+    assert "window_id 4242" not in missing
+    assert live == missing
+    assert not any(name == "snapshot" for name, _ in fake_backend.calls)
+
+
+def test_the_multi_window_note_does_not_count_a_window_the_operator_denies(
+    keystone: Path, fake_backend
+):
+    """The note counts the same windows ``computer_list_windows`` shows. Counting a
+    denied sibling would disclose that it exists and point the model at a listing
+    that does not show it."""
+    _enable(keystone, extra_denied_apps=[FAKE_FILES_APP.window_title])
+    _stage_two_windows(fake_backend)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert "Helper button" in out
+    assert "has 2 windows" not in out
+
+
+def test_an_expired_snapshot_is_reported_as_old_not_redirected_to_a_sibling(
+    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
+):
+    """The default window's snapshot expires while a sibling's is still fresh. An
+    action on the default window must get the "state is Ns old" refusal; pointing it
+    at the sibling would apply the default window's indices to another window."""
+    _enable(keystone)
+    _stage_two_windows(fake_backend)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, cu_index)
+    real_snapshot = fake_backend.snapshot
+
+    def snapshot_on_the_test_clock(app, req):
+        result = real_snapshot(app, req)
+        snap = dataclasses.replace(result.snapshot, captured_at=clock.monotonic())
+        return dataclasses.replace(result, snapshot=snap)
+
+    monkeypatch.setattr(fake_backend, "snapshot", snapshot_on_the_test_clock)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name)
+    clock.advance(60)
+    _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_MAIN_ID)
+    clock.advance(SNAPSHOT_TTL_SECS - 55)
+    out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=1)
+    assert out.startswith(ERROR_PREFIX)
+    assert "old" in out
+    assert "window_id=" not in out
+    assert not any(name == "click" for name, _ in fake_backend.calls)
+
+
+# A CoreGraphics window number is a 32-bit unsigned integer. Written as a literal so
+# a widened bound in the code cannot widen the test with it.
+_LARGEST_WINDOW_ID = 0xFFFFFFFF
+
+
+@pytest.mark.parametrize("bad", [-1, _LARGEST_WINDOW_ID + 1, True, "12"])
+def test_an_out_of_range_window_id_is_refused_by_the_schema(keystone: Path, fake_backend, bad):
+    _enable(keystone)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=bad)
+    assert out.startswith(ERROR_PREFIX)
+    assert fake_backend.calls == []
+
+
+def test_the_largest_window_id_passes_the_schema(keystone: Path, fake_backend):
+    """The bound is inclusive: the largest id reaches the window lookup, which
+    refuses it as a window the app does not have."""
+    _enable(keystone)
+    out = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, window_id=_LARGEST_WINDOW_ID)
+    assert out.startswith(ERROR_PREFIX)
+    assert f"window_id {_LARGEST_WINDOW_ID} is not an on-screen window" in out, out

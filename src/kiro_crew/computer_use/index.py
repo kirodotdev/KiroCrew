@@ -86,6 +86,7 @@ from kiro_crew.computer_use.types import (
     MAX_INDEXED_APPS,
     SNAPSHOT_TTL_SECS,
     TOOL_GET_STATE,
+    AppRef,
     ElementRec,
     Snapshot,
     SnapshotRequest,
@@ -431,6 +432,37 @@ class SnapshotIndex:
         with self._lock:
             if not self._fence.late(session_key, turn):
                 self._snapshots.pop((session_key, app_key), None)
+
+    def sibling_window_id(
+        self,
+        app: AppRef,
+        *,
+        session_key: str,
+        now: float | None = None,
+        turn: int | None = None,
+    ) -> int:
+        """The window id of this session's newest live snapshot of ANOTHER window of *app*.
+
+        ``0`` when there is none. Used only to word a refusal: an action that
+        resolved to one window of an app while the session's indices belong to a
+        different window of the same process is refused either way (the cache is
+        keyed per window), and naming the window the indices DO belong to is what
+        lets the model pass ``window_id`` instead of re-snapshotting the default
+        window and acting on the wrong one. *turn* as in :meth:`get`: a call of
+        *turn* names none once a later turn was here.
+        """
+        stamp = time.monotonic() if now is None else now
+        prefix = f"{app.key}#{app.pid}#"
+        with self._lock:
+            if self._fence.late(session_key, turn):
+                return 0
+            for (sess, key), entry in reversed(list(self._snapshots.items())):
+                if sess != session_key or key == app.window_key or not key.startswith(prefix):
+                    continue
+                if stamp - entry.snap.captured_at > self._ttl:
+                    continue
+                return entry.snap.app.window_id
+        return 0
 
     def end_turn(self, *, session_key: str, turn: int | None = None) -> None:
         """Drop every snapshot cached for *session_key* — the explicit early release.
