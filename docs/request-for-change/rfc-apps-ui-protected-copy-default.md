@@ -111,6 +111,13 @@ same gap section 2 argues against. Q2 asks whether that note should be louder.
 - A script edited in an app's folder after install is not served until the app is
   updated or registered again. A self-managed app registers again to ship a UI
   change.
+- Switching the script source can invalidate an existing startup-module
+  approval. An owner who approved an edited `ui.startup` bundle while the
+  folder was served has a recorded hash of the folder's scripts. With the
+  protected copy on, the gateway hashes the copy instead. On a mismatch the
+  dashboard reports `needs-approval`, the module is not mounted, and requests
+  for the affected scripts return HTTP 409. The owner refreshes the copy if
+  needed, then reviews and approves the bundle the gateway serves.
 - A folder under `apps/` that no install, update or registration produced has no
   copy, so its scripts answer 404.
 - App Dev Mode: a dev `ui/` root inside the install serves the installed copy of
@@ -130,8 +137,12 @@ same gap section 2 argues against. Q2 asks whether that note should be louder.
 
 ## 7. Compatibility and rollout
 
-- Compatible. The setting and the folder-read path stay, and the off path is
-  unchanged.
+- Compatible for reads. The setting and the folder-read path stay, and the off
+  path is unchanged. One write path differs: with the setting on, an uninstall
+  fails and leaves the app installed if the gateway cannot write the copy's
+  withdrawal marker. With the setting off, that failure is logged and the
+  uninstall goes ahead. An operator restores write access to the protected
+  copy directory and retries.
 - Rollout in one PR: [#48798](https://github.com/kirodotdev/KiroCrew/pull/48798).
   It ships with the next release on the normal channels.
 - Rollback: set the effective value to `false`. It applies on the next script
