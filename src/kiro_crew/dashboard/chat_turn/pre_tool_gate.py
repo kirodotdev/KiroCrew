@@ -112,9 +112,11 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     the helper the repeat-loop notice uses, never as the user's text or an
     attachment. A client that cannot take a steer shows nothing. Never raises.
 
-    No note is steered on a cron turn, a channel-origin turn (a linked Slack reply)
-    or a sub-agent's call, where the steer would reach this turn's own session
-    rather than the child that asked; the hooks themselves ran as before.
+    No note is steered on a cron turn, a heartbeat turn (the gateway's heartbeat
+    prompt, or a Bot's Heartbeat wake, which mirrors only its reply), a
+    channel-origin turn (a linked Slack reply) or a sub-agent's call, where the
+    steer would reach this turn's own session rather than the child that asked;
+    the hooks themselves ran as before.
     """
     try:
         notes = turn._pre_tool_hook_notes
@@ -125,6 +127,8 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
         return
     if (
         getattr(turn, "_turn_actor", "") == "cron"
+        or getattr(turn, "_heartbeat_prompt", False) is True
+        or getattr(turn, "_mirror_reply_only", False) is True
         or getattr(turn, "_directive_channel_origin", False) is True
         or getattr(turn, "_pre_tool_hook_note_child", False) is True
     ):

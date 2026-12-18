@@ -450,8 +450,16 @@ async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
             "prepare": _set("_trust", True),
             "auto": False,
         },
+        {"run_kwargs": {"_heartbeat_prompt": True}},
+        {"run_kwargs": {"_mirror_reply_only": True}},
     ],
-    ids=["cron_turn", "channel_origin_turn", "sub_agent_call"],
+    ids=[
+        "cron_turn",
+        "channel_origin_turn",
+        "sub_agent_call",
+        "heartbeat_prompt_turn",
+        "bot_heartbeat_wake",
+    ],
 )
 async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case) -> None:
     """The hook still runs and the call is approved; only the note is skipped."""
@@ -465,3 +473,25 @@ async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case
     client.approve_tool.assert_called_once()
     client.reject_tool.assert_not_called()
     assert _hook_notes_steered(client) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_heartbeat_prompt_runs_as_a_heartbeat_turn(tmp_path, monkeypatch) -> None:
+    """The gateway's heartbeat prompt queued behind a busy turn keeps its marker."""
+    from chat_test_helpers import _make_state as _make_chat_state
+
+    from kiro_crew.dashboard.chat_utils_injected_rows import HEARTBEAT_PROMPT_KIND
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_chat_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    state.subagents = None
+    slot = state.get_or_create_slot("beat-chat")
+    slot.queue_append("heartbeat", kind=HEARTBEAT_PROMPT_KIND)
+    run = MagicMock()
+    with (
+        patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+        patch.object(chat_runner, "_run_chat", run),
+    ):
+        assert await chat_runner._start_next_queued_turn(state, slot) is True
+    assert run.call_args.kwargs.get("_heartbeat_prompt") is True
