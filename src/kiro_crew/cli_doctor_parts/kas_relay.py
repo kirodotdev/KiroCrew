@@ -500,8 +500,9 @@ def _report_kas_backend(issues: list[str]) -> None:
         print(f"  engine:      ❌ {gap}; your Kiro CLI selection stays on kiro-cli's v2 engine")
         from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
 
-        # The step names this binary: a bare ``kiro-cli`` in a shell can be another copy.
-        first, *rest = kiro_cli_update_step(binary, os.environ).splitlines()
+        # The step names this binary, absolute so it runs from any folder: a bare
+        # ``kiro-cli`` in a shell can be another copy.
+        first, *rest = kiro_cli_update_step(os.path.abspath(binary), os.environ).splitlines()
         print(f"               Fix: {first}")
         for line in rest:
             print(f"               {line}")

@@ -78,10 +78,14 @@ def test_the_new_capture_and_an_unknown_version_are_silent(version):
 
 
 def test_a_path_with_a_space_is_quoted_for_the_shell(tmp_path, monkeypatch):
-    binary = "/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
+    folder = tmp_path / "Kiro CLI.app" / "Contents" / "MacOS"
+    folder.mkdir(parents=True)
+    binary = str(folder / "kiro-cli")
     monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(kas_version_floors.os, "access", lambda _path, _mode: True)
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
-    assert step.splitlines()[-1] == f"'{binary}' update"
+    assert step.splitlines()[-1] == f"{shlex.quote(binary)} update"
+    assert " " in binary and shlex.quote(binary).startswith("'")
 
 
 def test_on_windows_the_step_runs_from_powershell_and_cmd():

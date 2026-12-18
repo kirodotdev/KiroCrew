@@ -1452,6 +1452,17 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert "switch agent.acp_backend to kiro" not in out
         assert len(issues) == 1 and issues[0].startswith("kiro-cli is too old for its v3")
 
+    def test_a_relative_kiro_cli_is_named_by_its_absolute_path(self, monkeypatch, capsys, tmp_path):
+        """The fix line runs from any folder, not only the one doctor ran in."""
+        cfg = type("C", (), {"agent": type("A", (), {"acp_backend": "", "kas_bundle": False})()})
+        monkeypatch.setattr(cli_doctor.KiroCrewConfig, "load", classmethod(lambda cls: cfg()))
+        monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: True)
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "./kiro-cli")
+        monkeypatch.chdir(tmp_path)
+        cli_doctor._doctor_kas([])
+        fix = capsys.readouterr().out.split("Fix: To update that copy", 1)[1]
+        assert str(tmp_path / "kiro-cli") in fix
+
     _V3_HELP = (
         "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"
     )
