@@ -1462,12 +1462,10 @@ async def _handle_delete(request: Any) -> Any:
 def _connection_cap() -> int:
     """Connections the listener holds at once: half the descriptor limit.
 
-    A KAS session holds one event stream per server plus a request or two, so 1000
-    sessions with 9 servers each hold about 10000-20000; the gateway raises gatewayd's
-    soft limit well past twice that where the hard limit lets it. The other half is
-    left for backends and stub connections, so a flood stops here, not at the limit.
-    The floor applies only where no limit reads (``0``: unlimited, Windows, a failed
-    read); a small limit gives half of it, never below 1.
+    It counts connections only, not the socketpair (2 descriptors) each virtual session
+    holds, kept sessions included, so gatewayd can still run out of descriptors before
+    the cap. The floor applies only where no limit reads (``0``: unlimited, Windows, a
+    failed read); a small limit gives half of it, never below 1.
     """
     from kiro_crew import platform_compat
 
