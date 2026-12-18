@@ -117,7 +117,7 @@ async def test_listener_keeps_serving_after_failed_accepts(
             dead = guard.site
             _fail_one_accept(dead)
             assert not guard.listener_open()
-            await async_wait_until(lambda: guard.site is not dead, timeout=5.0)
+            await async_wait_until(lambda: guard.site is not dead)
             assert guard.recoveries == incident
             assert guard.port == port
             assert await _answers(port)
