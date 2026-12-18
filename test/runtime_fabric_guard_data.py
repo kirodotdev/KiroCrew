@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "8632619183d6"
+MAIN_BASE = "8e1746199a3a"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -291,7 +291,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.launch", "launch"),
         ("kiro_crew.acp.runtime_spawn_launch", "_engine_scope_argv"),
         ("kiro_crew.acp.runtime_spawn_launch", "_with_return_gate"),
-        ("kiro_crew.acp.runtime_spawn_launch", "_with_mcp_sign_in_storage"),
         ("kiro_crew.cold_start_sizing", "_resolve"),
         ("kiro_crew.cold_start_sizing", "unshared_permit"),
         ("kiro_crew.cold_start_sizing", "unshared_width"),
