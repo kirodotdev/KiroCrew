@@ -170,10 +170,14 @@ finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
 `dismissal_unwritable` could not be saved, and the card may come back.
 
-A planned restart, or a stop whose next start runs another build (an update),
-records the sub-agent runs it cuts off; a crash records nothing. On the next start,
-each recorded run whose conversation survived continues the way `spawn_continue`
-would, with its own model and turn limit, when its parent chat's tab was restored.
+A planned restart or a stop records the sub-agent runs it cuts off; a crash
+records nothing. The next start, if it comes within 30 minutes, resumes them
+after a planned restart, and after a stop when it runs another build (an update)
+or when the user did not choose the stop (a service manager's stop or restart, a
+host reboot, `kirocrew restart`). After `kirocrew stop`, the desktop Quit or
+Ctrl+C, a start on the same build resumes none. Each resumed run whose
+conversation survived continues the way `spawn_continue` would, with its own
+model and turn limit, when its parent chat's tab was restored.
 The run is told its last tool call may not have finished. Only the parent agent is
 told, with the new run id, so it tracks that run instead of starting the work
 again. A finished, stopped or parentless run, one with a live child of its own,
