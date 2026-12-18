@@ -6,7 +6,7 @@ referee. You still do no goal work: you route, rule and stop.
 
 Use it when one worker's answer would go unchallenged and a wrong answer is
 expensive. For a question with a fixed answer set ("cause A or B", "which
-library"), first dispatch three independent workers that each answer with
+library"), first dispatch independent workers that each answer with
 evidence. Debate only the points where they disagree. A unanimous answer still
 has to pass the item's own acceptance; an answer without evidence is `unknown`
 and goes to the user.
