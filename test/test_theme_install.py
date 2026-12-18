@@ -566,10 +566,20 @@ class TestCopyInstalledTheme:
         except (OSError, NotImplementedError):
             pytest.skip("symlinks unsupported on this platform")
         dst = tmp_path / "dst"
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"refusing to install symlink: readme.md$"):
             _copy_installed_theme(d, dst)
-        # Nothing from the symlink target leaked into the staging tree.
-        assert not (dst / "readme.md").exists()
+        assert not dst.exists()
+
+    def test_dangling_file_link_rejected_before_destination_creation(self, tmp_path: Path) -> None:
+        d = _make_theme(tmp_path)
+        try:
+            (d / "readme.md").symlink_to(tmp_path / "missing-target")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unsupported on this platform")
+        dst = tmp_path / "dst"
+        with pytest.raises(ValueError, match=r"refusing to install symlink: readme.md$"):
+            _copy_installed_theme(d, dst)
+        assert not dst.exists()
 
     def test_symlinked_dir_rejected(self, tmp_path: Path) -> None:
         outside = tmp_path / "outside"
@@ -580,8 +590,10 @@ class TestCopyInstalledTheme:
             (d / "branding").symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks unsupported on this platform")
-        with pytest.raises(ValueError):
-            _copy_installed_theme(d, tmp_path / "dst")
+        dst = tmp_path / "dst"
+        with pytest.raises(ValueError, match=r"refusing to install symlink: branding$"):
+            _copy_installed_theme(d, dst)
+        assert not dst.exists()
 
     def test_full_l2_pack_survives_copy_path(self, tmp_path: Path) -> None:
         # A full L2 pack (persona + overlays + topbar + fonts + audio manifest)
@@ -920,8 +932,9 @@ class TestCopyInstalledTheme:
         assert err is None and status == 200 and theme is not None
         assert walked == [kernel]
         assert theme["name"] == "On Disk"
-        # Asked about the descriptor pin_directory opened, not any pathname.
-        assert len(pinned) == 1 and pinned[0] >= 0
+        # Both the install worker and the shared copy pin the directory before
+        # using its pathname.
+        assert len(pinned) == 2 and all(fd >= 0 for fd in pinned)
 
     def test_themes_dir_containment_is_judged_on_the_pinned_spelling(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -974,11 +987,10 @@ class TestCopyInstalledTheme:
     def test_install_validates_the_staging_snapshot_not_the_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Validation must run on the private
-        # staging copy (immutable to an attacker), NOT on the still-writable
+        # Validation must run on the staging copy, NOT on the still-writable
         # source dir — otherwise content swapped in after validation gets
         # promoted unvalidated. Pin the order by capturing the path
-        # _validate_theme_dir receives during a real _do_install.
+        # _validate_theme_dir receives during a real Settings install.
         import kiro_crew.dashboard.handlers.themes as th_mod
         import kiro_crew.dashboard.theme_validate as tv_mod
 
@@ -997,12 +1009,11 @@ class TestCopyInstalledTheme:
         theme, err, status = th_mod._do_install("local", {"path": str(src)})
         assert err is None and status == 200 and theme is not None
         assert len(seen) == 1
-        # Validated path is the staging snapshot under the sandbox-hidden
-        # import staging root, never the caller-supplied source or themes dir.
+        # Settings validates the same stage-beside-destination shape as main,
+        # never the caller-supplied source.
         assert seen[0] != src
-        assert seen[0].name == "pack"
-        assert seen[0].parent.parent.name == "import-staging"
-        assert not seen[0].is_relative_to(tmp_path / "cfg" / "themes")
+        assert seen[0].name.startswith(".install-staging-")
+        assert seen[0].parent == tmp_path / "cfg" / "themes"
         # The install path must opt into the font-pin refusal; the read path is
         # the one that tolerates a legacy pin, so losing this flag here would
         # silently let a pinning pack install.

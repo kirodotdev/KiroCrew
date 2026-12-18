@@ -9,6 +9,7 @@ the agent's direct install is refused, and only the owner's press installs.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,7 +328,7 @@ def test_preview_refuses_an_unresolved_home_shorthand(tmp_path, monkeypatch):
     }
 
 
-def test_install_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeypatch):
+def test_settings_install_stages_next_to_the_destination(tmp_path, monkeypatch):
     themes_root = _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src")
     copied_to: list[Path] = []
@@ -339,6 +340,29 @@ def test_install_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeyp
 
     monkeypatch.setattr(theme_handlers, "_copy_installed_theme", record_copy)
     theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
+
+    assert (error, status) == (None, 200)
+    assert theme is not None
+    assert len(copied_to) == 1
+    assert copied_to[0].parent == themes_root
+    assert copied_to[0].name.startswith(".install-staging-")
+    assert list((tmp_path / "import-staging").iterdir()) == []
+
+
+def test_card_install_stages_under_the_sandbox_hidden_import_root(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src")
+    source = {"type": "local", "path": str(src)}
+    previewed = theme_handlers.preview_theme_install(source)
+    copied_to: list[Path] = []
+    real_copy = theme_handlers._copy_installed_theme
+
+    def record_copy(candidate: Path, destination: Path) -> None:
+        copied_to.append(destination)
+        real_copy(candidate, destination)
+
+    monkeypatch.setattr(theme_handlers, "_copy_installed_theme", record_copy)
+    theme, error, status = theme_handlers._do_install("local", source, previewed)
 
     assert (error, status) == (None, 200)
     assert theme is not None
@@ -1066,6 +1090,81 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
     assert _tree(themes_root / "lcars") == _tree(src)
 
 
+def test_card_promotion_refuses_a_pack_appearing_at_the_rename(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    source = {"type": "local", "path": str(src)}
+    previewed = theme_handlers.preview_theme_install(source)
+    destination = themes_root / "lcars"
+    real_rename = theme_handlers.os.rename
+
+    def plant_then_rename(source_path: object, destination_path: object) -> None:
+        if Path(source_path).name == "pack" and Path(destination_path) == destination:
+            destination.mkdir()
+            (destination / "owner.txt").write_text("keep", encoding="utf-8")
+        real_rename(source_path, destination_path)
+
+    monkeypatch.setattr(theme_handlers.os, "rename", plant_then_rename)
+    theme, error, status = theme_handlers._do_install("local", source, previewed)
+
+    assert (theme, error, status) == (
+        None,
+        theme_handlers._THEME_CHANGED_SINCE_PREVIEW,
+        409,
+    )
+    assert (destination / "owner.txt").read_text("utf-8") == "keep"
+    assert list((tmp_path / "import-staging").iterdir()) == []
+
+
+def test_card_cross_device_promotion_names_the_settings_fallback(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    source = {"type": "local", "path": str(src)}
+    previewed = theme_handlers.preview_theme_install(source)
+    real_rename = theme_handlers.os.rename
+
+    def cross_device(source_path: object, destination_path: object) -> None:
+        if Path(source_path).name == "pack":
+            raise OSError(errno.EXDEV, "cross-device rename")
+        real_rename(source_path, destination_path)
+
+    monkeypatch.setattr(theme_handlers.os, "rename", cross_device)
+    theme, error, status = theme_handlers._do_install("local", source, previewed)
+
+    assert theme is None and status == 409
+    assert error == theme_handlers._THEME_CARD_CROSS_DEVICE
+    response = theme_handlers._install_response(theme, error, status)
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "theme_install_cross_device"
+    assert not (themes_root / "lcars").exists()
+    assert list((tmp_path / "import-staging").iterdir()) == []
+
+
+def test_card_legacy_destination_change_is_always_stale(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _legacy_pack(tmp_path / "src")
+    source = {"type": "local", "path": str(src)}
+    previewed = {
+        **theme_handlers.preview_theme_install(source),
+        "destination_slug": "custom",
+    }
+    monkeypatch.setattr(
+        theme_handlers,
+        "_effective_theme_destination",
+        lambda _summary, _source: "custom",
+    )
+
+    theme, error, status = theme_handlers._do_install("local", source, previewed)
+
+    assert (theme, error, status) == (
+        None,
+        theme_handlers._THEME_CHANGED_SINCE_PREVIEW,
+        409,
+    )
+    assert list(themes_root.iterdir()) == []
+    assert list((tmp_path / "import-staging").iterdir()) == []
+
+
 # ── preview destination checks ──
 #
 # Preview runs the destination, containment and editor-record checks without
@@ -1092,6 +1191,47 @@ def _source_holds_the_themes_directory(themes_root: Path, tmp_path: Path) -> Pat
     for entry in _make_theme(tmp_path / "src").iterdir():
         rename_with_retry(entry, themes_root.parent / entry.name)
     return themes_root.parent
+
+
+def test_destination_occupancy_uses_lexists_without_probing_the_target(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    destination = themes_root / "lcars"
+    real_exists = Path.exists
+
+    def no_exists_probe(path: Path) -> bool:
+        if path == destination:
+            raise AssertionError("destination occupancy followed Path.exists")
+        return real_exists(path)
+
+    monkeypatch.setattr(Path, "exists", no_exists_probe)
+    monkeypatch.setattr(
+        theme_handlers.os.path,
+        "lexists",
+        lambda path: Path(path) == destination,
+    )
+
+    assert theme_handlers._destination_occupied("lcars")
+
+
+def test_preview_refuses_a_linked_destination_before_resolving_it(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    source = {"type": "local", "path": str(_make_theme(tmp_path / "src"))}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    destination = themes_root / "lcars"
+    make_dir_link(destination, outside)
+    real_resolve = Path.resolve
+
+    def no_destination_resolve(path: Path, *args: object, **kwargs: object) -> Path:
+        if path == destination:
+            raise AssertionError("linked destination was resolved")
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", no_destination_resolve)
+
+    assert theme_handlers.preview_theme_install(source) == {
+        "error": "theme destination 'lcars' must not be a symlink or junction"
+    }
 
 
 @pytest.mark.parametrize(
@@ -1131,7 +1271,12 @@ def test_the_preview_refuses_what_the_install_refuses(
     source = {"type": "local", "path": str(arrange(themes_root, tmp_path))}
     before = _tree(tmp_path)
 
-    assert theme_handlers.preview_theme_install(source) == {"error": message}
+    preview_message = (
+        "'lcars' is already installed; update it from Settings → Themes"
+        if arrange in (_source_is_the_destination, _source_is_inside_the_destination)
+        else message
+    )
+    assert theme_handlers.preview_theme_install(source) == {"error": preview_message}
     assert theme_handlers._do_install("local", source) == (None, message, status)
     assert _tree(tmp_path) == before
     assert not list(themes_root.glob(".*")), "a refused install left residue"
@@ -1153,7 +1298,7 @@ def test_the_press_decides_through_the_preview_destination_helpers(tmp_path, mon
     assert sorted(p.name for p in themes_root.iterdir()) == ["elsewhere"]
 
     monkeypatch.setattr(theme_handlers, "_effective_theme_destination", real_destination)
-    monkeypatch.setattr(theme_handlers, "_source_containment_error", lambda *_a: "planted")
+    monkeypatch.setattr(theme_handlers, "_source_containment_error", lambda *_a, **_k: "planted")
     assert theme_handlers.preview_theme_install(source) == {"error": "planted"}
     assert theme_handlers._do_install("local", source) == (None, "planted", 400)
     assert sorted(p.name for p in themes_root.iterdir()) == ["elsewhere"]

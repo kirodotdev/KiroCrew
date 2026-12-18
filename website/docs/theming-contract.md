@@ -648,9 +648,13 @@ runs the existing local install route under the owner's dashboard session and th
 card hook's exact-plan check; the agent receives no token or direct install route.
 
 Preview validates a copied stage under the sandbox-hidden import staging area and
-records its slug, level and file digest. Apply stages again there and compares those
-three fields before promotion; a changed source is refused with `409
-changed_since_preview`. Under the promotion lock, a card also refuses if the new
-pack's destination became occupied after preview. Settings retains the update path.
-After every successful press the browser refreshes the theme catalog. Installing
+records its slug, level and file digest. A card press stages again there and compares
+those three fields before promotion; a changed source is refused with `409
+changed_since_preview`. Under the promotion lock, the card rechecks the editor record
+and promotes with a no-replace rename. A destination that appears at that rename stays
+intact and returns `409 changed_since_preview`. If the card stage and themes directory
+are on different filesystems, `409 theme_install_cross_device` points the person to
+Settings → Display → Appearance → Install theme. Settings local, GitHub and ZIP installs
+stage under `themes/.install-staging-<token>` and retain the replacement/update path from
+main. After every successful press the browser refreshes the theme catalog. Installing
 never changes the selected theme; selection remains in Display settings.

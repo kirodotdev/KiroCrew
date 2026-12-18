@@ -738,8 +738,63 @@ class TestCopyInstalledThemeSwapGuards:
             "is_link_or_junction",
             lambda p: os.path.basename(str(p)) == "nested",
         )
-        with pytest.raises(ValueError, match="refusing to install symlinked directory"):
+        dst = tmp_path / "dst"
+        with pytest.raises(ValueError, match=r"refusing to install symlink: nested$"):
+            th._copy_installed_theme(src, dst)
+        assert not dst.exists()
+
+    def test_every_directory_is_pinned_until_the_copy_returns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = _make_pack(tmp_path / "pack")
+        (src / "nested").mkdir()
+        _write_text(src / "nested" / "readme.md", "nested\n")
+        real_pin = th.pin_directory
+        real_read = th.safe_read_file_bytes_nolink
+        pins: list[int] = []
+
+        def record_pin(path: object) -> int:
+            fd = real_pin(path)
+            pins.append(fd)
+            return fd
+
+        def read_while_pinned(*args: object, **kwargs: object) -> bytes | None:
+            assert pins and all(os.fstat(fd) for fd in pins)
+            return real_read(*args, **kwargs)
+
+        monkeypatch.setattr(th, "pin_directory", record_pin)
+        monkeypatch.setattr(th, "safe_read_file_bytes_nolink", read_while_pinned)
+
+        th._copy_installed_theme(src, tmp_path / "dst")
+
+        assert len(pins) == 2
+        for fd in pins:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+
+    def test_directory_pins_are_released_when_a_later_pin_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = _make_pack(tmp_path / "pack")
+        (src / "nested").mkdir()
+        real_pin = th.pin_directory
+        root_pin: list[int] = []
+
+        def fail_second_pin(path: object) -> int:
+            if Path(path) != src:
+                raise OSError("directory changed")
+            fd = real_pin(path)
+            root_pin.append(fd)
+            return fd
+
+        monkeypatch.setattr(th, "pin_directory", fail_second_pin)
+
+        with pytest.raises(ValueError, match="theme source directory is not readable"):
             th._copy_installed_theme(src, tmp_path / "dst")
+
+        assert len(root_pin) == 1
+        with pytest.raises(OSError):
+            os.fstat(root_pin[0])
 
 
 # ── _atomic_write_theme_json ───────────────────────────────────────────────
@@ -814,8 +869,8 @@ class TestDoInstallFailureCleanup:
         real_replace = Path.replace
 
         def _replace(self: Path, target: object) -> Path:
-            if self.name == "pack" and self.parent.parent.name == "import-staging":
-                raise OSError("cross-device rename")
+            if self.name.startswith(".install-staging-"):
+                raise OSError("promotion failed")
             return real_replace(self, target)  # type: ignore[arg-type]
 
         monkeypatch.setattr(Path, "replace", _replace)
@@ -909,7 +964,7 @@ class TestDoInstallPromotion:
         (src / "styles").symlink_to(elsewhere, target_is_directory=True)
         theme, err, status = th._do_install("local", {"path": str(src)})
         assert theme is None and status == 400
-        assert err is not None and "symlinked directory" in err
+        assert err == "refusing to install symlink: styles"
         assert list(themes_dir.glob(".install-staging-*")) == []
 
     @requires_symlinks
@@ -920,7 +975,7 @@ class TestDoInstallPromotion:
         (src / "readme.md").symlink_to(tmp_path / "missing-target")
         theme, err, status = th._do_install("local", {"path": str(src)})
         assert theme is None and status == 400
-        assert err is not None and "non-regular file" in err
+        assert err == "refusing to install symlink: readme.md"
         assert list(themes_dir.glob(".install-staging-*")) == []
 
     def test_promotes_a_valid_pack(self, themes_dir: Path, tmp_path: Path) -> None:

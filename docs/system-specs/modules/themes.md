@@ -337,13 +337,14 @@ sources.
   card hook's exact-plan check. `_do_install` copies the source again into a per-call
   directory under the sandbox-hidden `import-staging` root, validates it, and compares
   that protected stage's slug, level and digest with the card. A mismatch returns `409`
-  `changed_since_preview` and promotes nothing. `import-staging` and `themes` are direct
-  children of the data home, so promotion uses the existing same-filesystem atomic
-  rename. The route then runs the normal legacy-continuity, containment,
-  editor-collision and per-slug-lock promotion code. Under the promotion lock, a card
-  refuses if its destination became occupied after preview, before any bytes move.
-  Settings installs carry no card identity and continue to install or update the source
-  as it exists at the press.
+  `changed_since_preview` and promotes nothing. Under the slug lock the card rechecks
+  the editor record, then promotes with `os.rename` rather than the Settings replacement
+  path. A destination that appears at that rename returns `409 changed_since_preview`
+  and remains intact. An `EXDEV` cross-filesystem rename returns `409
+  theme_install_cross_device` and points the person to Settings → Display → Appearance →
+  Install theme. Settings local, GitHub and ZIP installs carry no card identity; exactly
+  as on main, they stage at `themes/.install-staging-<token>` and retain `_swap_onto`'s
+  replace/update path.
 - **After apply.** The browser refreshes the custom-theme catalog after every install.
   Installing does not change the selected theme; selection remains in Display settings.
 - **Undo.** None. A card adds a new pack but has no identity-checked delete step.
