@@ -264,8 +264,7 @@ def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
     def call_tool(name, args):
         if name == "slow":
             started.set()
-            if not release.wait(timeout=30.0):  # answered as an error the test asserts on
-                raise TimeoutError("the test never released the slow call")
+            assert release.wait(timeout=30.0), "the test never released the slow call"
         return f"done:{name}"
 
     harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs=loop_kwargs)
