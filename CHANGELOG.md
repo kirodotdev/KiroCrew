@@ -2,6 +2,16 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.16.1] - 2026-12-18
+
+In this hot patch for 0.16.0, remote MCP servers that need an OAuth sign-in connect again on the KAS engine with kiro-cli 3.10 and later. Two small safety fixes for the Git panel and the browser come with it.
+
+### Notable fixes
+
+- **MCP sign-in on KAS**: remote MCP servers that need an OAuth sign-in sign in and connect again on the KAS engine with kiro-cli 3.10 and later, and a sign-in saved before the update is still found.
+- **Git panel**: the Git panel refuses a repository whose submodule declares its own content filter, as it already refused one declared in the top repository.
+- **Browser**: when the gateway cannot look up a host name, the browser tool's `http_get` no longer opens a loopback, unspecified, IPv4 link-local or cloud metadata address.
+
 ## [0.16.0] - 2026-12-10
 
 In Kiro Crew 0.16.0, each Bot can have its own Soul, Do not disturb silences sounds and banners for as long as you choose, and on newer KAS engines Approve for me lets KAS approve routine actions. You can also search one chat folder, sign in to Kiro with a work account, see why an MCP server failed, and open the memory graph at once.
