@@ -64,6 +64,7 @@ def _floor(cmd: str) -> "str | None":
         # declares nothing, and latin-1 reads an ASCII body as UTF-8 does.
         f"python3 - <<'EOF'\n# coding: utf-8 (was: coding: latin-1)\nprint('`{_CLOUD}` \u00e9')\nEOF",
         f"python3 - <<'EOF'\n# coding:\nprint('`{_CLOUD}`')\nEOF",
+        f"python3 - <<'EOF'\n# coding: \u672a\u6307\u5b9a\nprint('`{_CLOUD}`')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
         # A codec that reads the body as other text that is inert too (Python runs
         # that text, and it only prints).
@@ -176,6 +177,7 @@ def test_executed_heredoc_body_is_still_refused(cmd):
         # A ``coding:`` with no name declares nothing.
         "# coding:\nprint('\u00e9')",
         "# Encoding: (plain text)\nprint('\u00e9')",
+        "# coding: \u672a\u6307\u5b9a\nprint('\u00e9')",
         # A codec that reads the body as the same text, as latin-1 does an ASCII one.
         "# -*- coding: latin-1 -*-\nprint('x')",
         "# coding: iso-8859-1\nprint('x')",

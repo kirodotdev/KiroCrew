@@ -113,8 +113,9 @@ def _ast_expr_is_inert(node: "ast.AST") -> bool:
 
 
 #: A PEP 263 source-encoding declaration, with the name it gives. CPython takes the
-#: first ``coding:`` / ``coding=`` followed by at least one name character.
-_PYTHON_COOKIE_RE = re.compile(r"coding[:=][ \t]*([-\w.]*)")
+#: first ``coding:`` / ``coding=`` followed by at least one name character, and
+#: only ASCII letters, digits, ``-``, ``_`` and ``.`` are name characters to it.
+_PYTHON_COOKIE_RE = re.compile(r"coding[:=][ \t]*([-A-Za-z0-9_.]*)")
 #: A line Python reads a declaration on: only blanks before its ``#``.
 _PYTHON_COMMENT_LINE_RE = re.compile(r"[ \t\f]*#")
 
@@ -146,8 +147,6 @@ def _python_normal_coding_name(name: str) -> str:
     ``iso-8859-1`` or ``iso-latin-1``, bare or with a ``-`` suffix, to
     ``iso-8859-1``; any other name is used as written.
     """
-    if not name.isascii():
-        return name  # CPython lower-cases ASCII only: leave the name to the lookup
     head = name[:12].replace("_", "-").lower()
     if head == "utf-8" or head.startswith("utf-8-"):
         return "utf-8"
