@@ -85,7 +85,6 @@ from __future__ import annotations
 
 import contextlib
 import html
-import locale
 import logging
 import os
 import subprocess
@@ -1506,7 +1505,7 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
 def _read_since(path: Path, offset: int) -> str:
     """Text appended to *path* past *offset*; the whole file if it shrank."""
     data = log_mark.read_since(path, offset)
-    return data.decode(locale.getpreferredencoding(False), errors="replace")
+    return data.decode("utf-8", errors="replace")
 
 
 def recent_journal(
@@ -1523,7 +1522,7 @@ def recent_journal(
     for path in (err_log, out_log):
         try:
             if since is None:
-                text = path.read_text(errors="replace")
+                text = path.read_text(encoding="utf-8", errors="replace")
             else:
                 text = _read_since(path, since.get(path.name, 0))
         except OSError:
