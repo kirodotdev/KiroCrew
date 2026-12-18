@@ -29,6 +29,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 
 from kiro_crew import supervised_tree
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 # ── api_terminal_ws ──
@@ -802,12 +803,13 @@ class TestApiTerminalWs:
         """A mocked ConPTY spawn that blocks until the test releases it, but only
         off the loop thread. Run inline on the loop, it returns at once: blocking
         there would hang the test instead of failing it."""
+        loop = asyncio.get_running_loop()
         loop_thread = threading.get_ident()
         seen: dict = {}
 
         def _spawn(argv, **kwargs):
             seen["on_loop_thread"] = threading.get_ident() == loop_thread
-            started.set()
+            loop.call_soon_threadsafe(started.set)
             if not seen["on_loop_thread"]:
                 release.wait()
             if isinstance(outcome, BaseException):
@@ -833,7 +835,7 @@ class TestApiTerminalWs:
 
     @pytest.mark.asyncio
     async def test_windows_conpty_spawn_leaves_the_event_loop_free(self):
-        """#52472: the ConPTY spawn runs off the loop thread, so the loop keeps
+        """The ConPTY spawn runs off the loop thread, so the loop keeps
         running other work (this test's own steps) while the spawn is blocked.
         A spawn error still reaches the client as before."""
         registry: dict = {}
@@ -842,7 +844,7 @@ class TestApiTerminalWs:
         req.query.get = lambda *a, **k: None
         ws = AsyncMock()
         ws.closed = False
-        started, release = threading.Event(), threading.Event()
+        started, release = asyncio.Event(), threading.Event()
         spawn, seen = self._gated_windows_spawn(
             started, release, RuntimeError("no pseudo-console here")
         )
@@ -850,12 +852,12 @@ class TestApiTerminalWs:
         with self._windows_open_patched(ws, spawn):
             task = asyncio.create_task(terminal.api_terminal_ws(req))
             try:
-                assert await asyncio.to_thread(started.wait, 30)
+                await await_until(started, what="the ConPTY spawn starting")
                 on_loop_thread = seen["on_loop_thread"]
                 in_flight = not task.done()
             finally:
                 release.set()
-                result = await asyncio.wait_for(task, 30)
+                result = await await_until(task, what="the terminal open finishing")
 
         assert on_loop_thread is False
         assert in_flight
@@ -881,9 +883,9 @@ class TestApiTerminalWs:
         ws = AsyncMock()
         ws.closed = False
         wp = MagicMock()
-        wp.pid = 0
+        wp.pid = UNALLOCATABLE_PID
         wp.read.return_value = b""
-        started, release = threading.Event(), threading.Event()
+        started, release = asyncio.Event(), threading.Event()
         spawn, seen = self._gated_windows_spawn(
             started, release, RuntimeError("no pseudo-console here") if spawn_fails else wp
         )
@@ -891,7 +893,7 @@ class TestApiTerminalWs:
         with self._windows_open_patched(ws, spawn):
             task = asyncio.create_task(terminal.api_terminal_ws(req))
             try:
-                assert await asyncio.to_thread(started.wait, 30)
+                await await_until(started, what="the ConPTY spawn starting")
                 on_loop_thread = seen["on_loop_thread"]
                 reserved = dict(registry)
                 task.cancel()
@@ -899,8 +901,9 @@ class TestApiTerminalWs:
                 held = not task.done()
             finally:
                 release.set()
-                (outcome,) = await asyncio.wait_for(
-                    asyncio.gather(task, return_exceptions=True), 30
+                (outcome,) = await await_until(
+                    asyncio.gather(task, return_exceptions=True),
+                    what="the cancelled terminal open settling",
                 )
 
         assert on_loop_thread is False
