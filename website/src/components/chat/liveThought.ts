@@ -23,9 +23,10 @@
  * began while it was off stays on that redactor until the slot's `chat_done`.
  * Whatever the setting, `thoughtLine` first masks every private-key block,
  * from its BEGIN line to its END line or to the end of the trace while END has
- * not arrived, then masks credential values over the whole trace, both before
- * any cut, and leaves out a run of text that may be a credential still
- * arriving.
+ * not arrived (a BEGIN label with its dashes, or one with none that a body,
+ * a header line, closing dashes or a line break follows), then masks
+ * credential values over the whole trace, both before any cut, and leaves out
+ * a run of text that may be a credential still arriving.
  */
 import type { ChatMessage } from '../../types'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -102,7 +103,7 @@ const NO_SPACE_MARK = /[\u3000-\u303F\u30FB\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF
  *  assignment's value can be a plain word, but the mask hides it from its
  *  first character, since it reads the whole trace, the value with its name
  *  (`thoughtLine`). A private-key body never reaches here: its block is masked
- *  from the moment its label is whole (`PRIVATE_KEY_BLOCK`).
+ *  from the moment its label is whole (`withoutKeyBlocks`).
  *
  *  A script written without spaces runs a whole sentence together, so a mark
  *  of its own (`NO_SPACE_MARK`, such as '、' or '。') also ends the run, and
@@ -124,23 +125,110 @@ function withoutUnfinishedRun(line: string): string {
   return PLAIN_WORD.test(line.slice(start)) ? line : line.slice(0, start)
 }
 
-/** A private-key block: a BEGIN line whose label ends in PRIVATE KEY or
- *  PRIVATE KEY BLOCK (RSA, DSA, EC, OPENSSH, PKCS#8, ENCRYPTED, SSH2, PGP),
- *  through the END line with the same label, or through the end of the text
- *  while that END has not arrived. The shared mask hides only an RSA, DSA, EC
- *  or OPENSSH header line, never the key under it. This matches once the label
- *  is whole, before its closing dashes, and a key body only follows a whole
- *  label, so no streamed state shows one. A blank line inside the block, after
- *  the Proc-Type and DEK-Info headers of a legacy encrypted key, is masked
- *  with it. The dashes are optional, for a block with four, none, or a space
- *  before BEGIN (SSH2), and any one whitespace character may part the words,
- *  as the shared mask allows. Its placeholder holds no line break, space, ':'
- *  or '@', so it cannot make a blank line or give a URL's user-info its ':' or
- *  '@'.
+/** A private-key label: BEGIN, up to three words, then PRIVATE KEY or PRIVATE
+ *  KEY BLOCK (RSA, DSA, EC, OPENSSH, PKCS#8, ENCRYPTED, SSH2, PGP), with the one
+ *  to five dashes before it when it has them, and an optional space after those
+ *  dashes (SSH2). Any one whitespace character may part its words, as the
+ *  shared mask allows. */
+const KEY_LABEL = /(-{1,5} ?)?BEGIN\s((?:[A-Z0-9]+\s){0,3}PRIVATE\sKEY(?:\sBLOCK)?)/g
+
+/** The end of a text that a label with its dashes is still arriving in: the
+ *  dashes and the start of BEGIN and the words after it, short of a whole
+ *  label. */
+const OPEN_DASHED_LABEL = /-{1,5} ?B(?:E(?:G(?:I(?:N(?:\s(?:[A-Z0-9]+\s){0,3}(?:PRIVATE\s(?:KE?)?|[A-Z0-9]*))?)?)?)?)?$/
+
+const BASE64_CHAR = /[A-Za-z0-9+/=]/
+
+/** A run of base64 characters this long or longer right after a label with no
+ *  dashes is a key body. A body line is far longer (64 characters in PEM, 70 in
+ *  OpenSSH), and so is a body written on one line, while a word this long is
+ *  rare and masking one is safe. */
+const BODY_RUN_CHARS = 16
+
+/** A header line's name, which a legacy encrypted key (Proc-Type, DEK-Info), a
+ *  PGP key (Version, Comment) and an SSH2 key (Comment) put before the body. */
+const HEADER_NAME_CHAR = /[A-Za-z0-9-]/
+
+/** What the label with no dashes that ends at *end* starts. After any spaces or
+ *  tabs and one optional ':' or '=', it is 'block' when closing dashes, a line
+ *  break (any other whitespace character, or one written as an escape such as
+ *  '\n' or '\r\n'), a body run (`BODY_RUN_CHARS`) or a header name and its ':'
+ *  follows, 'open' while the text ends before that is known, and 'prose' once
+ *  it cannot become one. */
+function bareLabelStarts(text: string, end: number): 'block' | 'open' | 'prose' {
+  let i = end
+  while (text[i] === ' ' || text[i] === '\t') i++
+  if (text[i] === ':' || text[i] === '=') {
+    i++
+    while (text[i] === ' ' || text[i] === '\t') i++
+  }
+  if (i === text.length) return 'open'
+  if (text[i] === '-' || SPACE.test(text[i])) return 'block'
+  if (text[i] === '\\') {
+    while (text[i] === '\\') i++
+    if (i === text.length) return 'open'
+    return text[i] === 'n' || text[i] === 'r' ? 'block' : 'prose'
+  }
+  let run = i
+  while (run < text.length && BASE64_CHAR.test(text[run])) run++
+  if (run - i >= BODY_RUN_CHARS) return 'block'
+  let name = i
+  while (name < text.length && HEADER_NAME_CHAR.test(text[name])) name++
+  if (name > i && text[name] === ':') return 'block'
+  return (run === text.length && run > i) || (name === text.length && name > i) ? 'open' : 'prose'
+}
+
+/** Where the block whose *label* ends at *from* ends: after the END line with
+ *  the same label and its dashes, or at the end of the text while that END has
+ *  not arrived. */
+function blockEnd(text: string, from: number, label: string): number {
+  for (let i = text.indexOf('END', from); i !== -1; i = text.indexOf('END', i + 1)) {
+    if (SPACE.test(text[i + 3] ?? '') && text.startsWith(label, i + 4)) {
+      let end = i + 4 + label.length
+      while (text[end] === '-') end++
+      return end
+    }
+  }
+  return text.length
+}
+
+/** *text* with every private-key block masked, from its label (and the dashes
+ *  before it) through the END line with the same label, or through the end of
+ *  the text while that END has not arrived. The shared mask hides only an RSA,
+ *  DSA, EC or OPENSSH header line, never the key under it. A label with its
+ *  dashes starts a block whatever follows it. A label with no dashes, as in a
+ *  block written without them, starts one only when closing dashes, a line
+ *  break, a key body or a header line follows it (`bareLabelStarts`), so a
+ *  label named in prose shows. Until that is known, and while a label with
+ *  its dashes is still arriving (`OPEN_DASHED_LABEL`), the text is masked from
+ *  the label to its end, so no streamed state shows a body: a body only
+ *  follows a whole label. A blank line inside the block, after the Proc-Type
+ *  and DEK-Info headers of a legacy encrypted key, is masked with it. The
+ *  placeholder holds no line break, space, ':' or '@', so it cannot make a
+ *  blank line or give a URL's user-info its ':' or '@'.
  *
- *  shortcut: a label named in prose with no END masks the rest of the burst.
- *  End the block where its key body stops if that is reported. */
-const PRIVATE_KEY_BLOCK = /-{0,5}BEGIN\s((?:[A-Z0-9]+\s){0,3}PRIVATE\sKEY(?:\sBLOCK)?)[\s\S]*?(?:END\s\1-*|$)/g
+ *  shortcut: a label with its dashes named in prose with no END masks the
+ *  rest of the burst, and so does a list item that starts with "- BEGIN …
+ *  PRIVATE KEY". End the block where its key body stops if that is reported.
+ *
+ *  shortcut: a label with no dashes that a word or a mark follows on its line
+ *  is prose even when a body comes later on that line, as in a key whose lines
+ *  are run together after "BEGIN PRIVATE KEY (base64)". Look past such a word
+ *  for a body run if that is reported. */
+function withoutKeyBlocks(text: string): string {
+  let out = ''
+  let last = 0
+  KEY_LABEL.lastIndex = 0
+  for (let m = KEY_LABEL.exec(text); m !== null; m = KEY_LABEL.exec(text)) {
+    const labelEnd = m.index + m[0].length
+    if (m[1] === undefined && bareLabelStarts(text, labelEnd) === 'prose') continue
+    out += `${text.slice(last, m.index)}[REDACTED]`
+    last = blockEnd(text, labelEnd, m[2])
+    KEY_LABEL.lastIndex = last
+  }
+  const open = OPEN_DASHED_LABEL.exec(text.slice(last))
+  return open === null ? out + text.slice(last) : `${out}${text.slice(last, last + open.index)}[REDACTED]`
+}
 
 /** *part* masked until a pass changes nothing. One pass is not enough: the
  *  base64 check masks the first copy of a chunk's text, and a copy inside a
@@ -156,7 +244,7 @@ function maskedPart(part: string): string {
  *  values masked, whitespace collapsed and clamped. '' for an empty trace.
  *
  *  One mask reads the whole trace before any cut: first every private-key
- *  block is masked (`PRIVATE_KEY_BLOCK`), then the mask the status line gives
+ *  block is masked (`withoutKeyBlocks`), then the mask the status line gives
  *  a tool's purpose runs (`sanitizeLlmOutput`), whatever the redaction
  *  setting is. The shown paragraph and its fallback are both cut from that
  *  one result, so a span that crosses a blank line (a key named in one
@@ -181,7 +269,7 @@ function maskedPart(part: string): string {
  *  with a ':' and a later '@'. Start the line after the span if that is
  *  reported. */
 export function thoughtLine(text: string): string {
-  const masked = sanitizeLlmOutput(text.replace(PRIVATE_KEY_BLOCK, '[REDACTED]'))
+  const masked = sanitizeLlmOutput(withoutKeyBlocks(text))
   const newest = paragraphBefore(masked, masked.length)
   let line = maskedPart(newest.body)
   if (!SPACE.test(text.slice(-1))) line = withoutUnfinishedRun(line)

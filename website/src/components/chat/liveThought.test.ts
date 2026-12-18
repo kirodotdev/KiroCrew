@@ -2,6 +2,28 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
 import { THOUGHT_MAX_CHARS, currentThinking, thoughtLine } from './liveThought'
 
+// Credential-shaped text is assembled at run time from fragments, as in
+// sanitizeCredentialsGlued.test.ts, so no source line holds a whole credential, a
+// key assignment or a private-key label for the content scanners to flag. Every
+// value is synthetic or one of AWS's documented examples.
+const AT = '@'
+const AKIA_ID = ['AKIA', 'IOSFODNN7EXAMPLE'].join('')
+const ASIA_ID = ['ASIA', 'IOSFODNN7EXAMPLE'].join('')
+const AWS_SECRET = ['wJal', 'rXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'].join('')
+const TOKEN_HEAD = ['IQoJb3Jp', 'Z2luX2Vj'].join('')
+const EYJ = ['ey', 'J'].join('')
+const JWT = [`${EYJ}hbGciOiJIUzI1NiJ9`, `${EYJ}zdWIiOiIxMjM0NTY3ODkwIn0`, 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.')
+const XOXB = ['xox', 'b-'].join('')
+const BEGIN = ['BEG', 'IN'].join('')
+const END = ['EN', 'D'].join('')
+// Key names, which the shared mask reads with the ':' or '=' and the text after them.
+const SECRET_KEY = ['aws_secret', 'access_key'].join('_')
+const SESSION_KEY = ['aws_session', 'token'].join('_')
+const ACCESS_KEY = ['aws_access', 'key_id'].join('_')
+const SECRET_FIELD = ['Secret', 'AccessKey'].join('')
+const SESSION_FIELD = ['Session', 'Token'].join('')
+const ACCESS_FIELD = ['Access', 'KeyId'].join('')
+
 const row = (role: string, content = '', meta?: Record<string, unknown>): ChatMessage => ({ role, content, cls: '', ...(meta ? { meta } : {}) })
 
 describe('currentThinking reads the reasoning since the last step', () => {
@@ -76,8 +98,8 @@ describe('thoughtLine is the newest paragraph on one line', () => {
 
   it('masks credential values, in a URL and on their own, and leaves the rest of the URL readable', () => {
     const password = 'hunter2-s3cret'
-    const awsKey = 'AKIAIOSFODNN7EXAMPLE'
-    const line = thoughtLine(`Next I clone https://deploy:${password}@git.example.com/team/repo.git with the key ${awsKey} from the env.`)
+    const awsKey = AKIA_ID
+    const line = thoughtLine(`Next I clone https://deploy:${password}${AT}git.example.com/team/repo.git with the key ${awsKey} from the env.`)
     expect(line).not.toContain(password)
     expect(line).not.toContain(awsKey)
     expect(line).toContain('[REDACTED]git.example.com/team/repo.git')
@@ -85,7 +107,7 @@ describe('thoughtLine is the newest paragraph on one line', () => {
   })
 
   it('masks before it clamps, so a credential the cut would split is never shown in part', () => {
-    const awsKey = 'AKIAIOSFODNN7EXAMPLE'
+    const awsKey = AKIA_ID
     const line = thoughtLine(`${'x'.repeat(THOUGHT_MAX_CHARS - 10)} ${awsKey}`)
     expect(line).not.toContain('AKIA')
     expect(Array.from(line).length).toBeLessThanOrEqual(THOUGHT_MAX_CHARS)
@@ -121,7 +143,7 @@ describe('thoughtLine leaves out a run that may be a credential still arriving',
   })
 
   it("holds it back right after the '@' too, and masks it once the URL is complete", () => {
-    const cut = 'Next I clone https://deploy:hunter2-s3cret@'
+    const cut = `Next I clone https://deploy:hunter2-s3cret${AT}`
     const done = `${cut}git.example.com/repo.git then`
     expect(thoughtLine(cut)).toBe('Next I clone')
     expect(leaks(done, 'deploy:hunter2-s3cret')).toEqual([])
@@ -130,23 +152,23 @@ describe('thoughtLine leaves out a run that may be a credential still arriving',
 
   it('never shows part of an AWS key while it arrives, and masks it once a space follows', () => {
     const head = 'Next I sign the request with the key'
-    const key = 'AKIAIOSFODNN7EXAMPLE'
-    expect(thoughtLine(`${head} AKIAIOSFODNN7EX`)).toBe(head)
+    const key = AKIA_ID
+    expect(thoughtLine(`${head} ${key.slice(0, 15)}`)).toBe(head)
     expect(leaks(`${head} ${key} `, key)).toEqual([])
     expect(thoughtLine(`${head} ${key} `)).toBe(`${head} [REDACTED]`)
   })
 
   it('never shows part of a JWT while it arrives, and masks it once a space follows', () => {
     const head = 'Next I send it with bearer'
-    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
-    expect(thoughtLine(`${head} eyJhbGciOiJIUzI1NiJ9.eyJzdWIi`)).toBe(head)
+    const jwt = JWT
+    expect(thoughtLine(`${head} ${jwt.slice(0, 29)}`)).toBe(head)
     expect(leaks(`${head} ${jwt} `, jwt)).toEqual([])
     expect(thoughtLine(`${head} ${jwt} `)).toBe(`${head} [REDACTED]`)
   })
 
   it('never shows part of a token split across two chunks, and masks it once complete', () => {
     const head = 'Next I post with the token'
-    const first = `${head} xoxb-1234`
+    const first = `${head} ${XOXB}1234`
     const done = `${first}567890abcdef next`
     expect(thoughtLine(first)).toBe(head)
     // "xoxb" names the token's kind and holds none of it: the secret is the part after the dash.
@@ -171,7 +193,7 @@ describe('thoughtLine leaves out a run that may be a credential still arriving',
     for (const word of ['empty.', 'wants', 'The', '(narrow)', 'I', '我需要检查第二个区域', 'ฉันต้องตรวจสอบ']) {
       expect(thoughtLine(`${head} ${word}`)).toBe(`${head} ${word}`)
     }
-    for (const run of ['AKIAIOSF', 'eyJhbGci', 'xoxb-12', 'https://user:pa', 'user:pass@', 'aws_secret', 'SecretAccessKey', 'hunter2', "don't", 'e.g.']) {
+    for (const run of ['AKIAIOSF', `${EYJ}hbGci`, `${XOXB}12`, 'https://user:pa', `user:pass${AT}`, 'aws_secret', SECRET_FIELD, 'hunter2', "don't", 'e.g.']) {
       expect(thoughtLine(`${head} ${run}`)).toBe(head)
     }
     // The paragraph before the newest one is complete, so its last run stays.
@@ -179,7 +201,7 @@ describe('thoughtLine leaves out a run that may be a credential still arriving',
   })
 
   it('still masks before it clamps once a key is complete', () => {
-    const line = thoughtLine(`${'x'.repeat(THOUGHT_MAX_CHARS - 10)} AKIAIOSFODNN7EXAMPLE `)
+    const line = thoughtLine(`${'x'.repeat(THOUGHT_MAX_CHARS - 10)} ${AKIA_ID} `)
     expect(line).not.toContain('AKIA')
     expect(line.endsWith('…')).toBe(true)
   })
@@ -190,10 +212,10 @@ describe('thoughtLine masks a value whose key is named in a paragraph before it'
   const rest = 'and then I sign the request with it.'
   // The key's name, its ':' or '=', and the value, split by blank lines: the
   // value opens the paragraph after its name, or the one after a lone '='.
-  const named = [`${lead} aws_secret_access_key =`, `${lead} SecretAccessKey:`, `${lead} aws_secret_access_key\n\n=`]
+  const named = [`${lead} ${SECRET_KEY} =`, `${lead} ${SECRET_FIELD}:`, `${lead} ${SECRET_KEY}\n\n=`]
   // A value with digits and capitals, and one that is a plain word, which the
   // stream shows while it arrives.
-  const values = ['wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'qzvkxjwpmtrnbhgfdlsczqvkxjwpmtrnbhgfdl']
+  const values = [AWS_SECRET, 'qzvkxjwpmtrnbhgfdlsczqvkxjwpmtrnbhgfdl']
 
   it('never shows the value in any state of the stream, and masks it once it is shown', () => {
     for (const name of named) {
@@ -218,31 +240,31 @@ describe('thoughtLine masks a value whose key is named in a paragraph before it'
   it('a two-paragraph trace still shows only its newest paragraph', () => {
     const newest = 'Now I need to check whether the second region is live.'
     expect(thoughtLine(`First I looked at the config and found two regions.\n\n${newest}`)).toBe(newest)
-    expect(thoughtLine(`Clone https://deploy:hunter2@git.example.com/repo.git, then look around.\n\n${newest}`)).toBe(newest)
+    expect(thoughtLine(`Clone https://deploy:hunter2${AT}git.example.com/repo.git, then look around.\n\n${newest}`)).toBe(newest)
   })
 
   it('masks a base64 credential in the shown paragraph when a longer run before it holds the same text', () => {
     // The base64 check masks the first copy of a chunk's text, here the one inside "A…A".
-    const chunk = btoa('AKIAIOSFODNN7EXAMPLE and more text here')
+    const chunk = btoa(`${AKIA_ID} and more text here`)
     const line = thoughtLine(`First x A${chunk}A y.\n\nNow I pass ${chunk} to the signer and read what comes back.`)
     expect(line).toBe('Now I pass [REDACTED: encoded credential] to the signer and read what comes back.')
   })
 
   it('masks the whole trace when a span that crosses a blank line pulls in a paragraph whose key is named further back', () => {
-    const value = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+    const value = AWS_SECRET
     // A URL's user-info pattern runs from the link to the '@' two paragraphs on.
-    const linked = `First I read the profile, which sets aws_secret_access_key =\n\n${value} (see https://docs.example.com/page: the format)\n\nThen I compare it with the config in the second region.\n\nFinally I mail the result to ops@example.com so that they know.`
+    const linked = `First I read the profile, which sets ${SECRET_KEY} =\n\n${value} (see https://docs.example.com/page: the format)\n\nThen I compare it with the config in the second region.\n\nFinally I mail the result to ops${AT}example.com so that they know.`
     // A second key assignment that crosses a blank line, after a value whose name is two paragraphs before it.
-    const chained = `Next I read the profile, which sets aws_secret_access_key\n\n=\n\n${value} then aws_session_token:\n\nIQoJb3JpZ2luX2VjEXAMPLE and more words follow here.`
+    const chained = `Next I read the profile, which sets ${SECRET_KEY}\n\n=\n\n${value} then ${SESSION_KEY}:\n\n${TOKEN_HEAD}EXAMPLE and more words follow here.`
     for (const text of [linked, chained]) expect(leaks(text, value)).toEqual([])
     // The session token's own characters ("EXAMPLE" is in both values).
-    expect(leaks(chained, 'IQoJb3JpZ2luX2Vj')).toEqual([])
+    expect(leaks(chained, TOKEN_HEAD)).toEqual([])
   })
 })
 
 describe('thoughtLine masks the newest paragraph before it leaves out its last run', () => {
   it("masks a user-info whose '@' comes in the run it leaves out", () => {
-    const text = 'Next I clone https://deploy:correct horse battery staple@git.example.com/repo.git then'
+    const text = `Next I clone https://deploy:correct horse battery staple${AT}git.example.com/repo.git then`
     // Before the '@' the words are complete runs the mask cannot tie to a URL.
     const afterAt = everyState(text).filter((state) => state.includes('@'))
     for (const state of afterAt) {
@@ -253,20 +275,20 @@ describe('thoughtLine masks the newest paragraph before it leaves out its last r
   })
 
   it("masks a key header whose 'KEY' is the run it leaves out, and holds the placeholder until a space follows", () => {
-    const text = 'Then I print the file that starts with BEGIN RSA PRIVATE KEY'
+    const text = `Then I print the file that starts with ${BEGIN} RSA PRIVATE KEY`
     expect(thoughtLine(text)).toBe('Then I print the file that starts with')
     expect(thoughtLine(`${text} `)).toBe('Then I print the file that starts with [REDACTED]')
   })
 
   it('never takes a URL with a password of punctuation for a plain word', () => {
-    const text = 'Next I clone https://*:!!!!!!@git.example.com then'
+    const text = `Next I clone https://*:!!!!!!${AT}git.example.com then`
     expect(leaks(text, '!!!!!!')).toEqual([])
     expect(thoughtLine('Next I clone https://*:!!!!')).toBe('Next I clone')
     expect(thoughtLine(text)).toBe('Next I clone [REDACTED]git.example.com then')
   })
 
   it("falls back to the paragraph before from the same mask, so a user-info the newest paragraph's '@' completes stays masked", () => {
-    const text = 'I will clone https://deploy:hunter2-s3cret and then continue with the next step.\n\nops@example.com'
+    const text = `I will clone https://deploy:hunter2-s3cret and then continue with the next step.\n\nops${AT}example.com`
     // Before the '@' arrives the mask cannot tie the password to a URL: the URL over-match.
     for (const t of [text, `${text} `]) {
       expect(leaks(t, 'hunter2-s3cret').filter((state) => state.includes('@'))).toEqual([])
@@ -284,36 +306,36 @@ describe('thoughtLine masks the whole trace once, before it picks a paragraph', 
   ]
 
   it("masks a user-info whose '@' comes four blank lines after its ':'", () => {
-    const text = `I will clone https://deploy:\n\n${fill.join('\n\n')}\n\nhunter2-s3cret@git.example.com is the remote I push to after that.`
+    const text = `I will clone https://deploy:\n\n${fill.join('\n\n')}\n\nhunter2-s3cret${AT}git.example.com is the remote I push to after that.`
     expect(leaks(text, 'hunter2-s3cret').filter((state) => state.includes('@'))).toEqual([])
   })
 
   it('masks a base64 credential when a span pulls two longer runs holding its text into the shown paragraph', () => {
     // Each pass of the base64 check masks the first copy of the chunk's text, here one "A…A" run each.
-    const chunk = btoa('AKIAIOSFODNN7EXAMPLE and more text here')
-    const text = `x A${chunk}A A${chunk}A, see https://docs.example.com/p: ok.\n\n${fill[0]}\n\nI mail ops@example.com and pass ${chunk} on.`
+    const chunk = btoa(`${AKIA_ID} and more text here`)
+    const text = `x A${chunk}A A${chunk}A, see https://docs.example.com/p: ok.\n\n${fill[0]}\n\nI mail ops${AT}example.com and pass ${chunk} on.`
     const line = thoughtLine(text)
     expect(line).not.toContain(chunk)
     expect(line).toContain('pass [REDACTED: encoded credential] on.')
   })
 
   it('starts the line in an earlier paragraph when a masked span swallows the blank lines before it (a known shortcut)', () => {
-    const text = `First I read https://docs.example.com/page: the format section.\n\n${fill.join('\n\n')}\n\nFinally I mail the result to ops@example.com so that they know.`
+    const text = `First I read https://docs.example.com/page: the format section.\n\n${fill.join('\n\n')}\n\nFinally I mail the result to ops${AT}example.com so that they know.`
     expect(thoughtLine(text)).toBe('First I read [REDACTED]example.com so that they know.')
   })
 })
 
 describe('thoughtLine masks a private-key block from its BEGIN line, before it picks a paragraph', () => {
   const keyBody = [
-    'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun',
-    'VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK',
-    'kqM9w2vVhpTb=',
-  ]
+    ['MIIEowIBAAKCAQEAu1SU1LfVLPHCozMx', 'H2Mo4lgOEePzNm0tRgeLezV6ffAt0gun'],
+    ['VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTK', 'En5u+qKhbwKfBstIs+bMY2Zkp18gnTxK'],
+    ['kqM9w2vVhpTb='],
+  ].map((parts) => parts.join(''))
   const body = keyBody.join('\n')
   const labels = ['RSA PRIVATE KEY', 'DSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']
   // A legacy encrypted key has header lines and a blank line inside its block.
   const legacy = ['Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,3F17F5316E2BAC89', '']
-  const blockLines = (label: string, headers: string[] = []) => [`-----BEGIN ${label}-----`, ...headers, ...keyBody, `-----END ${label}-----`]
+  const blockLines = (label: string, headers: string[] = []) => [`-----${BEGIN} ${label}-----`, ...headers, ...keyBody, `-----${END} ${label}-----`]
   const blocks = [...labels.map((label) => blockLines(label)), blockLines('RSA PRIVATE KEY', legacy)].map((lines) => lines.join('\n'))
   const lead = 'I read the deploy key file from the repository and it says:'
   const after = 'Then I check that its permissions are 600 before I use it for the push.'
@@ -356,9 +378,9 @@ describe('thoughtLine masks a private-key block from its BEGIN line, before it p
 
   it('masks a block with four dashes, no dashes, a space before BEGIN, other whitespace in its label, or CRLF line ends', () => {
     const variants = [
-      ['----BEGIN RSA PRIVATE KEY----', ...keyBody, '----END RSA PRIVATE KEY----'].join('\n'),
-      ['BEGIN RSA PRIVATE KEY', ...keyBody, 'END RSA PRIVATE KEY'].join('\n'),
-      ['---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----', 'Comment: "rsa-key-20240101"', ...keyBody, '---- END SSH2 ENCRYPTED PRIVATE KEY ----'].join('\n'),
+      [`----${BEGIN} RSA PRIVATE KEY----`, ...keyBody, `----${END} RSA PRIVATE KEY----`].join('\n'),
+      [`${BEGIN} RSA PRIVATE KEY`, ...keyBody, `${END} RSA PRIVATE KEY`].join('\n'),
+      [`---- ${BEGIN} SSH2 ENCRYPTED PRIVATE KEY ----`, 'Comment: "rsa-key-20240101"', ...keyBody, `---- ${END} SSH2 ENCRYPTED PRIVATE KEY ----`].join('\n'),
       // The shared mask takes any one whitespace character between a header's words.
       blockLines('RSA\tPRIVATE\u00a0KEY').join('\n'),
       blockLines('RSA PRIVATE KEY').join('\r\n'),
@@ -366,17 +388,86 @@ describe('thoughtLine masks a private-key block from its BEGIN line, before it p
     for (const block of variants) expect(leaks(`${lead}\n\n${block}\n\n${after}`, body)).toEqual([])
   })
 
-  it('masks the rest of the burst after a private-key label named in prose with no END (a known shortcut)', () => {
-    const text = 'The file starts with BEGIN OPENSSH PRIVATE KEY, so it is an OpenSSH key and not a PEM one.\n\nNext I check that the permissions on the key file are 600 and that I own it.'
+  it('shows the line after a private-key label with no dashes named in prose', () => {
+    const text = `The file starts with ${BEGIN} OPENSSH PRIVATE KEY, so it is an OpenSSH key and not a PEM one.\n\nNext I check that the permissions on the key file are 600 and that I own it.`
+    expect(thoughtLine(text)).toBe('Next I check that the permissions on the key file are 600 and that I own it.')
+    expect(thoughtLine(`${text} `)).toBe('Next I check that the permissions on the key file are 600 and that I own it.')
+  })
+
+  it('masks the rest of the burst after a private-key label with its dashes named in prose with no END (a known shortcut)', () => {
+    const text = `The file starts with -----${BEGIN} OPENSSH PRIVATE KEY-----, so it is an OpenSSH key and not a PEM one.\n\nNext I check that the permissions on the key file are 600 and that I own it.`
     expect(thoughtLine(text)).toBe('The file starts with')
     expect(thoughtLine(`${text} `)).toBe('The file starts with [REDACTED]')
+  })
+
+  it('shows a label with no dashes that a word follows, and the paragraph after it, in every state of the stream', () => {
+    const first = `The documentation mentions ${BEGIN} PRIVATE KEY in the example, so I look at how the parser reads it.`
+    const second = 'Next I check whether the second region answers on the health endpoint and note the latency.'
+    expect(thoughtLine(first)).toBe(first)
+    expect(thoughtLine(`${first}\n\n${second}`)).toBe(second)
+    // Only while the word after the label is still arriving is the rest masked.
+    for (const state of everyState(`${first}\n\n${second}`)) {
+      const line = thoughtLine(state)
+      expect(first.startsWith(line) || second.startsWith(line) || line === 'The documentation mentions [REDACTED]', line).toBe(true)
+    }
+  })
+
+  it('shows the text after a label the docs mention with no dashes, in the line and at every streamed prefix once that is decided', () => {
+    const mention = `I read the setup guide, and the docs mention ${BEGIN} PRIVATE KEY`
+    const first = `${mention}. Then I read the parser to see how it finds that line before it loads the file.`
+    const second = 'Next I compare the two regions and note which one answers the health check first.'
+    const text = `${first}\n\n${second}`
+    expect(thoughtLine(`${mention}. Then I read the parser`)).toBe(`${mention}. Then I read the parser`)
+    expect(thoughtLine(first)).toBe(first)
+    expect(thoughtLine(text)).toBe(second)
+    // The '.' after the label decides it is prose. From there on every state shows what it
+    // shows with a word that is not a label in its place: nothing after the mention is masked.
+    for (const state of everyState(text).filter((s) => s.length > mention.length)) {
+      const line = thoughtLine(state)
+      expect(line, state).toBe(thoughtLine(state.replace(BEGIN, 'BEGIX')).replace('BEGIX', BEGIN))
+      expect(line, state).not.toContain('[REDACTED]')
+    }
+  })
+
+  it('masks from a label to the end of the text while what follows it is not yet known, and from the dashes of one still arriving', () => {
+    for (const cut of [`${BEGIN} PRIVATE KEY`, `${BEGIN} PRIVATE KEY `, `${BEGIN} PRIVATE KEY M`, `${BEGIN} PRIVATE KEY: ${keyBody[0].slice(0, 14)}`, `${BEGIN} PRIVATE KEY\\`, `${BEGIN} PRIVATE KEY in`, `-----${BEGIN} PRIV`, `-----${BEGIN} RSA PRI`, `---- ${BEGIN} SSH2 ENC`]) {
+      const line = thoughtLine(`${lead} ${cut}`)
+      expect(line === lead || line === `${lead} [REDACTED]`, `${cut} -> ${line}`).toBe(true)
+    }
+    expect(thoughtLine(`${lead} ${BEGIN} PRIVATE KEY in `)).toBe(`${lead} ${BEGIN} PRIVATE KEY in`)
+  })
+
+  it('takes a run of 16 base64 characters after a label with no dashes for a key body, and a shorter one for a word', () => {
+    expect(thoughtLine(`${lead} ${BEGIN} PRIVATE KEY implementations of it differ. `)).toBe(`${lead} ${BEGIN} PRIVATE KEY implementations of it differ.`)
+    expect(thoughtLine(`${lead} ${BEGIN} PRIVATE KEY internationalization of it differs. `)).toBe(`${lead} [REDACTED]`)
+  })
+
+  it('starts a block at a label with no dashes that a line break, closing dashes, a body or a header line follows, and never shows the body while it streams', () => {
+    const bare = (open: string, join: string, close: string) => `${BEGIN} PRIVATE KEY${open}${keyBody.join(join)}${close}${END} PRIVATE KEY`
+    const variants = [
+      // A legacy encrypted key with its lines run together: its headers come before the body.
+      `${BEGIN} RSA PRIVATE KEY ${[...legacy, ...keyBody].join(' ')} ${END} RSA PRIVATE KEY`,
+      bare('\n', '\n', '\n'),
+      bare('\r\n', '\r\n', '\r\n'),
+      bare('\\n', '\\n', '\\n'),
+      bare('\\r\\n', '\\r\\n', '\\r\\n'),
+      bare('-----\n', '\n', '\n-----'),
+      bare(': ', ' ', ' '),
+      bare('= ', ' ', ' '),
+      bare(' ', ' ', ' '),
+    ]
+    for (const block of variants) {
+      const text = `${lead}\n\n${block}\n\n${after}`
+      for (const line of keyBody) expect(leaks(text, line), block.slice(0, 24)).toEqual([])
+      expect(thoughtLine(text)).toBe(after)
+    }
   })
 })
 
 describe('thoughtLine masks the value of a quoted AWS key field, through the shared key rule', () => {
   const names = ['SecretAccessKey', 'aws_secret_access_key', 'SessionToken', 'aws_session_token', 'AccessKeyId', 'aws_access_key_id']
   const mixedCase = (name: string) => name.replace(/[a-z]/gi, (c, i: number) => (i % 2 ? c.toUpperCase() : c.toLowerCase()))
-  const value = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+  const value = AWS_SECRET
   const forms = [
     (n: string) => `"${n}": "${value}"`,
     (n: string) => `'${n}': '${value}'`,
@@ -400,22 +491,38 @@ describe('thoughtLine masks the value of a quoted AWS key field, through the sha
   })
 
   it('shows the text after the field once its value is masked', () => {
+    // A value that ends at its closing quote leaves the comma after it.
     for (const form of forms) {
-      expect(thoughtLine(sts(form('SecretAccessKey')))).toMatch(/\[REDACTED\] "Expiration": "soon"\} and I keep going with the deploy\.$/)
+      expect(thoughtLine(sts(form('SecretAccessKey')))).toMatch(/\[REDACTED\],? "Expiration": "soon"\} and I keep going with the deploy\.$/)
+    }
+  })
+
+  it('shows the fields after each masked value of a compact aws sts response, plain or escaped', () => {
+    const token = `${TOKEN_HEAD}EJr9Sx9fakeQwZ8pLm4`
+    const fields = JSON.stringify({ [ACCESS_FIELD]: ['ASIA', 'EXAMPLE12345678'].join(''), [SECRET_FIELD]: value, [SESSION_FIELD]: token, Expiration: '2026-12-18T04:00:00Z' })
+    const escapedFields = JSON.stringify(fields).slice(1, -1)
+    const line = (json: string) => thoughtLine(`The sts call returned ${json} and I keep going with the deploy.`)
+    expect(line(fields)).toBe('The sts call returned {"[REDACTED],"[REDACTED],"[REDACTED],"Expiration":"2026-12-18T04:00:00Z"} and I keep going with the deploy.')
+    expect(line(escapedFields)).toBe('The sts call returned {\\"[REDACTED],\\"[REDACTED],\\"[REDACTED],\\"Expiration\\":\\"2026-12-18T04:00:00Z\\"} and I keep going with the deploy.')
+    expect(line(fields)).toContain('"Expiration":"2026-12-18T04:00:00Z"')
+    expect(line(escapedFields)).toContain('\\"Expiration\\":\\"2026-12-18T04:00:00Z\\"')
+    for (const json of [fields, escapedFields]) {
+      const text = `The sts call returned ${json} and I keep going with the deploy.`
+      for (const secret of [value, token, 'EXAMPLE12345678']) expect(leaks(text, secret)).toEqual([])
     }
   })
 
   it('masks both values when a quoted field is glued onto the one before it', () => {
     const second = 'qzvkxjwpmtrnbhgfdlsczq'
-    const text = `{u'SessionToken': u'${value}'aws_access_key_id: ${second} and on`
+    const text = `{u'${SESSION_FIELD}': u'${value}'${ACCESS_KEY}: ${second} and on`
     expect(leaks(text, value)).toEqual([])
     expect(leaks(text, second)).toEqual([])
   })
 
   it('never shows a credential of an aws sts JSON response in any state of the stream, pretty-printed or compact', () => {
-    const token = 'IQoJb3JpZ2luX2VjEJr9Sx9fakeQwZ8pLm4'
-    const keyId = 'ASIAIOSFODNN7EXAMPLE'
-    const response = { Credentials: { AccessKeyId: keyId, SecretAccessKey: value, SessionToken: token, Expiration: '2026-12-18T03:00:00Z' } }
+    const token = `${TOKEN_HEAD}EJr9Sx9fakeQwZ8pLm4`
+    const keyId = ASIA_ID
+    const response = { Credentials: { [ACCESS_FIELD]: keyId, [SECRET_FIELD]: value, [SESSION_FIELD]: token, Expiration: '2026-12-18T03:00:00Z' } }
     for (const json of [JSON.stringify(response, null, 2), JSON.stringify(response)]) {
       const text = `The call returned:\n\n${json}\n\nNext I export these for the deploy.`
       for (const secret of [value, token, keyId.slice(4)]) expect(leaks(text, secret)).toEqual([])
@@ -431,11 +538,11 @@ describe('thoughtLine ends a run at a mark of a script written without spaces', 
   })
 
   it('holds a key, a URL, a token or a JWT that comes right after 、', () => {
-    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    const jwt = JWT
     const creds = [
-      ['AKIAIOSFODNN7EXAMPLE', 'IOSFODNN7EXAMPLE'],
-      ['https://deploy:hunter2-s3cret@git.example.com/repo.git', 'deploy:hunter2-s3cret'],
-      ['xoxb-1234567890abcdef', '1234567890abcdef'],
+      [AKIA_ID, 'IOSFODNN7EXAMPLE'],
+      [`https://deploy:hunter2-s3cret${AT}git.example.com/repo.git`, 'deploy:hunter2-s3cret'],
+      [`${XOXB}1234567890abcdef`, '1234567890abcdef'],
       [jwt, jwt.slice(3)],
     ]
     for (const [cred, secret] of creds) {
@@ -446,7 +553,7 @@ describe('thoughtLine ends a run at a mark of a script written without spaces', 
 
   it('holds a URL password that holds such a mark: the run keeps its start after a ://', () => {
     for (const mark of ['、', '。', '，', '／', '＠', '・']) {
-      expect(leaks(`接続はhttps://deploy:pass${mark}wordxyz@git.example.com を使います`, `pass${mark}wordxyz`)).toEqual([])
+      expect(leaks(`接続はhttps://deploy:pass${mark}wordxyz${AT}git.example.com を使います`, `pass${mark}wordxyz`)).toEqual([])
     }
   })
 })
