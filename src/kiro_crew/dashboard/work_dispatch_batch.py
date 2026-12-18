@@ -645,9 +645,9 @@ async def _start_one(
     except Exception as exc:  # noqa: BLE001 - what landed is read below
         why = _say(exc)
     # A bind answered as refused (or raised) may still have landed: then it is started.
-    bound: bool | None = bool(why) and await asyncio.to_thread(
-        fabric.batch_item_bound_to, key, item_id, worker
-    )
+    bound: bool | None = False
+    if why:
+        bound = await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker)
     if bound is None:  # not known: the session is left as it is, and the decide says so
         why += f"; whether it landed could not be read, so its session {worker} is left open"
         await write("decide", {"item_id": item_id, "decision": f"work_dispatch bind: {why}"})
