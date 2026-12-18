@@ -781,13 +781,13 @@ class TestStop:
     async def test_a_stop_press_cancels_the_turn_and_is_not_delivered(self, tmp_path: Path) -> None:
         from kiro_crew.channel_host import host
 
-        stopped: list[tuple[str, str]] = []
+        stopped: list[tuple[str, str, str, str]] = []
 
         async def deliver(*args: Any) -> Any:
             raise AssertionError("a stop press is never delivered as a message")
 
-        async def stop(server: str, session: str, conversation: str) -> None:
-            stopped.append((server, session, conversation))
+        async def stop(server: str, bot: str, session: str, conversation: str) -> None:
+            stopped.append((server, bot, session, conversation))
 
         spec = settings.parse_server("chat", _server())
         assert spec is not None
@@ -797,7 +797,7 @@ class TestStop:
         ev = _event(1)
         ev["data"]["kind"] = "stop"
         assert await h._shim(server, "momo", "dashboard:s").deliver(ev)
-        assert stopped == [("chat", "dashboard:s", "C1")]
+        assert stopped == [("chat", "momo", "dashboard:s", "C1")]
 
     @pytest.mark.asyncio
     async def test_a_stop_that_raises_is_left_unacked_not_raised(self, tmp_path: Path) -> None:
@@ -806,7 +806,7 @@ class TestStop:
         async def deliver(*args: Any) -> Any:
             raise AssertionError("a stop press is never delivered as a message")
 
-        async def stop(server: str, session: str, conversation: str) -> None:
+        async def stop(server: str, bot: str, session: str, conversation: str) -> None:
             raise RuntimeError("the session could not be resolved")
 
         spec = settings.parse_server("chat", _server())
