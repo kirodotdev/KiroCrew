@@ -925,7 +925,10 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
-Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
+literal `true` turns it on), for a new install and an upgraded one alike: an install
+that showed Task Runner shows it again once it is turned on in Settings. No upgrade
+state is kept or detected. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
@@ -937,7 +940,9 @@ retired, and while neither `config.json` nor `config.local.json` holds
 the check reads it as well (the `builtin`-origin record only, never an app a user
 installed under the same name), so an off record (the owner's protected
 disable included) refuses the start on a gateway started without the dashboard,
-which never runs the cleanup, and after a cleanup whose write failed. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
+which never runs the cleanup, and after a cleanup whose write failed. An on record
+never turns it on, and the cleanup carries only an off record, since the record sits
+in a tree in-sandbox code can write. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
 `/{task_id}/execute` and `/{task_id}/retry` answer the same before a plan is
 made, a refine session started or a run admitted (`_task_runner_disabled`).
 The `task_run` MCP tool relays the start refusal, and

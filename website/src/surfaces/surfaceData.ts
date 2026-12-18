@@ -62,7 +62,8 @@ export const BUILTIN_SURFACE_NAV = {
   },
   projects: {
     navId: 'projects', route: '/projects', label: surfaceMachineValue('Task Runner'), labelKey: 'nav.task_runner',
-    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', formerApp: 'projects',
+    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', configSwitchDefault: false,
+    formerApp: 'projects',
   },
   channels: {
     navId: 'channels', route: '/channels', label: surfaceMachineValue('Channels'), labelKey: 'nav.channels',

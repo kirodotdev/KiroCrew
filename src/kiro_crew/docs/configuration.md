@@ -1279,6 +1279,7 @@ See [Task Runner](task-runner.md) for how a step is verified.
 
 | Key | Description | Default |
 |-----|-------------|---------|
+| `taskrunner.enabled` | Show Task Runner in the sidebar and let new runs start. Off hides the sidebar row and refuses every new start (the page, the `task_run` tool, the `task run` command and a saved task-plan workflow); runs already going keep going. Off by default, upgrades included. Settings → Display → Sidebar → **Show Task Runner** | `false` |
 | `taskrunner.test_command` | Argument list run after each step, no shell (e.g. ["python", "-m", "pytest", "-q"]). Exit 0 verifies the step. Empty = not configured. | empty |
 
 ### Cron
