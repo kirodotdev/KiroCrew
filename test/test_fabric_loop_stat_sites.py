@@ -180,3 +180,55 @@ async def test_the_watch_route_answers_on_and_loads_its_module_on_first_request(
     async with TestClient(TestServer(app)) as client:
         reply = await client.post("/api/agent-ask/watch", json={"asks": []})
         assert (reply.status, (await reply.json())["code"]) == (403, "internal_callers_only")
+
+
+# -- A Stop in the stat's hop: no hold is installed after it -----------------------
+
+
+async def _gated_to_thread(monkeypatch: pytest.MonkeyPatch, module: Any) -> Any:
+    """``module.asyncio.to_thread`` held until the returned event is set; it answers True."""
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def _to_thread(_fn: Any, *_a: Any, **_k: Any) -> bool:
+        entered.set()
+        await gate.wait()
+        return True
+
+    monkeypatch.setattr(module.asyncio, "to_thread", _to_thread)
+    return entered, gate
+
+
+def test_a_stop_in_the_kas_list_s_stat_hop_answers_the_list_and_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import agent_budget as budget_mod
+    from kiro_crew.acp import session_handle_kas
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import JsonRpcMessage
+
+    taken: list[str] = []
+    budget = SimpleNamespace(could_take=lambda key: True, takes_return=taken.append)
+    monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(session_handle_kas, "_held_kind", lambda handle, key: False)
+    sent: list[tuple[Any, dict]] = []
+
+    async def _send(request_id: Any, result: dict) -> None:
+        sent.append((request_id, result))
+
+    async def main() -> None:
+        entered, gate = await _gated_to_thread(monkeypatch, session_handle_kas)
+        handle = AcpSessionHandle("sid", asyncio.Queue(), SimpleNamespace(send_response=_send))
+        handle._session_key = "chat-1-1"
+        msg = JsonRpcMessage(
+            id=5, method="_kiro/hooks/list", params={"trigger": "postToolUse", "sessionId": "x"}
+        )
+        answer = asyncio.create_task(handle._answer_kas_hooks_request(msg))
+        await entered.wait()
+        handle._cancel_hook_tasks()  # what Stop, close and shutdown call
+        gate.set()
+        await answer
+        assert not handle._hook_tasks
+
+    asyncio.run(main())
+    assert taken == [] and sent == [(5, {"hooks": []})]
+

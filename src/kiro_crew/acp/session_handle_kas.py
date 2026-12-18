@@ -278,9 +278,14 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
             key = self._session_key or ""
             # Only a held kind reaches the budget; the kind is asked only if it could take it,
             # the binding's stat last and off the loop (takes_return asks could_take again).
-            held = AGENT_BUDGET.could_take(key) and (
-                _held_kind(self, key) or await asyncio.to_thread(holds_binding, key)
-            )
+            held = AGENT_BUDGET.could_take(key) and _held_kind(self, key)
+            if not held and AGENT_BUDGET.could_take(key):
+                # A hook task, so a Stop, close or shutdown in its hop cancels it: no hold.
+                stat: asyncio.Task[Any] = asyncio.create_task(asyncio.to_thread(holds_binding, key))
+                self._hook_tasks.add(stat)
+                stat.add_done_callback(self._hook_tasks.discard)
+                await asyncio.wait({stat})
+                held = not stat.cancelled() and stat.result()
             future = AGENT_BUDGET.takes_return(key) if held else None
             if future is not None:
                 task = asyncio.create_task(AGENT_BUDGET.await_return(key, future))
