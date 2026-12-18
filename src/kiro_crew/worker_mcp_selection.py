@@ -106,7 +106,8 @@ HOW_TO_GRANT = (
 #: no item to ask on, so it says so in the reply its starter reads.
 HOW_TO_ASK_IN_REPLY = (
     "If the work needs one, stop and say so in your reply, naming it: whoever started "
-    "you can run you again with it named in `mcp_servers`"
+    "you can run you again with it named in `mcp_servers=[...]` on spawn_run, "
+    "ctx.agent() or task_run"
 )
 
 

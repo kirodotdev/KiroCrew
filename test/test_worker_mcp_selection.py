@@ -1461,3 +1461,9 @@ def test_a_switch_off_mid_turn_follows_what_the_start_mounted(
         assert verdict.tier != "mcp-not-given"
     else:
         assert (verdict.action, verdict.tier) == (TOOL_DENY, "mcp-not-given")
+
+
+def test_the_step_and_sub_agent_refusal_names_the_fix():
+    # Owner review 3, P2: the refusal a person reads names where to put the server.
+    for where in ("mcp_servers=[...]", "spawn_run", "ctx.agent()", "task_run"):
+        assert where in sel.HOW_TO_ASK_IN_REPLY

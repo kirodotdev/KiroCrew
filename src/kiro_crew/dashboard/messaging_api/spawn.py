@@ -888,13 +888,23 @@ async def api_spawn(request: web.Request) -> web.Response:
     fabric = runtime_fabric_on()
     mcp_receipt: dict[str, Any] = {}
     if fabric:
+        from kiro_crew.acp.kas_engine_subagents import own_agents_keep_their_servers as own
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
         from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
 
-        admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope(
-            body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd
-        )
-        if mcp_refusal is not None:
-            return mcp_refusal
+        # The owner's own turn in their own unnarrowed chat: every server, as on main.
+        held = arrived_under is not None and parent_session == caller_session
+        held = held and state.sessions.turn_token(caller_session) == arrived_under
+        slot = state.get_slot(dashboard_slot_key(caller_session)) if held else None
+        wide = slot is not None and deny_override.turn_is_owners(slot)
+        wide = wide and body.get("mcp_servers") is None and admitted_execution.mcp_selection is None
+        wide = wide and await asyncio.to_thread(own, admitted_execution.template_id, caller_session)
+        if not wide:
+            admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope(
+                body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd
+            )
+            if mcp_refusal is not None:
+                return mcp_refusal
     model = cleaned.get("model") or ""
     reasoning_effort = cleaned.get("reasoning_effort") or ""
     model, reasoning_effort, light_note, light_warning, light_lean = await _light_tier_pins(
