@@ -725,7 +725,11 @@ async def _run_inner_impl(
         nonlocal turns, result_text, _result_file_started
         if not classify_stop_reason(str(getattr(ended, "stop_reason", ""))).is_success:
             return False
-        wake, note = await _rts.jobs_wait(info, session_key, client, turns, turn_limit, ended)
+        # The prompt's spend is billed by now: a run over its credit budget waits for none.
+        spent = _lb.limit_reached(self._manager, 0, 0, usage, info)[0] is not None
+        wake, note = await _rts.jobs_wait(
+            info, session_key, client, turns, turn_limit, ended, spent
+        )
         if wake or note:
             await _separate_next_answer()
         if wake:

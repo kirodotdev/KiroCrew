@@ -167,6 +167,17 @@ Tool permission prompt (same keys as kiro-cli chat):
     )
     headless.add_argument("--cwd", metavar="DIR", help="Project directory for the chat (absolute)")
     headless.add_argument(
+        "--folder",
+        metavar="ID_OR_PATH",
+        help="Sidebar folder to file the new chat in: a folder id or a '/'-separated path "
+        "of folders that exist. An unknown folder ends the run before the chat opens",
+    )
+    headless.add_argument(
+        "--title",
+        metavar="TEXT",
+        help="Title of the new chat (default: headless <UTC time>)",
+    )
+    headless.add_argument(
         "--timeout",
         type=float,
         default=None,

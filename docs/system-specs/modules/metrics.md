@@ -1533,11 +1533,11 @@ the rows it KEPT and the omitted count; `_turn_build_prompt` opens
 `session_key`, `turn_index` (the crew log ordinal), `user_msg_id` (the `meta.mid` of the row that opened the turn, frozen on entry;
 empty on a synthetic turn), `model`, `agent`, `surface`, `phase`,
 `memory_store`, `lessons`, `lessons_omitted`, `findings`, `findings_omitted`, and
-`turn_lessons`: the keys `turn_lessons_block` adds to a follow-up under
+`turn_lessons`: the keys `turn_lessons_block` adds to a message, a first message included, under
 `memory.inject_lessons_per_turn` `enforce`. Under `shadow` that list stays empty
 and the line carries an `inject_lessons_per_turn` stage field instead (`mode`,
 `policy`, `would_add`, `would_drop`, `chars`, and `lessons`: each would-add key with
-its `tier`, `source` and `created_at`), on every follow-up turn while the stage
+its `tier`, `source` and `created_at`; `policy` 2), on every turn it checks, first messages included, while the stage
 caps allow; a line whose stage fields the caps all removed and that carries nothing
 else is not written. Under `memory.lesson_topic_index` `shadow` a `session_start` line whose rule block left rules out carries a `lesson_topic_index` stage field (`mode`, `policy`, empty `would_add` / `would_drop`, `chars`: what `enforce` would add, and `topics`: up to 64 of `{id, count, members}`, `members` being 6-hex SHA-256 tags of the rule keys, at most 1,500 in all); its day counter counts the indexed rules as `would_add`, by store too. Its `stage-log.json` day counter also counts lines and
 would-add keys by memory store (`stores`), past the caps. Only an admitted turn whose composition rendered a
