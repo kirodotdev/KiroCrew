@@ -118,6 +118,27 @@ def latest_records(slot: str) -> dict[str, Any] | None:
     return dict((value or {}).get("latest") or {})
 
 
+def _inputs_of(
+    summary: dict[str, Any], latest: dict[str, Any]
+) -> tuple[dict[str, Any], str] | None:
+    """``(inputs, digest)`` of *summary* over the fold's *latest* rows, or ``None`` while
+    a source it reads has no record. A row a summary wrote is never a source's data,
+    even under a name a newer page reuses as a refresh type before its script has
+    written. The prompt and the sources are part of the digest: a new prompt over the
+    same data is a new summary."""
+    inputs = {
+        t: (latest.get(t) or {}).get("data")
+        for t in summary.get("from") or []
+        if isinstance(latest.get(t), dict) and latest[t].get("writer") != WRITER
+    }
+    if not inputs or len(inputs) != len(summary.get("from") or []):
+        return None
+    digest = inputs_hash(
+        {"inputs": inputs, "prompt": summary.get("prompt"), "from": summary.get("from")}
+    )
+    return inputs, digest
+
+
 def due(
     summaries: list[dict[str, Any]],
     latest: dict[str, Any],
@@ -134,20 +155,10 @@ def due(
     """
     out = []
     for summary in summaries:
-        # A row a summary wrote is never a source's data, even under a name a newer
-        # page reuses as a refresh type before its script has written.
-        inputs = {
-            t: (latest.get(t) or {}).get("data")
-            for t in summary.get("from") or []
-            if isinstance(latest.get(t), dict) and latest[t].get("writer") != WRITER
-        }
-        if not inputs or len(inputs) != len(summary.get("from") or []):
+        found = _inputs_of(summary, latest)
+        if found is None:
             continue  # every source it reads has a record before it says anything
-        # The prompt and the sources are part of what was summarized: a new prompt
-        # over the same data is a new summary.
-        digest = inputs_hash(
-            {"inputs": inputs, "prompt": summary.get("prompt"), "from": summary.get("from")}
-        )
+        inputs, digest = found
         last = seen.get(summary["name"]) if isinstance(seen, dict) else None
         last = last if isinstance(last, dict) else {}
         if last.get("hash") == digest:
@@ -227,6 +238,11 @@ async def run_due(state: Any, slug: str, member: str, slot: str) -> int:
 async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
     """One pass of :func:`run_due` over the fold as it stands now."""
     try:
+        from kiro_crew.members import crew_panel_enabled
+
+        # With the Crew Dashboard off, no page data goes to a model.
+        if not crew_panel_enabled():
+            return 0
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
             return 0
@@ -256,7 +272,9 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
-            if not await asyncio.to_thread(_record_if_current, slot, slug, member, summary, text):
+            if not await asyncio.to_thread(
+                _record_if_current, slot, slug, member, summary, text, digest
+            ):
                 continue
             await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), names)
             ran += 1
@@ -356,22 +374,31 @@ def _clean(text: str) -> str:
 
 
 def _record_if_current(
-    slot: str, slug: str, member: str, summary: dict[str, Any], text: str
+    slot: str, slug: str, member: str, summary: dict[str, Any], text: str, digest: str
 ) -> bool:
-    """:func:`_record` *text* for *summary* only while that definition is in force.
+    """:func:`_record` *text* for *summary* only while that definition is in force, its
+    sources still hash to *digest*, and the Crew Dashboard is on.
 
     The page may have changed during the model call (a new prompt, or the name reused
     as a refresh type): a result for a definition not in force is dropped, never
     written over the new page's record. The check and the append both run under the
     page's write lock (``instance.write_lock``), the one apply, rollback and adopt
-    hold, so no page change lands between them. Blocking; ``False`` when the lock
-    cannot be had, and the next tick tries again.
+    hold, so no page change lands between them. Data that changed during the call
+    drops the answer too, so the page never shows a fresh summary of old data beside
+    the new; the next tick after the floor summarizes the new data. Blocking;
+    ``False`` when the lock cannot be had, and the next tick tries again.
     """
     from kiro_crew.dashboard_templates import instance as instance_store
+    from kiro_crew.members import crew_panel_enabled
 
+    if not crew_panel_enabled():
+        return False
     try:
         with instance_store.write_lock(slug):
             if summary not in applied_summaries(slug):
+                return False
+            found = _inputs_of(summary, latest_records(slot) or {})
+            if found is None or found[1] != digest:
                 return False
             return _record(slot, slug, member, str(summary["name"]), text)
     except (instance_store.InstanceError, OSError):
@@ -385,15 +412,16 @@ def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.dashboard.handlers.member_dashboard import _newest_unit
 
-    if not crew_log_emit.enabled():
-        return False
+    clean = _clean(text)
+    if not clean or not crew_log_emit.enabled():
+        return False  # a blank reply is no summary: nothing replaces the last one
     unit = _newest_unit(slot)
     if not unit:
         return False
     entry = {
         "type": name,
         # Scrubbed here, the one door every summary record goes through.
-        "data": {"text": _clean(text)},
+        "data": {"text": clean},
         "writer": WRITER,
         "member": slug,
         "crew_key": agent_panel.crew_key(member),
