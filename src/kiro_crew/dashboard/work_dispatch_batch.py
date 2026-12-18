@@ -101,7 +101,8 @@ def spent_decision(limit: int) -> str:
 
 def unstarted_decision(why: str) -> str:
     """The decide on an item the restart pass did not start because *why* refused it."""
-    if why in ("code channel", "channel session", "not recognised", "restricted", "denied"):
+    close_only = ("code channel", "channel session", "not recognised", "restricted", "denied")
+    if why in (*close_only, "member_scope_denied"):
         return f"The gateway did not start this item after its restart ({why}); close it."
     return (
         f"The gateway did not start this item after its restart ({why}); start it with "
@@ -379,14 +380,20 @@ STARTS = _Starts()
 UNFINISHED_SHOWN, UNFINISHED_CHARS = 20, 300
 
 
-def unfinished(key: str, open_ids: "set[str] | None" = None) -> dict[str, Any]:
+def unfinished(
+    key: str, open_ids: "set[str] | None" = None, closed: "frozenset[str]" = frozenset()
+) -> dict[str, Any]:
     """*key*'s kept reasons (:attr:`_Starts.failed`) for a reply: a count, some reasons.
 
-    Only ids in *open_ids* when given; the rest are dropped. ``{}`` when none is kept.
+    Only ids in *open_ids* when given. Ids in *closed* are dropped; an id the caller's
+    snapshot does not show is kept, since its reason may be newer than the snapshot.
+    ``{}`` when none is shown.
     """
-    kept = STARTS.failed.get(key, {})
-    for item_id in set(kept) - (set(kept) if open_ids is None else open_ids):
+    for item_id in closed & set(STARTS.failed.get(key, {})):
         STARTS.forget(key, item_id)
+    kept = {
+        i: why for i, why in STARTS.failed.get(key, {}).items() if open_ids is None or i in open_ids
+    }
     shown = list(kept.items())[:UNFINISHED_SHOWN]
     named = {item_id: why[:UNFINISHED_CHARS] for item_id, why in shown}
     return {"unfinished_total": len(kept), "unfinished": named} if kept else {}
@@ -474,7 +481,14 @@ async def start_items(
     record = write
 
     async def logged(action: str, fields: dict[str, Any]) -> str:
-        why = await record(action, fields)
+        try:
+            why = await record(action, fields)
+        except Exception as exc:  # noqa: BLE001 - a failing board must not strand the queue
+            why = f"{type(exc).__name__}: {exc}"
+            if action == "decide":  # the board has no reason: keep it, as a refusal does
+                STARTS.failed.setdefault(key, {})[str(fields.get("item_id"))] = str(
+                    fields.get("decision")
+                )
         if why:
             item = fields.get("item_id")
             logger.warning("batch dispatch: the %s on item %r was refused: %r", action, item, why)

@@ -191,7 +191,7 @@ def build(
             flags["not_concrete"] += 1
         reasons = needs_of(row, steer=steer, active=active.get(item_id, True))
         if item_id in starting and not row.get("worker_session_key"):
-            reasons = [name for name in reasons if name != "unbound"]
+            reasons = [name for name in reasons if name not in ("unbound", "not_concrete")]
             if not reasons:
                 queued += 1
                 continue

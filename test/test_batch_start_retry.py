@@ -421,6 +421,26 @@ def test_a_kept_reason_ends_when_its_item_is_bound_or_closed(monkeypatch) -> Non
     assert closed not in batch.STARTS.failed.get(CONDUCTOR, {})
 
 
+def test_a_stale_snapshot_keeps_a_newer_items_reason(monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    _Gateway(monkeypatch)
+    board = _Board(monkeypatch)
+    _items(1)
+    stale, record = wl.list_work_items(CONDUCTOR), wl.read_conductor(CONDUCTOR)
+    (new,) = _items(1)  # made and failed after both readers took their snapshot
+    batch.STARTS.failed[CONDUCTOR] = {new: "its decide was refused"}
+    page = read.summary_page(SimpleNamespace(), CONDUCTOR, record, stale, [], [], {}, {})
+    assert "unfinished" not in page  # the reply shows open ids only
+    monkeypatch.setattr(fabric, "_batch_writers", lambda *a, **k: (board.write, board.bind))
+    with monkeypatch.context() as patch:
+        patch.setattr(fabric.work_ledger, "list_work_items", lambda key: stale)
+        asyncio.run(fabric.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry"))
+    assert batch.STARTS.failed[CONDUCTOR] == {new: "its decide was refused"}
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=new, state="abandoned")
+    assert "unfinished" not in _summary(read) and CONDUCTOR not in batch.STARTS.failed
+
+
 # -- main's refusal text -----------------------------------------------------------
 
 
@@ -476,7 +496,8 @@ def test_a_conductor_with_no_kept_reason_holds_no_entry(monkeypatch) -> None:
     assert asyncio.run(board.bind(bound, "chat-7-w")) == ""
     assert CONDUCTOR not in batch.STARTS.failed
     batch.STARTS.failed[CONDUCTOR] = {pruned: "p"}
-    assert batch.unfinished(CONDUCTOR, set()) == {} and CONDUCTOR not in batch.STARTS.failed
+    assert batch.unfinished(CONDUCTOR, set(), frozenset({pruned})) == {}
+    assert CONDUCTOR not in batch.STARTS.failed
 
 
 def _tool_text(reply: dict) -> str:

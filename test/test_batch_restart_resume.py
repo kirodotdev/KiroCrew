@@ -642,6 +642,48 @@ def test_the_owed_decide_is_not_written_over_an_open_ask(monkeypatch) -> None:
     assert writes.writes == []
 
 
+def test_a_refused_restart_writes_no_decide_over_an_open_ask(monkeypatch) -> None:
+    import dataclasses
+
+    writes = _Writes()
+    asked, plain = _items(2)
+    _stored_batch([asked, plain])
+    asking = dataclasses.replace(wl.read_work_item(CONDUCTOR, asked), ask={"q": "?"})
+    rows = [asking, wl.read_work_item(CONDUCTOR, plain)]
+    monkeypatch.setattr(wl, "list_work_items", lambda key: rows)
+    _admit(monkeypatch, writes)
+
+    async def refused(state, slot, sk, *, answers=None) -> str:
+        return "needs a person"
+
+    monkeypatch.setattr(batch, "_tool_gate_refusal", refused)
+    asyncio.run(batch.restart_unstarted(_live(CONDUCTOR)))
+    assert [f["item_id"] for a, f in writes.writes if a == "decide"] == [plain]
+
+
+def test_a_decide_that_raises_keeps_its_reason_and_the_queue_goes_on(monkeypatch) -> None:
+    gateway, writes = _Gateway(monkeypatch), _Writes()
+    first, second = _items(2)
+
+    def fails_first() -> None:
+        if len(gateway.created) == 1:
+            raise RuntimeError("no engine")
+
+    async def raising(action: str, fields: dict) -> str:
+        raise OSError("board volume failing")
+
+    gateway.on_create = fails_first
+    writes.write = raising  # type: ignore[method-assign]
+    batch.STARTS.failed.clear()
+    try:
+        _run_starts(gateway, writes, [first, second])
+        assert gateway.created == [first, second]
+        assert batch.STARTS.failed[CONDUCTOR][first]
+        assert batch.STARTS.queued(CONDUCTOR) == frozenset()
+    finally:
+        batch.STARTS.failed.clear()
+
+
 def test_a_refused_owed_decide_is_logged(monkeypatch, caplog) -> None:
     import logging
 

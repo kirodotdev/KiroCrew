@@ -57,6 +57,13 @@ def test_a_board_of_only_unbound_and_starting_rows_balances_by_the_same_sum() ->
     assert sum(reconcile[term] for term in _TERMS) == reconcile["on_board"] == 3
 
 
+def test_a_queued_item_whose_acceptance_is_not_concrete_yet_counts_as_starting() -> None:
+    rows = [_row("it_starting", acceptance_concrete=False)]
+    built = work_board_summary.build(rows, {}, starting=frozenset({"it_starting"}))
+    assert (built["reconcile"]["open_starting"], built["reconcile"]["open_needs_you"]) == (1, 0)
+    assert built["counts"]["flags"]["not_concrete"] == 1  # the warning is still counted
+
+
 def test_the_tool_text_states_that_sum_and_no_other() -> None:
     text = fabric_texts_on.ON_TEXTS["desc:work_ledger_read"]
     assert f"({SUM}, unfiltered;" in text

@@ -734,7 +734,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   denied audit row naming the count and, on each item it leaves, one `decide` naming
   the refusal and `retry_unbound=true`, or only "close it" where the conductor's own
   retry is refused too (code channel, channel session, not recognised, restricted,
-  denied) (`unstarted_decision`; an item that already says it is not written again); no earlier approval carries over. The pass
+  denied, `member_scope_denied` from `scope_fence`) (`unstarted_decision`; an item that already says it, or carries an open `ask`, which a decide would clear, is not written again); no earlier approval carries over. The pass
   never runs a script hook and keeps no matcher of its own: it refuses ("hook") when
   any enabled PreToolUse hook is in the Hooks page store, the agent spec's own hooks
   (a crewmate's session spec read by the session key) or the user's hook files,
@@ -776,7 +776,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   landed, so it is neither written nor seeded twice. When the bind is still refused the
   opened session is closed (a close that fails is named) and one checked decide says why;
   a seed that was not delivered, with no setup report landed, ends in a decide too. A
-  decide that is refused as well leaves its text in `STARTS.failed`, per conductor.
+  decide that is refused as well, or raises (a failing board volume), leaves its text in
+  `STARTS.failed`, per conductor, and the queue goes on to its next item.
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
   `unfinished` reasons of 300 characters, neither key when none is kept; the
@@ -784,7 +785,12 @@ land is a miss (below): it is tried again, and the bell rings from the
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
   is bound, queued again or closed, and a conductor with none keeps no entry. A bound
   item's reason stays until that item is closed, also when the conductor seeds it by
-  hand, and the close takes effect at the next summary read or `retry_unbound`. It is
+  hand, and the close takes effect at the next summary read or `retry_unbound`. Only an
+  id the reader's snapshot shows closed is forgotten, never one it does not show, so a
+  reason newer than the snapshot stays; the reply shows only ids the snapshot shows open.
+  The limit: an item that vanishes without a close (a history delete) keeps its reason
+  in memory until the gateway restarts, bounded by the items made on this gateway, and
+  `retry_unbound`'s reply still names it. It is
   memory only: a restart forgets
   it, and the item then reads open with no worker until the start pass or
   `retry_unbound` starts it again.
