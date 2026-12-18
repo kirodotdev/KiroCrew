@@ -1,12 +1,13 @@
-+52
++62
 The here-document data view's Python reading (`_python_body_is_data`) now fails closed
-on a body whose first line, or second line after a blank or comment first line (as
-CPython reads them), may declare a source encoding that does not read the body as
-UTF-8 does (`_python_declares_non_utf8`). Python decodes a program on stdin by such a
-declaration, and `ast.parse` of the text does not, so such a body is kept and read by
-the floors. The check is an allowlist: on a line that opens with a `#` after blanks
-only (where Python reads a declaration), every `coding:` / `coding=` must name a codec
-that `codecs.lookup` resolves to `utf-8`, `utf-8-sig` or `ascii`, and an unknown or
-empty name fails closed. The lines are the helper with its two patterns, its codec name
-set and reasons, the guard and its docstring sentence, the `codecs` and `re` imports,
-and the four facade names.
+on a body whose declared source encoding reads it as other text
+(`_python_declares_non_utf8`). Python decodes a program on stdin by such a declaration,
+and `ast.parse` of the text does not, so such a body is kept and read by the floors.
+The declaration is found as CPython finds it (`_python_declared_coding`): line 1, or
+line 2 after a blank or comment line 1 with no declaration, on a line that opens with
+a `#` after blanks only, and the first `coding:` / `coding=` with a name. The codec is
+accepted only when decoding the body's UTF-8 bytes with it through Python's text
+reader gives back the same text; an unknown codec, or one that changes or cannot
+decode the text, fails closed. The lines are the two helpers with their patterns and
+reasons, the guard and its docstring sentence, the `io` and `re` imports, and the four
+facade names.

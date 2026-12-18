@@ -12,7 +12,7 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import ast
-import codecs
+import io
 import re
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
@@ -112,44 +112,54 @@ def _ast_expr_is_inert(node: "ast.AST") -> bool:
     return False
 
 
-#: A PEP 263 source-encoding declaration after a ``#``, with the name it gives.
+#: A PEP 263 source-encoding declaration, with the name it gives. CPython takes the
+#: first ``coding:`` / ``coding=`` followed by at least one name character.
 _PYTHON_COOKIE_RE = re.compile(r"coding[:=][ \t]*([-\w.]*)")
 #: A line Python reads a declaration on: only blanks before its ``#``.
 _PYTHON_COMMENT_LINE_RE = re.compile(r"[ \t\f]*#")
 
-#: The codec names :func:`codecs.lookup` reports that read a body as the text
-#: :mod:`ast` reads: UTF-8, Python's default, and ASCII, which decodes an ASCII body
-#: the same and refuses any other, so Python then runs nothing.
-_PYTHON_UTF8_COMPATIBLE_CODECS = frozenset({"utf-8", "utf-8-sig", "ascii"})
+
+def _python_declared_coding(lines: "list[str]") -> "str | None":
+    """The encoding name CPython takes from *lines*, or None when none is declared.
+
+    As CPython reads it: line 1, then line 2 only when line 1 is blank or a comment
+    and declares nothing; on a line that opens with a ``#`` after blanks only, the
+    first ``coding:`` / ``coding=`` followed by a name, so one with no name is
+    skipped and a later one on the line is ignored.
+    """
+    for number, line in enumerate(lines[:2]):
+        comment = _PYTHON_COMMENT_LINE_RE.match(line)
+        if comment is not None:
+            for match in _PYTHON_COOKIE_RE.finditer(line, comment.end()):
+                if match.group(1):
+                    return match.group(1)
+        elif number == 0 and line.strip(" \t\f"):
+            return None  # a code line 1: Python reads no declaration on line 2
+    return None
 
 
 def _python_declares_non_utf8(body: str) -> bool:
-    """True if *body* may make Python decode it as anything but UTF-8.
+    """True if *body* may make Python decode it as anything but the text it is.
 
-    Python reads a program on stdin as UTF-8 unless its first line, or its second
-    when the first is blank or a comment, declares another encoding, and :mod:`ast`
-    reads the text already decoded, so only a declaration can make the two differ (a
-    body with a BOM does not parse, so is never data). Python may end a line at a
-    ``\\r`` as well as a ``\\n``, so both splits are read. On each such line that
-    opens with a ``#`` after blanks only, as Python reads a declaration, every
-    ``coding:`` / ``coding=`` must name a codec :func:`codecs.lookup` resolves to one
-    of :data:`_PYTHON_UTF8_COMPATIBLE_CODECS`. An allowlist: an unknown, empty or
-    unresolvable name counts as another encoding.
+    Python reads a program on stdin as UTF-8 unless it declares another encoding,
+    and :mod:`ast` reads the text already decoded, so only a declaration can make the
+    two differ (a body with a BOM does not parse, so is never data). Python may end
+    a line at a ``\\r`` as well as a ``\\n``, so the declaration is read from both
+    splits. A declared codec is accepted only when decoding the body's UTF-8 bytes
+    with it, through the same text reader Python uses, gives back exactly *body*; a
+    codec :func:`codecs.lookup` cannot resolve, or one that changes or cannot
+    decode the text, counts as another encoding.
     """
     for lines in (body.split("\n"), re.split(r"\r\n|\r|\n", body)):
-        first = lines[0]
-        blank_or_comment = not first.strip(" \t\f") or _PYTHON_COMMENT_LINE_RE.match(first)
-        for line in lines[:2] if blank_or_comment else lines[:1]:
-            comment = _PYTHON_COMMENT_LINE_RE.match(line)
-            if comment is None:
-                continue  # Python reads a declaration only on a line that is a comment
-            for match in _PYTHON_COOKIE_RE.finditer(line, comment.end()):
-                try:
-                    name = codecs.lookup(match.group(1)).name
-                except (LookupError, ValueError, TypeError):
-                    return True
-                if name not in _PYTHON_UTF8_COMPATIBLE_CODECS:
-                    return True
+        name = _python_declared_coding(lines)
+        if name is None:
+            continue
+        try:
+            raw = io.BytesIO(body.encode("utf-8"))
+            if io.TextIOWrapper(raw, encoding=name, newline="").read() != body:
+                return True
+        except (LookupError, ValueError, TypeError):
+            return True  # an unknown codec, or text it cannot decode (UnicodeError)
     return False
 
 

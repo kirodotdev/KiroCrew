@@ -60,6 +60,11 @@ def _floor(cmd: str) -> "str | None":
         f"python3 - <<'EOF'\n# coding: ascii\nprint('`{_CLOUD}`')\nEOF",
         # Python reads line 2 for a declaration only after a blank or comment line.
         f"python3 - <<'EOF'\nprint('`{_CLOUD}`')\n# coding: cp1252 files come later\nEOF",
+        # CPython's own reading: the first named declaration counts, an empty one
+        # declares nothing, and latin-1 reads an ASCII body as UTF-8 does.
+        f"python3 - <<'EOF'\n# coding: utf-8 (was: coding: latin-1)\nprint('`{_CLOUD}` \u00e9')\nEOF",
+        f"python3 - <<'EOF'\n# coding:\nprint('`{_CLOUD}`')\nEOF",
+        f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
         # A script stored by ``cat > F``, then run as ``python F``.
         "cat > /tmp/note.py <<'EOF'\nfrom pathlib import Path\n"
         f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF\n'
@@ -119,10 +124,10 @@ def test_data_heredoc_body_is_allowed(cmd):
         f"python3 - <<'EOF'\nprint(__import__('os'))\n{_CLOUD}\nEOF",
         f"python3 - <<'EOF'\ndef f():\n    pass\n{_CLOUD}\nEOF",
         # Python decodes a program on stdin by a declared source encoding, which the
-        # data view's reading of the text does not, so a body that may declare one
-        # other than UTF-8 is kept.
-        f"python3 - <<'EOF'\n# coding: latin-1\nprint('`{_CLOUD}`')\nEOF",
-        f"python3 - <<'EOF'\n#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('`{_CLOUD}`')\nEOF",
+        # data view's reading of the text does not, so a body whose declared codec
+        # reads it as other text, or is unknown, is kept.
+        f"python3 - <<'EOF'\n# coding: latin-1\nprint('`{_CLOUD}` \u00e9')\nEOF",
+        f"python3 - <<'EOF'\n#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('`{_CLOUD}` \u00e9')\nEOF",
         f"python3 - <<'EOF'\n# coding=no-such-codec\nprint('`{_CLOUD}`')\nEOF",
     ],
 )
@@ -149,6 +154,15 @@ def test_executed_heredoc_body_is_still_refused(cmd):
         "# coding: US-ASCII\nprint('x')",
         "print('x')\n# coding: latin-1",
         "x = 1\r# coding: latin-1\nprint('x')",
+        # Only the first declaration counts, as in CPython.
+        "# coding: utf-8 (was: coding: latin-1)\nprint('\u00e9')",
+        "# coding: utf-8\n# coding: latin-1\nprint('\u00e9')",
+        # A ``coding:`` with no name declares nothing.
+        "# coding:\nprint('\u00e9')",
+        "# Encoding: (plain text)\nprint('\u00e9')",
+        # A codec that reads the body as the same text, as latin-1 does an ASCII one.
+        "# -*- coding: latin-1 -*-\nprint('x')",
+        "# coding: iso-8859-1\nprint('x')",
     ],
 )
 def test_python_body_is_data_accepts_inert(body):
@@ -189,18 +203,18 @@ def test_python_body_is_data_accepts_inert(body):
         # A call hidden in an f-string format spec, and in an annotation, both run.
         "import os\nprint(f\"{1:{os.system('x')}}\")",
         "import os\nx: os.system('y') = 1",
-        # A declared source encoding that is not UTF-8: a codec, an alias of one, an
-        # unknown or empty name, on line 2, or after a carriage return.
-        "# coding: latin-1\nx = 1",
-        "# vim: set fileencoding=iso8859_15 :\nx = 1",
-        "# coding: cp1252\nx = 1",
+        # A declared codec that reads the body as other text (a codec, an alias of
+        # one, on line 2, after a carriage return), or an unknown one.
+        "# coding: latin-1\nprint('\u00e9')",
+        "# vim: set fileencoding=iso8859_15 :\nprint('\u00e9')",
+        "# coding: cp1252\nprint('\u00e9')",
         "# coding: no-such-codec\nx = 1",
-        "# coding:\nx = 1",
-        "#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('x')",
-        "# x\r# coding: latin-1\nprint('x')",
-        "# coding: utf-8 coding: latin-1\nx = 1",
-        "  \t# coding: latin-1\nx = 1",
-        "\n# coding: latin-1\nx = 1",
+        "#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('\u00e9')",
+        "# x\r# coding: latin-1\nprint('\u00e9')",
+        "  \t# coding: latin-1\nprint('\u00e9')",
+        "\n# coding: latin-1\nprint('\u00e9')",
+        # A ``coding:`` with no name is skipped, and the next one on the line counts.
+        "# coding: (now) coding: latin-1\nprint('\u00e9')",
         # CPython reads any ``coding:`` in a first comment line, so it refuses to run
         # this body too; it stays kept.
         "# transcoding: handled elsewhere\nx = 1",
