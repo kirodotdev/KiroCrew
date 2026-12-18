@@ -99,7 +99,7 @@ function MessageText({ text }: { text: string }) {
   const { users } = useBotMessagingUsers()
   const parts = text.split(/(@[a-z0-9_-]+)/gi)
   return (
-    <div className="whitespace-pre-wrap text-[14px] leading-relaxed text-text">
+    <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-relaxed text-text">
       {parts.map((p, i) => (p.startsWith('@') && users[p.slice(1).toLowerCase()]
         ? <span key={i} className="rounded px-0.5 bg-accent-subtle text-accent font-medium" data-testid="bot-messaging-mention">{p}</span>
         : <span key={i}>{p}</span>))}
@@ -228,6 +228,13 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const kept = useBotMessagingDraft(c.id)
   useEffect(() => { setText(cur => (cur === kept ? cur : kept)) }, [kept])
   const ref = useRef<HTMLTextAreaElement>(null)
+  // Where a picked mention puts the caret, applied once the new text is in the box.
+  const caretAfter = useRef<number | null>(null)
+  useEffect(() => {
+    if (caretAfter.current === null) return
+    ref.current?.setSelectionRange(caretAfter.current, caretAfter.current)
+    caretAfter.current = null
+  }, [text])
   const matches = useMemo(
     () => query === null ? [] : c.members.filter(id => id !== me && [name(id), id].some(s => s.toLowerCase().startsWith(query.toLowerCase()))),
     // `name` is rebuilt each render from the same users; the members and query decide.
@@ -259,9 +266,12 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     const rest = text.slice(end)
     // The id, not the name: the server finds a mention by the Bot's id, and a
     // mentions-only Bot hears nothing else.
-    const next = `${text.slice(0, start)}@${id}${rest.startsWith(' ') ? '' : ' '}${rest}`
+    const lead = `${text.slice(0, start)}@${id} `
+    const next = `${lead}${rest.startsWith(' ') ? rest.slice(1) : rest}`
     setText(next)
     setQuery(null)
+    // The caret goes right after the mention and its space, where typing continues.
+    caretAfter.current = lead.length
     el?.focus()
   }
   // The text leaves the box (and the kept draft) as the send starts, so a box
@@ -521,6 +531,8 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   const draftHeld = useBotMessagingDraftHeld()
   const action = useAction()
   const pane = useRef<HTMLDivElement>(null)
+  // Whether messages sit below the pane's view: a pill says so and goes there.
+  const [below, setBelow] = useState(false)
   // The newest message row the pane has shown whole: at the bottom, the newest of
   // all; else the last row whose bottom edge is inside the view.
   const report = useCallback(() => {
@@ -530,7 +542,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     // it counts as shown. Closing it reports again.
     if (!el || !onReached || real.length === 0 || infoOpen) return
     const bottom = el.scrollTop + el.clientHeight
-    if (bottom >= el.scrollHeight - 8) {
+    const atBottom = bottom >= el.scrollHeight - 8
+    setBelow(!atBottom)
+    if (atBottom) {
       onReached(real[real.length - 1].id)
       return
     }
@@ -541,6 +555,11 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     if (seen > 0) onReached(seen)
   }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])
+  const toBottom = () => {
+    const el = pane.current
+    if (el) el.scrollTop = el.scrollHeight
+    report()
+  }
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
       <header className="flex items-center gap-2 border-b border-border px-4 py-2.5" data-testid="bot-messaging-conversation-header">
@@ -560,12 +579,19 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={action.failed ? t('pages.botMessaging.action_failed') : null} className="mx-4 mt-2" testId="bot-messaging-action-error" />
       {notice}
       {/* relative: each row's offsetTop is measured from this pane. */}
-      <div ref={pane} onScroll={report} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
-        {msgs.map(m => (
-          <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
-            <MessageRow m={m} channelId={c.id} run={action.run} />
-          </div>
-        ))}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={pane} onScroll={report} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
+          {msgs.map(m => (
+            <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
+              <MessageRow m={m} channelId={c.id} run={action.run} />
+            </div>
+          ))}
+        </div>
+        {below && (
+          <Btn onClick={toBottom} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full shadow-md" data-testid="bot-messaging-new-below">
+            {t('pages.botMessaging.new_below')}
+          </Btn>
+        )}
       </div>
       <Composer key={c.id} c={c} bot={bot} />
     </section>

@@ -106,6 +106,17 @@ describe('Bot messaging channel pane', () => {
     expect(box.value).toBe('@momo please check')
   })
 
+  it('a picked mention leaves the caret right after it', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('@Mo please')
+    box.setSelectionRange(3, 3)
+    fireEvent.select(box)
+    fireEvent.click(within(await screen.findByTestId('bot-messaging-autocomplete')).getByText('Momo Helper'))
+    expect(box.value).toBe('@momo please')
+    await waitFor(() => expect(box.selectionStart).toBe('@momo '.length))
+  })
+
   it('a failed send keeps the draft and says so; a later send clears it', async () => {
     const post = vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(new Error('offline'))
     renderPane()
@@ -405,6 +416,9 @@ describe('Bot messaging channel pane', () => {
     await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 1))
     expect(mark).not.toHaveBeenCalledWith('team', 2)
     const pane = screen.getByTestId('bot-messaging-messages')
+    // jsdom keeps no scroll position: this pane's is a plain value here.
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
     await act(async () => {
       pane.scrollTop = 100
       fireEvent.scroll(pane)
@@ -444,6 +458,29 @@ describe('Bot messaging channel pane', () => {
     await screen.findByText('hi')
     const names = (await screen.findAllByTestId('bot-messaging-reaction-name')).map(n => n.textContent)
     expect(names).toContain(':constructor:')
+  })
+
+  it('a pane not scrolled to its end says new messages are below, and goes there', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {} },
+      { id: 2, by: 'momo', ts: 2000, text: 'second', reacts: {} },
+    ])
+    const box = (el: Element, k: 'scrollHeight' | 'clientHeight') =>
+      (el as HTMLElement).dataset.testid === 'bot-messaging-messages' ? (k === 'scrollHeight' ? 200 : 100) : 0
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return box(this, 'scrollHeight') })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return box(this, 'clientHeight') })
+    renderPane()
+    await screen.findByText('second')
+    const pill = await screen.findByTestId('bot-messaging-new-below')
+    expect(pill).toHaveTextContent('New messages below')
+    // jsdom keeps no scroll position: this pane's is a plain value here.
+    let top = 0
+    Object.defineProperty(screen.getByTestId('bot-messaging-messages'), 'scrollTop', {
+      configurable: true, get: () => top, set: (v: number) => { top = v },
+    })
+    await act(async () => { pill.click() })
+    expect(screen.getByTestId('bot-messaging-messages').scrollTop).toBe(200)
+    await waitFor(() => expect(screen.queryByTestId('bot-messaging-new-below')).toBeNull())
   })
 
   it('a membership line is worded on the page from what happened', async () => {
