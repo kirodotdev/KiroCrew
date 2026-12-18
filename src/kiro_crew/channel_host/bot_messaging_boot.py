@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 #: Bot messaging's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "bot-messaging"
 
+#: The switch as this gateway read it at start (on, with ``mcp_events``), for
+#: ``/api/status``: Settings asks for a restart only when the saved switch differs
+#: from it, so a channels policy that refuses the server shows no restart.
+started_with_preview = False
+
 
 async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> None:
     """Start bot messaging as a detached task on *orch*; a no-op when off or already running.
@@ -35,8 +40,10 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
     cfg = getattr(orch, "_cfg", None)
     from kiro_crew.edition_locks import preview_gate
 
+    global started_with_preview
     # Saved on but MCP events off: one log line, nothing starts.
-    if cfg is None or not preview_gate(bot_messaging.PREVIEW_NAME, cfg, logger):
+    started_with_preview = cfg is not None and preview_gate(bot_messaging.PREVIEW_NAME, cfg, logger)
+    if not started_with_preview:
         return
     if not await asyncio.to_thread(permitted, bot_messaging.SERVER):
         logger.warning("bot messaging: not permitted by the channels policy")

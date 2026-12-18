@@ -251,10 +251,10 @@ def _mcp_events_at_start() -> bool:
 
 
 def _bot_messaging_at_start() -> bool:
-    """Whether this gateway runs bot messaging: started at gateway start only."""
-    from kiro_crew.channel_host.bot_messaging import running
+    """The bot_messaging switch as this gateway read it at start, policy aside."""
+    from kiro_crew.channel_host import bot_messaging_boot
 
-    return running() is not None
+    return bot_messaging_boot.started_with_preview
 
 
 def _slack_v2_configured() -> bool:

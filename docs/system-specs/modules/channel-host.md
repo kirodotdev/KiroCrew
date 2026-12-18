@@ -927,9 +927,10 @@ the base on.
   dependents; like Slack v2's row it shows the restart pill and a restart button
   while its saved value differs from `mcp_events_at_start` on `/api/status`
   (`auto_boot.preview_at_start`), since both are read only at gateway start.
-  The Bot messaging row does the same against `bot_messaging_at_start` (whether
-  this gateway runs it, `bot_messaging.running()`), so a reload after an unapplied
-  flip still shows the restart pill.
+  The Bot messaging row does the same against `bot_messaging_at_start` (the
+  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
+  whatever the channels policy then allowed), so a reload after an unapplied flip
+  still shows the restart pill and a policy refusal never asks for a restart.
 
 ## Settings
 
