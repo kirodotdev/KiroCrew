@@ -398,13 +398,24 @@ def _stored(dotted_key: str) -> bool:
 
     A stored value equal to today's default is not a choice: every home holds the whole
     default set it was written with (earlier ones retire: ``config.superseded_defaults``).
+    With the runtime fabric on and the live watcher armed, its snapshot answers, so the
+    gateway loop reads no file and a live edit counts once the watcher applies it.
     """
     if getattr(_reentry, "active", False):
         return False
     _reentry.active = True
     try:
+        from kiro_crew.config import live
         from kiro_crew.config.loader_pipeline import read_config_document
+        from kiro_crew.edition_locks import runtime_fabric_on
 
+        if (snap := live.snapshot() if runtime_fabric_on() else None) is not None:
+            loaded: object = snap
+            for part in dotted_key.split("."):
+                if not hasattr(loaded, part):
+                    return False
+                loaded = getattr(loaded, part)
+            return bool(loaded != _default(dotted_key))
         node: object = read_config_document().data
         default: object = _shipped_defaults()
         for part in dotted_key.split("."):
