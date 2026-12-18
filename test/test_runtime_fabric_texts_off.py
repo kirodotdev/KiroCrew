@@ -37,25 +37,25 @@ from kiro_crew import (
 )
 
 #: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
-#: a0c32180523's (conductor_spec, team_lead_spec, worker_spec and member:conductor.patrol
-#: main bc9af61eb55's); in CI's merge into main the off side is compared with main's rendering
+#: a0c32180523's (worker_spec main bc9af61eb55's; conductor_spec, team_lead_spec and
+#: member:conductor.patrol main 3b6a41bc3d2's); in CI's merge into main the off side is compared with main's rendering
 #: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
     "conductor_spec": (
-        "f78ec9cec284527efeeed03504fdbaa241a01e94980320d17574446133277187",
-        "f551420aec10dc16a96ad731c319bb4a9e7941b521ed5da2754dfd8370f7c337",
+        "3988e9d9a85736d7c2de08f169e42c4365724d24dbdfe99bb19c729a130fd4aa",
+        "185331ecc7d52f4981c7db06b9e7cad41d6b567437348f9bf5688d5586b038b4",
     ),
     "team_lead_spec": (
-        "af68219ddd4540e8b10dad8a864f7cd392da72497c302bb0ecc3b09aa6afc1ce",
-        "4ef673e39de459f25d962d26dd6e318f40ebcafd91f8ee68ce2985dc627865c8",
+        "ca5962a3766cc576adf4d7e6392f15d481e5dc39519546252d011b987f4fbc1c",
+        "b6d79ca60db68c67549e5bc1ec73910cab9f7f15bd9435a4dc9964c6832745db",
     ),
     "worker_spec": (
         "4309ca6b8b02604e79efc04b47326c92c5f69347e672e7385b07f6dac3890b21",
         "8fb92813a6e631486371490dd65c2f36d4aac51c2411b3dd457d3f71c6d752f1",
     ),
     "member:conductor.patrol": (
-        "322d54be525ff8703690577a403f2946590bd9d21c076c7f7ebefb5cb3df137a",
-        "d299ab20aa052a0a2db00c1670f440422b4ac2036918f59d6969921eb28fb638",
+        "29f939816b29f62e49cfda63d5459e08272444a2975926db7d3066aeaa63bb47",
+        "923ef905f28c0b3aea90073a03928dbef1f146266b32269c6c17f0ef72c1fa31",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -343,8 +343,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md is
 # main 3830363a15de's (its last main commit is 4cc2a9351e3); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
 # bbada8bc9ac0's (main 50336802860); config/prompt.md is 3b5a03a20bf's; docs/subagents.md is
-# 41bd444e32e's; docs/session-control.md is main dadb9ce699b8's (its last main commit is 85fad9d0dc8);
-# builtin_skills/goal-conductor/SKILL.md and docs/configuration.md are bc9af61eb55's;
+# 41bd444e32e's; docs/session-control.md is main 3b6a41bc3d2's;
+# builtin_skills/goal-conductor/SKILL.md is bc9af61eb55's; docs/configuration.md is 3b6a41bc3d2's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
@@ -356,10 +356,10 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "52fc8eee6d4c450622bbdfff9ac41150fbec686211b0de09fdc2b2d69a5b72fb",
-    "docs/configuration.md": "97708bb6d80937b0d2741a8b60fb47bbc2eb023f47f4648fcd773d8c95c93c13",
+    "docs/configuration.md": "4067efda9dc8d037ccab3000e08245ce2f49949fb2c5c9fb1c36ff669de03770",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "ee0d1de0890aedd8fda0ad24511d567e6eabd735a657b12cc800e257a9daf2b7",
-    "docs/session-control.md": "156c6d603a1354abeec0b6cba1546619197a1c4ffb257dd40edb4d982a8fdbf3",
+    "docs/session-control.md": "c0606a7cf0ebbd3b9da37408da5accab66f0316d3cb323b5e02d75e08166c531",
     "docs/subagents.md": "a3bacfbcd57093c023abb521aecaad008faac8f8bb726fe172f874544557d4a4",
     "docs/work-ledger.md": "53da8da8c838765a67bcc72769d19706c6d1eebd326840309f467973eee2c166",
 }
