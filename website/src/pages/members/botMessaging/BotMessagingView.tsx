@@ -206,6 +206,11 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
   )
 }
 
+/** An @ query ending at the caret, with the server's word edge
+ *  (`feed.mentions`): no ASCII letter, digit, `_` or `@` before the `@`, so the
+ *  picker never completes a mention the Bot would not hear. */
+const MENTION_QUERY = /(?<![A-Za-z0-9_@])@([a-z0-9_-]*)$/i
+
 function Composer({ c, bot }: { c: Channel; bot: string }) {
   const { t } = useTranslation()
   const { me, name, isBot } = useBotMessagingUsers()
@@ -245,7 +250,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const target = c.kind === 'dm' ? title : `#${c.name}`
 
   const readQuery = (value: string, caret: number) => {
-    const m = value.slice(0, caret).match(/@([a-z0-9_-]*)$/i)
+    const m = value.slice(0, caret).match(MENTION_QUERY)
     setQuery(m ? m[1] : null)
     setSel(0)
   }
@@ -254,7 +259,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     const caret = el?.selectionStart ?? text.length
     // Only an @ query that ends at the caret is completed: the caret may have moved
     // since the list opened, and then there is nothing to replace.
-    const at = text.slice(0, caret).match(/@([a-z0-9_-]*)$/i)
+    const at = text.slice(0, caret).match(MENTION_QUERY)
     if (!at) {
       setQuery(null)
       return

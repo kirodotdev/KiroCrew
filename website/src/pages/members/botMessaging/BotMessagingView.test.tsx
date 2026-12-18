@@ -106,6 +106,15 @@ describe('Bot messaging channel pane', () => {
     expect(box.value).toBe('@momo please check')
   })
 
+  it('the picker offers no mention glued to a word, which the server would not hear', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    await typeInBox('ping@Mo')
+    expect(screen.queryByTestId('bot-messaging-autocomplete')).toBeNull()
+    await typeInBox('確認して@Mo')
+    expect(await screen.findByTestId('bot-messaging-autocomplete')).toBeInTheDocument()
+  })
+
   it('a picked mention leaves the caret right after it', async () => {
     renderPane()
     await screen.findByText('hi')
