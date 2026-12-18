@@ -126,6 +126,26 @@ async def test_a_hard_reset_restarts_on_the_runs_slot(monkeypatch):
     budget.release(run)
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+async def test_a_step_placed_on_its_chats_process_keeps_its_run_link():
+    """A step opened on its chat's engine process (``claims_fabric.open_task_session``)
+    notes the chat as its parent; a step its run already holds stays the run's child,
+    so its start borrows the run's slot instead of queueing for one of its own."""
+    budget = AgentBudget(read_free=lambda: 0)  # at the memory floor
+    run = workflow_run_key("r1")
+    await budget.reserve(run, 16)  # the run holds every slot there is
+    key = "wf-pool:r1:0"
+    budget.note_parent(key, run)  # the pool's factory (note_run_child) or a reset's relink
+    budget.note_parent(key, "dashboard:chat-a")  # open_task_session, placed on the chat
+
+    await finished(budget.acquire(key), "budget.acquire(key)")
+
+    assert budget.holds(key)
+    budget.release(key)
+    budget.release(run)
+
+
 async def _zero(_self: Any) -> int:
     return 0
 

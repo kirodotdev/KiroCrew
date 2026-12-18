@@ -8281,7 +8281,9 @@ ends first takes the borrowed slot as its own (over the limit if need be), so a 
 that spawns a sub-agent and ends cannot run sub-agents on no slot. A Crew workflow run
 takes one slot at start (`WorkflowRunner.run`, key `wf-run:{run_id}`; see
 [workflows](workflows.md)), as the child of the session that launched it. Its step
-and worker keys are its children: one borrows its slot, the rest take their own. A KAS
+and worker keys are its children: one borrows its slot, the rest take their own. A key
+recorded under a run stays the run's child when it opens on its chat's process
+(`claims_fabric.open_task_session` notes the chat; `note_parent` keeps the run). A KAS
 engine's own sub-agents and a KAS workflow's steps run inside their parent's turn
 and slot.
 A reading never hands out the same room twice: each slot granted and each engine founding in the last
