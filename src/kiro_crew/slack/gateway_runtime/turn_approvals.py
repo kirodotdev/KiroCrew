@@ -242,7 +242,19 @@ def _interactive_approval(
             _root_key = _subagent_parent_session_key(self.dashboard_state, _root_key)
         from kiro_crew.security.soft_confirm import person_drives
 
-        _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
+        _drives = person_drives(_root_key)
+        if not _drives and parent_slot_of is not None:
+            # A key no tab shows that ``parent_slot_of`` maps to a tab (a workflow
+            # step's, to the chat that started the run): that tab's Trust may answer
+            # below, so its person decides here too, and a cloud command that cannot
+            # be undone still asks instead of riding that Trust. A tab that is an
+            # app's unattended worker stays unattended, as ``person_drives`` reads it.
+            _borrowed = parent_slot_of(parent_session_key)
+            if _borrowed and _borrowed != dashboard_slot_key(parent_session_key):
+                _get_slot = getattr(self.dashboard_state, "get_slot", None)
+                _tab = _get_slot(_borrowed) if callable(_get_slot) else None
+                _drives = not getattr(_tab, "unattended", False)
+        _unattended = is_background or (source == "subagent" and not _drives)
         _soft = not (_unattended or safety_override().is_active() or self._approval_mode == "yolo")
         _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
         if _unattended:

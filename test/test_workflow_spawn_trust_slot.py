@@ -220,6 +220,47 @@ async def test_child_tool_call_rides_the_origin_chats_trust(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unattended", [False, True], ids=["person", "app-worker"])
+async def test_origin_trust_never_skips_a_soft_confirm(
+    unattended: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cloud command that cannot be undone still asks a person in the Trusted origin chat."""
+    from kiro_crew import person_ask
+    from kiro_crew.security import soft_confirm
+
+    asked: list[bool] = []
+
+    async def _held(_event: Any) -> str:
+        return soft_confirm.TERM
+
+    async def _needs_person(event: Any, *, soft_confirm: bool = False) -> str:
+        asked.append(soft_confirm)
+        return await _held(event) if soft_confirm else ""
+
+    monkeypatch.setattr(person_ask, "needs_person", _needs_person)
+    monkeypatch.setattr(person_ask, "soft_card_mark", AsyncMock(return_value={}))
+    monkeypatch.setattr(soft_confirm, "audit_unattended", AsyncMock(return_value=None))
+    tab = _Tab(trust=True)
+    tab.unattended = unattended
+    wired = _Wired(
+        monkeypatch,
+        "wf-pool:r1:w0",
+        tabs={"main": tab},
+        service=_origin("dashboard:main"),
+    )
+    wired.state.get_slot = wired.state._slots.get
+
+    answer = await wired.ask_tool(_tool_event())
+
+    # A person's tab: the soft confirm is held, so Trust does not answer it.
+    # An app's unattended worker tab runs it as an unattended source does.
+    assert asked == [not unattended]
+    if not unattended:
+        assert answer is False
+        assert wired.prompt_slots() == ["main"]
+
+
+@pytest.mark.asyncio
 async def test_another_chats_trust_never_answers_the_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
