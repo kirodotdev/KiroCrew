@@ -682,6 +682,8 @@ def _cache_estimate_on() -> bool:
 
     cfg = live.snapshot()
     return cfg is not None and cfg.dashboard.turn_cache_estimate is True
+
+
 def _read_reported_effort(source: object) -> str:
     """Read the harness report; an unavailable reading stays unknown."""
     try:

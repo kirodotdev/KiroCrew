@@ -242,3 +242,28 @@ async def test_an_effort_change_during_completion_awaits_keeps_the_turn_level(
     # published inner client, whose harness reads as unknown.
     assert footer_sources[-1] is client
     assert slot._acp_client is not client
+
+
+@pytest.mark.parametrize(("captured", "expected"), [("low", "test-model[low]"), ("", "test-model")])
+def test_a_cut_before_billing_keeps_the_captured_level(tmp_path, monkeypatch, captured, expected):
+    # A cancel after completion but before billing reaches the abnormal seam
+    # with no model; the footer must keep the level _on_complete captured,
+    # not the one a later picker change confirmed.
+    provider = AcpProvider(work_dir=tmp_path, acp_backend=ACP_BACKEND_CODEX)
+    provider._client._resolved_model_id = "test-model[low]"
+    provider._client._acp_config_options = [{"id": "reasoning_effort", "currentValue": "xhigh"}]
+    slot = _slot(provider)
+    monkeypatch.setattr(chat_runner, "_broadcast_turn_stats", lambda *args: None)
+    turn = SimpleNamespace(
+        slot=slot,
+        state=None,
+        client=provider,
+        _turn_msg_boundary=0,
+        _turn_start_mid=None,
+        _turn_footer_attached=False,
+        _turn_reasoning_effort=captured,
+    )
+
+    assert chat_runner._attach_abnormal_turn_stats(turn, TurnUsage(), 1000)
+
+    assert slot.messages[-1]["meta"]["turn_stats"]["model"] == expected
