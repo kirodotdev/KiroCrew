@@ -127,8 +127,9 @@ class LLMJudge:
             # verdict, and a null or non-string reason would fail that step.
             reason = "" if reason is None else str(reason)
             score = float(data["score"])
-            if not math.isfinite(score):
-                raise ValueError("non-finite score")
+            # The prompt asks for 1-5; a finite score outside it would pass any threshold.
+            if not math.isfinite(score) or not 1 <= score <= 5:
+                raise ValueError("score outside 1-5")
             return JudgeVerdict(score=score, reason=reason)
         except (ValueError, KeyError, TypeError, OverflowError):
             logger.warning("Judge returned unparseable response: %s", raw[:200])

@@ -1156,7 +1156,8 @@ async def test_eval_context_explicitly_reads_default_store_off_loop(tmp_path):
 class TestJudgeScoreValues:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "score", ["null", "[1]", "{}", "NaN", "Infinity", "-Infinity", "1" + "0" * 400]
+        "score",
+        ["null", "[1]", "{}", "NaN", "Infinity", "-Infinity", "1" + "0" * 400, "1e308", "0", "6", "-3"],
     )
     async def test_judge_unusable_score_is_a_parse_error(self, score):
         from kiro_crew.eval.judge import LLMJudge
