@@ -120,6 +120,9 @@ _LEDGER_EXEMPT_CAP = 4096
 #: shortcut: a create refused before it spends the window (a bad title) after an
 #: exempt create of the same item in the same context gives that one back.
 _EXEMPT_TAKEN: "ContextVar[tuple[str, str] | None]" = ContextVar("_EXEMPT_TAKEN", default=None)
+#: ``(caller, time)`` of the window place the create running in this context spent,
+#: until it passes the rate guard where main spends it (:func:`keep_spent_place`).
+_SPENT_AT: "ContextVar[tuple[str, float] | None]" = ContextVar("_SPENT_AT", default=None)
 
 
 async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
@@ -162,12 +165,31 @@ def release_ledger_exempt(state: Any, caller_session_key: str, item_id: str) -> 
     With an empty ``item_id`` it gives back the pair this context's create took.
     That rests on one create per task, which the route gives (one task per
     request); a caller that runs two creates in one task passes the id.
+
+    It also gives back the window place a create refused before the rate guard
+    spent: main spends one only there. shortcut: only the route and a batch start
+    call this; a workflow's ``open_session`` refused that early still spends one.
     """
     rate_key = caller_slot_key(state, caller_session_key)
     taken = _EXEMPT_TAKEN.get()  # an empty ``item_id`` names whatever this create took
     if rate_key and taken and taken[0] == rate_key and item_id in ("", taken[1]):
         _EXEMPT_TAKEN.set(None)
         _LEDGER_EXEMPT_USED.pop(taken, None)
+    spent = _SPENT_AT.get()  # a place spent by a create refused before main spends one
+    if rate_key and spent and spent[0] == rate_key:
+        from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, _buckets, _lock
+
+        _SPENT_AT.set(None)
+        with _lock:
+            bucket = _buckets.get((SESSION_CREATE, rate_key))
+            if bucket and spent[1] in bucket:
+                bucket.remove(spent[1])
+
+
+def keep_spent_place() -> None:
+    """The create reached the rate guard, where main spends its place: from here a
+    refusal keeps it spent, as on main."""
+    _SPENT_AT.set(None)
 
 
 async def spend_create_rate(
@@ -184,9 +206,15 @@ async def spend_create_rate(
     approval asks no one, so the agent budget and the host are what bound it there.
     A dry run spends nothing. False only when the caller cannot be identified.
     """
-    from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create
+    from kiro_crew.dashboard.create_rate_limit import (
+        SESSION_CREATE,
+        _buckets,
+        _lock,
+        wait_for_create,
+    )
 
     _EXEMPT_TAKEN.set(None)
+    _SPENT_AT.set(None)
     if dry_run:
         return False
     rate_key = caller_slot_key(state, caller_session_key)
@@ -195,7 +223,13 @@ async def spend_create_rate(
     if await _ledger_dispatch_exempt(rate_key, ledger_item_id):
         _EXEMPT_TAKEN.set((rate_key, ledger_item_id))
         return True
-    return await wait_for_create(SESSION_CREATE, rate_key)
+    if not await wait_for_create(SESSION_CREATE, rate_key):
+        return False
+    with _lock:  # no await since the place was taken, so the newest place is this one
+        bucket = _buckets.get((SESSION_CREATE, rate_key))
+        if bucket:
+            _SPENT_AT.set((rate_key, bucket[-1]))
+    return True
 
 
 def birth_refusals(

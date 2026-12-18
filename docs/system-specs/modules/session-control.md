@@ -846,7 +846,10 @@ read): a create past it, and a dry run that finds it full, is refused
 `create_rate_limited` at the rate guard, and a create for the caller's own ledger item
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead and an own-ledger dispatch
-is not counted, once per item. The folder endpoint refuses an agent caller (the internal
+is not counted, once per item. The place is taken before the create's own checks, so a
+create refused before the rate guard (where main spends it) gives it back through the
+route's and a batch start's refusal path (`release_ledger_exempt`); a workflow's
+`open_session` refused that early does not. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
 same parent, tested under the folder-store lock (`folder_name_exists`, 409). `PATCH /api/chat/folders/{id}` applies the same test, under the same lock, to an agent rename and to an agent reparent (`chat_folder_move` sends a `parent_id`-only PATCH), comparing the folder's resulting name with the destination's children; a write that changes neither the name nor the parent is not tested.
 When the one colliding sibling belongs to the caller's own principal, the

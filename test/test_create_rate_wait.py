@@ -388,3 +388,25 @@ def test_a_refused_create_of_another_item_leaves_this_items_exemption_used(tmp_p
 
     asyncio.run(run())
     assert counted == [lead.key]
+
+
+def test_a_create_refused_before_mains_spend_point_gives_its_window_back(tmp_path, monkeypatch):
+    """A create the request's own checks refuse (a bad ``mcp_servers``) used no place
+    in the window: main spends it only after those checks, at the rate guard. The
+    route and a batch start give it back on the refusal (``release_ledger_exempt``)."""
+    _set_rate(tmp_path, 1)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+
+    async def run() -> dict:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=_key(lead), mcp_servers="bad")
+        session_create_fabric.release_ledger_exempt(state, _key(lead), "")
+        assert rl.has_create_budget(rl.SESSION_CREATE, lead.key)
+        created = await sc.create_session(state, caller_session_key=_key(lead))
+        # Past main's spend point the place stays spent, as on main.
+        session_create_fabric.release_ledger_exempt(state, _key(lead), "")
+        assert not rl.has_create_budget(rl.SESSION_CREATE, lead.key)
+        return created
+
+    assert asyncio.run(run()).get("target")
