@@ -53,7 +53,7 @@ def answering_through_files(fake):
         for name in ("stdout", "stderr"):
             sink = kwargs.get(name)
             text = getattr(done, name, None)
-            if hasattr(sink, "write") and text:
+            if sink is not None and text and hasattr(sink, "write"):
                 sink.write(text if isinstance(text, bytes) else str(text).encode("utf-8"))
         return done
 
