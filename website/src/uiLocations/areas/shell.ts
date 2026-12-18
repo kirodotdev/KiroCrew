@@ -205,10 +205,15 @@ export const LOCATIONS = {
   'shell.nav-toggle': {
     kind: 'toggle',
     label: { from: 'attr', attr: 'aria-label', key: 'app.expand_sidebar' },
-    aliasKeys: ['app.collapse_sidebar'],
+    // While a fold holds the rail compact on the chat route the button reads
+    // the hide-list name (app.sidebar_hide_list_to_widen) or, with no list to
+    // hide, the locked name (app.sidebar_compact_while_folded); the record carries both.
+    aliasKeys: ['app.collapse_sidebar', 'app.sidebar_compact_while_folded', 'app.sidebar_hide_list_to_widen'],
     stateLabels: [
       { key: 'app.expand_sidebar', when: 'nav_rail_collapsed' },
       { key: 'app.collapse_sidebar', when: 'nav_rail_expanded' },
+      { key: 'app.sidebar_hide_list_to_widen', when: 'nav_rail_held_by_fold' },
+      { key: 'app.sidebar_compact_while_folded', when: 'nav_rail_held_no_sessions' },
     ],
     terms: {
       en: ['expand the navigation', 'show the navigation labels', 'collapse the navigation', 'make the rail wider'],
