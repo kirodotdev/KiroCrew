@@ -393,13 +393,6 @@ async def start_background(
         execution_context=execution_context,
         capture_fn=self._capture_execution,
     )
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if runtime_fabric_on():  # a run's step MCP scope is the fabric's
-        from kiro_crew.automated_mcp_scope import scopes_task_run, step_execution
-
-        if scopes_task_run(source, mcp_servers):
-            execution = await asyncio.to_thread(step_execution, execution, mcp_servers, agent=agent)
     if self._admission_closed():
         raise ValueError("gateway admission is closed")
     self._require_workflow_ready()
@@ -407,6 +400,15 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # a run's step MCP scope is the fabric's
+        from kiro_crew.automated_mcp_scope import scopes_task_run, step_execution
+
+        if scopes_task_run(source, mcp_servers):
+            execution = await asyncio.to_thread(
+                step_execution, execution, mcp_servers, agent=agent, cwd=picked or None
+            )
     try:
         from kiro_crew.hooks import validate_file_path
 
