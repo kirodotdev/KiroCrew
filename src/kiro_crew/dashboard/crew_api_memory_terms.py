@@ -16,7 +16,8 @@ SCOPE: Final = "memory:read"
 ENTITLEMENT: Final = "memory.global"
 #: The grant's Global memory switch, as the decision body and the grant name it.
 SWITCH: Final = "memory_global"
-#: Sent with a grant request that asks for :data:`SCOPE`.
+#: Sent with a grant request that asks for :data:`SCOPE`. The request limit it names is
+#: ``crew_api_auth.REQUESTS_PER_MINUTE``.
 NOTICE: Final = (
     f"With {SCOPE} and the Global memory switch on, this app can search your Global "
     "memory and read the facts and short conversation summaries that match. A fact or "
@@ -25,6 +26,6 @@ NOTICE: Final = (
     "your lessons "
     "or your memory files, and it cannot add, change or delete anything. The switch is "
     f"off unless you turn it on when you approve, and it needs the entitlement {ENTITLEMENT}. "
-    "Kiro Crew does not yet limit how often an app searches. You can pause the app or "
-    "revoke it at any time."
+    "Under this approval the app can search at most 600 times a minute. You can pause "
+    "the app or revoke it at any time."
 )
