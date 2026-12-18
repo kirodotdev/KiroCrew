@@ -146,8 +146,17 @@ measures it.
 
 MCP Management already renders the effective stub set, so the managed servers show as
 routed, and switching `kirocrew-core` off there writes
-`stub_overrides["kirocrew-core"] = false` and restores per-chat copies. No new key, no
-new UI.
+`stub_overrides["kirocrew-core"] = false`. That restores per-chat copies of
+`kirocrew-core` and of every follower routed only by inheriting from it; a follower
+the operator switched on by itself (its own `stub_overrides` entry of `true`) stays
+routed until its own entry is switched off too. No new key, no new UI.
+
+A `config.local.json` that sets `mcp_gateway.stub_overrides` or
+`mcp_gateway.stub_servers` (such as the Phase 0 override below) owns those routing
+settings, so MCP Management refuses the toggle: `api_mcp_gateway_set_stub`
+(`dashboard/handlers/mcp_gateway_stubs.py`) answers 409 with code
+`overlay_owns_stub_servers`. To roll back such a machine, remove that key from
+`config.local.json`; after that the toggle writes again.
 
 ## 6. Migration plan
 
@@ -163,7 +172,8 @@ total at three chats.
 kirocrew-core") and the `stub_servers` field help. Exit criteria, as tests:
 - sharing on, no override: the resolved stub set contains `kirocrew-core` and every
   `MANAGED_STUB_FOLLOWERS` name;
-- `stub_overrides["kirocrew-core"] = false`: the set contains none of them;
+- `stub_overrides["kirocrew-core"] = false`: the set contains none of them, except a
+  follower with its own override of `true`;
 - `mcp_gateway.enabled: false`: unchanged from today;
 - a follower override of `false` removes only that follower;
 - the persisted roster is byte-identical before and after a load.
