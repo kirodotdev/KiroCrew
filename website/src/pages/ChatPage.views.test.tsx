@@ -195,6 +195,20 @@ describe('ChatTitleOverlay', () => {
     expect(phone.setSidebarPinned).not.toHaveBeenCalled()
   })
 
+  it('puts a waiting jump\'s spinner in its own spot after the title, apart from the trailing controls, and nothing when none is handed in', () => {
+    const { unmount } = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByTestId('header-jump-spinner')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ headerSpinner: <span data-testid="the-spinner" /> })} />)
+    const slot = screen.getByTestId('header-jump-spinner')
+    expect(slot.contains(screen.getByTestId('the-spinner'))).toBe(true)
+    // Set apart from the trailing group by the row's free space (the grow
+    // area pushes it left with mr-auto), so the row's action groups stay two wide.
+    expect(slot.className).toContain('mr-auto')
+    expect(slot.parentElement!.className).toContain('grow')
+    expect(slot.closest('.ml-auto')).toBeNull()
+  })
+
   it('names the split chord the keyboard has in the enter-split hover text', () => {
     render(<ChatTitleOverlay {...base({ splitFeatureEnabled: true, enterSplit: vi.fn() })} />)
     expect(screen.getByRole('button', { name: 'Enter split view' }).getAttribute('title')).toBe('Split view (Ctrl+D)')

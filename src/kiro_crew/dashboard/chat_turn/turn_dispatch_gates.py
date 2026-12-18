@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
+    from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _prompt_hooks_ran
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _crew_fires_agent_spawn, _fire
@@ -579,6 +580,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             prompt=full_message,
             retried=bool(regenerate_hint),
         )
+
+    # The session's effort for this turn's kind: a Bot's thread runs a turn no
+    # person sent at the background role effort. After the fallback restore and
+    # the routing above, either of which can re-apply a stored level.
+    await apply_turn_kind_effort(turn)
 
     if _assembled_line is not None:
         # Every step after build_message is a pure prepend, so the assembled
@@ -1159,7 +1165,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
     # The live turn stream's record first, so a reader told of the start finds it.
-    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no)
+    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no, _turn_start_mid or "")
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events

@@ -373,10 +373,19 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   (`MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE`). Measured zero usage retains the full
   limit as headroom. Missing discovery retains the conventional root-path
   fallback; ancestors hidden above a mount cannot be measured. The walk is
-  `_container_cgroup_reading()`, which also returns the tightest finite limit;
-  `_container_cgroup_available_gb()` is its headroom half, and
-  `session_transfer._cgroup_memory_bounds()` turns it into the `(limit, headroom)`
-  bytes both session import admission and the dashboard's `/api/system` read.
+  `_container_cgroup_reading()`, which also returns the tightest finite limit.
+  Its `scope` picks the levels: `own` counts every one; `agents` counts only
+  the levels that bound agent work, those the slice is at or under and those
+  at or under the slice (all of them when no slice sits under the mount being
+  walked, when this process does not wrap its spawns into the slice
+  (`_agent_spawns_wrapped`, the checks `cgroup_scope_argv` makes), and every v1
+  level), so a process inside the slice counts every level; `gateway` counts the rest, a cap on the gateway process alone such as
+  a pod unit's `MemoryMax`. `_container_cgroup_available_gb()` is the `agents`
+  headroom, the one the spawn floor and the posture read;
+  `gateway_cgroup_levels()` is the `gateway` reading, one `(limit, headroom)`
+  pair per level, that `resource_status` reports and never gates on. Session
+  import admission reads `own` through `session_transfer._cgroup_memory_bounds()`,
+  and the dashboard's `/api/system` reads `agents` through it (`agents=True`).
   Usage at every
   level is the working set: `memory.current` (v1 `memory.usage_in_bytes`)
   minus the group's clean page cache (`active_file + inactive_file -
@@ -3905,7 +3914,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key and no agent name, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 

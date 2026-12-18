@@ -162,14 +162,16 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
     import asyncio
 
     caps = getattr(runtime, "_agent_capabilities", None)
+    on = False
     # A relay-route engine on a kiro-cli below the jobs floor states the setting off.
-    if getattr(getattr(runtime, "_harness", None), "jobs_floor_met", True) is False:
-        return False
-    try:
-        return await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
-    except Exception:  # noqa: BLE001 -- unread means off
-        logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
-        return False
+    if getattr(getattr(runtime, "_harness", None), "jobs_floor_met", True) is not False:
+        try:
+            on = await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
+        except Exception:  # noqa: BLE001 -- unread means off
+            logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
+    # The operating contract says how jobs behave only where this start stated them on.
+    bt.record_session_jobs(session_key, on)
+    return on
 
 
 def starts_wake_turn(msg: Any) -> bool:

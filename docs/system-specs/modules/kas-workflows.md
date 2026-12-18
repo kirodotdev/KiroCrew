@@ -77,7 +77,7 @@ before that last read, although nothing was sent.
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation and the model and effort level it runs on, kept in memory from the frames its process sends. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches and `with_chat_session_rules` (a step's event with what the chat's session stamps on its agent's requests) from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
-| `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `KIND_USER_MESSAGE_ID_ASSIGNED`, `kiro_meta` and seven `UPDATE_*` kinds). |
+| `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, `bind_waiting_sinks` and `existing_router` from `acp.workflow_sink`, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `KIND_USER_MESSAGE_ID_ASSIGNED`, `kiro_meta` and seven `UPDATE_*` kinds). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
 
@@ -115,7 +115,24 @@ frame carried.
 
 Every runtime whose backend is in `ACP_BACKENDS_NATIVE_WORKFLOWS` gets a sink at
 construction (`workflow_sink.sink_for`), bound to the router; a runtime on any other
-backend has none and its reader loop is unchanged. The reader loop
+backend has none and its reader loop is unchanged. A runtime started while no router
+exists gets a stand-in (`_SinkUntilRouter`) that builds none: a switched-on chat's
+session start on the runtime, or its first `_kiro/workflow/*` notification, builds
+the router and binds it (`_SinkUntilRouter.bind_router`), and a router built
+first by anything else binds every waiting stand-in (`bind_waiting_sinks`), so a
+runtime's start builds no router and turning the switch on finds every process. A
+router module another thread is still importing counts as no router
+(`workflow_sink.existing_router`). A session start offers the workflow tools only
+to a switched-on dashboard chat, and only on a runtime whose sink routes runs
+(`workflow_sink.routes_runs`): not with no sink, and not with a stand-in whose
+router cannot be imported or built at that start, which is logged and tried again
+at the next one. With the switch off or on another harness no runtime start,
+session start, ordinary chat turn or workflow route builds the router: a route's
+switched-off answer reads `workflow_sink.existing_router`, since a router nothing
+built holds no run. A reconnect or observe marker answered there, and a stand-in's
+first `_kiro/workflow/*` notification, still build it. A router build that fails
+is logged at warning once per stand-in and at debug after that. The router is kept only once its turn starter and hooks are set, and a
+runtime the router gives no sink stays waiting. The reader loop
 (`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
 
 - Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
@@ -144,7 +161,16 @@ when `session/new` or `session/load` carries
 `_meta.kiro.settings.workflows.enabled: true` (`chat.workflow_settings`). Kiro Crew
 sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
 key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
-holds. A chat's session that starts while the gateway start still installs the turn
+holds. The start records what the session got once KAS accepted it, after the
+agent's tool list check and the sink check (`chat.note_workflow_chat`, which keeps
+the session id's digest), and `chat.has_kas_workflows` reads that record for the
+chat's live Kiro Agent session: a chat whose router could not be built at
+its start is recorded without the tools, so Kiro Crew's authoring routes take its
+request and its turns name no chat while the switch is off. Known issue: two paths
+can leave the record out of date. A warm pool claim keeps the chat's earlier record,
+and an MCP re-inject that keeps the running session still rewrites it, so the record
+can say the chat has the tools when its model lacks them, or the reverse.
+A chat's session that starts while the gateway start still installs the turn
 starter waits for that install first (`chat.note_dashboard_wiring`), so it gets what
 a later one gets. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
 tells the model to hand work to workflows, and a headless worker would start runs
@@ -221,8 +247,8 @@ nobody watches.
 
 ## The router
 
-`router.get_router()` creates the one router on first use, which is when the first
-Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
+`router.get_router()` creates the one router on first use, such as a Kiro Agent chat
+turn with the switch on, a workflow route or a runtime's first workflow notification. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
 to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader,
 unattended reader, self-wake reader, job wake reader, session binding and session provider
@@ -982,7 +1008,15 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   turn's gate, held rules and hooks are judged under, all read when a step asks, and its turn reader,
   `_kas_turn_channel_reader`, read when a run is first seen) before the turn can
   start a run, so a run the model starts finds its chat (the launch route names
-  the session itself, with the same three readers). The reconnect marker is answered by `reconnect_from_turn` and the
+  the session itself, with the same three readers). An ordinary turn names it
+  while the switch that admission read is on, or while the chat's session was started
+  with the workflow tools (`kas_workflow_turn._session_has_workflows`,
+  `chat.has_kas_workflows` read after the claim under the key the turn claimed,
+  `turn.session_key`, which a result tab linked to another chat's session shares
+  with that session's start, not under the slot key): the session's start reads the
+  switch again, so a session that got the tools after the switch went on, or keeps
+  them after it went off, has its steps' permission requests judged under the
+  chat's approval mode, not refused. A reconnect or observe turn on Kiro Agent always names it. The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. The switch is read again when the
   reconnect marker runs: one that waited in the queue while the switch went off, or
@@ -990,6 +1024,23 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a Kiro Agent plan update (`update_workflow`)
   asks like any other request, so Trust and YOLO answer it; a step's own plan is held by the router (above).
   A steer sent during an observe turn is queued as the chat's next turn.
+  A turn on another harness (`kas_workflow_turn._on_kiro_agent`, which reads the
+  runtime's backend and loads no workflow module) builds no router and names no chat.
+  It reads a message as a marker only when the router sent it
+  (`kas_workflow_turn._router_sent`): its queue entry carries `DRAINS_ALONE_META`,
+  which the durable queue keeps across a restart, or the router started the turn on
+  an idle chat (`_router_marker`), as when the chat moved off Kiro Agent or the
+  backend changed while the marker waited. The marker is then answered as above, also
+  once its token is gone (a restart, the token lifetime, an eviction). A turn's
+  recovery that requeues the marker itself (`turn_ledgers._queue_recovery`, as when
+  the harness's process died during the session claim) puts the mark on the new
+  entry. A person's edit of a queued entry (`queue_edit_by_id`) makes it the
+  person's: `_router_sent` skips an entry whose `edit_rev` is above 0, which the
+  durable queue keeps, and the entry keeps the mark, so it still drains alone on
+  every harness. A recovery of an edited entry carries no mark. A person's text of a marker's shape there, token or not,
+  edited into a router's entry or not, reaches the model. On Kiro Agent with the
+  switch off an ordinary turn whose session was started without the workflow tools
+  names nothing to the router either; a marker is still answered as above.
 - Run again (`.../restart`), Retry (`.../retry`), Resume (`.../resume`), more passes
   (`.../steps/{node_id}/grant`), Mark done (`.../steps/{node_id}/complete`) and a
   step reply (`.../steps/{node_id}/reply`) start work in the run's chat, so on an
@@ -1118,7 +1169,7 @@ same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 | 8 | Checks that the chat's bindings did not change during the awaits (`_require_current_binding`, passed as `require_binding`) | Its own check, passed the same way, on the tuple the turn's check compares (`_chat_binding`), read before the resolution; a change is the no-session refusal. A model pick row 2 or row 5 lands is not a change |
 | 9 | Trims the chat of a goal agent (`WAKE_RESET_AGENTS`) or of a dispatched worker (`kirocrew-worker`) over its mark (the context cap, `dashboard/chat_turn/context_cap.py`) | The same function on an idle chat, as for a message that is not a slash command. Not read while a turn holds the chat: a turn running on the session keeps it untrimmed (the trim's discard refuses a busy session), and a turn only reserved can still trim it at its own settle, which stops a run started before |
 | 10 | Resets a session whose agent batch auto-approves what a PreToolUse hook now covers (`invalidate_stale_kas_session`); a busy one is left for the claim's re-check (`reproject_claimed_session`) | The same function on an idle chat; there a stale session another turn holds (another chat on the same session, a channel turn) is the no-session refusal, since the route takes no claim on a live session. While a turn of this chat holds it, the same check (`hook_projection_stale`) read by `_live_session_stale`; a stale session is the no-session refusal |
-| 11 | For a person's turn (`_is_person_turn`) on a `cron:` session a scheduled run started, resets it when the folder agent's consented hooks are missing from its batch and no sub-agent work is pending (`person_turn_reprojects`, through `_person_projection`); a busy one is left for the claim's re-projection (`reproject_person_turn`) | The same function on an idle chat, the launch counting as a person's turn; a session another turn holds is the no-session refusal, as in row 10. While a turn of this chat holds it, the same check read by `_live_session_stale`; a session it finds is the no-session refusal |
+| 11 | Nothing before the claim: for a person's turn (`_is_person_turn`) on a `cron:` session a scheduled run started, the claim resets it when the folder agent's consented hooks are missing from its batch and no sub-agent work is pending (`person_turn_reprojects`, through `reproject_person_turn`), and the chat drops what it recorded about the ended session's model (`forget_session_model_state`) | The route has no such claim, so on an idle chat the settle resets it before the run on the same conditions (`_person_projection`, `person_projection=True`), the launch counting as a person's turn; a session another turn holds is the no-session refusal, as in row 10. While a turn of this chat holds it, the same check read by `_live_session_stale`; a session it finds is the no-session refusal |
 
 #### Before the claim
 

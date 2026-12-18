@@ -241,8 +241,9 @@ def _linked_kiro_hook_files(
 
     Only the folder entries *is_scanned* keeps are read: by default a hook's ``*.json``
     and ``*.sh``; ``None`` takes every name that is not a folder (the run-later folders,
-    whose units and entries have many suffixes; a folder link there is the caller's,
-    ``sandbox_run_later.run_later_link_folders``). The same scan serves the kiro agents
+    whose units and entries have many suffixes, and the hooks folders, where a hook's
+    command runs a script by any name; a folder link there is the caller's, walked by
+    ``sandbox_run_later.link_folder_walk`` for both). The same scan serves the kiro agents
     tree, whose specs kiro-cli and KAS load through a link the same way: the plan passes
     ``agent_spec_format.is_agent_spec_name`` (``*.json`` and ``*.md``, any case) for
     it, and "hook" below then reads "agent spec".

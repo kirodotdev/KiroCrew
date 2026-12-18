@@ -704,7 +704,7 @@ describe('AppsPage — uninstall dialog', () => {
     try {
       uninstallPreview.mockImplementation((...a: unknown[]) => actual.api.uninstallPreview(a[0] as string))
       const dialog = await openDialog()
-      expect(fetchSpy).toHaveBeenCalledWith('/api/apps/secretary/uninstall/preview')
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toContain('/api/apps/secretary/uninstall/preview')
       expect(await within(dialog).findByText('Dependencies:')).toBeInTheDocument()
       expect(within(dialog).getByText('installed with this app')).toBeInTheDocument()
     } finally {

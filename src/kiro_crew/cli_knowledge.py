@@ -43,9 +43,9 @@ def _knowledge_stats(args) -> int:
     """``kirocrew knowledge stats [--json]`` -- read-only counts, no repair verb.
 
     Returns a process exit code: 0 on success, 1 when the library is not
-    configured or its schema is behind this build -- both print an error, so a
-    bare 0 there would read as success to a script (`kirocrew knowledge stats &&
-    …`) that then acts on empty output.
+    configured, its schema is behind this build or SQLite reports the file
+    damaged -- each prints an error, so a bare 0 there would read as success to a
+    script (`kirocrew knowledge stats && …`) that then acts on empty output.
     """
 
     db_path = config_dir() / "workspace" / "knowledge" / "knowledge.db"
@@ -79,6 +79,22 @@ def _knowledge_stats(args) -> int:
                 f"Knowledge database is behind this schema ({exc}). Stats opens it "
                 "read-only and does not migrate; start the gateway or run "
                 "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
+            )
+        return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_stats", outcome="damaged"
+        )
+        if as_json:
+            print(json.dumps({"error": "damaged", "detail": str(exc)}))
+        else:
+            print(
+                f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+                "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+                "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+                "add your sources again."
             )
         return 1
     finally:
@@ -132,8 +148,9 @@ def _knowledge(args) -> int:
     """``kirocrew knowledge dedup|stats`` -- duplicate collapse and read-only counts.
 
     Returns a process exit code: 0 on success, 1 on an error the command printed
-    (a library that is not configured or whose schema is behind this build, or an
-    unknown sub-action), so a script can tell a failed read from an empty one.
+    (a library that is not configured, whose schema is behind this build or that
+    SQLite reports damaged), 2 for an unknown sub-action, so a script can tell a
+    failed read from an empty one.
     """
     action = getattr(args, "knowledge_action", None)
     if action == "stats":
@@ -149,16 +166,17 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
-    if apply:
-        store = KnowledgeStore(str(db_path))
-    else:
-        # The dry run promises "no changes", and an ordinary open breaks that
-        # promise before the sweep starts: the constructor runs the schema
-        # migration, whose orphan reap deletes itemless source rows. So the
-        # preview opens the file read-only (SQLite mode=ro) and only --apply
-        # takes the migrating, writing open.
-        store = KnowledgeStore.open_read_only(str(db_path))
+    store: KnowledgeStore | None = None
     try:
+        if apply:
+            store = KnowledgeStore(str(db_path))
+        else:
+            # The dry run promises "no changes", and an ordinary open breaks that
+            # promise before the sweep starts: the constructor runs the schema
+            # migration, whose orphan reap deletes itemless source rows. So the
+            # preview opens the file read-only (SQLite mode=ro) and only --apply
+            # takes the migrating, writing open.
+            store = KnowledgeStore.open_read_only(str(db_path))
         results = dedup_sweep(store, apply=apply)
     except knowledge_store.sqlite3.OperationalError as exc:
         if apply or "no such" not in str(exc):
@@ -172,8 +190,22 @@ def _knowledge(args) -> int:
             "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
         )
         return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_dedup", outcome="damaged"
+        )
+        print(
+            f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+            "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+            "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+            "add your sources again."
+        )
+        return 1
     finally:
-        store.close()
+        if store is not None:
+            store.close()
     sel().log_tool_invocation(
         session_key="cli",
         source="cli",

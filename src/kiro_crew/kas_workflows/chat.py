@@ -118,10 +118,11 @@ def _chat_id(session_key: str) -> str:
 
 
 async def wants_workflows(session_key: str) -> bool:
-    """Whether a KAS session owned by *session_key* starts with workflows on.
+    """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    A chat it answers no for is forgotten by :func:`has_kas_workflows`; a yes is
-    recorded by the start once KAS accepted the session (:func:`note_workflow_chat`).
+    A chat it answers no for is forgotten by :func:`has_kas_workflows`. The session
+    start decides whether its agent allows the tools and its runtime can route the
+    runs, and records a yes once KAS accepted the session (:func:`note_workflow_chat`).
     Async because the config fallback reads disk: the caller is on the event loop,
     inside a session start. A session that starts while the gateway installs the
     router's turn starter waits for that install first (:func:`note_dashboard_wiring`).

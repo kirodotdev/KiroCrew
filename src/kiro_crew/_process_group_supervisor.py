@@ -505,6 +505,8 @@ def main() -> None:
     if child_pid == 0:
         try:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+                signal.signal(sig, signal.SIG_DFL)
             if control_fd is not None:
                 # The stop channel is this supervisor's alone: a command holding the
                 # read end could keep the owner's end of file from ever arriving here.

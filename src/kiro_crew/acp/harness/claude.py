@@ -111,8 +111,8 @@ CLAUDE_CODE_BIN = "claude"
 #: nothing.
 CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
-# with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
-# project dependency); resolution also accepts a copy under a project-local
+# with ``CLAUDE_ACP_TESTED_INSTALL`` (``acp/client_claude_session.py``) or add it as a
+# project dependency; resolution also accepts a copy under a project-local
 # ``node_modules`` so no global install is strictly required.
 CLAUDE_ACP_NPM_PKG = ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]
 # Entry script relative to the installed package directory (its package.json
@@ -275,7 +275,7 @@ def _read_manifest(path: Path) -> dict[str, Any]:
 def _sdk_platform_packages() -> tuple[str, ...]:
     """The SDK's native package names for this host, in the order the adapter tries them.
 
-    claude-agent-acp 0.113.0 (``installedClaudeCliPath`` in ``dist/claude-cli.js``)
+    claude-agent-acp 0.115.0 (``installedClaudeCliPath`` in ``dist/claude-cli.js``)
     tries the glibc package before the musl one on a glibc Linux and the other way
     round on musl. ``()`` on an architecture the SDK ships no binary for.
     """
@@ -654,10 +654,13 @@ async def _resolve_claude_argv() -> list[str]:
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
+        # Read at call time: the claude session module imports this one.
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
+
         raise AcpError(
             f"{CLAUDE_ACP_BIN} not found "
             f"({describe_search_path(acp_search_path)}). Install it with "
-            f"'npm i -g {CLAUDE_ACP_NPM_PKG}' (or add it as a project "
+            f"'{CLAUDE_ACP_TESTED_INSTALL}' (or add it as a project "
             f"dependency), or set CLAUDE_AGENT_ACP_BIN to its entry script."
         )
     return list(claude_argv)
@@ -1347,7 +1350,7 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.113.0
+        Recorded on claude-agent-acp 0.115.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
         close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.

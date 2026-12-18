@@ -42,8 +42,8 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
 
 /**
  * @param {object} deps
- * @param {object} deps.electron `ipcMain`, `globalShortcut`, `BrowserWindow`,
- *   `screen`, `webContents` and `systemPreferences`
+ * @param {object} deps.electron `app`, `ipcMain`, `globalShortcut`,
+ *   `BrowserWindow`, `screen`, `webContents` and `systemPreferences`
  * @param {{ get: Function, set: Function }} deps.store the app's electron-store
  * @param {string} deps.platform `process.platform`
  * @param {string} deps.backendUrl
@@ -86,7 +86,7 @@ function init({
   fetchFn,
   log = () => {},
 }) {
-  const { ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences } = electron;
+  const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences } = electron;
 
   let offered = false;
   let live = false;
@@ -112,6 +112,7 @@ function init({
 
   const panel = createPanelWindow({
     BrowserWindow,
+    app,
     screen,
     platform,
     backendUrl,

@@ -514,6 +514,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "monitor_completion",
         "_current_message",
         "_queued_entries",
+        "_router_marker",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)

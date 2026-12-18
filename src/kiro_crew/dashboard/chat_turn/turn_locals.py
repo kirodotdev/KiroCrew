@@ -146,6 +146,8 @@ class _ChatTurn:
     # The event that cancel was sent at; it answered the asks the client held open.
     _agent_cancel_event: "Any"
     _queued_entries: "tuple[dict, ...]"
+    # The Kiro Workflows router started this turn with its marker on an idle chat.
+    _router_marker: bool
     _message_is_typed: bool
 
     # State those functions write, or read after the turn rebinds it.
@@ -160,6 +162,7 @@ class _ChatTurn:
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
     _answer_text: "str"
+    _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
@@ -501,6 +504,7 @@ class _ChatTurn:
         _current_message: "dict | None",
         _agent_started: "bool" = False,
         _queued_entries: "tuple[dict, ...]" = (),
+        _router_marker: bool = False,
         _message_is_typed: bool = True,
     ) -> None:
         self.state = state
@@ -555,6 +559,7 @@ class _ChatTurn:
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
+        self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None
@@ -572,6 +577,7 @@ class _ChatTurn:
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
+        self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
 
     @property

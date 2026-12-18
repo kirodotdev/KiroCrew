@@ -678,6 +678,32 @@ async def test_user_add_redos_pattern_is_400(home: Path, mock_sel):
 
 
 @pytest.mark.asyncio
+async def test_user_add_top_level_alternation_names_its_own_reason(config_file: Path, mock_sel):
+    # A top-level ``a|b`` is refused, but not for backtracking: the 400 names the
+    # alternation and the remedy, and stores nothing. A grouped one is accepted.
+    async with _client() as client:
+        resp = await client.post(
+            "/api/security/denied-commands/user", json={"pattern": "wipe-tool|nuke-tool"}
+        )
+        assert resp.status == 400
+        assert (await resp.json())["error"] == (
+            "pattern rejected: a top-level alternation such as a|b is not accepted;"
+            " add each alternative as its own rule"
+        )
+        kwargs = mock_sel.log_api_access.call_args.kwargs
+        assert (kwargs["outcome"], kwargs["resources"]) == ("denied", "top_level_alternation")
+        assert not config_file.exists()
+
+        resp = await client.post(
+            "/api/security/denied-commands/user", json={"pattern": "(?:wipe-tool|nuke-tool)"}
+        )
+        assert resp.status == 200
+    assert [r["pattern"] for r in _read_hooks(config_file)["user_added"]] == [
+        "(?:wipe-tool|nuke-tool)"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_user_add_wrapped_builtin_fragment_rejection_names_the_trigger(home: Path, mock_sel):
     # A user who copies a built-in pattern and tweaks it embeds the flag-run
     # fragment verbatim; the fragment is exempt from the backtracking check only

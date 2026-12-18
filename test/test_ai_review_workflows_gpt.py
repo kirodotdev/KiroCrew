@@ -754,3 +754,76 @@ class TestDeploymentNeutralFramingParity:
             assert "a team deployment stays per-user" not in flat, name
             assert "Keep the review proportional to that shape" not in flat, name
             assert "Judge reachability against that shape" not in flat, name
+
+
+class TestGptModelPreflight:
+    """The same-repo GPT lane proves its model answers before the passes run.
+
+    Without it, an id the lane's role cannot invoke surfaces as two generic
+    incomplete passes. The preflight makes the same call path answer one fixed
+    line first and names the model when it does not.
+    """
+
+    STEP = "Preflight the review model (one short call)"
+
+    def _steps(self) -> list[dict]:
+        doc = yaml.safe_load(_workflow("codex-review.yml"))
+        return list(doc["jobs"].values())[0]["steps"]
+
+    def test_it_runs_on_the_lane_role_before_the_first_pass(self) -> None:
+        steps = self._steps()
+        names = [s.get("name") for s in steps]
+        at = names.index(self.STEP)
+        assert names[at + 1] == "GPT 6.1 review (discovery pass)"
+        assert steps[at - 1]["with"]["role-to-assume"] == (
+            "${{ secrets.AWS_CODEX_BEDROCK_ROLE_ARN }}"
+        )
+        assert steps[at]["if"] == steps[at + 1]["if"]
+
+    def _run(self, tmp_path: Path, fake_codex: str) -> subprocess.CompletedProcess:
+        bash = _bash()
+        if bash is None or shutil.which("timeout") is None:
+            pytest.skip("the preflight needs Bash and timeout")
+        step = next(s for s in self._steps() if s.get("name") == self.STEP)
+        runner_temp = tmp_path / "rt"
+        cli = runner_temp / "review-cli" / "node_modules" / ".bin"
+        cli.mkdir(parents=True)
+        codex = cli / "codex"
+        codex.write_text(fake_codex, encoding="utf-8", newline="\n")
+        codex.chmod(0o755)
+        home = tmp_path / "home"
+        (home / ".codex").mkdir(parents=True)
+        (home / ".codex" / "config.toml").write_text(
+            'model_provider = "amazon-bedrock"\nmodel = "openai.example-model"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        return subprocess.run(
+            [bash, "-c", step["run"]],
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env={**os.environ, "RUNNER_TEMP": str(runner_temp), "HOME": str(home)},
+        )
+
+    # The fake writes its reply to the file after --output-last-message.
+    _ANSWERS = textwrap.dedent("""\
+        #!/usr/bin/env bash
+        while [ $# -gt 0 ]; do
+          if [ "$1" = "--output-last-message" ]; then printf 'OK\\n' > "$2"; fi
+          shift
+        done
+        """)
+
+    def test_an_answering_model_passes(self, tmp_path: Path) -> None:
+        result = self._run(tmp_path, self._ANSWERS)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "openai.example-model answered" in result.stdout
+
+    def test_an_uncallable_model_fails_and_is_named(self, tmp_path: Path) -> None:
+        refused = "#!/usr/bin/env bash\necho 'ERROR: model not authorized' >&2\nexit 1\n"
+        result = self._run(tmp_path, refused)
+        assert result.returncode == 1
+        assert "::error::The review model openai.example-model did not answer" in result.stdout
+        assert "model not authorized" in result.stdout

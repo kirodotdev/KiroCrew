@@ -108,6 +108,21 @@ async def test_a_switched_off_start_forgets_the_chat(monkeypatch):
     assert await chat.wants_workflows("worker:abc") is False
 
 
+@pytest.mark.asyncio
+async def test_asking_whether_a_chat_wants_workflows_records_nothing(monkeypatch):
+    # Given: the switch on, and no chat recorded
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+
+    # When: a chat's session start asks
+    wants = await chat.wants_workflows("dashboard:chat-1")
+
+    # Then: it wants them, and only the start's own record names the chat
+    assert wants is True
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert await chat.wants_workflows("worker:abc") is False
+
+
 def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)

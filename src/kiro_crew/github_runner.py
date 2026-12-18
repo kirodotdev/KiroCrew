@@ -494,9 +494,8 @@ def check_provider_path_component_windows(
     renamed or deleted and a plain ``DELETE`` right on it swaps nothing. On such a
     node a writer whose only substitution right is ``DELETE`` is dropped; every
     other right (``FILE_DELETE_CHILD``, ``WRITE_DAC``, ``WRITE_OWNER``,
-    ``GENERIC_ALL``) still refuses, since those do give a child-swap vector. Only
-    the staging-ancestor walk sets it, for the drive-root node of a relocated data
-    home; the provider-executable walk leaves it off.
+    ``GENERIC_ALL``) still refuses, since those do give a child-swap vector. Every
+    walk sets it for the one node that is its own anchor (``node == Path(node.anchor)``).
 
     The component must also sit on a **local volume**, which arrives on the
     descriptor as ``volume_is_local`` rather than as a second platform call from
@@ -855,7 +854,10 @@ def validate_provider_directory(candidate: str) -> str:
 
     def _check(target: Path, *, label: str) -> None:
         if windows:
-            check_provider_path_component_windows(target, label=label, me_sid=me_sid, strict=strict)
+            volume_root = target == Path(target.anchor)
+            check_provider_path_component_windows(
+                target, label=label, me_sid=me_sid, strict=strict, volume_root=volume_root
+            )
         else:
             check_provider_path_component(target, label=label, uid=uid, strict=strict)
 
@@ -1015,7 +1017,10 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
     def _check(target: Path, *, label: str) -> None:
         """Dispatch one component to the platform's ownership policy."""
         if windows:
-            check_provider_path_component_windows(target, label=label, me_sid=me_sid, strict=strict)
+            volume_root = target == Path(target.anchor)
+            check_provider_path_component_windows(
+                target, label=label, me_sid=me_sid, strict=strict, volume_root=volume_root
+            )
         else:
             check_provider_path_component(target, label=label, uid=uid, strict=strict)
 
@@ -1131,6 +1136,8 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
 
     On Windows the drive-less POSIX dirs are left out: there ``/usr/bin/gh``
     resolves against the current drive, to a folder any local account can create.
+    On macOS Linuxbrew's ``/home`` prefix is left out: ``/home`` is the automount
+    point there, so each probe of it is a directory-service lookup.
 
     Resolution inside a directory is delegated to :func:`shutil.which`, which
     applies whatever the platform defines as "runnable there": ``PATHEXT`` on
@@ -1167,6 +1174,8 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
     wellknown = PROVIDER_EXECUTABLE_CANDIDATES.get(executable, ())
     if sys.platform == "win32":
         wellknown = tuple(c for c in wellknown if not c.startswith("/"))
+    elif sys.platform == "darwin":
+        wellknown = tuple(c for c in wellknown if not c.startswith("/home/"))
     ordered: dict[str, None] = dict.fromkeys(wellknown)
     searched = list(_wellknown_windows_dirs(executable))
     if not strict_provider_bins():

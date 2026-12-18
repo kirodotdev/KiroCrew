@@ -1227,9 +1227,12 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered, or a
-`textPatterns` match is hovered or tapped. On a touch screen a tap on a link stays a
-click and opens no card; a tap on a `textPatterns` match opens its card (below).
+No app code runs until a link on one of the provider's `hosts` is hovered or held, or a
+`textPatterns` match is hovered or tapped. On a touch screen a quick tap on a link stays a
+click and opens no card. A finger held on a link for the 300 ms hover delay, within
+10 px and with nothing scrolling, shows its card the way a tap on a `textPatterns` match
+does (below): every `modifiers` key false, and the lift does not end it or follow the link.
+A tap on a `textPatterns` match opens its card (below).
 
 ```json
 {
@@ -2127,8 +2130,10 @@ install (which clones the app's git source) runs `pip install .` (or
 into the Gateway's own interpreter — the one that imports your hooks (see the
 publishing guide's install flow) — but only when the app's source directory
 (the `subdirectory` when one is declared) has no `package.json`, which takes
-precedence and routes the build to npm instead. Two caveats: a failed `pip` run
-fails the install, and **the desktop app's bundled interpreter cannot be
+precedence and routes the build to npm instead. That `pip` run takes the version
+ranges the Gateway's own dependencies declare as constraints, so a dependency that
+needs a release outside them fails the build instead of replacing the copy the
+Gateway runs on. Two caveats: a failed `pip` run fails the install, and **the desktop app's bundled interpreter cannot be
 installed into at all** — it lives inside the signed application bundle, so on
 that build the step is refused with a loud error for anything that would have to
 land in the Gateway's interpreter (`pyproject.toml`, `setup.py`). A Gateway

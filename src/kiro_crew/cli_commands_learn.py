@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from sqlite3 import Error as StdlibSQLiteError
 
+from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.learn import LessonStore
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
@@ -225,8 +227,8 @@ def _learn(args: argparse.Namespace) -> None:
         print("Usage: kirocrew learn {add|list|remove}")
         return
     vs = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-    vs.init()
     try:
+        vs.init()
         if action == "add":
             # The sanitized values the schema validated and capped, not the raw
             # args: the store must hold the same cleaned text POST /api/lessons
@@ -505,5 +507,15 @@ def _learn(args: argparse.Namespace) -> None:
             else:
                 print(f"No lessons match: {remove_query}", file=sys.stderr)
                 sys.exit(1)
+    except (sqlite3.Error, StdlibSQLiteError) as exc:
+        # The boundary `kirocrew memory` has: SQLite raises its own error on a damaged
+        # memory.db, from init() or any read above, and a traceback names no file.
+        from kiro_crew.memory_startup import damaged_database_remedy
+
+        print(f"Error: {_TERMINAL_CTRL_RE.sub('', str(exc))}", file=sys.stderr)
+        remedy = damaged_database_remedy(vs._db_path, exc)
+        if remedy:
+            print(remedy, file=sys.stderr)
+        sys.exit(1)
     finally:
         vs.close()

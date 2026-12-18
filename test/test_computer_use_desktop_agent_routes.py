@@ -1,4 +1,4 @@
-"""The desktop agent's seven routes: the machine owner alone, on macOS, then the panel's moves.
+"""The desktop agent's eight routes: the machine owner alone, on macOS, then the panel's moves.
 
 Every route refuses the Computer Use shim's internal credential, then an app token,
 then anyone the owner gate refuses (another dashboard session, a Shared Crew teammate
@@ -32,6 +32,7 @@ from kiro_crew.config.section_builders import _build_computer_use_config
 from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
+from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
 from kiro_crew.shared_crew.teammate_access import (
@@ -51,6 +52,7 @@ ROUTES = (
     ("POST", f"{BASE}/pause"),
     ("POST", f"{BASE}/resume"),
     ("POST", f"{BASE}/panel-input"),
+    ("GET", f"{BASE}/settings-window"),
 )
 ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True)
 OFF = mod.Facts(computer_use_on=False)
@@ -173,6 +175,7 @@ def _app(who: _Who, state: _State, *, macos: bool = True) -> web.Application:
     app.router.add_post(f"{BASE}/pause", mod.api_desktop_agent_pause)
     app.router.add_post(f"{BASE}/resume", mod.api_desktop_agent_resume)
     app.router.add_post(f"{BASE}/panel-input", mod.api_desktop_agent_panel_input)
+    app.router.add_get(f"{BASE}/settings-window", settings_window.api_desktop_agent_settings_window)
     mod.bind_desktop_agent(app, is_macos=lambda: macos)
     return app
 

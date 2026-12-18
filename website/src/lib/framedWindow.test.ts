@@ -1,15 +1,19 @@
 /**
  * Which windows load as a frame without the dashboard's chrome: the pop-out
- * windows, and the desktop agent's panel. An embedded pane is a frame too.
+ * windows, the desktop agent's panel and its permission guide. An embedded
+ * pane is a frame too.
  */
 import { describe, expect, it } from 'vitest'
-import { DESKTOP_AGENT_PANEL_PATH, isDesktopAgentPanelPath, isFramedOrEmbeddedPath, isFramedWindowPath } from './framedWindow'
+import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH, isDesktopAgentWindowPath, isFramedOrEmbeddedPath, isFramedWindowPath } from './framedWindow'
 
 describe('isFramedWindowPath', () => {
-  it('frames the pop-outs and the desktop agent panel', () => {
+  it('frames the pop-outs, the desktop agent panel and its permission guide', () => {
     expect(isFramedWindowPath('/popout/chat')).toBe(true)
     expect(isFramedWindowPath(DESKTOP_AGENT_PANEL_PATH)).toBe(true)
+    expect(isFramedWindowPath(PERMISSION_GUIDE_PATH)).toBe(true)
     expect(DESKTOP_AGENT_PANEL_PATH).toBe('/desktop-agent')
+    // The desktop app's guide window loads this path (runtime/permission-guide/guide-window.js).
+    expect(PERMISSION_GUIDE_PATH).toBe('/desktop-agent/guide')
   })
 
   it('leaves every dashboard page in the shell', () => {
@@ -21,11 +25,14 @@ describe('isFramedWindowPath', () => {
   })
 })
 
-describe('isDesktopAgentPanelPath', () => {
-  it('is the panel only', () => {
-    expect(isDesktopAgentPanelPath('/desktop-agent')).toBe(true)
-    expect(isDesktopAgentPanelPath('/popout/chat')).toBe(false)
-    expect(isDesktopAgentPanelPath('/desktop-agent-history')).toBe(false)
+describe('isDesktopAgentWindowPath', () => {
+  it('is the panel and the permission guide only', () => {
+    expect(isDesktopAgentWindowPath('/desktop-agent')).toBe(true)
+    expect(isDesktopAgentWindowPath('/desktop-agent/guide')).toBe(true)
+    expect(isDesktopAgentWindowPath('/popout/chat')).toBe(false)
+    expect(isDesktopAgentWindowPath('/desktop-agent-history')).toBe(false)
+    expect(isDesktopAgentWindowPath('/desktop-agent/guide/x')).toBe(false)
+    expect(isDesktopAgentWindowPath('/desktop-agent/other')).toBe(false)
   })
 })
 

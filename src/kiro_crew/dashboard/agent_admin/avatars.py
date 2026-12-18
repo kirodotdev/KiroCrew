@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import BadHttpMessage
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
@@ -402,9 +403,11 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
                     },
                     status=413,
                 )
-    except (ValueError, AssertionError):
+    except (ValueError, AssertionError, BadHttpMessage, RuntimeError):
         # aiohttp raises plain ValueError for a bad/missing boundary or a
-        # body truncated mid-part; that is caller junk, not a server error.
+        # body truncated mid-part, BadHttpMessage for a part header it cannot
+        # parse and RuntimeError for an over-long `_charset_` part; that is
+        # caller junk, not a server error.
         return web.json_response(
             {"error": "malformed multipart body", "code": "invalid_multipart"}, status=400
         )

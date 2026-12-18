@@ -1,11 +1,11 @@
 """A person's turn typed into a scheduled job's chat on an idle scheduled run's session.
 
 A scheduled run starts its ``cron:`` session with a batch that leaves out the hooks a
-person consented to for the folder agent. The turn's settle resets that idle session
-before its claim (``live_session_settle._person_projection``), so the turn's one claim
-starts the session on a batch projected for the person, and the chat drops what it
-kept about the session the reset ended. A real ``_run_chat`` turn on a real
-``SessionManager``.
+person consented to for the folder agent. The turn's claim resets that session under
+its lease (``spec_hooks_reproject.reproject_person_turn``) and claims again, so the
+turn runs on a session started on a batch projected for the person, and the chat
+drops what it kept about the session the reset ended. A real ``_run_chat`` turn on a
+real ``SessionManager``.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ class _ScheduledThenPerson(_KiroAgent):
         return provider
 
 
-async def test_a_persons_turn_in_a_cron_tab_resets_the_scheduled_runs_idle_session_first(
+async def test_a_persons_turn_in_a_cron_tab_resets_the_scheduled_runs_session_under_its_claim(
     tmp_path, monkeypatch, layout  # noqa: F811 -- the folder fixture
 ):
     import kiro_crew.project_hooks_consent as consent
@@ -105,9 +105,9 @@ async def test_a_persons_turn_in_a_cron_tab_resets_the_scheduled_runs_idle_sessi
     finally:
         await sessions.close_all()
 
-    # Then: the session was reset before the turn's one claim, the turn ran on the
+    # Then: the turn's claim reset the session and claimed again, the turn ran on the
     # person's batch, and the chat dropped what it kept about the session that ended
-    assert order == [f"reset {CRON_KEY}", f"claim {CRON_KEY}"]
+    assert order == [f"claim {CRON_KEY}", f"reset {CRON_KEY}", f"claim {CRON_KEY}"]
     assert [sid for sid, _prompt in agent.prompts] == ["acp-2"]
     assert [b.kas_folder_hooks_projected for b in batches] == [False, True]
     assert slot._engine_promoted_model == ""

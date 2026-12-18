@@ -692,7 +692,17 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         payload = {
             k: v
             for k, v in args.items()
-            if k in ("status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion")
+            if k
+            in (
+                "status",
+                "summary",
+                "artifacts",
+                "pr",
+                "reason",
+                "wake_at",
+                "discussion",
+                "deliverables",
+            )
         }
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),

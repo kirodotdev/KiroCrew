@@ -115,6 +115,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -397,6 +398,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
