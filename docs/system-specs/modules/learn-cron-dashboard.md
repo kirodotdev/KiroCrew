@@ -778,7 +778,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   a seed that was not delivered, with no setup report landed, ends in a decide too. A
   decide that is refused as well, or raises (a failing board volume), leaves its text in
   `STARTS.failed`, per conductor, and the queue goes on to its next item.
-  A batch write that raises (create aside: bind, decide) is answered as a refusal that
+  A batch bind or decide that raises is answered as a refusal that
   names the error, in the one writer every batch caller shares
   (`_batch_writers._write`), so neither restart loop nor the start queue ends on it;
   a cancel is not caught.
@@ -796,8 +796,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   id the reader's snapshot shows closed is forgotten, never one it does not show, so a
   reason newer than the snapshot stays; the reply shows only ids the snapshot shows open.
   The limit: an item that vanishes without a close (a history delete) keeps its reason
-  in memory until the gateway restarts, bounded by the items made on this gateway, and
-  `retry_unbound`'s reply still names it. It is
+  in memory until the gateway restarts, bounded by the items made on this gateway; no
+  reply names it, since `retry_unbound`'s reply also reads the open items first. It is
   memory only: a restart forgets
   it, and the item then reads open with no worker until the start pass or
   `retry_unbound` starts it again.

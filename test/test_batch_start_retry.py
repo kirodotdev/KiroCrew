@@ -360,24 +360,36 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
 
 def test_the_retry_reply_names_the_unfinished_items(monkeypatch) -> None:
     assert _retry_reply(monkeypatch) == {"retried": 0, "queued_before": 0}  # nothing new
-    batch.STARTS.failed[CONDUCTOR] = {"it_a": "stopped at step bind", "it_b": "no session"}
-    got = _retry_reply(monkeypatch, retried=["it_a"])
+    it_a, it_b = _items(2)
+    batch.STARTS.failed[CONDUCTOR] = {it_a: "stopped at step bind", it_b: "no session"}
+    got = _retry_reply(monkeypatch, retried=[it_a])
     # (a) retried by this call and (b) not: both reasons, read before the queue drops it_a
-    assert got["unfinished"] == {"it_a": "stopped at step bind", "it_b": "no session"}
+    assert got["unfinished"] == {it_a: "stopped at step bind", it_b: "no session"}
     assert got["unfinished_total"] == 2
-    assert _retry_reply(monkeypatch)["unfinished"] == {"it_b": "no session"}
+    assert _retry_reply(monkeypatch)["unfinished"] == {it_b: "no session"}
+
+
+def test_the_retry_reply_counts_no_purged_items_reason(monkeypatch) -> None:
+    (item,) = _items(1)
+    batch.STARTS.failed[CONDUCTOR] = {item: "ours", "it_purged0": "gone from the board"}
+    got = _retry_reply(monkeypatch)
+    assert got["unfinished"] == {item: "ours"} and got["unfinished_total"] == 1
 
 
 def test_one_conductor_never_reads_anothers_reasons(monkeypatch) -> None:
     from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
 
-    batch.STARTS.failed["chat-2-other"] = {"it_o": "theirs"}
+    wl.ensure_conductor("chat-2-other", goal="theirs")
+    theirs = wl.apply_conductor_action(
+        "chat-2-other", "create", title="t", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    batch.STARTS.failed["chat-2-other"] = {theirs: "theirs"}
     assert "unfinished" not in _retry_reply(monkeypatch)
     item = _items(1)[0]
     batch.STARTS.failed[CONDUCTOR] = {item: "ours"}
     page = _summary(read)
     assert page["unfinished"] == {item: "ours"}
-    assert _retry_reply(monkeypatch, key="chat-2-other")["unfinished"] == {"it_o": "theirs"}
+    assert _retry_reply(monkeypatch, key="chat-2-other")["unfinished"] == {theirs: "theirs"}
 
 
 def _summary(read: Any) -> dict:

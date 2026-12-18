@@ -374,7 +374,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)
     if body.get("retry_unbound") is True:
-        kept = batch.unfinished(key)  # before this call queues them, which drops them
+        # Read before this call queues them, which drops them; current items only.
+        items = await asyncio.to_thread(work_ledger.list_work_items, key)
+        kept = batch.unfinished(key, {i.item_id for i in items if not i.is_terminal})
         retried, queued_before = await retry_unbound_as(
             state, key, fence, "retry", attested_caller=attested
         )
