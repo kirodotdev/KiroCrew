@@ -152,12 +152,14 @@ def render(template: Any, values: dict[str, Any]) -> Any:
 
 
 def placeholder_counts(template: Any, counts: Counter[str] | None = None) -> Counter[str]:
-    """``{{name}}`` -> count in :func:`render`'s order; ``""`` -> every other character."""
+    """``{{name}}`` -> count in :func:`render`'s order; ``""`` -> every other character,
+    plus one for each list or object and one for each element, which render allocates."""
     counts = Counter() if counts is None else counts
     if isinstance(template, (dict, list)):
+        counts[""] += 1
         pairs = template.items() if isinstance(template, dict) else ((0, v) for v in template)
         for key, value in pairs:
-            counts[""] += len(key) if isinstance(key, str) else 0
+            counts[""] += 1 + (len(key) if isinstance(key, str) else 0)
             placeholder_counts(value, counts)
         return counts
     counts[""] += len(str(template))
