@@ -262,30 +262,16 @@ def _refuse_unless_dir_or_absent(path: Path) -> None:
 def _read_file(path: Path, cap: int) -> str | None:
     """*path*'s text when it is a regular file of at most *cap* bytes, else ``None``.
 
-    Opened without following a link and without blocking, and read only once
-    ``fstat`` says it is a regular file, so a FIFO or link planted at the name is
-    "absent", never followed or waited on.
+    Read through ``jsonl_util.open_regular_nofollow``, which refuses a link, a
+    reparse point and a FIFO in the same operation that opens, so anything but a
+    regular file planted at the name is "absent", never followed or waited on.
     """
-    from kiro_crew.bounded_read import bounded_read
+    from kiro_crew.jsonl_util import open_regular_nofollow
 
-    if platform_compat.is_link_or_junction(path):
-        return None
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            raw = bounded_read(handle, cap + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(raw) > cap:
+        with open_regular_nofollow(path, max_bytes=cap) as handle:
+            raw = handle.read()
+    except (OSError, ValueError):
         return None
     try:
         return raw.decode("utf-8")

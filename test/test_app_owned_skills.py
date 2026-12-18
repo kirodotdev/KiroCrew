@@ -353,6 +353,25 @@ def test_a_state_file_is_never_removed_through_a_linked_folder(tmp_path: Path) -
     assert store_mod._remove_file(tmp_path / "absent" / "weekly.json") is False
 
 
+def test_a_state_file_that_is_a_link_or_too_large_reads_as_absent(
+    loader: SkillsLoader, tmp_path: Path
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    pending = loader._dir / APP / "user" / ".pending"
+    outside = tmp_path / "outside.md"
+    outside.write_text(_body("linked"), "utf-8")
+    (pending / "weekly.md").unlink()
+    try:
+        (pending / "weekly.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("this host cannot make a file link")
+    assert store._pending("weekly") is None
+    (pending / "weekly.md").unlink()
+    (pending / "weekly.md").write_bytes(b"x" * (store_mod.MAX_CONTENT_BYTES + 1))
+    assert store._pending("weekly") is None
+
+
 def test_the_app_agents_skill_glob_matches_its_own_skills(loader: SkillsLoader) -> None:
     from kiro_crew.skill_runtime.catalog import _matches_any
 

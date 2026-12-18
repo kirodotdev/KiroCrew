@@ -2238,7 +2238,8 @@ badges such a row "From <app>".
 
 **No link is followed.** The skills root is writable from the sandbox, so `<app>`,
 `user` and each state folder must be real directories (`namespace_unavailable`
-otherwise); state files are read with `O_NOFOLLOW | O_NONBLOCK` and `fstat` and written
+otherwise); state files are read with `jsonl_util.open_regular_nofollow` (no link, reparse point
+or FIFO, and a byte cap) and written
 through a pinned parent where the platform can pin; live bodies go through the
 loader's own pinned `create_skill` / `update_skill` / `delete_skill`.
 
