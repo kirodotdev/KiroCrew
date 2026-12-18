@@ -5,8 +5,8 @@
 # from the default branch when it decides, never from the pull request head,
 # so a pull request cannot change the rules that judge it.
 #
-# A change to this file goes to a person. CODEOWNERS names people only for
-# this file, and the station lists it as a security path (gate 3b).
+# Only a person approves a change to this file. CODEOWNERS names people only
+# for it (see person_only_paths at the end).
 
 version: 1
 
@@ -84,13 +84,13 @@ rows:
   - id: A8
     word: the station is halted (halt_signal)
     station: Nothing.
-    loop: Acts as in A7 after the timeout, but approves no head that touches security_paths.
+    loop: Acts as in A7 after the timeout, but approves no head that gate 3b holds or that changes a person_only_paths path.
     person: Reads the loop's halt approvals after merge.
   - id: A9
     word: the loop or its operator's gate holds the head
     station: Neither arms nor approves it.
-    loop: Holds it.
-    person: Decides.
+    loop: Holds it, and puts it on its operator's dashboard as a decision card.
+    person: Decides, from that card.
 
 rules:
   R1: Only the approver that the row names may approve. Arming auto-merge earlier is fine, because GitHub waits for the approval.
@@ -105,9 +105,9 @@ rules:
 # What each station gate means (shared with the loop).
 gates:
   3a: {holds: A change request or the conflict label, deep_review_clears: "no"}
-  3b: {holds: Changed files under security_paths, deep_review_clears: "yes, with a 'Security:' paragraph in the post"}
+  3b: {holds: "Changed files on the station's security path list", deep_review_clears: "yes, with a 'Security:' paragraph in the post"}
   3c: {holds: Design documents are most of the change, deep_review_clears: waived by author class}
-  3d: {holds: The PR changes what a review lane runs, or a lane found a problem, deep_review_clears: only a review lane's finding}
+  3d: {holds: "The PR changes what a review lane runs, or a lane found a problem", deep_review_clears: "only a review lane's finding"}
   3e: {holds: "The triage security checklist said yes (check= names which)", deep_review_clears: "yes, with a 'Security:' paragraph in the post"}
   3g: {holds: The change does not match its title, deep_review_clears: "yes, except for an injection suspect"}
   3i: {holds: The PR closes or names a P0 issue, deep_review_clears: only the P0 fingerprint half}
@@ -121,7 +121,9 @@ gates:
   gate_code: {holds: "Deep-review hold: an outside author's change widens a gate", deep_review_clears: "no"}
   gate_design: {holds: "Deep-review hold: a design document widens a gate", deep_review_clears: "no"}
 
-# The station's 3b list: a change to any of these paths goes to a person.
-security_paths:
+# Paths that only a person approves, under every row. CODEOWNERS names people
+# only for them, so a bot approval does not meet code owner review. Gate 3b
+# does not cover them, and the deep review can clear gate 3b.
+person_only_paths:
   - .github/approval-rules.yml
   - .github/CODEOWNERS

@@ -1058,9 +1058,9 @@ directories are owned again by both: `docs/request-for-change/` (RFCs) and
 paths are owned by named people only, with no team and no `@KiroCrewCaptain`:
 `.github/approval-rules.yml` and `.github/CODEOWNERS` itself. The rules file holds
 the approval rules that both automated approvers (the code change approver and the
-pr-review-loop) read from the default branch, never from the pull request head, so a
-bot approval cannot meet code owner review on a change to the rules that govern bot
-approvals. The rules file also names both paths in its `security_paths` list, so an
+pr-review-loop) are to read from the default branch, never from the pull request head;
+neither reads it yet. A bot approval cannot meet code owner review on a change to the
+rules that govern bot approvals. The rules file also names both paths in its `person_only_paths` list, so an
 approver that follows it hands such a change to a person. The last matching rule wins. Agent instructions (`AGENTS.md`, `skills/`,
 `.github/review-prompts/`, `.kiro/`) and `CHANGELOG.md` stay owned. GitHub reads that
 file to request reviews; the file
