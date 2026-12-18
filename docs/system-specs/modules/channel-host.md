@@ -332,7 +332,24 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
   spaces collapsed, cut to 64 characters, so it can neither close the header nor
   pass for another sender. Names are for memory and addressing; the sender list and
-  every owner or approver check read the ids only. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  every owner or approver check read the ids only. A message of a Slack entry
+  (the entry's `channel_type`, its name when unset, never the event's own) also names who the sender is to
+  the owner, before their id:
+  `[msg <id>] [role member, named Ana by the owner] U1 (ana): <text>`. `[role owner]`
+  stands only on the message the owner check named, so a button press or a reaction
+  under the owner's id never reads `owner`. A sender is looked up in the people
+  record (`slack/sender_label.py`, `role_and_name`) only for a message the host
+  proved, by the one answer that decides the turn's grants (`proven_listed`), and
+  only when the server's proven workspace is the built-in Slack's own, whose member
+  ids the record holds. Such a sender reads `member` or `guest` with the name the
+  owner gave. Every other sender reads as a guest with no name, and the record is
+  not read: one heard only through `*`, a reaction, a button press or an app's post,
+  a message the server did not mark live or no longer vouches for, a test entry,
+  an entry bound to a `"session"` key by hand, a
+  message from another workspace (or one the server proved none for), and every
+  sender while the built-in Slack is not connected or is being validated again. So
+  does a proven sender the record does not name, and one whose look-up fails. The
+  role is words for the model: it changes no grant, mark or approval. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in
