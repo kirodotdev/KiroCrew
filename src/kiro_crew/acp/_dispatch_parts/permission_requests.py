@@ -38,6 +38,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_identity import (
     meta_builtin_server_names,
 )
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import scoped_tool_cache_key
+from kiro_crew.acp.antigravity_hooks_trust import is_hooks_trust_ask
 from kiro_crew.acp.harness_tool_names import (
     CLAUDE_READ_ONLY_BUILTINS,
     GOOSE_READ_ONLY_BUILTINS,
@@ -1700,6 +1701,7 @@ def build_permission_event(
         kas_managed_ask=bool(
             identity_unreadable_cache is not None and envelope is None and kas_managed_ask(params)
         ),
+        antigravity_hooks_trust=is_hooks_trust_ask(harness_backend, params),
         harness_builtin_tool=_harness_builtin_tool,
         deepseek_tool_name=_deepseek_tool_name,
         deepseek_read_only_issue=_deepseek_read_only_issue,
