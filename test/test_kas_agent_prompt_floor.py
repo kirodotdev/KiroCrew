@@ -82,7 +82,6 @@ def test_a_path_with_a_space_is_quoted_for_the_shell(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     binary = str(folder / "kiro-cli")
     monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(kas_version_floors.os, "access", lambda _path, _mode: True)
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
     assert step.splitlines()[-1] == f"{shlex.quote(binary)} update"
     assert " " in binary and shlex.quote(binary).startswith("'")
@@ -106,12 +105,6 @@ def test_on_windows_the_step_runs_from_powershell_and_cmd():
 def test_a_managed_install_is_updated_by_its_manager(binary, command):
     step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=binary.startswith("C:"))
     assert step.splitlines()[-1] == command
-
-
-def test_a_copy_in_a_folder_the_person_cannot_write_is_updated_with_sudo(tmp_path, monkeypatch):
-    monkeypatch.setattr(kas_version_floors.os, "access", lambda _path, _mode: False)
-    step = kas_version_floors.kiro_cli_update_step(str(tmp_path / "kiro-cli"), {}, windows=False)
-    assert step.splitlines()[-1] == f"sudo {shlex.quote(str(tmp_path / 'kiro-cli'))} update"
 
 
 def test_a_cask_app_in_applications_is_updated_by_homebrew(tmp_path, monkeypatch):

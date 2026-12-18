@@ -58,11 +58,6 @@ def kiro_cli_update_step(
         )
     else:
         command = f"{shlex.quote(binary)} update"
-        # A copy in a folder the person cannot write (``/usr/local/bin``) updates
-        # only as root.
-        folder = os.path.dirname(os.path.realpath(binary))
-        if os.path.isdir(folder) and not os.access(folder, os.W_OK):
-            command = f"sudo {command}"
     return f"To update that copy, run this, then {then}:\n{command}"
 
 
