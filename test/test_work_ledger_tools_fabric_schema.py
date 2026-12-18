@@ -37,7 +37,11 @@ def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
     props = tool["inputSchema"]["properties"]
     assert "item_cap" not in props and "item_cap" not in mcp_work._RECORD_FIELDS
     assert props["concurrency_cap"]["maximum"] == ceiling == wl.max_goal_concurrency_cap()
-    default = "default none." if fabric else f"default {ceiling}, the store's own bound."
+    default = (
+        "default none where chats share; else 32."
+        if fabric
+        else f"default {ceiling}, the store's own bound."
+    )
     assert default in props["concurrency_cap"]["description"]
     assert wl.MAX_GOAL_CONCURRENCY_CAP == 32
     assert "concurrency_cap" in mcp_work._RECORD_FIELDS

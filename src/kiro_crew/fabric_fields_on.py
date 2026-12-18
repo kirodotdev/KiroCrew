@@ -214,7 +214,7 @@ _ADDED_PROPERTIES: dict[str, tuple[tuple[str, str, dict[str, Any]], ...]] = {
             "mcp_servers",
             {
                 **_MCP_SERVERS_PROPERTY,
-                "description": ("As session_create takes it. A refused list closes the item."),
+                "description": ("As session_create takes it. A batch item it refuses stays open."),
             },
         ),
     ),
@@ -413,7 +413,7 @@ def listed(tools: list[dict[str, Any]], *, server: str = "") -> list[dict[str, A
             cap = props["concurrency_cap"]
             cap["maximum"] = 1_000_000
             cap["description"] = cap["description"].replace(
-                "default 32, the store's own bound.", "default none.", 1
+                "default 32, the store's own bound.", "default none where chats share; else 32.", 1
             )
         if name == "session_run_queued" and grant_row:
             from kiro_crew.mcp_tool_titles import with_titles
