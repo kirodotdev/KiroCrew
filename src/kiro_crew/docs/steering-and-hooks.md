@@ -254,7 +254,8 @@ and prints this JSON object on stdout, the shape Claude Code uses, asks for a no
 Once the call is approved, the text goes to the model in a `[Hook context]`
 block that names the hook, as a note from automation, never as your words or an
 attachment. The model reads it at its next step. The notes of one call share 2000
-characters. Only `additionalContext` is read: `permissionDecision`, `decision`
+characters: a note cut at that limit says so, and the model and the activity feed
+are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
 and every other key are ignored, so a note never allows, approves or softens a
 call. A hook that exits 2 still blocks, and a blocked or declined call sends no
 note. Any other stdout gives no note, as before.
