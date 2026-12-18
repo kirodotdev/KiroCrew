@@ -67,6 +67,7 @@ from kiro_crew.computer_use.types import (
     TOOL_LIST_APPS,
     AppRef,
     ComputerUseError,
+    WindowRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,6 +274,38 @@ def resolve_app(query: str) -> AppRef:
         if app.name and needle in app.name.lower():
             return app
     raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
+
+
+def _windows_of(pid: int) -> "list[macos_ffi.WindowInfo]":
+    """Every on-screen window *pid* owns that :func:`list_apps` picks from, front to back.
+
+    The window list and the filter :func:`list_apps` applies before it collapses an
+    app to one window: the layer-0 windows, and an app-modal dialog
+    (:func:`_is_modal_panel`) of a pid that also owns one, first, as it is above them
+    and the app's other windows take no input while it shows.
+    """
+    if pid <= 0:
+        return []
+    own = [info for info in on_screen_windows() if info.pid == pid]
+    normal = [info for info in own if info.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL]
+    if not normal:
+        return []
+    return [info for info in own if _is_modal_panel(info)] + normal
+
+
+def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
+    """The on-screen windows of *app*'s process, front to back.
+
+    An app-modal dialog first, then every layer-0 window, titled or not and however
+    small: a helper window in front of an app's main window can be 66x20, and a
+    legitimate dialog can be as small.
+    Choosing among them is the caller's job, which is why this returns them all with
+    their size rather than guessing which one is "real".
+    """
+    return tuple(
+        WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
+        for info in _windows_of(app.pid)
+    )
 
 
 def resolve_identity(pid: int) -> AppIdentity:
@@ -615,6 +648,7 @@ __all__ = [
     "is_frontmost",
     "is_modal_dialog",
     "list_apps",
+    "list_windows",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",
