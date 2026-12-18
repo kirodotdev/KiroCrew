@@ -314,10 +314,12 @@ exactly as for the other kinds.
     `v: 2`; a `ready` at `v: 1` is accepted after either `hello`;
   - a new connector sends the header only for a grant that holds the desktop
     capability, so a folder-only grant always speaks version 1;
-  - a new connector that receives a `v: 1` `hello` knows the gateway is older:
-    it sends a version 1 `ready` without the desktop capability, so any folder
-    share still works, and it tells the person that this crew is too old for
-    Computer Use.
+  - a new connector that receives a `v: 1` `hello` knows the gateway is older.
+    For a grant that includes a folder, it sends a version 1 `ready` without
+    the desktop capability, so the folder share still works. A desktop-only
+    grant has no `root` or `confinement`, which a version 1 `ready` requires,
+    so for it the connector sends no `ready` and ends the handshake. Either
+    way it tells the person that this crew is too old for Computer Use.
 
   Neither the header nor `hello.v` is authenticated (the `hello` proof covers
   the gateway, device and nonces, and the session MAC starts after `hello`), so
@@ -348,9 +350,14 @@ counter, and stamps it on the channel.
   below is the one exception: it carries no `request_id`, is never an
   in-flight entry, and its answer is read and dropped.
 - **Kill.** A `close` frame on the channel stops the executor's process tree
-  (the connector's own contract for `close`). The connector's `closed` frame is
-  the reap report. A stuck driver call cannot block it, because the connector,
-  not the executor, handles `close`.
+  (the connector's own contract for `close`). On main the connector handles
+  `close` through `_retire()` and sends no `closed` back; it sends `closed` only
+  when a child exits on its own (`connected_computers/connector.py`). So for a
+  `computer-use` channel the connector answers a `close` with `closed` once
+  `_retire()` has reaped the executor's process tree, and that `closed` is the
+  reap report. The broker keeps the closing channel's id until that `closed`
+  arrives or the connection ends. A stuck driver call cannot block it, because
+  the connector, not the executor, handles `close`.
 - **The Mac stops itself when it loses the gateway.** The executor exits at once
   when stdin closes, and a watchdog thread calls `os._exit` when no `ping`
   line has arrived on stdin for `MAC_WATCHDOG_S` (15 s), so it dies even if the
