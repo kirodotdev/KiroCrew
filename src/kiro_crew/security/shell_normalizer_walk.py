@@ -325,7 +325,9 @@ def _is_message_flag_command(text: str) -> bool:
 
 
 def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
-    """Return substitution bodies, not the unrelated commands after their closers.
+    """The body text of each substitution in *text*, not the unrelated commands after their
+    closers. A substitution that never closed yields the whole remainder as its body; the
+    close is tracked internally (``proven``) only to slice a closed body before its closer.
 
     Shared closers track quotes, nesting, comments and case arms; an unproven span
     yields the whole remainder. In *raw_source*, a message-flag command
@@ -1062,6 +1064,19 @@ def _close_paren_walk(
                     jumped = True
                     break
                 continue
+            # A backtick substitution inside ``$( )`` is command text: its own
+            # ``)`` is output, not the substitution's closer, so skip to the
+            # matching backtick exactly as the ``${ }`` frame above does. Without
+            # this, ``$(: `echo )`; printf <verb>)`` closed at the ``)`` inside the
+            # backtick and the ``printf`` behind it was never scanned.
+            if ch == "`":
+                close = _backtick_closer(text, off + 1)
+                if close < 0:
+                    break
+                pos = close + 1
+                state, ansi = 0, False
+                jumped = True
+                break
             # A ``#`` opens a comment only at the START of a word, and the
             # character before it is read as the shell reads it -- a folded
             # continuation leaves ``a\`` + newline + ``#b`` one ordinary word.
@@ -1125,13 +1140,26 @@ def _matching_close_backtick(text: str, start: int) -> "tuple[int, bool]":
     scanner: :func:`_backtick_closer` is the exact bash-faithful variant
     (backslash-only, returns ``-1``) -- reach for it when the caller needs the
     closer bash itself would pick rather than a fail-closed span.
+
+    A ``$(`` in the body is closed with :func:`_matching_close_paren` under its own
+    quoting, so a quote inside it (``"$(: "it's")"``) is not read as opening one in
+    the body; an inner substitution with no proven close leaves the body unproven.
     """
-    for step in _iter_shell_chars(text[start:]):
-        escaped = len(step.text) == 2
-        in_single = step.state == 1 and not (step.char == "'" and step.active)
-        if not escaped and not in_single and step.char == "`":
-            return (start + step.offset + len(step.text), True)
-    return (len(text), False)
+    state, ansi, pos = 0, False, start
+    while True:
+        for step in _iter_shell_chars(text, state, ansi, start=pos):
+            escaped = len(step.text) == 2
+            in_single = step.state == 1 and not (step.char == "'" and step.active)
+            if not escaped and not in_single and step.char == "`":
+                return (step.offset + len(step.text), True)
+            if not escaped and step.state != 1 and text.startswith("$(", step.offset):
+                close, proven = _matching_close_paren(text, step.offset + 2, (0, False))
+                if not proven:
+                    return (len(text), False)
+                state, ansi, pos = step.state, step.ansi, close
+                break
+        else:
+            return (len(text), False)
 
 
 def _backtick_closer(source: str, start: int) -> int:
