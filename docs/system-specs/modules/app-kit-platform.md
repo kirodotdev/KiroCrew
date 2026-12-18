@@ -2222,7 +2222,9 @@ cap plus 4 KiB (ASCII-escaped JSON spells a 4-byte character in 12 bytes).
 skip as HTML is `content_not_markdown`). No scripts and no other file. Text a
 credential redaction (`SkillsLoader._redact_text`) would change is refused, so the
 bytes the owner reviews, the bytes promoted and the hash the app holds are one. An app
-holds at most 100 skills with a live or pending body.
+holds at most 100 skills with a live or pending body, and the store keeps at most 100
+dismissal records for skills with nothing else, dropping the oldest dismissal first
+(`MAX_DISMISSED_PER_APP`), so create-then-dismiss cannot grow the folder past a cap.
 
 **Layout and approval.** Under `<skills>/<app>/user/`: `<slug>/SKILL.md` is the live
 body; `.disabled/<slug>/` the whole skill folder while the app has turned it off (moved

@@ -215,6 +215,28 @@ def test_a_dismissed_create_leaves_nothing_live(loader: SkillsLoader) -> None:
     assert f"{APP}/user/weekly" not in _catalog(loader)
 
 
+def test_dismissal_records_are_capped_oldest_first(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_mod, "MAX_DISMISSED_PER_APP", 2)
+    store = store_mod.AppSkillStore(loader, APP)
+    stamps = iter(
+        ["2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00", "2026-12-03T00:00:00+00:00"]
+    )
+    monkeypatch.setattr(store_mod, "_now_iso", lambda: next(stamps, "2026-12-09T00:00:00+00:00"))
+    for slug in ("one", "two", "three"):
+        store.create(slug, _body(slug))
+        store.dismiss(slug, None)
+    dismissed = loader._dir / APP / "user" / ".dismissed"
+    assert sorted(p.name for p in dismissed.iterdir()) == ["three.json", "two.json"]
+    # A record beside a live body is that skill's, and never counts or goes.
+    store.create("kept", _body("kept"))
+    _approve(loader, APP, "kept")
+    store.update("kept", _body("kept", "x"), store_mod.content_hash(_body("kept")))
+    store.dismiss("kept", None)
+    assert (dismissed / "kept.json").is_file()
+
+
 def test_an_approval_of_bytes_nobody_read_is_refused(loader: SkillsLoader) -> None:
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))

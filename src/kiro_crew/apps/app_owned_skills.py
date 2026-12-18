@@ -88,6 +88,9 @@ BACKUPS_DIR_NAME = ".app-skill-backups"
 
 #: The most skills one app may hold, live, turned off and pending together.
 MAX_SKILLS_PER_APP = 100
+#: The most dismissal records one app keeps for skills with nothing live or pending; the
+#: oldest go first. Without it, create-then-dismiss grows the folder past every cap.
+MAX_DISMISSED_PER_APP = 100
 #: The largest ``SKILL.md`` an app may write, in UTF-8 bytes: the cap of an Agent SOP.
 MAX_CONTENT_BYTES = 100_000
 #: The frontmatter keys an app's skill may carry.
@@ -919,7 +922,28 @@ class AppSkillStore:
             raise PendingDismissRefused("invalid_layout") from None
         self._drop_pending(slug)
         self._emit_consumed(slug, "dismissed")
+        self._prune_dismissed()
         return True
+
+    def _prune_dismissed(self) -> None:
+        """Keep at most ``MAX_DISMISSED_PER_APP`` records for skills that hold nothing else.
+
+        A record beside a live or pending body is part of that skill and stays; only
+        dismissed-only records count, and the oldest dismissal goes first.
+        """
+        alone: list[tuple[str, str]] = []
+        for name in _list_names(self.ns / _DISMISSED_DIR):
+            slug = name[: -len(".json")] if name.endswith(".json") else ""
+            if not slug or not SLUG_RE.fullmatch(slug):
+                continue
+            if self._live(slug) is not None or self._pending(slug) is not None:
+                continue
+            record = self._dismissed(slug) or {}
+            when = record.get("dismissed_at")
+            alone.append((when if isinstance(when, str) else "", slug))
+        alone.sort()
+        for _when, slug in alone[: max(0, len(alone) - MAX_DISMISSED_PER_APP)]:
+            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
 
 
 def _emit_consumed(app_name: str, slug: str, outcome: str, name: str = "") -> None:
@@ -1110,6 +1134,7 @@ __all__ = [
     "ALLOWED_FRONTMATTER_KEYS",
     "BACKUPS_DIR_NAME",
     "MAX_CONTENT_BYTES",
+    "MAX_DISMISSED_PER_APP",
     "MAX_SKILLS_PER_APP",
     "NOT_DECLARED",
     "NOT_ENABLED",
