@@ -701,12 +701,22 @@ into a home that already has a `hooks.json` keeps that file, so no bundle hook i
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
 `owner_member_id`. A same-install `kirocrew restore` drops them too, so a Bot's job asks
-again after a restore. A `created_by` that is a Slack user id (it has no `:`) is replaced
+again after a restore. A message-only cron also loses its `env`: those variables would be
+set on the scheduled agent's own process (`cron_fire._cron_extra_env`), so the job runs
+with this install's environment. That includes an app's message cron: one its app's
+manifest declares gets the manifest's `env` back when the app is disabled and enabled
+again, and one the app made at run time does not. A `command` or `script` cron keeps
+its `env`, because it is restored paused and a person starts it. A `created_by` that is a
+Slack user id (it has no `:`) is replaced
 with `import:settings`, so a channel-less job sends its result and failure alerts to this
 install's owner (`delivery._cron_dm_user`), not to the user the archive names. That holds
 for every such id, a teammate's included: their restored channel-less jobs report to the
 owner. A tagged creator (`app:<name>`, `import:<source>`) is kept, so an app's schedules
-restore whole. `mcp.json`, the MCP Servers page's store in the `config` component,
+restore as the app's own. The fields that name where a job runs and posts are kept as
+written: `session_key`, `member_id`, `memory_store` and `execution_context` name this
+install's own sessions, Bots and memory stores, and `channel` and `thread_ts` name a Slack
+channel, where the bot posts only if it is already a member.
+`mcp.json`, the MCP Servers page's store in the `config` component,
 is restored as it is, like the other settings documents: its servers start
 with the next agent session, as they did on the machine that made the bundle. The
 launch approvals that let a stubbed server run outside the session sandbox
