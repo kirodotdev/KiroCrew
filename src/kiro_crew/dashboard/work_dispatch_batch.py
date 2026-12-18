@@ -101,6 +101,8 @@ def spent_decision(limit: int) -> str:
 
 def unstarted_decision(why: str) -> str:
     """The decide on an item the restart pass did not start because *why* refused it."""
+    if why in ("code channel", "channel session", "not recognised", "restricted", "denied"):
+        return f"The gateway did not start this item after its restart ({why}); close it."
     return (
         f"The gateway did not start this item after its restart ({why}); start it with "
         "work_dispatch retry_unbound=true or close it."

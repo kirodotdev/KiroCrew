@@ -124,7 +124,7 @@ def test_a_bind_that_raises_closes_or_seeds_by_what_landed(monkeypatch, landed) 
 
     board.bind = broken
     _start(gateway, board, [item])
-    assert _state(gateway, item) == "1" if not landed else "2"
+    assert _state(gateway, item) == ("1" if not landed else "2")
     if not landed:
         assert gateway.closed == ["chat-100-w"] and "step bind" in _item(item).decision
 
@@ -399,3 +399,12 @@ def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch
     assert gateway.closed == [] and gateway.sent == []
     decision = _item(item).decision or batch.STARTS.failed[CONDUCTOR][item]
     assert "could not be read" in decision and "chat-100-w" in decision
+
+
+@pytest.mark.parametrize(
+    "why", ["code channel", "channel session", "not recognised", "restricted", "denied"]
+)
+def test_a_restart_refusal_the_conductors_retry_meets_too_names_no_retry(why) -> None:
+    text = batch.unstarted_decision(why)
+    assert f"({why}); close it." in text and "retry_unbound" not in text
+    assert "retry_unbound=true" in batch.unstarted_decision("needs a person")
