@@ -160,10 +160,87 @@ def test_off_a_stored_non_default_of_a_key_mains_loader_dropped_is_kept(
     assert json.loads((home / "config.json").read_text())[section][key] == value
 
 
-def test_off_a_key_mains_loader_dropped_is_shown_as_main_showed_it_unstored(home, monkeypatch):
+#: Stored values the PR's validation, coercion and normalization would change off.
+_ODD_VALUES = ["abc", "7", 1.5, None]
+
+
+def _store_odd(home, section, key, value, overlay):
+    _write(home / "config.json", {section: {key: value}})
+    if overlay:
+        _write(home / "config.local.json", {section: {}})
+
+
+def _get_shown(value) -> str:
+    return json.dumps(value, indent=2) if isinstance(value, (dict, list)) else str(value)
+
+
+@pytest.mark.parametrize("overlay", [False, True], ids=["one-file", "overlay"])
+@pytest.mark.parametrize("value", _ODD_VALUES, ids=repr)
+@pytest.mark.parametrize("section, key", sorted(_CASES))
+def test_off_an_odd_stored_value_is_kept_as_stored(
+    section, key, value, overlay, home, monkeypatch, capsys
+):
+    # main 2d18f978d99 (checker's probe10 rows): kept as stored, in all three. For
+    # background_cpu_weight main's loader erased it; the PR keeps it (S2, any value).
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    _write(home / "config.json", {"resource_limits": {"background_cpu_weight": None}})
+    _store_odd(home, section, key, value, overlay)
     cfg = KiroCrewConfig.load()
-    # main 2d18f978d99: ResourceLimitsConfig.from_raw keeps only modelled keys
-    assert "background_cpu_weight" not in cfg.to_dict()["resource_limits"]
-    assert cfg._extra_keys == {}
+    assert cfg.to_dict()[section][key] == value
+    assert cfg.to_dict(live=True)[section][key] == value
+    assert _config_get(f"{section}.{key}", capsys) == _get_shown(value)
+    cfg.save()
+    assert json.loads((home / "config.json").read_text())[section][key] == value
+
+
+@pytest.mark.parametrize("section, key", sorted(_CASES))
+def test_off_a_cached_load_and_a_same_content_reload_answer_as_the_fresh_load(
+    section, key, home, monkeypatch
+):
+    import os
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _store_odd(home, section, key, "abc", overlay=False)
+    fresh = KiroCrewConfig.load().to_dict()
+    assert fresh[section][key] == "abc"
+    assert KiroCrewConfig.load().to_dict() == fresh
+    path = home / "config.json"
+    path.write_text(path.read_text(), encoding="utf-8")
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert KiroCrewConfig.load().to_dict() == fresh
+
+
+def test_off_with_no_fabric_key_stored_the_hold_changes_nothing(monkeypatch, caplog):
+    from kiro_crew.config.resolution import hold_fabric_keys
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    agent, limits = {"model": "auto"}, {"cpu_weight": 5}
+    data = {"agent": agent, "resource_limits": limits}
+    with caplog.at_level("DEBUG"):
+        held = hold_fabric_keys(data)
+        hold_fabric_keys(data, held)
+    assert held == {} and caplog.records == []
+    assert data["agent"] is agent and data["resource_limits"] is limits
+    assert data == {"agent": {"model": "auto"}, "resource_limits": {"cpu_weight": 5}}
+
+
+def test_on_the_hold_takes_nothing(monkeypatch):
+    from kiro_crew.config.resolution import hold_fabric_keys
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    data = {"dashboard": {"session_create_rate": "abc"}}
+    assert hold_fabric_keys(data) == {}
+    assert data == {"dashboard": {"session_create_rate": "abc"}}
+
+
+def test_off_limit_an_out_of_range_value_is_kept_and_a_warning_is_logged(home, monkeypatch, caplog):
+    # The stated limit: the model's range check still reads the put-back value and
+    # logs; main had no such field and logged nothing. The value is kept as main keeps it.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _write(home / "config.json", {"agent": {"workflow_default_width": -5}})
+    with caplog.at_level("WARNING"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.to_dict()["agent"]["workflow_default_width"] == -5
+    assert any("workflow_default_width" in r.getMessage() for r in caplog.records)
+    cfg.save()
+    assert json.loads((home / "config.json").read_text())["agent"]["workflow_default_width"] == -5
