@@ -268,3 +268,11 @@ def test_the_book_is_locked_against_another_process(wired) -> None:
         with platform_compat.open_lock_file(path) as other, pytest.raises(OSError):
             with platform_compat.file_lock(other, exclusive=True, wait=False):
                 pass
+
+
+def test_an_over_budget_note_is_not_held_by_the_floor(wired) -> None:
+    assert _tick() == 1  # a summary, which starts the floor
+    wired["clock"].advance(60)
+    wired["latest"]["ci"] = {"data": {"log": "x" * page_summaries.MAX_INPUT_CHARS}}
+    assert _tick() == 1
+    assert wired["records"][-1].startswith("Not summarized: its data is ")
