@@ -23087,6 +23087,7 @@
     "step": {
       "an_app": "앱",
       "list_apps": "열린 앱 보기",
+      "list_windows": "{{app}} 창 보기",
       "launch_app": "{{app}} 열기",
       "get_state": "{{app}} 확인",
       "click": "{{app}}에서 클릭",

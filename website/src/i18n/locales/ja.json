@@ -23087,6 +23087,7 @@
     "step": {
       "an_app": "アプリ",
       "list_apps": "開いているアプリを確認",
+      "list_windows": "{{app}} のウィンドウを確認",
       "launch_app": "{{app}} を開く",
       "get_state": "{{app}} を確認",
       "click": "{{app}} でクリック",

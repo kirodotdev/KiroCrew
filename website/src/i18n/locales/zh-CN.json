@@ -23087,6 +23087,7 @@
     "step": {
       "an_app": "某个应用",
       "list_apps": "查看打开的应用",
+      "list_windows": "查看 {{app}} 的窗口",
       "launch_app": "打开 {{app}}",
       "get_state": "查看 {{app}}",
       "click": "在 {{app}} 中点击",

@@ -23620,6 +23620,7 @@
     "step": {
       "an_app": "किसी ऐप",
       "list_apps": "खुले ऐप देखो",
+      "list_windows": "{{app}} की विंडो देखो",
       "launch_app": "{{app}} खोलो",
       "get_state": "{{app}} देखो",
       "click": "{{app}} में क्लिक करो",

@@ -604,6 +604,14 @@ drivers that do not. The agent otherwise sees one window per app:
 the agent the document window exists. The `window_id` only identifies a window in
 the listing: no tool accepts it as an argument.
 
+- **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid in
+  `point_guard_macos.on_screen_windows`, titled or not and however small, the same
+  filter `list_apps` applies before it collapses, so an app-modal dialog on the
+  modal-panel layer (`_is_modal_panel`, for a pid that also owns a layer-0 window)
+  is listed first, as `list_apps` keeps it first. This is a separate
+  read from `ComputerUseBackend.app_windows`, which `window_change` takes around an
+  action from the app's own `AXWindows`: the listing reads the CoreGraphics list,
+  which carries each window's rect.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -647,9 +655,9 @@ the listing: no tool accepts it as an argument.
   `backend.driver_lists_windows()` is true: the platform and the keystone's `driver`
   choice are one of `backend.WINDOW_LISTING_DRIVERS`, the drivers that override
   `list_windows`, read without building a driver as `platform_could_be_supported`
-  is. Elsewhere every call would cost an approval and then refuse. No driver
-  overrides it yet, so the tool is listed nowhere; a call that still arrives is
-  refused in band. Pinned by
+  is. Elsewhere every call would cost an approval and then refuse. The macOS
+  driver overrides it, so the tool is listed on macOS with the built-in driver;
+  a call that still arrives elsewhere is refused in band. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
   `test_the_window_listing_drivers_are_the_ones_that_override_list_windows`.
 

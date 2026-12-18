@@ -319,6 +319,12 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
 
+    def list_windows(self, app: AppRef) -> DriverResult:
+        def run() -> DriverResult:
+            return DriverResult(ok=True, windows=apps_macos.list_windows(app))
+
+        return _guarded("list_windows", run)
+
     def launch_app(
         self,
         query: str,

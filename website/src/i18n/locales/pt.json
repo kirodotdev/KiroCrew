@@ -24153,6 +24153,7 @@
     "step": {
       "an_app": "um app",
       "list_apps": "Ver os apps abertos",
+      "list_windows": "Ver as janelas de {{app}}",
       "launch_app": "Abrir {{app}}",
       "get_state": "Olhar {{app}}",
       "click": "Clicar em {{app}}",
