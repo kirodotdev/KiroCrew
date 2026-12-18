@@ -821,7 +821,7 @@
       "label": "Auto-Compact Threshold",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.autocompact_pct",
-      "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",
+      "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
       "configKey": "session.autocompact_pct",
       "guidable": true
     },
@@ -2005,21 +2005,21 @@
       "guidable": false
     },
     {
-      "id": "developer.kas-background-jobs",
-      "label": "KAS background jobs",
+      "id": "developer.kiro-agent-background-jobs",
+      "label": "Kiro Agent background jobs",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kas-background-jobs",
+      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-background-jobs",
       "description": "Each job that ends starts a turn, which uses credits.",
-      "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+      "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
       "guidable": true
     },
     {
-      "id": "developer.kas-sub-agents",
-      "label": "KAS sub-agents",
+      "id": "developer.kiro-agent-sub-agents",
+      "label": "Kiro Agent sub-agents",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kas-sub-agents",
+      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-sub-agents",
       "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-      "hint": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+      "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
       "guidable": true
     },
     {
