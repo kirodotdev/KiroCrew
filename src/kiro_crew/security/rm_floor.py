@@ -171,10 +171,14 @@ _PROFILE_BACKSLASH_RE = re.compile(
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
 #: Windows only. Where a PowerShell comment (``#`` or ``<#``) may start: right after one of
-#: these. Glued to the word before it, ``<#`` is part of that word (``-Recurse<##>-Force``).
+#: these. Glued to the word before it, ``<#`` is part of that word (``-Recurse<##>-Force``);
+#: one more reading also starts one right after a ``,`` or a parameter's ``:``.
 _PS_TOKEN_ENDS = ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "{", "}")
 #: Windows only. PowerShell's other quotation marks, each as the ASCII quote of its family.
 _PS_QUOTE_FAMILY = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", "''''\"\"\"")
+#: Windows only. What ends a PowerShell parameter word before its ``:`` (a quote makes the
+#: word an argument), so a ``:`` after one of these is not a parameter's.
+_PS_PARAMETER_STOPS = frozenset(" \t\r\n;|&(){},.[:'\"").union(map(chr, _PS_QUOTE_FAMILY))
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
@@ -192,14 +196,41 @@ def _ps_here_string_at(plain: str, i: int) -> bool:
     return plain[j : j + 1] in ("\r", "\n")
 
 
-def _ps_without_block_comments(text: str) -> str:
-    """*text* with each PowerShell block comment ``<# … #>`` replaced by a blank.
+def _ps_parameter_colon(out: "list[str]") -> bool:
+    """*out*, the text read so far, ends in the ``:`` that closes a PowerShell parameter
+    word (``-Path:``): a ``-`` at a token start, then a letter, ``_`` or ``?``. PowerShell
+    starts a new token right after that ``:``."""
+    k = len(out) - 1
+    while k and len(out[k - 1]) == 1 and out[k - 1] not in _PS_PARAMETER_STOPS:
+        k -= 1
+    word, before = "".join(out[k:-1]), out[k - 1][-1:] if k else ""
+    return (
+        word[:1] == "-"
+        and (word[1:2].isalpha() or word[1:2] in ("_", "?"))
+        and before in _PS_TOKEN_ENDS
+    )
+
+
+def _ps_token_start(out: "list[str]", before: str, glued: bool) -> bool:
+    """PowerShell starts a token after *out*, the text read so far, which ends in *before*:
+    after one of ``_PS_TOKEN_ENDS`` or, with *glued*, after a ``,`` or a parameter's ``:``."""
+    return before in _PS_TOKEN_ENDS or (
+        glued and (out[-1] == "," or (out[-1] == ":" and _ps_parameter_colon(out)))
+    )
+
+
+def _ps_without_block_comments(text: str, glued: bool = False) -> str:
+    """*text* with each PowerShell block comment ``<# … #>`` blanked (*glued*: any comment cut).
 
     Only a comment PowerShell reads counts: none inside ``'…'`` (literal, ``''`` is a
     quote), ``"…"`` (a backtick escapes, a ``$( )`` body is code again), a here-string,
     ``${…}`` or a ``#`` line comment, nor one glued to the word before it; the typographic
     quotes count as quotes. Block comments do not nest, so the first ``#>`` ends one, and
-    an unterminated ``<#`` hides the rest of the text.
+    an unterminated ``<#`` hides the rest of the text. With *glued*, the token starts right
+    after a ``,`` and a parameter's ``:`` (``-Path:<# #>~``) count too, for a ``<#`` and a
+    ``#`` line comment alike, and nothing replaces a comment of either kind (a line comment's
+    newline stays), so it reads as the text without its comments: ``-WhatIf:<##>$true``
+    as ``-WhatIf:$true``, as PowerShell binds it.
     """
     out: list[str] = []
     frames = [("code", 0)]  # code with its open ``(`` count, or an open ``'`` / ``"`` string
@@ -219,15 +250,19 @@ def _ps_without_block_comments(text: str) -> str:
             elif kind == '"' and text.startswith("$(", i):
                 frames.append(("code", 0))
                 step = 2
-        elif text.startswith("<#", i) and before in _PS_TOKEN_ENDS:
+        elif text.startswith("<#", i) and _ps_token_start(out, before, glued):
             end = text.find("#>", i + 2)
-            out.append(" ")
+            out.append("" if glued else " ")
             i = n if end < 0 else end + 2
             continue
-        elif _ps_here_string_at(plain, i) or (ch == "#" and before in _PS_TOKEN_ENDS):
+        elif _ps_here_string_at(plain, i) or (ch == "#" and _ps_token_start(out, before, glued)):
             mark = "\n" if ch == "#" else "\n" + plain[i + 1] + "@"
             end = plain.find(mark, i + 1)
             step = (n if end < 0 else end + len(mark)) - i
+            if glued and ch == "#":  # *glued*: a line comment goes too; its newline stays
+                out.append("\n" if end >= 0 else "")
+                i += step
+                continue
         elif quote in "'\"":
             frames.append((quote, 0))
         elif text.startswith("${", i):
@@ -557,8 +592,14 @@ def _rm_wipe_targets(command: str) -> "set[str]":
         joined = _PS_CONTINUATION_RE.sub(" ", command)
         # PowerShell reads a block comment ``<# … #>`` as a blank and runs what follows it,
         # while the shared reader ends the line at its ``#``; that text is read as well,
-        # from the command as written and as joined.
-        uncommented = [_ps_without_block_comments(t) for t in (command, joined) if "<#" in t]
+        # from the command as written and as joined, and once more as the text without its
+        # comments, those right after a ``,`` or a parameter's ``:`` too; each only adds targets
+        uncommented = [
+            _ps_without_block_comments(t, glued)
+            for t in (command, joined)
+            if "<#" in t
+            for glued in (False, True)
+        ]
         for text in dict.fromkeys((command, joined, *uncommented)):
             try:
                 if text is not command:

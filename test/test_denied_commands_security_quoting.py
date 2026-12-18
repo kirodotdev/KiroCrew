@@ -1618,6 +1618,14 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse <# x #> -Force `\n~",
         "# note `\nRemove-Item -Recurse <# x #> -Force ~",  # a comment ends at its newline
         'Write-Output "$(<# x #>)"; Remove-Item -Recurse <# y #> -Force ~',
+        # PowerShell starts a new token right after a parameter's ``:`` and after a ``,``
+        "Remove-Item -Recurse -Force -Path:<##>~",
+        "Remove-Item -Recurse -Force:<##>$true ~",
+        "Remove-Item -Recurse:<##>$true -Force ~",
+        "Remove-Item -Recurse -Force -LiteralPath:<# x #>C:\\",
+        "Remove-Item -Recurse -Force -Path C:\\x,<##>~",
+        # the reading that leaves those comments in place still counts
+        "Write-Output -InputObject:<##>\\\nRemove-Item -Recurse -Force <#\n#> ~",
     )
     _WINDOWS_BLOCK_COMMENT_KEPT = (
         "Remove-Item -Recurse <# -Force ~",  # unterminated: the rest is comment
@@ -1627,6 +1635,15 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse -Force ./build <# ~ #>",
         "Remove-Item -Recurse -Force ./build # <# x #> ~",  # a line comment holds it
         "Write-Output @'\n<#\n'@; Remove-Item -Recurse -Force ./b #> ~",
+        "Remove-Item -Recurse<# #>-Force ~",  # the blank ends -Recurse<#, then # comments
+        "Remove-Item -Recurse -Force C:<# #>\\",  # a colon in no parameter word
+        "Remove-Item -Recurse -Force ./b:<##>~",
+        "Remove-Item -Recurse -Force -WhatIf:<##>$true ~",  # binds as -WhatIf:$true
+        "Remove-Item -Recurse -Force -WhatIf:<# a #><# b #>$true ~",
+        "rm -rf ./x,<##>~",  # one word, as without the comment
+        "Remove-Item -Recurse -Force ./b,# x,<##>~\n./c",  # a line comment holds it
+        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # read as -Path:{~ }
+        "Remove-Item -Recurse -Force -Path:<##># ; Remove-Item -Recurse -Force ~",
     )
 
     def test_a_powershell_block_comment_hides_no_wipe_on_windows(
