@@ -14,6 +14,7 @@ import { ReadOnlyCodeCtx } from '../../components/markdown/contexts'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import PastedChip from '../../components/PastedChip'
 import { i18nT } from '../../i18n/t'
+import { Btn } from '../../components/ui'
 import { fmtNumber } from '../../i18n/format'
 import type { ChatMessage } from '../../types'
 import {
@@ -566,14 +567,16 @@ function SentAttachment({ fullPath, label, onFileOpen, remoteFiles = false }: { 
  *  tile, name, type, 240 px wide so the name always shows. */
 function MediaPressCard({ kind, src, fullPath, label, shown, onPress }: { kind: 'video' | 'audio'; src: string; fullPath: string; label: string; shown: string; onPress: () => void }) {
   const name = i18nT('pages.chatPage.play_attachment', { name: shown })
-  const ring = 'rounded-lg bg-bg-elevated ring-1 ring-inset ring-border text-[12px] text-text text-start cursor-pointer hover:ring-accent transition-colors focus-ring-accent'
+  // `Btn` (website/AGENTS.md) with the attachment card's own surface: these
+  // classes replace Btn's border, padding, gap, radius, font size and hover fill.
+  const ring = 'border-0 py-0 rounded-lg bg-bg-elevated hover:bg-bg-elevated ring-1 ring-inset ring-border text-[12px] text-text text-start cursor-pointer hover:ring-accent transition-colors focus-ring-accent'
   if (kind === 'audio') {
     return (
       <span className="block my-2 min-w-0 max-w-full">
-        <button type="button" data-sent-attach-press="audio" aria-label={name} title={shown} onClick={onPress}
+        <Btn type="button" data-sent-attach-press="audio" aria-label={name} title={shown} onClick={onPress}
           className={`ms-auto flex items-center gap-2.5 px-3 w-[240px] max-w-full h-[54px] ${ring}`}>
           <FileTileFace name={fullPath} label={label} glyph={<Play size={18} aria-hidden="true" />} />
-        </button>
+        </Btn>
       </span>
     )
   }
@@ -594,12 +597,12 @@ function MediaPressCard({ kind, src, fullPath, label, shown, onPress }: { kind: 
   )
   return (
     <span className="block my-2 min-w-0 max-w-full">
-      <button type="button" data-sent-attach-press="video" aria-label={name} title={shown} onClick={onPress}
+      <Btn type="button" data-sent-attach-press="video" aria-label={name} title={shown} onClick={onPress}
         // One card: the reserved box keeps the clip's aspect, and the 100% cap
         // fits it to a pane narrower than 240 px. One row: 240 px wide (capped
         // at the pane) whatever the clip's size, so a tiny clip keeps its name.
         className={oneCard
-          ? `${reservedImageClass(true)} @container relative ms-auto flex flex-col max-w-[min(240px,100%)] max-h-[180px] overflow-hidden ${ring}`
+          ? `${reservedImageClass(true)} @container relative ms-auto flex flex-col items-stretch gap-0 px-0 max-w-[min(240px,100%)] max-h-[180px] overflow-hidden ${ring}`
           : `relative ms-auto flex items-center gap-2.5 px-3 w-[240px] max-w-full overflow-hidden ${ring}`}
         style={oneCard ? reservedImageStyle(learned ?? VIDEO_CARD_DIMS) : { height: `${Math.max(Math.round(height), VIDEO_CARD_ROW_MIN_H)}px` }}>
         {oneCard
@@ -616,7 +619,7 @@ function MediaPressCard({ kind, src, fullPath, label, shown, onPress }: { kind: 
             </>
           )
           : <FileTileFace name={fullPath} label={label} glyph={<Play size={18} aria-hidden="true" />} />}
-      </button>
+      </Btn>
     </span>
   )
 }
