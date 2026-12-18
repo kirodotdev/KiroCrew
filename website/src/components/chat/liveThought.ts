@@ -28,7 +28,8 @@
  */
 import type { ChatMessage } from '../../types'
 import { isStopEvent } from '../../lib/stopEvent'
-import { opensRunTurn } from '../../pages/chat/groupDisplayItems'
+import { noticeKindOf } from '../../lib/systemNotice'
+import { isEnvelopeRow, opensRunTurn } from '../../pages/chat/groupDisplayItems'
 import { clampActivityText } from '../../pages/members/pillActivity'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 
@@ -48,17 +49,29 @@ const MIN_PARAGRAPH_CHARS = 40
  *  error card or a stop card (`isStopEvent`). A parked send's turn has only
  *  that end to stop at, since its row was written above the turn before it,
  *  and a turn that errors, or is stopped before it replies, writes no stamped
- *  reply. Steers, approvals and the open text row are read past.
+ *  reply. Steers, approvals, queued cards and the open text row are read past,
+ *  and so are the assistant-role rows another writer appends while the turn
+ *  runs: an envelope (`isEnvelopeRow`: a workflow result or a sub-agent
+ *  completion) and a Task Runner notice in the chat that started the run
+ *  (`taskrunner_notice`). A compaction, session-reload or session-switch
+ *  notice still ends the scan.
  *
  *  shortcut: a row written below the live burst while the turn runs ends the
  *  scan too: a steer turns the open text row into a reply row, and a failed
  *  send writes an error card. The line then has no reasoning text until a
  *  burst opens below that row. Anchor the scan at the running turn's start if
- *  that is reported. */
+ *  that is reported.
+ *
+ *  shortcut: the next chunk opens a new `thinking` row below an envelope or a
+ *  Task Runner notice, since the store does not read either as out of band
+ *  (`isOutOfBandRow` in `store/chat/thinking.ts`), so the line restarts at
+ *  that burst's first words. Extend the open burst past them if that is
+ *  reported. */
 export function currentThinking(messages: readonly ChatMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (m.role === 'thinking') return m.content || ''
+    if (isEnvelopeRow(m) || (m.role === 'assistant' && noticeKindOf(m) === 'taskrunner_notice')) continue
     if (m.role === 'tool' || m.role === 'assistant' || m.role === 'error' || isStopEvent(m) || opensRunTurn(m)) return ''
   }
   return ''
